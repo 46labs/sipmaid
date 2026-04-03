@@ -340,45 +340,15 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 }
 
 // sendResponse builds and sends a SIP response to the last received request
-// for the relevant method.
-func (d *Diago) sendResponse(_ context.Context, step types.Step) error {
-	// Find the pending server transaction for the method.
-	// The step's Method field for a response might be the reason phrase (e.g., "OK"),
-	// so we look up by the original request method. We try to match by looking
-	// at common patterns. The pending transaction is keyed by method.
+// for the relevant method. It waits for a pending server transaction to
+// become available (e.g. from an incoming INVITE) before sending.
+func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
+	pt, txKey, err := d.waitForPendingTx(ctx, step)
+	if err != nil {
+		return err
+	}
+
 	d.mu.Lock()
-	// Try to find the right transaction. For a response like "200 OK" to an INVITE,
-	// we need to find the INVITE transaction. Try each pending transaction.
-	var pt pendingTransaction
-	var found bool
-	var txKey string
-
-	// If there is only one pending transaction, use it.
-	if len(d.pendingTx) == 1 {
-		for k, v := range d.pendingTx {
-			pt = v
-			txKey = k
-			found = true
-		}
-	} else {
-		// Try matching by the step's method field if it corresponds to a request method.
-		// Otherwise try common ones in priority order.
-		candidates := []string{step.Method, "INVITE", "BYE", "CANCEL", "OPTIONS", "REGISTER"}
-		for _, m := range candidates {
-			if v, ok := d.pendingTx[m]; ok {
-				pt = v
-				txKey = m
-				found = true
-				break
-			}
-		}
-	}
-
-	if !found {
-		d.mu.Unlock()
-		return fmt.Errorf("diago %q: no pending transaction to respond to (status=%d)", d.name, step.StatusCode)
-	}
-
 	// Remove the transaction from pending once we send a final response,
 	// and signal the handler goroutine that it can return.
 	doneCh := pt.done
@@ -393,7 +363,7 @@ func (d *Diago) sendResponse(_ context.Context, step types.Step) error {
 	}
 
 	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, nil)
-	err := pt.tx.Respond(res)
+	err = pt.tx.Respond(res)
 
 	// After sending a final response, unblock the handler goroutine so
 	// sipgo's TerminateGracefully can complete cleanly.
@@ -402,6 +372,59 @@ func (d *Diago) sendResponse(_ context.Context, step types.Step) error {
 	}
 
 	return err
+}
+
+// waitForPendingTx polls for a pending server transaction matching the step.
+// It returns immediately if one is already available, otherwise it waits
+// up to 5 seconds (or until the context is cancelled) for a request to arrive
+// that creates the pending transaction.
+func (d *Diago) waitForPendingTx(ctx context.Context, step types.Step) (pendingTransaction, string, error) {
+	candidates := []string{step.Method, "INVITE", "BYE", "CANCEL", "OPTIONS", "REGISTER"}
+
+	// Poll with a short interval; most of the time the transaction will
+	// already be present or arrive within a few milliseconds.
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	deadline := time.After(5 * time.Second)
+
+	for {
+		d.mu.Lock()
+		var pt pendingTransaction
+		var found bool
+		var txKey string
+
+		if len(d.pendingTx) == 1 {
+			for k, v := range d.pendingTx {
+				pt = v
+				txKey = k
+				found = true
+			}
+		} else {
+			for _, m := range candidates {
+				if v, ok := d.pendingTx[m]; ok {
+					pt = v
+					txKey = m
+					found = true
+					break
+				}
+			}
+		}
+		d.mu.Unlock()
+
+		if found {
+			return pt, txKey, nil
+		}
+
+		select {
+		case <-ticker.C:
+			continue
+		case <-deadline:
+			return pendingTransaction{}, "", fmt.Errorf("diago %q: no pending transaction to respond to (status=%d)", d.name, step.StatusCode)
+		case <-ctx.Done():
+			return pendingTransaction{}, "", ctx.Err()
+		}
+	}
 }
 
 // Expect waits for an incoming SIP message matching the expected step.

@@ -72,8 +72,48 @@ func runRun(cmd *cobra.Command, args []string) error {
 			}
 		}
 
-		// Run the test.
+		// Build address map from participant configs.
+		addrMap := make(map[string]string)
+		for _, p := range td.Participants {
+			if p.Bind != "" {
+				addrMap[p.Name] = p.Bind
+			}
+			if p.Target != "" {
+				addrMap[p.Name] = p.Target
+			}
+		}
+
+		// Start endpoints and set up target resolution.
 		ctx := context.Background()
+		startFailed := false
+		for _, p := range td.Participants {
+			ep, ok := endpoints[p.Name]
+			if !ok {
+				continue
+			}
+			if err := ep.Start(ctx, p); err != nil {
+				fmt.Fprintf(os.Stderr, "✗ %s: failed to start %s: %s\n", path, p.Name, err)
+				hasFailure = true
+				startFailed = true
+				continue
+			}
+			if dep, ok := ep.(*endpoint.Diago); ok {
+				dep.SetTargetResolver(func(name string) string {
+					return addrMap[name]
+				})
+			}
+		}
+		defer func() {
+			for _, ep := range endpoints {
+				_ = ep.Stop()
+			}
+		}()
+
+		if startFailed {
+			continue
+		}
+
+		// Run the test.
 		r := runner.New(td, endpoints)
 		result := r.Run(ctx)
 
@@ -82,11 +122,6 @@ func runRun(cmd *cobra.Command, args []string) error {
 
 		if !result.Passed {
 			hasFailure = true
-		}
-
-		// Stop all endpoints.
-		for _, ep := range endpoints {
-			_ = ep.Stop()
 		}
 	}
 

@@ -97,7 +97,7 @@ func (r *Runner) executeStep(ctx context.Context, step types.Step) StepResult {
 	case types.StepTypeSend:
 		return r.executeSend(ctx, step, start)
 	case types.StepTypeResponse:
-		return r.executeExpect(ctx, step, stepTimeout(step), start)
+		return r.executeResponse(ctx, step, start)
 	case types.StepTypeMedia:
 		return r.executeMedia(ctx, step, start)
 	default:
@@ -140,6 +140,28 @@ func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Ti
 		Passed:   true,
 		Duration: time.Since(start),
 	}
+}
+
+// executeResponse handles a SIP response step. If the sender is a controlled
+// endpoint, it sends the response first, then expects it at the receiver.
+// If the sender is a DUT, it just expects the response at the receiver.
+func (r *Runner) executeResponse(ctx context.Context, step types.Step, start time.Time) StepResult {
+	label := stepLabel(step)
+
+	// If the sender is controlled, send the response from that endpoint.
+	if sender, ok := r.endpoints[step.From]; ok {
+		if err := sender.Send(ctx, step); err != nil {
+			return StepResult{
+				Index:    step.Index,
+				Expected: label,
+				Passed:   false,
+				Duration: time.Since(start),
+				Error:    fmt.Errorf("send response failed: %w", err),
+			}
+		}
+	}
+
+	return r.executeExpect(ctx, step, stepTimeout(step), start)
 }
 
 // executeExpect waits for a response on the receiver endpoint and validates
