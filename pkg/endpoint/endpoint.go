@@ -1,0 +1,113 @@
+// Package endpoint defines the Endpoint interface for SIP endpoint abstraction
+// and provides a Mock implementation for testing.
+package endpoint
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/sipmaid/sipmaid/pkg/types"
+)
+
+// Endpoint abstracts a SIP endpoint that can send and receive messages.
+// Implementations include Mock (for testing) and Diago (for real SIP).
+type Endpoint interface {
+	Name() string
+	Start(ctx context.Context, cfg types.Participant) error
+	Send(ctx context.Context, step types.Step) error
+	Expect(ctx context.Context, step types.Step, timeout time.Duration) (types.Step, error)
+	PlayAudio(ctx context.Context, file string) error
+	RecordAudio(ctx context.Context, file string) error
+	StopRecording() (string, error)
+	Stop() error
+}
+
+// Compile-time interface satisfaction checks.
+var (
+	_ Endpoint = (*Mock)(nil)
+	_ Endpoint = (*Diago)(nil)
+)
+
+// Mock is a test double for Endpoint. It records sent messages and plays back
+// queued responses via a channel.
+type Mock struct {
+	name      string
+	sent      []types.Step
+	responses chan types.Step
+	mu        sync.Mutex
+}
+
+// NewMock creates a new Mock endpoint with the given name.
+func NewMock(name string) *Mock {
+	return &Mock{
+		name:      name,
+		responses: make(chan types.Step, 100),
+	}
+}
+
+// Name returns the endpoint name.
+func (m *Mock) Name() string {
+	return m.name
+}
+
+// Start is a no-op for the mock endpoint.
+func (m *Mock) Start(_ context.Context, _ types.Participant) error {
+	return nil
+}
+
+// Send records the step in the sent list.
+func (m *Mock) Send(_ context.Context, step types.Step) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sent = append(m.sent, step)
+	return nil
+}
+
+// Expect waits for a queued response matching the expected step within the timeout.
+// It returns the first available response or an error if the timeout expires.
+func (m *Mock) Expect(ctx context.Context, _ types.Step, timeout time.Duration) (types.Step, error) {
+	select {
+	case resp := <-m.responses:
+		return resp, nil
+	case <-time.After(timeout):
+		return types.Step{}, fmt.Errorf("mock endpoint %q: timeout waiting for response after %v", m.name, timeout)
+	case <-ctx.Done():
+		return types.Step{}, ctx.Err()
+	}
+}
+
+// PlayAudio is a no-op for the mock endpoint.
+func (m *Mock) PlayAudio(_ context.Context, _ string) error {
+	return nil
+}
+
+// RecordAudio is a no-op for the mock endpoint.
+func (m *Mock) RecordAudio(_ context.Context, _ string) error {
+	return nil
+}
+
+// StopRecording is a no-op for the mock endpoint.
+func (m *Mock) StopRecording() (string, error) {
+	return "", nil
+}
+
+// Stop is a no-op for the mock endpoint.
+func (m *Mock) Stop() error {
+	return nil
+}
+
+// QueueResponse adds a step to the response channel, to be returned by Expect.
+func (m *Mock) QueueResponse(step types.Step) {
+	m.responses <- step
+}
+
+// Sent returns all steps that were passed to Send.
+func (m *Mock) Sent() []types.Step {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]types.Step, len(m.sent))
+	copy(out, m.sent)
+	return out
+}
