@@ -103,13 +103,14 @@ func runRun(cmd *cobra.Command, args []string) error {
 				})
 			}
 		}
-		defer func() {
+		stopEndpoints := func() {
 			for _, ep := range endpoints {
 				_ = ep.Stop()
 			}
-		}()
+		}
 
 		if startFailed {
+			stopEndpoints()
 			continue
 		}
 
@@ -123,6 +124,8 @@ func runRun(cmd *cobra.Command, args []string) error {
 		if !result.Passed {
 			hasFailure = true
 		}
+
+		stopEndpoints()
 	}
 
 	if hasFailure {
