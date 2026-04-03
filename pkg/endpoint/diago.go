@@ -3,27 +3,73 @@ package endpoint
 import (
 	"context"
 	"fmt"
+	"log"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/emiago/sipgo"
+	"github.com/emiago/sipgo/sip"
+	"github.com/google/uuid"
 	"github.com/sipmaid/sipmaid/pkg/types"
 )
 
-// Diago is a real SIP endpoint backed by the sipgo/diago library.
-// This is a stub implementation; the real SIP logic will be added in Task 8.
+// incomingMsg wraps a received SIP message (request or response) along with
+// the server transaction that can be used to send a response.
+type incomingMsg struct {
+	request  *sip.Request
+	response *sip.Response
+	tx       sip.ServerTransaction
+}
+
+// Diago is a real SIP endpoint backed by the sipgo library.
+// It can send and receive SIP requests and responses.
 type Diago struct {
-	name           string
-	targetResolver func(string) string
+	name string
+	cfg  types.Participant
+
+	ua     *sipgo.UserAgent
+	client *sipgo.Client
+	server *sipgo.Server
+
+	incoming        chan incomingMsg
+	resolveTargetFn func(string) string
+
+	// Track server transactions so we can respond to received requests.
+	mu        sync.Mutex
+	pendingTx map[string]pendingTransaction
+
+	// Track the last Call-ID we used for sending requests, and the CSeq counter.
+	callID string
+	cseq   uint32
+
+	cancel context.CancelFunc
+}
+
+// pendingTransaction stores a server transaction and its original request
+// so that a subsequent Send(response) can build and send the response.
+// The done channel is closed after a final response (2xx+) is sent, which
+// unblocks the sipgo request handler and allows TerminateGracefully to run.
+type pendingTransaction struct {
+	tx   sip.ServerTransaction
+	req  *sip.Request
+	done chan struct{}
 }
 
 // NewDiago creates a new Diago endpoint with the given name.
 func NewDiago(name string) *Diago {
-	return &Diago{name: name}
+	return &Diago{
+		name:     name,
+		incoming: make(chan incomingMsg, 100),
+	}
 }
 
 // SetTargetResolver sets a function the runner uses to resolve participant
 // names to SIP addresses (e.g., "UAS" -> "127.0.0.1:5061").
 func (d *Diago) SetTargetResolver(resolver func(string) string) {
-	d.targetResolver = resolver
+	d.resolveTargetFn = resolver
 }
 
 // Name returns the endpoint name.
@@ -31,19 +77,396 @@ func (d *Diago) Name() string {
 	return d.name
 }
 
-// Start initializes the SIP endpoint. Not yet implemented.
-func (d *Diago) Start(_ context.Context, _ types.Participant) error {
-	return fmt.Errorf("diago endpoint %q: Start not yet implemented", d.name)
+// Start initializes the SIP endpoint: creates UserAgent, Client, Server,
+// registers SIP request handlers, and starts listening.
+func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
+	d.cfg = cfg
+	d.pendingTx = make(map[string]pendingTransaction)
+	d.callID = uuid.New().String()
+	d.cseq = 1
+
+	host, portStr, err := net.SplitHostPort(cfg.Bind)
+	if err != nil {
+		return fmt.Errorf("diago %q: invalid bind address %q: %w", d.name, cfg.Bind, err)
+	}
+	portInt, err := strconv.Atoi(portStr)
+	if err != nil {
+		return fmt.Errorf("diago %q: invalid port %q: %w", d.name, portStr, err)
+	}
+
+	// Create UserAgent
+	d.ua, err = sipgo.NewUA(sipgo.WithUserAgentHostname(host))
+	if err != nil {
+		return fmt.Errorf("diago %q: create UA: %w", d.name, err)
+	}
+
+	// Create Client
+	d.client, err = sipgo.NewClient(d.ua, sipgo.WithClientHostname(host), sipgo.WithClientPort(portInt))
+	if err != nil {
+		return fmt.Errorf("diago %q: create client: %w", d.name, err)
+	}
+
+	// Create Server
+	d.server, err = sipgo.NewServer(d.ua)
+	if err != nil {
+		return fmt.Errorf("diago %q: create server: %w", d.name, err)
+	}
+
+	// blockingHandler stores the pending transaction and notifies the
+	// incoming channel, then blocks until a final response is sent. This
+	// is required because sipgo calls tx.TerminateGracefully() after the
+	// handler returns. If we return before a final response (2xx+) is
+	// sent, the transaction is terminated immediately.
+	blockingHandler := func(req *sip.Request, tx sip.ServerTransaction) {
+		done := make(chan struct{})
+		method := string(req.Method)
+
+		d.mu.Lock()
+		d.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done}
+		d.mu.Unlock()
+
+		d.incoming <- incomingMsg{
+			request: req,
+			tx:      tx,
+		}
+
+		// Block until the final response is sent (or context cancelled).
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+
+	// INVITE additionally auto-sends 100 Trying to stop retransmissions.
+	d.server.OnInvite(func(req *sip.Request, tx sip.ServerTransaction) {
+		trying := sip.NewResponseFromRequest(req, 100, "Trying", nil)
+		_ = tx.Respond(trying)
+		blockingHandler(req, tx)
+	})
+
+	// ACK is special: sipgo does not create a server transaction for it
+	// (tx is nil), so it does not need blocking.
+	d.server.OnAck(func(req *sip.Request, tx sip.ServerTransaction) {
+		d.incoming <- incomingMsg{
+			request: req,
+			tx:      tx,
+		}
+	})
+	d.server.OnBye(blockingHandler)
+	d.server.OnCancel(blockingHandler)
+	d.server.OnOptions(blockingHandler)
+	d.server.OnRegister(blockingHandler)
+	d.server.OnInfo(blockingHandler)
+	d.server.OnMessage(blockingHandler)
+	d.server.OnNotify(blockingHandler)
+	d.server.OnRefer(blockingHandler)
+	d.server.OnSubscribe(blockingHandler)
+	d.server.OnUpdate(blockingHandler)
+
+	// Determine transport, default to udp.
+	transport := strings.ToLower(cfg.Transport)
+	if transport == "" {
+		transport = "udp"
+	}
+
+	// Start listening in a goroutine. Use a ready channel to know when the
+	// listener is up before returning.
+	srvCtx, cancel := context.WithCancel(ctx)
+	d.cancel = cancel
+
+	listenReady := make(chan struct{})
+	srvCtx = context.WithValue(srvCtx, sipgo.ListenReadyCtxKey,
+		sipgo.ListenReadyFuncCtxValue(func(network string, addr string) {
+			select {
+			case <-listenReady:
+			default:
+				close(listenReady)
+			}
+		}),
+	)
+
+	go func() {
+		if err := d.server.ListenAndServe(srvCtx, transport, cfg.Bind); err != nil {
+			// If the context was cancelled, this is expected.
+			if srvCtx.Err() == nil {
+				log.Printf("diago %q: ListenAndServe error: %v", d.name, err)
+			}
+		}
+	}()
+
+	// Wait for the server to be ready or the context to be cancelled.
+	select {
+	case <-listenReady:
+	case <-time.After(5 * time.Second):
+		cancel()
+		return fmt.Errorf("diago %q: timeout waiting for server to start", d.name)
+	case <-ctx.Done():
+		cancel()
+		return ctx.Err()
+	}
+
+	return nil
 }
 
-// Send transmits a SIP message. Not yet implemented.
-func (d *Diago) Send(_ context.Context, _ types.Step) error {
-	return fmt.Errorf("diago endpoint %q: Send not yet implemented", d.name)
+// Send transmits a SIP message (request or response) based on the step.
+func (d *Diago) Send(ctx context.Context, step types.Step) error {
+	if step.Type == types.StepTypeResponse {
+		return d.sendResponse(ctx, step)
+	}
+	return d.sendRequest(ctx, step)
 }
 
-// Expect waits for an incoming SIP message. Not yet implemented.
-func (d *Diago) Expect(_ context.Context, _ types.Step, _ time.Duration) (types.Step, error) {
-	return types.Step{}, fmt.Errorf("diago endpoint %q: Expect not yet implemented", d.name)
+// sendRequest constructs and sends a SIP request.
+func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
+	method := sip.RequestMethod(step.Method)
+
+	// Resolve the target address.
+	targetAddr := d.resolveTarget(step.To)
+	if targetAddr == "" {
+		return fmt.Errorf("diago %q: cannot resolve target %q", d.name, step.To)
+	}
+
+	targetHost, targetPortStr, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		// If no port specified, use the address as host.
+		targetHost = targetAddr
+		targetPortStr = "5060"
+	}
+	targetPort, _ := strconv.Atoi(targetPortStr)
+
+	recipientURI := sip.Uri{
+		Scheme: "sip",
+		Host:   targetHost,
+		Port:   targetPort,
+	}
+	req := sip.NewRequest(method, recipientURI)
+
+	// Our local address.
+	localHost, localPortStr, _ := net.SplitHostPort(d.cfg.Bind)
+	localPort, _ := strconv.Atoi(localPortStr)
+
+	// From header
+	fromParams := sip.NewParams()
+	fromParams.Add("tag", sip.GenerateTagN(16))
+	req.AppendHeader(&sip.FromHeader{
+		DisplayName: d.name,
+		Address: sip.Uri{
+			Scheme: "sip",
+			User:   strings.ToLower(d.name),
+			Host:   localHost,
+			Port:   localPort,
+		},
+		Params: fromParams,
+	})
+
+	// To header
+	req.AppendHeader(&sip.ToHeader{
+		DisplayName: step.To,
+		Address: sip.Uri{
+			Scheme: "sip",
+			User:   strings.ToLower(step.To),
+			Host:   targetHost,
+			Port:   targetPort,
+		},
+	})
+
+	// Contact header
+	req.AppendHeader(&sip.ContactHeader{
+		Address: sip.Uri{
+			Scheme: "sip",
+			User:   strings.ToLower(d.name),
+			Host:   localHost,
+			Port:   localPort,
+		},
+	})
+
+	// Call-ID
+	callID := sip.CallIDHeader(d.callID)
+	req.AppendHeader(&callID)
+
+	// CSeq
+	cseqVal := d.nextCSeq()
+	req.AppendHeader(&sip.CSeqHeader{
+		SeqNo:      cseqVal,
+		MethodName: method,
+	})
+
+	// Max-Forwards
+	maxfwd := sip.MaxForwardsHeader(70)
+	req.AppendHeader(&maxfwd)
+
+	// Content-Length
+	cl := sip.ContentLengthHeader(0)
+	req.AppendHeader(&cl)
+
+	// Via header
+	transport := strings.ToUpper(d.cfg.Transport)
+	if transport == "" {
+		transport = "UDP"
+	}
+
+	viaParams := sip.NewParams()
+	viaParams.Add("branch", sip.GenerateBranch())
+	req.AppendHeader(&sip.ViaHeader{
+		ProtocolName:    "SIP",
+		ProtocolVersion: "2.0",
+		Transport:       transport,
+		Host:            localHost,
+		Port:            localPort,
+		Params:          viaParams,
+	})
+
+	// ACK is sent statelessly (not through the transaction layer).
+	if method == sip.ACK {
+		return d.client.WriteRequest(req)
+	}
+
+	// For other requests, use a transaction.
+	tx, err := d.client.TransactionRequest(ctx, req)
+	if err != nil {
+		return fmt.Errorf("diago %q: TransactionRequest %s: %w", d.name, method, err)
+	}
+
+	// Read responses from the transaction and queue them for Expect().
+	go func() {
+		for res := range tx.Responses() {
+			d.incoming <- incomingMsg{
+				response: res,
+			}
+		}
+	}()
+
+	return nil
+}
+
+// sendResponse builds and sends a SIP response to the last received request
+// for the relevant method.
+func (d *Diago) sendResponse(_ context.Context, step types.Step) error {
+	// Find the pending server transaction for the method.
+	// The step's Method field for a response might be the reason phrase (e.g., "OK"),
+	// so we look up by the original request method. We try to match by looking
+	// at common patterns. The pending transaction is keyed by method.
+	d.mu.Lock()
+	// Try to find the right transaction. For a response like "200 OK" to an INVITE,
+	// we need to find the INVITE transaction. Try each pending transaction.
+	var pt pendingTransaction
+	var found bool
+	var txKey string
+
+	// If there is only one pending transaction, use it.
+	if len(d.pendingTx) == 1 {
+		for k, v := range d.pendingTx {
+			pt = v
+			txKey = k
+			found = true
+		}
+	} else {
+		// Try matching by the step's method field if it corresponds to a request method.
+		// Otherwise try common ones in priority order.
+		candidates := []string{step.Method, "INVITE", "BYE", "CANCEL", "OPTIONS", "REGISTER"}
+		for _, m := range candidates {
+			if v, ok := d.pendingTx[m]; ok {
+				pt = v
+				txKey = m
+				found = true
+				break
+			}
+		}
+	}
+
+	if !found {
+		d.mu.Unlock()
+		return fmt.Errorf("diago %q: no pending transaction to respond to (status=%d)", d.name, step.StatusCode)
+	}
+
+	// Remove the transaction from pending once we send a final response,
+	// and signal the handler goroutine that it can return.
+	doneCh := pt.done
+	if step.StatusCode >= 200 {
+		delete(d.pendingTx, txKey)
+	}
+	d.mu.Unlock()
+
+	reason := step.Method
+	if reason == "" {
+		reason = reasonPhrase(step.StatusCode)
+	}
+
+	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, nil)
+	err := pt.tx.Respond(res)
+
+	// After sending a final response, unblock the handler goroutine so
+	// sipgo's TerminateGracefully can complete cleanly.
+	if step.StatusCode >= 200 && doneCh != nil {
+		close(doneCh)
+	}
+
+	return err
+}
+
+// Expect waits for an incoming SIP message matching the expected step.
+func (d *Diago) Expect(ctx context.Context, step types.Step, timeout time.Duration) (types.Step, error) {
+	deadline := time.After(timeout)
+
+	for {
+		select {
+		case msg := <-d.incoming:
+			if matched, result := d.matchMsg(msg, step); matched {
+				return result, nil
+			}
+			// Message didn't match; keep waiting.
+
+		case <-deadline:
+			if step.StatusCode > 0 {
+				return types.Step{}, fmt.Errorf("diago %q: timeout waiting for status %d after %v",
+					d.name, step.StatusCode, timeout)
+			}
+			return types.Step{}, fmt.Errorf("diago %q: timeout waiting for %s after %v",
+				d.name, step.Method, timeout)
+
+		case <-ctx.Done():
+			return types.Step{}, ctx.Err()
+		}
+	}
+}
+
+// matchMsg checks if an incoming message matches the expected step.
+func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
+	if step.StatusCode > 0 && msg.response != nil {
+		// Expecting a response by status code.
+		if msg.response.StatusCode == step.StatusCode {
+			return true, types.Step{
+				StatusCode: msg.response.StatusCode,
+				Method:     msg.response.Reason,
+				Type:       types.StepTypeResponse,
+			}
+		}
+		return false, types.Step{}
+	}
+
+	if step.Type == types.StepTypeSend && msg.request != nil {
+		// Expecting a request by method name.
+		if string(msg.request.Method) == step.Method {
+			return true, types.Step{
+				Method: string(msg.request.Method),
+				Type:   types.StepTypeSend,
+			}
+		}
+		return false, types.Step{}
+	}
+
+	// Also match requests when step.Method is set and no status code.
+	if step.Method != "" && step.StatusCode == 0 && msg.request != nil {
+		if string(msg.request.Method) == step.Method {
+			return true, types.Step{
+				Method: string(msg.request.Method),
+				Type:   types.StepTypeSend,
+			}
+		}
+		return false, types.Step{}
+	}
+
+	return false, types.Step{}
 }
 
 // PlayAudio sends an audio file as RTP. Not yet implemented.
@@ -61,7 +484,76 @@ func (d *Diago) StopRecording() (string, error) {
 	return "", fmt.Errorf("diago endpoint %q: StopRecording not yet implemented", d.name)
 }
 
-// Stop shuts down the SIP endpoint. Not yet implemented.
+// Stop shuts down the SIP endpoint.
 func (d *Diago) Stop() error {
-	return fmt.Errorf("diago endpoint %q: Stop not yet implemented", d.name)
+	if d.cancel != nil {
+		d.cancel()
+	}
+	if d.server != nil {
+		d.server.Close()
+	}
+	if d.client != nil {
+		d.client.Close()
+	}
+	return nil
+}
+
+// resolveTarget resolves a participant name to an address using the target
+// resolver function or the config's Target field.
+func (d *Diago) resolveTarget(name string) string {
+	if d.resolveTargetFn != nil {
+		if addr := d.resolveTargetFn(name); addr != "" {
+			return addr
+		}
+	}
+	return d.cfg.Target
+}
+
+// nextCSeq returns the next CSeq value and increments the counter.
+func (d *Diago) nextCSeq() uint32 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	val := d.cseq
+	d.cseq++
+	return val
+}
+
+// reasonPhrase returns a standard SIP reason phrase for a status code.
+func reasonPhrase(code int) string {
+	switch code {
+	case 100:
+		return "Trying"
+	case 180:
+		return "Ringing"
+	case 183:
+		return "Session Progress"
+	case 200:
+		return "OK"
+	case 400:
+		return "Bad Request"
+	case 401:
+		return "Unauthorized"
+	case 403:
+		return "Forbidden"
+	case 404:
+		return "Not Found"
+	case 408:
+		return "Request Timeout"
+	case 480:
+		return "Temporarily Unavailable"
+	case 486:
+		return "Busy Here"
+	case 487:
+		return "Request Terminated"
+	case 488:
+		return "Not Acceptable Here"
+	case 500:
+		return "Server Internal Error"
+	case 503:
+		return "Service Unavailable"
+	case 603:
+		return "Decline"
+	default:
+		return "Unknown"
+	}
 }
