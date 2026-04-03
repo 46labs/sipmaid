@@ -6,8 +6,10 @@ package runner
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
+	"github.com/sipmaid/sipmaid/pkg/audio"
 	"github.com/sipmaid/sipmaid/pkg/endpoint"
 	"github.com/sipmaid/sipmaid/pkg/types"
 )
@@ -25,13 +27,14 @@ type Result struct {
 
 // StepResult holds the outcome of a single step execution.
 type StepResult struct {
-	Index    int
-	Expected string
-	Actual   string
-	Passed   bool
-	Skipped  bool
-	Duration time.Duration
-	Error    error
+	Index      int
+	Expected   string
+	Actual     string
+	Passed     bool
+	Skipped    bool
+	Duration   time.Duration
+	AudioScore float64
+	Error      error
 }
 
 // Runner executes a test definition against a set of endpoints.
@@ -212,22 +215,120 @@ func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout tim
 	}
 }
 
-// executeMedia is a placeholder for media operations. It waits for the
-// configured duration and returns a passing result.
-func (r *Runner) executeMedia(_ context.Context, step types.Step, start time.Time) StepResult {
+// executeMedia triggers playback and/or recording on the appropriate
+// endpoints, then optionally compares the recorded audio against the
+// reference file using normalized cross-correlation.
+func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.Time) StepResult {
 	label := stepLabel(step)
+	sr := StepResult{Index: step.Index, Expected: label}
 
-	if step.Media != nil && step.Media.Duration > 0 {
-		time.Sleep(step.Media.Duration)
+	if step.Media == nil {
+		sr.Passed = true
+		sr.Duration = time.Since(start)
+		return sr
 	}
 
-	return StepResult{
-		Index:    step.Index,
-		Expected: label,
-		Actual:   label,
-		Passed:   true,
-		Duration: time.Since(start),
+	mc := step.Media
+
+	// Determine endpoints for play and record.
+	// PlayFile plays from step.From endpoint (or first controlled endpoint).
+	// Verify records on step.To endpoint (or based on mc.Verify).
+	var playEP, recordEP endpoint.Endpoint
+
+	if mc.PlayFile != "" {
+		if ep, ok := r.endpoints[step.From]; ok {
+			playEP = ep
+		} else {
+			// Fall back to any controlled endpoint.
+			for _, ep := range r.endpoints {
+				playEP = ep
+				break
+			}
+		}
 	}
+
+	if mc.Verify != types.MediaVerifyNone && mc.Verify != "" {
+		// Record on the opposite side from the player.
+		if ep, ok := r.endpoints[step.To]; ok {
+			recordEP = ep
+		}
+	}
+
+	// Start recording before playback so we capture everything.
+	recordFile := ""
+	if recordEP != nil {
+		recordFile = fmt.Sprintf("/tmp/sipmaid-recording-%d-%d.wav", time.Now().UnixNano(), step.Index)
+		if err := recordEP.RecordAudio(ctx, recordFile); err != nil {
+			sr.Error = fmt.Errorf("start recording: %w", err)
+			sr.Duration = time.Since(start)
+			return sr
+		}
+	}
+
+	// Play audio (blocks for duration of file or context timeout).
+	if playEP != nil && mc.PlayFile != "" {
+		mediaCtx := ctx
+		if mc.Duration > 0 {
+			var cancel context.CancelFunc
+			mediaCtx, cancel = context.WithTimeout(ctx, mc.Duration+500*time.Millisecond)
+			defer cancel()
+		}
+		if err := playEP.PlayAudio(mediaCtx, mc.PlayFile); err != nil && ctx.Err() == nil {
+			sr.Error = fmt.Errorf("playback: %w", err)
+			sr.Duration = time.Since(start)
+			return sr
+		}
+	} else if mc.Duration > 0 {
+		// No playback, just wait for duration (recording only).
+		select {
+		case <-time.After(mc.Duration):
+		case <-ctx.Done():
+		}
+	}
+
+	// Small delay for last RTP packets to arrive.
+	time.Sleep(200 * time.Millisecond)
+
+	// Stop recording and compare audio.
+	if recordEP != nil {
+		recordedPath, err := recordEP.StopRecording()
+		if err != nil {
+			sr.Error = fmt.Errorf("stop recording: %w", err)
+			sr.Duration = time.Since(start)
+			return sr
+		}
+
+		// Audio comparison if we have both reference and recording.
+		if mc.PlayFile != "" && recordedPath != "" {
+			score, err := audio.CompareWAVFiles(mc.PlayFile, recordedPath)
+			if err != nil {
+				sr.Error = fmt.Errorf("audio comparison: %w", err)
+				sr.Duration = time.Since(start)
+				return sr
+			}
+			sr.AudioScore = score
+
+			threshold := mc.Threshold
+			if threshold == 0 {
+				threshold = 0.7
+			}
+			if score < threshold {
+				sr.Error = fmt.Errorf("audio match %.2f below threshold %.2f", score, threshold)
+				sr.Duration = time.Since(start)
+				return sr
+			}
+		}
+
+		// Clean up temp recording.
+		if recordedPath != "" {
+			os.Remove(recordedPath)
+		}
+	}
+
+	sr.Passed = true
+	sr.Actual = label
+	sr.Duration = time.Since(start)
+	return sr
 }
 
 // stepTimeout returns the step's configured timeout, or the default of 5s.
@@ -239,7 +340,11 @@ func stepTimeout(step types.Step) time.Duration {
 }
 
 // stepLabel returns a human-readable label for a step, e.g. "UAC -> UAS: INVITE".
+// For media steps it uses the step's Label field (e.g. "RTP Media").
 func stepLabel(step types.Step) string {
+	if step.Type == types.StepTypeMedia && step.Label != "" {
+		return step.Label
+	}
 	method := step.Method
 	if step.StatusCode != 0 {
 		method = fmt.Sprintf("%d %s", step.StatusCode, step.Method)

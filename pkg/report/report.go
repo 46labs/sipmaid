@@ -25,6 +25,9 @@ func Console(w io.Writer, result runner.Result) {
 		}
 
 		line := fmt.Sprintf("  %s Step %-2d: %s (%s)", icon, sr.Index+1, sr.Expected, sr.Duration.Round(time.Millisecond))
+		if sr.AudioScore > 0 {
+			line += fmt.Sprintf(" [audio: %.2f]", sr.AudioScore)
+		}
 		if sr.Error != nil {
 			line += fmt.Sprintf(" [%s]", sr.Error)
 		}
