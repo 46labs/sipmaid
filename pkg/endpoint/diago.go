@@ -100,8 +100,14 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		return fmt.Errorf("diago %q: create UA: %w", d.name, err)
 	}
 
-	// Create Client
-	d.client, err = sipgo.NewClient(d.ua, sipgo.WithClientHostname(host), sipgo.WithClientPort(portInt))
+	// Create Client — WithClientConnectionAddr binds the outbound UDP socket to
+	// the same address:port as the server listener, so SIP requests originate
+	// from the configured bind address (not an ephemeral port).
+	d.client, err = sipgo.NewClient(d.ua,
+		sipgo.WithClientHostname(host),
+		sipgo.WithClientPort(portInt),
+		sipgo.WithClientConnectionAddr(cfg.Bind),
+	)
 	if err != nil {
 		return fmt.Errorf("diago %q: create client: %w", d.name, err)
 	}
