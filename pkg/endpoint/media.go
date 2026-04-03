@@ -1,0 +1,157 @@
+package endpoint
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/emiago/diago/audio"
+	"github.com/emiago/media"
+	"github.com/pion/rtp"
+)
+
+// playWAVToRTP reads a WAV file, encodes PCM16 to G.711 ulaw, and sends
+// the encoded audio as RTP packets paced at 20ms intervals. It blocks until
+// the file is fully played or the context is cancelled.
+func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWriter) error {
+	f, err := os.Open(wavPath)
+	if err != nil {
+		return fmt.Errorf("open wav file: %w", err)
+	}
+	defer f.Close()
+
+	wavReader := audio.NewWavReader(f)
+	if err := wavReader.ReadHeaders(); err != nil {
+		return fmt.Errorf("read wav headers: %w", err)
+	}
+
+	// Create PCM encoder that encodes PCM16 → ulaw and writes to RTP.
+	// PayloadType 0 = G.711 ulaw.
+	encoder, err := audio.NewPCMEncoderWriter(0, writer)
+	if err != nil {
+		return fmt.Errorf("create PCM encoder: %w", err)
+	}
+
+	// 320 bytes = 160 samples * 2 bytes/sample = 20ms at 8kHz mono PCM16.
+	const frameSize = 320
+	buf := make([]byte, frameSize)
+
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+
+		n, readErr := wavReader.Read(buf)
+		if n > 0 {
+			if _, err := encoder.Write(buf[:n]); err != nil {
+				return fmt.Errorf("encode/write RTP: %w", err)
+			}
+		}
+		if readErr == io.EOF {
+			return nil
+		}
+		if readErr != nil {
+			return fmt.Errorf("read wav: %w", readErr)
+		}
+	}
+}
+
+// startRecordRTP reads incoming RTP packets, decodes G.711 ulaw to PCM16,
+// and writes to a WAV file. It runs in a background goroutine until the
+// returned cancel function is called, at which point the WAV header is
+// finalized and the file is closed.
+//
+// It uses MediaSession.ReadRTPRawDeadline with short deadlines so the
+// goroutine can respond to cancellation without blocking indefinitely on
+// the UDP socket.
+func startRecordRTP(ctx context.Context, wavPath string, mediaSess *media.MediaSession) (cancel func(), err error) {
+	f, err := os.Create(wavPath)
+	if err != nil {
+		return nil, fmt.Errorf("create wav file: %w", err)
+	}
+
+	wavWriter := audio.NewWavWriter(f)
+	wavWriter.SampleRate = 8000
+	wavWriter.BitDepth = 16
+	wavWriter.NumChans = 1
+	wavWriter.AudioFormat = 1 // PCM
+
+	recCtx, recCancel := context.WithCancel(ctx)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		// Buffer for raw RTP packet data (header + payload).
+		rawBuf := make([]byte, 1500)
+		// PCM16 is 2x the size of ulaw data.
+		pcmBuf := make([]byte, 3000)
+		var pkt rtp.Packet
+
+		for {
+			if recCtx.Err() != nil {
+				return
+			}
+
+			// Set a short read deadline so we can check for cancellation
+			// periodically instead of blocking forever on the socket.
+			deadline := time.Now().Add(100 * time.Millisecond)
+			n, readErr := mediaSess.ReadRTPRawDeadline(rawBuf, deadline)
+			if recCtx.Err() != nil {
+				return
+			}
+			if readErr != nil {
+				// Timeout errors are expected; just loop and retry.
+				if nerr, ok := readErr.(net.Error); ok && nerr.Timeout() {
+					continue
+				}
+				// Other errors (e.g. closed connection) mean we should stop.
+				return
+			}
+			if n == 0 {
+				continue
+			}
+
+			// Parse the raw RTP packet to extract payload.
+			pkt = rtp.Packet{}
+			if err := pkt.Unmarshal(rawBuf[:n]); err != nil {
+				continue
+			}
+			payload := pkt.Payload
+			if len(payload) == 0 {
+				continue
+			}
+
+			// Decode ulaw → PCM16.
+			decoded, decErr := audio.DecodeUlawTo(pcmBuf[:len(payload)*2], payload)
+			if decErr != nil {
+				continue
+			}
+			if decoded > 0 {
+				if _, err := wavWriter.Write(pcmBuf[:decoded]); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	cancelFn := func() {
+		recCancel()
+		wg.Wait()
+		wavWriter.Close()
+		f.Close()
+	}
+
+	return cancelFn, nil
+}

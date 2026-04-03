@@ -52,6 +52,10 @@ type Diago struct {
 	rtpReader *media.RTPPacketReader
 	rtpWriter *media.RTPPacketWriter
 
+	// Recording state — set by RecordAudio, cleared by StopRecording.
+	recordCancel func()
+	recordFile   string
+
 	cancel context.CancelFunc
 }
 
@@ -574,19 +578,38 @@ func (d *Diago) initRTP() {
 	d.rtpSess.MonitorBackground()
 }
 
-// PlayAudio sends an audio file as RTP. Not yet implemented.
-func (d *Diago) PlayAudio(_ context.Context, _ string) error {
-	return fmt.Errorf("diago endpoint %q: PlayAudio not yet implemented", d.name)
+// PlayAudio reads a WAV file and sends it as RTP packets using G.711 ulaw
+// encoding. It blocks until the file is fully played or the context is cancelled.
+func (d *Diago) PlayAudio(ctx context.Context, file string) error {
+	if d.rtpWriter == nil {
+		return fmt.Errorf("diago %q: RTP not initialized", d.name)
+	}
+	return playWAVToRTP(ctx, file, d.rtpWriter)
 }
 
-// RecordAudio starts recording incoming RTP to a file. Not yet implemented.
-func (d *Diago) RecordAudio(_ context.Context, _ string) error {
-	return fmt.Errorf("diago endpoint %q: RecordAudio not yet implemented", d.name)
+// RecordAudio starts recording incoming RTP to a WAV file. The recording runs
+// in a background goroutine and must be stopped with StopRecording.
+func (d *Diago) RecordAudio(ctx context.Context, file string) error {
+	if d.mediaSess == nil {
+		return fmt.Errorf("diago %q: media session not initialized", d.name)
+	}
+	cancel, err := startRecordRTP(ctx, file, d.mediaSess)
+	if err != nil {
+		return err
+	}
+	d.recordCancel = cancel
+	d.recordFile = file
+	return nil
 }
 
-// StopRecording stops an active recording and returns the file path. Not yet implemented.
+// StopRecording stops an active recording, finalizes the WAV file, and returns
+// the output file path.
 func (d *Diago) StopRecording() (string, error) {
-	return "", fmt.Errorf("diago endpoint %q: StopRecording not yet implemented", d.name)
+	if d.recordCancel != nil {
+		d.recordCancel()
+		d.recordCancel = nil
+	}
+	return d.recordFile, nil
 }
 
 // Stop shuts down the SIP endpoint and cleans up media resources.
