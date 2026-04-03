@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emiago/media"
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
 	"github.com/google/uuid"
@@ -44,6 +45,12 @@ type Diago struct {
 	// Track the last Call-ID we used for sending requests, and the CSeq counter.
 	callID string
 	cseq   uint32
+
+	// Media fields — initialized in Start(), used after SDP exchange.
+	mediaSess *media.MediaSession
+	rtpSess   *media.RTPSession
+	rtpReader *media.RTPPacketReader
+	rtpWriter *media.RTPPacketWriter
 
 	cancel context.CancelFunc
 }
@@ -92,6 +99,15 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	portInt, err := strconv.Atoi(portStr)
 	if err != nil {
 		return fmt.Errorf("diago %q: invalid port %q: %w", d.name, portStr, err)
+	}
+
+	// Create MediaSession for RTP/RTCP with OS-allocated port.
+	d.mediaSess, err = media.NewMediaSession(&net.UDPAddr{
+		IP:   net.ParseIP(host),
+		Port: 0,
+	})
+	if err != nil {
+		return fmt.Errorf("diago %q: create media session: %w", d.name, err)
 	}
 
 	// Create UserAgent
@@ -151,8 +167,11 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	})
 
 	// ACK is special: sipgo does not create a server transaction for it
-	// (tx is nil), so it does not need blocking.
+	// (tx is nil), so it does not need blocking. We initialize RTP here
+	// immediately so media is ready regardless of whether the test
+	// explicitly expects ACK.
 	d.server.OnAck(func(req *sip.Request, tx sip.ServerTransaction) {
+		d.initRTP()
 		d.incoming <- incomingMsg{
 			request: req,
 			tx:      tx,
@@ -322,9 +341,20 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		Params:          viaParams,
 	})
 
+	// For INVITE, include SDP offer body.
+	if method == sip.INVITE && d.mediaSess != nil {
+		sdpBody := d.mediaSess.LocalSDP()
+		req.SetBody(sdpBody)
+		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+	}
+
 	// ACK is sent statelessly (not through the transaction layer).
 	if method == sip.ACK {
-		return d.client.WriteRequest(req)
+		err := d.client.WriteRequest(req)
+		if err == nil {
+			d.initRTP()
+		}
+		return err
 	}
 
 	// For other requests, use a transaction.
@@ -368,7 +398,16 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		reason = reasonPhrase(step.StatusCode)
 	}
 
-	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, nil)
+	// For 200 OK to an INVITE, include SDP answer body.
+	var sdpBody []byte
+	if step.StatusCode == 200 && txKey == "INVITE" && d.mediaSess != nil {
+		sdpBody = d.mediaSess.LocalSDP()
+	}
+
+	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, sdpBody)
+	if len(sdpBody) > 0 {
+		res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+	}
 	err = pt.tx.Respond(res)
 
 	// After sending a final response, unblock the handler goroutine so
@@ -460,10 +499,20 @@ func (d *Diago) Expect(ctx context.Context, step types.Step, timeout time.Durati
 }
 
 // matchMsg checks if an incoming message matches the expected step.
+// It also processes SDP bodies from INVITE requests and 200 OK responses,
+// and initializes RTP after receiving ACK.
 func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 	if step.StatusCode > 0 && msg.response != nil {
 		// Expecting a response by status code.
 		if msg.response.StatusCode == step.StatusCode {
+			// Parse remote SDP from 200 OK response.
+			if msg.response.StatusCode == 200 && d.mediaSess != nil {
+				if body := msg.response.Body(); len(body) > 0 {
+					if err := d.mediaSess.RemoteSDP(body); err != nil {
+						log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
+					}
+				}
+			}
 			return true, types.Step{
 				StatusCode: msg.response.StatusCode,
 				Method:     msg.response.Reason,
@@ -473,29 +522,56 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 		return false, types.Step{}
 	}
 
-	if step.Type == types.StepTypeSend && msg.request != nil {
-		// Expecting a request by method name.
-		if string(msg.request.Method) == step.Method {
-			return true, types.Step{
-				Method: string(msg.request.Method),
-				Type:   types.StepTypeSend,
-			}
-		}
-		return false, types.Step{}
-	}
+	if msg.request != nil {
+		method := string(msg.request.Method)
 
-	// Also match requests when step.Method is set and no status code.
-	if step.Method != "" && step.StatusCode == 0 && msg.request != nil {
-		if string(msg.request.Method) == step.Method {
+		// Parse remote SDP from incoming INVITE.
+		if method == "INVITE" && d.mediaSess != nil {
+			if body := msg.request.Body(); len(body) > 0 {
+				if err := d.mediaSess.RemoteSDP(body); err != nil {
+					log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
+				}
+			}
+		}
+
+		// Initialize RTP after receiving ACK.
+		if method == "ACK" {
+			d.initRTP()
+		}
+
+		if step.Type == types.StepTypeSend && method == step.Method {
 			return true, types.Step{
-				Method: string(msg.request.Method),
+				Method: method,
 				Type:   types.StepTypeSend,
 			}
 		}
-		return false, types.Step{}
+
+		// Also match requests when step.Method is set and no status code.
+		if step.Method != "" && step.StatusCode == 0 && method == step.Method {
+			return true, types.Step{
+				Method: method,
+				Type:   types.StepTypeSend,
+			}
+		}
 	}
 
 	return false, types.Step{}
+}
+
+// initRTP creates the RTPSession, reader, and writer after SDP exchange
+// is complete (i.e., after ACK). It is safe to call multiple times; only
+// the first call with a valid remote address has effect.
+func (d *Diago) initRTP() {
+	if d.mediaSess == nil || d.mediaSess.Raddr == nil {
+		return
+	}
+	if d.rtpSess != nil {
+		return // already initialized
+	}
+	d.rtpSess = media.NewRTPSession(d.mediaSess)
+	d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
+	d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
+	d.rtpSess.MonitorBackground()
 }
 
 // PlayAudio sends an audio file as RTP. Not yet implemented.
@@ -513,8 +589,16 @@ func (d *Diago) StopRecording() (string, error) {
 	return "", fmt.Errorf("diago endpoint %q: StopRecording not yet implemented", d.name)
 }
 
-// Stop shuts down the SIP endpoint.
+// Stop shuts down the SIP endpoint and cleans up media resources.
 func (d *Diago) Stop() error {
+	// Close RTP session first (stops RTCP monitor goroutines).
+	if d.rtpSess != nil {
+		d.rtpSess.Close()
+	}
+	// Close media session (closes RTP/RTCP UDP sockets).
+	if d.mediaSess != nil {
+		d.mediaSess.Close()
+	}
 	if d.cancel != nil {
 		d.cancel()
 	}
