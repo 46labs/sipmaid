@@ -1,3 +1,4 @@
 /sipmaid
 *.wav
+!audio/reference.wav
 .superpowers/
