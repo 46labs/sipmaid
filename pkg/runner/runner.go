@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/sipmaid/sipmaid/pkg/audio"
@@ -88,8 +89,66 @@ func (r *Runner) Run(ctx context.Context) Result {
 		}
 	}
 
+	// Post-test audit: wait briefly for any late messages, then check each
+	// endpoint's message log. Every message must be accounted for by a step.
+	if result.Passed {
+		time.Sleep(100 * time.Millisecond) // allow late messages to arrive
+		if auditErr := r.auditMessages(); auditErr != nil {
+			result.Passed = false
+			result.Error = auditErr
+		}
+	}
+
 	result.Duration = time.Since(start)
 	return result
+}
+
+// auditMessages checks that every message in each endpoint's log was
+// accounted for by a test step. Returns an error describing any unexpected
+// messages.
+func (r *Runner) auditMessages() error {
+	// Build expected message counts per endpoint from the test steps.
+	// For each step, the sender logs an outbound and the receiver logs an inbound.
+	expected := make(map[string]int)
+	for _, step := range r.td.Steps {
+		if _, ok := r.endpoints[step.From]; ok {
+			expected[step.From]++
+		}
+		if _, ok := r.endpoints[step.To]; ok {
+			expected[step.To]++
+		}
+	}
+
+	var problems []string
+	for name, ep := range r.endpoints {
+		log := ep.MessageLog()
+		if log == nil {
+			continue // mock endpoints don't track messages
+		}
+		exp := expected[name]
+		if len(log) != exp {
+			var details []string
+			for i, msg := range log {
+				if i >= exp {
+					desc := msg.Direction + " "
+					if msg.Method != "" {
+						desc += msg.Method
+					} else {
+						desc += fmt.Sprintf("%d", msg.Status)
+					}
+					details = append(details, desc)
+				}
+			}
+			problems = append(problems,
+				fmt.Sprintf("%s: expected %d messages, got %d (unexpected: %v)",
+					name, exp, len(log), details))
+		}
+	}
+
+	if len(problems) > 0 {
+		return fmt.Errorf("audit failed:\n  %s", strings.Join(problems, "\n  "))
+	}
+	return nil
 }
 
 // executeStep dispatches a step to the appropriate executor based on its type.
@@ -161,6 +220,17 @@ func (r *Runner) executeResponse(ctx context.Context, step types.Step, start tim
 				Duration: time.Since(start),
 				Error:    fmt.Errorf("send response failed: %w", err),
 			}
+		}
+	}
+
+	// If the receiver is not controlled (e.g. a DUT passthrough), the response
+	// was sent and will propagate through the DUT. Nothing to expect here.
+	if _, ok := r.endpoints[step.To]; !ok {
+		return StepResult{
+			Index:    step.Index,
+			Expected: label,
+			Passed:   true,
+			Duration: time.Since(start),
 		}
 	}
 

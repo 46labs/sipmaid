@@ -22,6 +22,12 @@ type Endpoint interface {
 	RecordAudio(ctx context.Context, file string) error
 	StopRecording() (string, error)
 	Stop() error
+
+	// MessageLog returns all messages seen by this endpoint. Used by the
+	// post-test audit to verify every message was accounted for by a step.
+	MessageLog() []LoggedMessage
+	// MarkConsumed marks the i-th message in the log as consumed by a test step.
+	MarkConsumed(index int)
 }
 
 // Compile-time interface satisfaction checks.
@@ -97,6 +103,12 @@ func (m *Mock) StopRecording() (string, error) {
 func (m *Mock) Stop() error {
 	return nil
 }
+
+// MessageLog returns an empty log for the mock endpoint.
+func (m *Mock) MessageLog() []LoggedMessage { return nil }
+
+// MarkConsumed is a no-op for the mock endpoint.
+func (m *Mock) MarkConsumed(_ int) {}
 
 // QueueResponse adds a step to the response channel, to be returned by Expect.
 func (m *Mock) QueueResponse(step types.Step) {

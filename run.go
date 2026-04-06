@@ -1,0 +1,281 @@
+package sipmaid
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/sipmaid/sipmaid/pkg/endpoint"
+	"github.com/sipmaid/sipmaid/pkg/parser"
+	"github.com/sipmaid/sipmaid/pkg/report"
+	"github.com/sipmaid/sipmaid/pkg/runner"
+	"github.com/sipmaid/sipmaid/pkg/setup"
+	"github.com/sipmaid/sipmaid/pkg/types"
+	"github.com/sipmaid/sipmaid/pkg/variables"
+)
+
+// RunOption configures a Run invocation.
+type RunOption func(*runConfig)
+
+type runConfig struct {
+	tags     []string
+	output   io.Writer
+	registry *setup.Registry
+}
+
+// WithTags filters test execution to scenarios matching at least one tag.
+func WithTags(tags ...string) RunOption {
+	return func(c *runConfig) {
+		c.tags = tags
+	}
+}
+
+// WithOutput sets the writer for test result output. Defaults to os.Stdout.
+func WithOutput(w io.Writer) RunOption {
+	return func(c *runConfig) {
+		c.output = w
+	}
+}
+
+// WithRegistry overrides the setup registry used for this run. If not set, the
+// global registry (populated via RegisterSetup) is used.
+func WithRegistry(r *setup.Registry) RunOption {
+	return func(c *runConfig) {
+		c.registry = r
+	}
+}
+
+// Run executes sipmaid test scenarios from the given file paths or
+// directories. Directories are expanded to *.md files. Returns an error if
+// any test fails.
+func Run(ctx context.Context, args []string, opts ...RunOption) error {
+	cfg := &runConfig{
+		output:   os.Stdout,
+		registry: registry,
+	}
+	for _, o := range opts {
+		o(cfg)
+	}
+
+	files, err := collectFiles(args)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no test files found")
+	}
+
+	hasFailure := false
+
+	for _, path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
+			hasFailure = true
+			continue
+		}
+
+		td, err := parser.Parse(string(data))
+		if err != nil {
+			fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
+			hasFailure = true
+			continue
+		}
+
+		if len(cfg.tags) > 0 && !matchesTags(td.Tags, cfg.tags) {
+			continue
+		}
+
+		// Run setup if configured.
+		var setupFn setup.Func
+		var vars *variables.Variables
+		if td.Setup != nil && td.Setup.Run != "" {
+			fn, ok := cfg.registry.Get(td.Setup.Run)
+			if !ok {
+				fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
+				hasFailure = true
+				continue
+			}
+			setupFn = fn
+
+			params := marshalParams(td.Setup.Params)
+			v, err := fn.Setup(ctx, params)
+			if err != nil {
+				fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
+				hasFailure = true
+				continue
+			}
+			vars = v
+		}
+
+		// Resolve variables into participant configs.
+		if vars != nil {
+			resolveParticipants(td, vars)
+		}
+
+		// Create diago endpoints for controlled participants.
+		endpoints := make(map[string]endpoint.Endpoint)
+		for _, p := range td.Participants {
+			if p.IsControlled() {
+				ep := endpoint.NewDiago(p.Name)
+				endpoints[p.Name] = ep
+			}
+		}
+
+		// Build address map from participant configs.
+		addrMap := make(map[string]string)
+		for _, p := range td.Participants {
+			if p.Bind != "" {
+				addrMap[p.Name] = p.Bind
+			}
+			if p.Target != "" {
+				addrMap[p.Name] = p.Target
+			}
+		}
+
+		// Start endpoints and set up target resolution.
+		startFailed := false
+		for _, p := range td.Participants {
+			ep, ok := endpoints[p.Name]
+			if !ok {
+				continue
+			}
+			if err := ep.Start(ctx, p); err != nil {
+				fmt.Fprintf(cfg.output, "✗ %s: failed to start %s: %s\n", path, p.Name, err)
+				hasFailure = true
+				startFailed = true
+				continue
+			}
+			if dep, ok := ep.(*endpoint.Diago); ok {
+				dep.SetTargetResolver(func(name string) string {
+					return addrMap[name]
+				})
+			}
+		}
+		stopEndpoints := func() {
+			for _, ep := range endpoints {
+				_ = ep.Stop()
+			}
+		}
+
+		if startFailed {
+			stopEndpoints()
+			callTeardown(ctx, setupFn)
+			continue
+		}
+
+		// Run the test.
+		r := runner.New(td, endpoints)
+		result := r.Run(ctx)
+
+		report.Console(cfg.output, result)
+
+		if !result.Passed {
+			hasFailure = true
+		}
+
+		stopEndpoints()
+		callTeardown(ctx, setupFn)
+	}
+
+	if hasFailure {
+		return fmt.Errorf("one or more tests failed")
+	}
+	return nil
+}
+
+// marshalParams converts SetupConfig.Params to json.RawMessage. If a "_raw"
+// key exists (set by the parser for inline JSON), it is used directly.
+// Otherwise the full map is marshaled.
+func marshalParams(params map[string]string) json.RawMessage {
+	if params == nil {
+		return json.RawMessage("{}")
+	}
+	if raw, ok := params["_raw"]; ok {
+		return json.RawMessage(raw)
+	}
+	b, err := json.Marshal(params)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return b
+}
+
+// resolveParticipants replaces {var} placeholders in participant Bind and
+// Target fields with values from the setup variables.
+func resolveParticipants(td *types.TestDefinition, vars *variables.Variables) {
+	for i := range td.Participants {
+		if td.Participants[i].Bind != "" {
+			td.Participants[i].Bind = vars.Resolve(td.Participants[i].Bind)
+		}
+		if td.Participants[i].Target != "" {
+			td.Participants[i].Target = vars.Resolve(td.Participants[i].Target)
+		}
+	}
+}
+
+// callTeardown calls Teardown on the setup function if it was invoked.
+func callTeardown(ctx context.Context, fn setup.Func) {
+	if fn == nil {
+		return
+	}
+	_ = fn.Teardown(ctx)
+}
+
+// collectFiles expands directories to *.md files and returns all file paths.
+func collectFiles(args []string) ([]string, error) {
+	var files []string
+
+	for _, arg := range args {
+		info, err := os.Stat(arg)
+		if err != nil {
+			return nil, fmt.Errorf("cannot access %s: %w", arg, err)
+		}
+
+		if info.IsDir() {
+			matches, err := filepath.Glob(filepath.Join(arg, "*.md"))
+			if err != nil {
+				return nil, fmt.Errorf("glob failed for %s: %w", arg, err)
+			}
+			files = append(files, matches...)
+		} else {
+			files = append(files, arg)
+		}
+	}
+
+	return files, nil
+}
+
+// matchesTags returns true if the test has at least one tag in the filter.
+func matchesTags(testTags, filter []string) bool {
+	tagSet := make(map[string]bool, len(testTags))
+	for _, t := range testTags {
+		tagSet[t] = true
+	}
+	for _, f := range filter {
+		if tagSet[f] {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseTags splits a comma-separated tag string into a slice of trimmed tags.
+func ParseTags(s string) []string {
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	var tags []string
+	for _, p := range parts {
+		t := strings.TrimSpace(p)
+		if t != "" {
+			tags = append(tags, t)
+		}
+	}
+	return tags
+}

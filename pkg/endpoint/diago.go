@@ -17,6 +17,14 @@ import (
 	"github.com/sipmaid/sipmaid/pkg/types"
 )
 
+// LoggedMessage records a SIP message seen by an endpoint (inbound or outbound).
+type LoggedMessage struct {
+	Direction string // "inbound" or "outbound"
+	Method    string // SIP method (INVITE, BYE, ACK) or empty for responses
+	Status    int    // Status code for responses, 0 for requests
+	Consumed  bool   // True if a test step accounted for this message
+}
+
 // incomingMsg wraps a received SIP message (request or response) along with
 // the server transaction that can be used to send a response.
 type incomingMsg struct {
@@ -42,9 +50,21 @@ type Diago struct {
 	mu        sync.Mutex
 	pendingTx map[string]pendingTransaction
 
+	// Message log — every inbound and outbound message for post-test audit.
+	msgLog []LoggedMessage
+
 	// Track the last Call-ID we used for sending requests, and the CSeq counter.
-	callID string
-	cseq   uint32
+	callID         string
+	cseq           uint32
+	lastInviteCSeq uint32
+
+	// Dialog state — populated from 2xx response to INVITE.
+	// Used for in-dialog requests (BYE, re-INVITE, etc.).
+	dialogFromTag    string // our From-tag from the INVITE
+	dialogToTag      string // remote To-tag from the 2xx
+	dialogRouteSet   []sip.Uri // Record-Route from 2xx (reversed)
+	dialogRemoteURI  *sip.Uri  // remote Contact from 2xx
+	dialogEstablished bool
 
 	// Media fields — initialized in Start(), used after SDP exchange.
 	mediaSess *media.MediaSession
@@ -120,19 +140,10 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		return fmt.Errorf("diago %q: create UA: %w", d.name, err)
 	}
 
-	// Create Client — WithClientConnectionAddr binds the outbound UDP socket to
-	// the same address:port as the server listener, so SIP requests originate
-	// from the configured bind address (not an ephemeral port).
-	d.client, err = sipgo.NewClient(d.ua,
-		sipgo.WithClientHostname(host),
-		sipgo.WithClientPort(portInt),
-		sipgo.WithClientConnectionAddr(cfg.Bind),
-	)
-	if err != nil {
-		return fmt.Errorf("diago %q: create client: %w", d.name, err)
-	}
-
-	// Create Server
+	// Create Server before Client. ListenAndServe (below) binds the UDP socket
+	// and registers it in the transport connection pool. When the Client is
+	// created with WithClientConnectionAddr, it finds the existing connection
+	// in the pool and reuses it instead of binding a second socket.
 	d.server, err = sipgo.NewServer(d.ua)
 	if err != nil {
 		return fmt.Errorf("diago %q: create server: %w", d.name, err)
@@ -149,6 +160,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 
 		d.mu.Lock()
 		d.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done}
+		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		d.mu.Unlock()
 
 		d.incoming <- incomingMsg{
@@ -163,18 +175,17 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}
 	}
 
-	// INVITE additionally auto-sends 100 Trying to stop retransmissions.
-	d.server.OnInvite(func(req *sip.Request, tx sip.ServerTransaction) {
-		trying := sip.NewResponseFromRequest(req, 100, "Trying", nil)
-		_ = tx.Respond(trying)
-		blockingHandler(req, tx)
-	})
+	// INVITE — no auto-100. The test must explicitly send 100 Trying.
+	d.server.OnInvite(blockingHandler)
 
 	// ACK is special: sipgo does not create a server transaction for it
 	// (tx is nil), so it does not need blocking. We initialize RTP here
 	// immediately so media is ready regardless of whether the test
 	// explicitly expects ACK.
 	d.server.OnAck(func(req *sip.Request, tx sip.ServerTransaction) {
+		d.mu.Lock()
+		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
+		d.mu.Unlock()
 		d.initRTP()
 		d.incoming <- incomingMsg{
 			request: req,
@@ -234,6 +245,18 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		return ctx.Err()
 	}
 
+	// Create Client after the server's listener is in the connection pool.
+	// WithClientConnectionAddr finds the existing connection and reuses it.
+	d.client, err = sipgo.NewClient(d.ua,
+		sipgo.WithClientHostname(host),
+		sipgo.WithClientPort(portInt),
+		sipgo.WithClientConnectionAddr(cfg.Bind),
+	)
+	if err != nil {
+		cancel()
+		return fmt.Errorf("diago %q: create client: %w", d.name, err)
+	}
+
 	return nil
 }
 
@@ -249,6 +272,26 @@ func (d *Diago) Send(ctx context.Context, step types.Step) error {
 func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	method := sip.RequestMethod(step.Method)
 
+	// Our local address.
+	localHost, localPortStr, _ := net.SplitHostPort(d.cfg.Bind)
+	localPort, _ := strconv.Atoi(localPortStr)
+
+	// Determine SIP users for From/To/R-URI. Step headers can override:
+	//   @header From-User: +15551234567
+	//   @header To-User: +18005551234
+	fromUser := strings.ToLower(d.name)
+	toUser := strings.ToLower(step.To)
+	if v, ok := step.Headers["From-User"]; ok {
+		fromUser = v
+	}
+	if v, ok := step.Headers["To-User"]; ok {
+		toUser = v
+	}
+
+	// In-dialog requests (BYE, re-INVITE after dialog established) use
+	// dialog state: same Call-ID, From-tag, To-tag, Route set.
+	inDialog := d.dialogEstablished && method != sip.INVITE
+
 	// Resolve the target address.
 	targetAddr := d.resolveTarget(step.To)
 	if targetAddr == "" {
@@ -257,47 +300,67 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	targetHost, targetPortStr, err := net.SplitHostPort(targetAddr)
 	if err != nil {
-		// If no port specified, use the address as host.
 		targetHost = targetAddr
 		targetPortStr = "5060"
 	}
 	targetPort, _ := strconv.Atoi(targetPortStr)
 
+	// R-URI: for in-dialog requests with a route set, the R-URI is the
+	// remote Contact. Otherwise it's the resolved target.
 	recipientURI := sip.Uri{
 		Scheme: "sip",
+		User:   toUser,
 		Host:   targetHost,
 		Port:   targetPort,
 	}
+	if inDialog && d.dialogRemoteURI != nil {
+		recipientURI = *d.dialogRemoteURI
+	}
+
 	req := sip.NewRequest(method, recipientURI)
 
-	// Our local address.
-	localHost, localPortStr, _ := net.SplitHostPort(d.cfg.Bind)
-	localPort, _ := strconv.Atoi(localPortStr)
-
-	// From header
+	// From header — reuse tag for in-dialog.
 	fromParams := sip.NewParams()
-	fromParams.Add("tag", sip.GenerateTagN(16))
+	if inDialog && d.dialogFromTag != "" {
+		fromParams.Add("tag", d.dialogFromTag)
+	} else {
+		tag := sip.GenerateTagN(16)
+		fromParams.Add("tag", tag)
+		d.dialogFromTag = tag
+	}
 	req.AppendHeader(&sip.FromHeader{
 		DisplayName: d.name,
 		Address: sip.Uri{
 			Scheme: "sip",
-			User:   strings.ToLower(d.name),
+			User:   fromUser,
 			Host:   localHost,
 			Port:   localPort,
 		},
 		Params: fromParams,
 	})
 
-	// To header
+	// To header — include To-tag for in-dialog.
+	toParams := sip.NewParams()
+	if inDialog && d.dialogToTag != "" {
+		toParams.Add("tag", d.dialogToTag)
+	}
 	req.AppendHeader(&sip.ToHeader{
 		DisplayName: step.To,
 		Address: sip.Uri{
 			Scheme: "sip",
-			User:   strings.ToLower(step.To),
+			User:   toUser,
 			Host:   targetHost,
 			Port:   targetPort,
 		},
+		Params: toParams,
 	})
+
+	// Route headers from Record-Route (in-dialog only).
+	if inDialog {
+		for _, routeURI := range d.dialogRouteSet {
+			req.AppendHeader(&sip.RouteHeader{Address: routeURI})
+		}
+	}
 
 	// Contact header
 	req.AppendHeader(&sip.ContactHeader{
@@ -313,8 +376,16 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	callID := sip.CallIDHeader(d.callID)
 	req.AppendHeader(&callID)
 
-	// CSeq
-	cseqVal := d.nextCSeq()
+	// CSeq — ACK reuses the CSeq of the INVITE it acknowledges (RFC 3261 17.1.1.3).
+	var cseqVal uint32
+	if method == sip.ACK {
+		cseqVal = d.lastInviteCSeq
+	} else {
+		cseqVal = d.nextCSeq()
+		if method == sip.INVITE {
+			d.lastInviteCSeq = cseqVal
+		}
+	}
 	req.AppendHeader(&sip.CSeqHeader{
 		SeqNo:      cseqVal,
 		MethodName: method,
@@ -352,8 +423,18 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
 
-	// ACK is sent statelessly (not through the transaction layer).
+	// ACK handling:
+	// - For 2xx (dialog established): send ACK explicitly via WriteRequest.
+	// - For non-2xx: the INVITE client transaction already sent ACK
+	//   automatically (RFC 3261 17.1.1.3). Skip to avoid duplicate on wire.
 	if method == sip.ACK {
+		d.mu.Lock()
+		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
+		d.mu.Unlock()
+		if !d.dialogEstablished {
+			d.initRTP()
+			return nil
+		}
 		err := d.client.WriteRequest(req)
 		if err == nil {
 			d.initRTP()
@@ -362,14 +443,26 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	}
 
 	// For other requests, use a transaction.
+	d.mu.Lock()
+	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: string(method)})
+	d.mu.Unlock()
+
 	tx, err := d.client.TransactionRequest(ctx, req)
 	if err != nil {
 		return fmt.Errorf("diago %q: TransactionRequest %s: %w", d.name, method, err)
 	}
 
 	// Read responses from the transaction and queue them for Expect().
+	// For 2xx responses to INVITE, capture dialog state (To-tag,
+	// Record-Route, Contact) for subsequent in-dialog requests.
 	go func() {
 		for res := range tx.Responses() {
+			d.mu.Lock()
+			d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
+			d.mu.Unlock()
+			if method == sip.INVITE && res.StatusCode >= 200 && res.StatusCode < 300 {
+				d.captureDialogState(req, res)
+			}
 			d.incoming <- incomingMsg{
 				response: res,
 			}
@@ -377,6 +470,47 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	}()
 
 	return nil
+}
+
+// captureDialogState extracts dialog identifiers from a 2xx response to an
+// INVITE so that subsequent in-dialog requests (BYE, re-INVITE) include the
+// correct To-tag, Route set, and R-URI.
+func (d *Diago) captureDialogState(req *sip.Request, res *sip.Response) {
+	// Our From-tag (we sent the INVITE).
+	if from := res.From(); from != nil {
+		if tag, ok := from.Params.Get("tag"); ok {
+			d.dialogFromTag = tag
+		}
+	}
+
+	// Remote To-tag from the 2xx.
+	if to := res.To(); to != nil {
+		if tag, ok := to.Params.Get("tag"); ok {
+			d.dialogToTag = tag
+		}
+	}
+
+	// Remote Contact — used as R-URI for in-dialog requests.
+	if contact := res.Contact(); contact != nil {
+		uri := contact.Address
+		d.dialogRemoteURI = &uri
+	}
+
+	// Record-Route → Route set. For UAC, reverse the order (per RFC 3261 12.1.2).
+	d.dialogRouteSet = nil
+	for _, h := range res.GetHeaders("Record-Route") {
+		rr, ok := h.(*sip.RecordRouteHeader)
+		if !ok {
+			continue
+		}
+		d.dialogRouteSet = append(d.dialogRouteSet, rr.Address)
+	}
+	// Reverse for UAC.
+	for i, j := 0, len(d.dialogRouteSet)-1; i < j; i, j = i+1, j-1 {
+		d.dialogRouteSet[i], d.dialogRouteSet[j] = d.dialogRouteSet[j], d.dialogRouteSet[i]
+	}
+
+	d.dialogEstablished = true
 }
 
 // sendResponse builds and sends a SIP response to the last received request
@@ -412,6 +546,26 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	if len(sdpBody) > 0 {
 		res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
+
+	// Add Contact header on 2xx responses so the remote side knows where to
+	// send in-dialog requests (BYE). Required by RFC 3261 13.3.1.4.
+	if step.StatusCode >= 200 && step.StatusCode < 300 {
+		localHost, localPortStr, _ := net.SplitHostPort(d.cfg.Bind)
+		localPort, _ := strconv.Atoi(localPortStr)
+		res.AppendHeader(&sip.ContactHeader{
+			Address: sip.Uri{
+				Scheme: "sip",
+				User:   strings.ToLower(d.name),
+				Host:   localHost,
+				Port:   localPort,
+			},
+		})
+	}
+
+	d.mu.Lock()
+	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Status: step.StatusCode})
+	d.mu.Unlock()
+
 	err = pt.tx.Respond(res)
 
 	// After sending a final response, unblock the handler goroutine so
@@ -632,6 +786,24 @@ func (d *Diago) Stop() error {
 		d.client.Close()
 	}
 	return nil
+}
+
+// MessageLog returns all messages seen by this endpoint.
+func (d *Diago) MessageLog() []LoggedMessage {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]LoggedMessage, len(d.msgLog))
+	copy(out, d.msgLog)
+	return out
+}
+
+// MarkConsumed marks the i-th message in the log as consumed by a test step.
+func (d *Diago) MarkConsumed(index int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if index >= 0 && index < len(d.msgLog) {
+		d.msgLog[index].Consumed = true
+	}
 }
 
 // resolveTarget resolves a participant name to an address using the target
