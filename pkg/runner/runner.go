@@ -89,6 +89,10 @@ func (r *Runner) Run(ctx context.Context) Result {
 		}
 	}
 
+	// Send BYE to clean up established dialogs regardless of test result.
+	// Without this, failed tests leave calls open in the SBC until timeout.
+	r.cleanupDialogs(ctx)
+
 	// Post-test audit: wait briefly for any late messages, then check each
 	// endpoint's message log. Every message must be accounted for by a step.
 	if result.Passed {
@@ -111,6 +115,9 @@ func (r *Runner) auditMessages() error {
 	// For each step, the sender logs an outbound and the receiver logs an inbound.
 	expected := make(map[string]int)
 	for _, step := range r.td.Steps {
+		if step.Type == types.StepTypeMedia {
+			continue // media steps don't produce SIP messages
+		}
 		if _, ok := r.endpoints[step.From]; ok {
 			expected[step.From]++
 		}
@@ -399,6 +406,24 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	sr.Actual = label
 	sr.Duration = time.Since(start)
 	return sr
+}
+
+// cleanupDialogs sends BYE from any controlled endpoint that has an
+// established dialog. This prevents stale calls in the SBC after test failure.
+func (r *Runner) cleanupDialogs(ctx context.Context) {
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	for _, ep := range r.endpoints {
+		byeStep := types.Step{
+			Method: "BYE",
+			Type:   types.StepTypeSend,
+		}
+		// Send returns an error if no dialog is established — that's fine.
+		_ = ep.Send(cleanupCtx, byeStep)
+	}
+	// Brief wait for BYE responses.
+	time.Sleep(500 * time.Millisecond)
 }
 
 // stepTimeout returns the step's configured timeout, or the default of 5s.
