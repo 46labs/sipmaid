@@ -9,13 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sipmaid/sipmaid/pkg/endpoint"
-	"github.com/sipmaid/sipmaid/pkg/parser"
-	"github.com/sipmaid/sipmaid/pkg/report"
-	"github.com/sipmaid/sipmaid/pkg/runner"
-	"github.com/sipmaid/sipmaid/pkg/setup"
-	"github.com/sipmaid/sipmaid/pkg/types"
-	"github.com/sipmaid/sipmaid/pkg/variables"
+	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/parser"
+	"github.com/46labs/sipmaid/pkg/report"
+	"github.com/46labs/sipmaid/pkg/runner"
+	"github.com/46labs/sipmaid/pkg/setup"
+	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/variables"
 )
 
 // RunOption configures a Run invocation.

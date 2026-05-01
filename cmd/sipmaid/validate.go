@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sipmaid/sipmaid/pkg/parser"
+	"github.com/46labs/sipmaid/pkg/parser"
 	"github.com/spf13/cobra"
 )
 

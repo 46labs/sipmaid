@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipmaid/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 func TestDiagoUACInviteUAS(t *testing.T) {

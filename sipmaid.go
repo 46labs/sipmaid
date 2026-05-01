@@ -4,7 +4,7 @@
 package sipmaid
 
 import (
-	"github.com/sipmaid/sipmaid/pkg/setup"
+	"github.com/46labs/sipmaid/pkg/setup"
 )
 
 var registry = setup.NewRegistry()

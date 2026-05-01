@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipmaid/sipmaid/pkg/audio"
-	"github.com/sipmaid/sipmaid/pkg/endpoint"
-	"github.com/sipmaid/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/audio"
+	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 const defaultStepTimeout = 5 * time.Second

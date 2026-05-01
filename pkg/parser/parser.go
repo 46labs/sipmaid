@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipmaid/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // attribute is a key-value pair extracted from a %% @key value annotation

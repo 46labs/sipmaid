@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sipmaid/sipmaid/pkg/endpoint"
-	"github.com/sipmaid/sipmaid/pkg/parser"
-	"github.com/sipmaid/sipmaid/pkg/report"
-	"github.com/sipmaid/sipmaid/pkg/runner"
+	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/parser"
+	"github.com/46labs/sipmaid/pkg/report"
+	"github.com/46labs/sipmaid/pkg/runner"
 	"github.com/spf13/cobra"
 )
 

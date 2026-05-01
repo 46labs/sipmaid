@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipmaid/sipmaid/pkg/endpoint"
-	"github.com/sipmaid/sipmaid/pkg/parser"
-	"github.com/sipmaid/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/parser"
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 const testMermaid = `

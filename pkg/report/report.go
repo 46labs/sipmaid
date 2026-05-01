@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/sipmaid/sipmaid/pkg/runner"
+	"github.com/46labs/sipmaid/pkg/runner"
 )
 
 // Console writes a human-readable test result to the given writer.

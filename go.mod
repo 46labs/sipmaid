@@ -1,4 +1,4 @@
-module github.com/sipmaid/sipmaid
+module github.com/46labs/sipmaid
 
 go 1.24.13
 

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipmaid/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // Endpoint abstracts a SIP endpoint that can send and receive messages.

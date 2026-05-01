@@ -15,7 +15,7 @@ import (
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
 	"github.com/google/uuid"
-	"github.com/sipmaid/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // LoggedMessage records a SIP message seen by an endpoint (inbound or outbound).

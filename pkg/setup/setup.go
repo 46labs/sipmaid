@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/sipmaid/sipmaid/pkg/variables"
+	"github.com/46labs/sipmaid/pkg/variables"
 )
 
 // Func is the interface for setup/teardown logic that provisions external
