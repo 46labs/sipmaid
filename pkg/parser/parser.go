@@ -390,6 +390,10 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			}
 		case "target":
 			p.Target = v
+		case "tls_insecure":
+			p.TLSInsecure = strings.ToLower(v) == "true"
+		case "tls_server_name":
+			p.TLSServerName = v
 		}
 	}
 }

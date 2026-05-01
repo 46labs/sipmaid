@@ -278,3 +278,44 @@ func TestParseMarkdownWrapped(t *testing.T) {
 		t.Errorf("expected 2 steps, got %d", len(td.Steps))
 	}
 }
+
+func TestParseTLSParticipant(t *testing.T) {
+	input := `sequenceDiagram
+  %% @name tls-call
+  %% @participant.UAC bind=0.0.0.0:5061 transport=tls tls_insecure=true tls_server_name=zone.dallas.sbc.peeredge.test
+  %% @participant.DUT type=passthrough target=10.0.0.1:5061
+  %% @participant.UAS bind=0.0.0.0:5062 transport=udp
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  UAC->>DUT: INVITE
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	uac := findParticipant(td, "UAC")
+	if uac == nil {
+		t.Fatal("UAC not found")
+	}
+	if uac.Transport != "tls" {
+		t.Errorf("UAC transport: expected tls, got %q", uac.Transport)
+	}
+	if !uac.TLSInsecure {
+		t.Error("UAC tls_insecure: expected true")
+	}
+	if uac.TLSServerName != "zone.dallas.sbc.peeredge.test" {
+		t.Errorf("UAC tls_server_name: got %q", uac.TLSServerName)
+	}
+
+	uas := findParticipant(td, "UAS")
+	if uas == nil {
+		t.Fatal("UAS not found")
+	}
+	if uas.TLSInsecure {
+		t.Error("UAS tls_insecure: should be false for UDP participant")
+	}
+}

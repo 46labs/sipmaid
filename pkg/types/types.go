@@ -59,12 +59,14 @@ type TestDefinition struct {
 
 // Participant represents a SIP endpoint or device under test in a scenario.
 type Participant struct {
-	Name      string
-	Bind      string
-	Transport string
-	Type      ParticipantType
-	Target    string
-	Alias     string
+	Name          string
+	Bind          string
+	Transport     string
+	Type          ParticipantType
+	Target        string
+	Alias         string
+	TLSInsecure   bool
+	TLSServerName string
 }
 
 // IsControlled returns true if this participant is managed by sipmaid

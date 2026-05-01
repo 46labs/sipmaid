@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
 	"net"
@@ -134,8 +135,25 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		return fmt.Errorf("diago %q: create media session: %w", d.name, err)
 	}
 
+	// Determine transport early (needed for TLS config on UA).
+	transport := strings.ToLower(cfg.Transport)
+	if transport == "" {
+		transport = "udp"
+	}
+
 	// Create UserAgent
-	d.ua, err = sipgo.NewUA(sipgo.WithUserAgentHostname(host))
+	uaOpts := []sipgo.UserAgentOption{sipgo.WithUserAgentHostname(host)}
+	if transport == "tls" {
+		tlsCfg := &tls.Config{}
+		if cfg.TLSInsecure {
+			tlsCfg.InsecureSkipVerify = true
+		}
+		if cfg.TLSServerName != "" {
+			tlsCfg.ServerName = cfg.TLSServerName
+		}
+		uaOpts = append(uaOpts, sipgo.WithUserAgenTLSConfig(tlsCfg))
+	}
+	d.ua, err = sipgo.NewUA(uaOpts...)
 	if err != nil {
 		return fmt.Errorf("diago %q: create UA: %w", d.name, err)
 	}
@@ -202,12 +220,6 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.server.OnRefer(blockingHandler)
 	d.server.OnSubscribe(blockingHandler)
 	d.server.OnUpdate(blockingHandler)
-
-	// Determine transport, default to udp.
-	transport := strings.ToLower(cfg.Transport)
-	if transport == "" {
-		transport = "udp"
-	}
 
 	// Start listening in a goroutine. Use a ready channel to know when the
 	// listener is up before returning.
