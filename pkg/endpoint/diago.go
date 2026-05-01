@@ -284,12 +284,16 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	}
 
 	// Create Client after the server's listener is in the connection pool.
-	// WithClientConnectionAddr finds the existing connection and reuses it.
-	d.client, err = sipgo.NewClient(d.ua,
+	// For UDP, WithClientConnectionAddr reuses the listener's socket.
+	// For TLS, the listener holds the TCP port so the client must use an ephemeral port.
+	clientOpts := []sipgo.ClientOption{
 		sipgo.WithClientHostname(host),
 		sipgo.WithClientPort(portInt),
-		sipgo.WithClientConnectionAddr(cfg.Bind),
-	)
+	}
+	if transport != "tls" {
+		clientOpts = append(clientOpts, sipgo.WithClientConnectionAddr(cfg.Bind))
+	}
+	d.client, err = sipgo.NewClient(d.ua, clientOpts...)
 	if err != nil {
 		cancel()
 		return fmt.Errorf("diago %q: create client: %w", d.name, err)
