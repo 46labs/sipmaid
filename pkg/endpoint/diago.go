@@ -2,8 +2,14 @@ package endpoint
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"log"
 	"net"
 	"strconv"
@@ -37,8 +43,9 @@ type incomingMsg struct {
 // Diago is a real SIP endpoint backed by the sipgo library.
 // It can send and receive SIP requests and responses.
 type Diago struct {
-	name string
-	cfg  types.Participant
+	name      string
+	cfg       types.Participant
+	tlsConfig *tls.Config
 
 	ua     *sipgo.UserAgent
 	client *sipgo.Client
@@ -152,6 +159,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			tlsCfg.ServerName = cfg.TLSServerName
 		}
 		uaOpts = append(uaOpts, sipgo.WithUserAgenTLSConfig(tlsCfg))
+		d.tlsConfig = tlsCfg
 	}
 	d.ua, err = sipgo.NewUA(uaOpts...)
 	if err != nil {
@@ -238,7 +246,25 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	)
 
 	go func() {
-		if err := d.server.ListenAndServe(srvCtx, transport, cfg.Bind); err != nil {
+		var listenErr error
+		if transport == "tls" {
+			listenTLS := d.tlsConfig
+			if listenTLS == nil {
+				listenTLS = &tls.Config{}
+			}
+			// Generate ephemeral self-signed cert for the listener if none provided.
+			if len(listenTLS.Certificates) == 0 && listenTLS.GetCertificate == nil {
+				cert, err := generateSelfSignedCert()
+				if err == nil {
+					listenTLS = listenTLS.Clone()
+					listenTLS.Certificates = []tls.Certificate{cert}
+				}
+			}
+			listenErr = d.server.ListenAndServeTLS(srvCtx, "tcp", cfg.Bind, listenTLS)
+		} else {
+			listenErr = d.server.ListenAndServe(srvCtx, transport, cfg.Bind)
+		}
+		if err := listenErr; err != nil {
 			// If the context was cancelled, this is expected.
 			if srvCtx.Err() == nil {
 				log.Printf("diago %q: ListenAndServe error: %v", d.name, err)
@@ -876,4 +902,26 @@ func reasonPhrase(code int) string {
 	default:
 		return "Unknown"
 	}
+}
+
+// generateSelfSignedCert creates an ephemeral self-signed TLS certificate for
+// the sipmaid listener. Used when transport=tls so the endpoint can accept
+// incoming TLS connections without requiring user-provided certs.
+func generateSelfSignedCert() (tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		DNSNames:     []string{"localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyDER, _ := x509.MarshalECPrivateKey(key)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	return tls.X509KeyPair(certPEM, keyPEM)
 }
