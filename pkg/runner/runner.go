@@ -398,7 +398,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 
 		// Clean up temp recording.
 		if recordedPath != "" {
-			os.Remove(recordedPath)
+			_ = os.Remove(recordedPath)
 		}
 	}
 

@@ -279,6 +279,42 @@ func TestParseMarkdownWrapped(t *testing.T) {
 	}
 }
 
+func TestParseSRTPParticipant(t *testing.T) {
+	input := `sequenceDiagram
+  %% @name srtp-call
+  %% @participant.UAC bind=0.0.0.0:5060 transport=tls tls_insecure=true srtp=sdes srtp_crypto=AES_CM_128_HMAC_SHA1_80
+  %% @participant.UAS bind=0.0.0.0:5062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	uac := findParticipant(td, "UAC")
+	if uac == nil {
+		t.Fatal("UAC not found")
+	}
+	if uac.SRTP != "sdes" {
+		t.Errorf("UAC srtp: expected 'sdes', got %q", uac.SRTP)
+	}
+	if uac.SRTPCrypto != "AES_CM_128_HMAC_SHA1_80" {
+		t.Errorf("UAC srtp_crypto: expected 'AES_CM_128_HMAC_SHA1_80', got %q", uac.SRTPCrypto)
+	}
+
+	uas := findParticipant(td, "UAS")
+	if uas == nil {
+		t.Fatal("UAS not found")
+	}
+	if uas.SRTP != "" {
+		t.Errorf("UAS srtp: expected empty, got %q", uas.SRTP)
+	}
+}
+
 func TestParseTLSParticipant(t *testing.T) {
 	input := `sequenceDiagram
   %% @name tls-call

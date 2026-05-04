@@ -2,14 +2,8 @@ package endpoint
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
-	"math/big"
 	"log"
 	"net"
 	"strconv"
@@ -17,10 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/emiago/media"
+	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
 	"github.com/google/uuid"
+	"github.com/pion/srtp/v3"
+
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -134,12 +130,19 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	}
 
 	// Create MediaSession for RTP/RTCP with OS-allocated port.
-	d.mediaSess, err = media.NewMediaSession(&net.UDPAddr{
-		IP:   net.ParseIP(host),
-		Port: 0,
-	})
+	d.mediaSess, err = media.NewMediaSession(net.ParseIP(host), 0)
 	if err != nil {
 		return fmt.Errorf("diago %q: create media session: %w", d.name, err)
+	}
+
+	// Configure SDES-SRTP if requested.
+	if cfg.SRTP == "sdes" {
+		d.mediaSess.SecureRTP = 1
+		crypto := cfg.SRTPCrypto
+		if crypto == "" {
+			crypto = "AES_CM_128_HMAC_SHA1_80"
+		}
+		d.mediaSess.SRTPAlg = srtpAlgFromString(crypto)
 	}
 
 	// Determine transport early (needed for TLS config on UA).
@@ -235,7 +238,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.cancel = cancel
 
 	listenReady := make(chan struct{})
-	srvCtx = context.WithValue(srvCtx, sipgo.ListenReadyCtxKey,
+	srvCtx = context.WithValue(srvCtx, sipgo.ListenReadyCtxKey, //nolint:staticcheck // sipgo defines key as string
 		sipgo.ListenReadyFuncCtxValue(func(network string, addr string) {
 			select {
 			case <-listenReady:
@@ -752,7 +755,9 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 // is complete (i.e., after ACK). It is safe to call multiple times; only
 // the first call with a valid remote address has effect.
 func (d *Diago) initRTP() {
-	if d.mediaSess == nil || d.mediaSess.Raddr == nil {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.mediaSess == nil || d.mediaSess.Raddr.IP == nil {
 		return
 	}
 	if d.rtpSess != nil {
@@ -761,25 +766,38 @@ func (d *Diago) initRTP() {
 	d.rtpSess = media.NewRTPSession(d.mediaSess)
 	d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
 	d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
-	d.rtpSess.MonitorBackground()
+	_ = d.rtpSess.MonitorBackground()
+}
+
+// RTPReady returns true if the RTP session has been initialized (post-ACK).
+func (d *Diago) RTPReady() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.rtpWriter != nil
 }
 
 // PlayAudio reads a WAV file and sends it as RTP packets using G.711 ulaw
 // encoding. It blocks until the file is fully played or the context is cancelled.
 func (d *Diago) PlayAudio(ctx context.Context, file string) error {
-	if d.rtpWriter == nil {
+	d.mu.Lock()
+	w := d.rtpWriter
+	d.mu.Unlock()
+	if w == nil {
 		return fmt.Errorf("diago %q: RTP not initialized", d.name)
 	}
-	return playWAVToRTP(ctx, file, d.rtpWriter)
+	return playWAVToRTP(ctx, file, w)
 }
 
 // RecordAudio starts recording incoming RTP to a WAV file. The recording runs
 // in a background goroutine and must be stopped with StopRecording.
 func (d *Diago) RecordAudio(ctx context.Context, file string) error {
-	if d.mediaSess == nil {
+	d.mu.Lock()
+	sess := d.mediaSess
+	d.mu.Unlock()
+	if sess == nil {
 		return fmt.Errorf("diago %q: media session not initialized", d.name)
 	}
-	cancel, err := startRecordRTP(ctx, file, d.mediaSess)
+	cancel, err := startRecordRTP(ctx, file, sess)
 	if err != nil {
 		return err
 	}
@@ -800,22 +818,26 @@ func (d *Diago) StopRecording() (string, error) {
 
 // Stop shuts down the SIP endpoint and cleans up media resources.
 func (d *Diago) Stop() error {
+	d.mu.Lock()
+	rtpS := d.rtpSess
+	mediaS := d.mediaSess
+	d.mu.Unlock()
 	// Close RTP session first (stops RTCP monitor goroutines).
-	if d.rtpSess != nil {
-		d.rtpSess.Close()
+	if rtpS != nil {
+		_ = rtpS.Close()
 	}
 	// Close media session (closes RTP/RTCP UDP sockets).
-	if d.mediaSess != nil {
-		d.mediaSess.Close()
+	if mediaS != nil {
+		_ = mediaS.Close()
 	}
 	if d.cancel != nil {
 		d.cancel()
 	}
 	if d.server != nil {
-		d.server.Close()
+		_ = d.server.Close()
 	}
 	if d.client != nil {
-		d.client.Close()
+		_ = d.client.Close()
 	}
 	return nil
 }
@@ -898,24 +920,21 @@ func reasonPhrase(code int) string {
 	}
 }
 
-// generateSelfSignedCert creates an ephemeral self-signed TLS certificate for
-// the sipmaid listener. Used when transport=tls so the endpoint can accept
-// incoming TLS connections without requiring user-provided certs.
-func generateSelfSignedCert() (tls.Certificate, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return tls.Certificate{}, err
+// srtpAlgFromString maps an SRTP algorithm name to pion/srtp ProtectionProfile.
+func srtpAlgFromString(alg string) uint16 {
+	switch alg {
+	case "AES_CM_128_HMAC_SHA1_80":
+		return uint16(srtp.ProtectionProfileAes128CmHmacSha1_80)
+	case "AES_CM_128_HMAC_SHA1_32":
+		return uint16(srtp.ProtectionProfileAes128CmHmacSha1_32)
+	case "AES_CM_256_HMAC_SHA1_80":
+		return uint16(srtp.ProtectionProfileAes256CmHmacSha1_80)
+	case "AEAD_AES_128_GCM":
+		return uint16(srtp.ProtectionProfileAeadAes128Gcm)
+	case "AEAD_AES_256_GCM":
+		return uint16(srtp.ProtectionProfileAeadAes256Gcm)
+	default:
+		return uint16(srtp.ProtectionProfileAes128CmHmacSha1_80)
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		DNSNames:     []string{"localhost"},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyDER, _ := x509.MarshalECPrivateKey(key)
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	return tls.X509KeyPair(certPEM, keyPEM)
 }
+

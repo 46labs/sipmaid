@@ -252,7 +252,7 @@ func TestDiagoSDPExchange(t *testing.T) {
 	}
 
 	// After receiving INVITE with SDP, UAS should have remote address set.
-	if uas.mediaSess.Raddr == nil {
+	if uas.mediaSess.Raddr.IP == nil {
 		t.Fatal("UAS mediaSess.Raddr is nil after receiving INVITE with SDP")
 	}
 	t.Logf("UAS remote RTP addr from INVITE SDP: %s", uas.mediaSess.Raddr.String())
@@ -284,7 +284,7 @@ func TestDiagoSDPExchange(t *testing.T) {
 	}
 
 	// After receiving 200 OK with SDP, UAC should have remote address set.
-	if uac.mediaSess.Raddr == nil {
+	if uac.mediaSess.Raddr.IP == nil {
 		t.Fatal("UAC mediaSess.Raddr is nil after receiving 200 OK with SDP")
 	}
 	t.Logf("UAC remote RTP addr from 200 OK SDP: %s", uac.mediaSess.Raddr.String())
@@ -305,29 +305,15 @@ func TestDiagoSDPExchange(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 
 	// Verify both endpoints have RTP writer initialized after ACK.
-	if uac.rtpWriter == nil {
-		t.Fatal("UAC rtpWriter is nil after sending ACK")
+	if !uac.RTPReady() {
+		t.Fatal("UAC RTP not ready after sending ACK")
 	}
-	t.Log("UAC rtpWriter initialized")
+	t.Log("UAC RTP initialized")
 
-	if uas.rtpWriter == nil {
-		t.Fatal("UAS rtpWriter is nil after receiving ACK")
+	if !uas.RTPReady() {
+		t.Fatal("UAS RTP not ready after receiving ACK")
 	}
-	t.Log("UAS rtpWriter initialized")
-
-	// Verify RTP sessions are set up.
-	if uac.rtpSess == nil {
-		t.Fatal("UAC rtpSess is nil after ACK")
-	}
-	if uas.rtpSess == nil {
-		t.Fatal("UAS rtpSess is nil after ACK")
-	}
-	if uac.rtpReader == nil {
-		t.Fatal("UAC rtpReader is nil after ACK")
-	}
-	if uas.rtpReader == nil {
-		t.Fatal("UAS rtpReader is nil after ACK")
-	}
+	t.Log("UAS RTP initialized")
 
 	// 8. Clean teardown: BYE / 200
 	t.Log("UAC sending BYE")
@@ -462,11 +448,11 @@ func TestDiagoMediaPlayback(t *testing.T) {
 	// Wait for ACK to arrive and RTP to initialize on both sides.
 	time.Sleep(200 * time.Millisecond)
 
-	if uac.rtpWriter == nil {
-		t.Fatal("UAC rtpWriter is nil after ACK")
+	if !uac.RTPReady() {
+		t.Fatal("UAC RTP not ready after ACK")
 	}
-	if uas.rtpReader == nil {
-		t.Fatal("UAS rtpReader is nil after ACK")
+	if !uas.RTPReady() {
+		t.Fatal("UAS RTP not ready after ACK")
 	}
 
 	// 4. Start recording on UAS

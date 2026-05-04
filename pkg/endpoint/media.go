@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/emiago/diago/audio"
-	"github.com/emiago/media"
+	"github.com/emiago/diago/media"
 	"github.com/pion/rtp"
 )
 
@@ -22,7 +22,7 @@ func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWr
 	if err != nil {
 		return fmt.Errorf("open wav file: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	wavReader := audio.NewWavReader(f)
 	if err := wavReader.ReadHeaders(); err != nil {
@@ -149,8 +149,8 @@ func startRecordRTP(ctx context.Context, wavPath string, mediaSess *media.MediaS
 	cancelFn := func() {
 		recCancel()
 		wg.Wait()
-		wavWriter.Close()
-		f.Close()
+		_ = wavWriter.Close()
+		_ = f.Close()
 	}
 
 	return cancelFn, nil

@@ -74,14 +74,14 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 	for _, path := range files {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
+			_, _ = fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
 			hasFailure = true
 			continue
 		}
 
 		td, err := parser.Parse(string(data))
 		if err != nil {
-			fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
+			_, _ = fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
 			hasFailure = true
 			continue
 		}
@@ -96,7 +96,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		if td.Setup != nil && td.Setup.Run != "" {
 			fn, ok := cfg.registry.Get(td.Setup.Run)
 			if !ok {
-				fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
+				_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
 				hasFailure = true
 				continue
 			}
@@ -105,7 +105,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			params := marshalParams(td.Setup.Params)
 			v, err := fn.Setup(ctx, params)
 			if err != nil {
-				fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
+				_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
 				hasFailure = true
 				continue
 			}
@@ -145,7 +145,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				continue
 			}
 			if err := ep.Start(ctx, p); err != nil {
-				fmt.Fprintf(cfg.output, "✗ %s: failed to start %s: %s\n", path, p.Name, err)
+				_, _ = fmt.Fprintf(cfg.output, "✗ %s: failed to start %s: %s\n", path, p.Name, err)
 				hasFailure = true
 				startFailed = true
 				continue

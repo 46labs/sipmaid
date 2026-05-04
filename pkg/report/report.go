@@ -11,11 +11,11 @@ import (
 
 // Console writes a human-readable test result to the given writer.
 func Console(w io.Writer, result runner.Result) {
-	fmt.Fprintf(w, "=== RUN   %s\n", result.Name)
+	_, _ = fmt.Fprintf(w, "=== RUN   %s\n", result.Name)
 
 	for _, sr := range result.Steps {
 		if sr.Skipped {
-			fmt.Fprintf(w, "  - Step %-2d: %s (skipped)\n", sr.Index+1, sr.Expected)
+			_, _ = fmt.Fprintf(w, "  - Step %-2d: %s (skipped)\n", sr.Index+1, sr.Expected)
 			continue
 		}
 
@@ -31,12 +31,12 @@ func Console(w io.Writer, result runner.Result) {
 		if sr.Error != nil {
 			line += fmt.Sprintf(" [%s]", sr.Error)
 		}
-		fmt.Fprintln(w, line)
+		_, _ = fmt.Fprintln(w, line)
 	}
 
 	verdict := "PASS"
 	if !result.Passed {
 		verdict = "FAIL"
 	}
-	fmt.Fprintf(w, "--- %s  %s (%s)\n", verdict, result.Name, result.Duration.Round(time.Millisecond))
+	_, _ = fmt.Fprintf(w, "--- %s  %s (%s)\n", verdict, result.Name, result.Duration.Round(time.Millisecond))
 }

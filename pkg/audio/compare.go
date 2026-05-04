@@ -109,7 +109,7 @@ func ReadWAVPCM(path string) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	decoder := wav.NewDecoder(f)
 	buf, err := decoder.FullPCMBuffer()
@@ -144,15 +144,15 @@ func ReadWAVPCM(path string) ([]byte, int, error) {
 	pcmBytes := make([]byte, len(monoSamples)*2)
 	for i, s := range monoSamples {
 		var v int16
-		switch {
-		case bitDepth == 16:
+		switch bitDepth {
+		case 16:
 			v = int16(clampInt(s, -32768, 32767))
-		case bitDepth == 24:
+		case 24:
 			// 24-bit samples are in [-8388608, 8388607]; scale to 16-bit.
 			v = int16(clampInt(s>>8, -32768, 32767))
-		case bitDepth == 32:
+		case 32:
 			v = int16(clampInt(s>>16, -32768, 32767))
-		case bitDepth == 8:
+		case 8:
 			// 8-bit unsigned [0, 255] -> signed 16-bit.
 			v = int16((s - 128) << 8)
 		default:

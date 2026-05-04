@@ -67,6 +67,8 @@ type Participant struct {
 	Alias         string
 	TLSInsecure   bool
 	TLSServerName string
+	SRTP          string // "sdes" or "" (empty = no SRTP)
+	SRTPCrypto    string // e.g. "AES_CM_128_HMAC_SHA1_80"
 }
 
 // IsControlled returns true if this participant is managed by sipmaid
