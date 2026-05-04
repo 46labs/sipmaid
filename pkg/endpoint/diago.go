@@ -271,12 +271,18 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		return ctx.Err()
 	}
 
-	// Create Client bound to the same address as the listener.
-	// The DUT identifies trunks by source IP:port — the client must send from cfg.Bind.
+	// Create Client bound to the correct source IP.
+	// For TLS, use port 0 (ephemeral) since TCP source port is not meaningful
+	// and binding the listener port would conflict. The DUT uses the 'n' flag
+	// (ignore port) for TLS trunk identification.
+	clientAddr := cfg.Bind
+	if transport == "tls" {
+		clientAddr = host + ":0"
+	}
 	d.client, err = sipgo.NewClient(d.ua,
 		sipgo.WithClientHostname(host),
 		sipgo.WithClientPort(portInt),
-		sipgo.WithClientConnectionAddr(cfg.Bind),
+		sipgo.WithClientConnectionAddr(clientAddr),
 	)
 	if err != nil {
 		cancel()
