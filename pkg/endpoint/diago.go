@@ -245,32 +245,20 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}),
 	)
 
-	go func() {
-		var listenErr error
-		if transport == "tls" {
-			listenTLS := d.tlsConfig
-			if listenTLS == nil {
-				listenTLS = &tls.Config{}
-			}
-			// Generate ephemeral self-signed cert for the listener if none provided.
-			if len(listenTLS.Certificates) == 0 && listenTLS.GetCertificate == nil {
-				cert, err := generateSelfSignedCert()
-				if err == nil {
-					listenTLS = listenTLS.Clone()
-					listenTLS.Certificates = []tls.Certificate{cert}
+	if transport == "tls" {
+		// TLS is connection-oriented — no listener needed. The client
+		// creates the outbound TLS connection and responses arrive on it.
+		// Signal ready immediately so the client can be created.
+		close(listenReady)
+	} else {
+		go func() {
+			if err := d.server.ListenAndServe(srvCtx, transport, cfg.Bind); err != nil {
+				if srvCtx.Err() == nil {
+					log.Printf("diago %q: ListenAndServe error: %v", d.name, err)
 				}
 			}
-			listenErr = d.server.ListenAndServeTLS(srvCtx, "tcp", cfg.Bind, listenTLS)
-		} else {
-			listenErr = d.server.ListenAndServe(srvCtx, transport, cfg.Bind)
-		}
-		if err := listenErr; err != nil {
-			// If the context was cancelled, this is expected.
-			if srvCtx.Err() == nil {
-				log.Printf("diago %q: ListenAndServe error: %v", d.name, err)
-			}
-		}
-	}()
+		}()
+	}
 
 	// Wait for the server to be ready or the context to be cancelled.
 	select {
@@ -283,17 +271,13 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		return ctx.Err()
 	}
 
-	// Create Client after the server's listener is in the connection pool.
-	// For UDP, WithClientConnectionAddr reuses the listener's socket.
-	// For TLS, the listener holds the TCP port so the client must use an ephemeral port.
-	clientOpts := []sipgo.ClientOption{
+	// Create Client bound to the same address as the listener.
+	// The DUT identifies trunks by source IP:port — the client must send from cfg.Bind.
+	d.client, err = sipgo.NewClient(d.ua,
 		sipgo.WithClientHostname(host),
 		sipgo.WithClientPort(portInt),
-	}
-	if transport != "tls" {
-		clientOpts = append(clientOpts, sipgo.WithClientConnectionAddr(cfg.Bind))
-	}
-	d.client, err = sipgo.NewClient(d.ua, clientOpts...)
+		sipgo.WithClientConnectionAddr(cfg.Bind),
+	)
 	if err != nil {
 		cancel()
 		return fmt.Errorf("diago %q: create client: %w", d.name, err)
