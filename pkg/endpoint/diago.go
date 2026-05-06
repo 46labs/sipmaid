@@ -267,12 +267,11 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// TLS connection and responses arrive on it.
 		close(listenReady)
 	} else if transport == "tls" {
-		// UAS TLS: start a TCP listener — sipgo wraps it with TLS
-		// automatically when the UA has a TLS config set.
+		// UAS TLS: start a TLS listener with the self-signed cert.
 		go func() {
-			if err := d.server.ListenAndServe(srvCtx, "tcp", cfg.Bind); err != nil {
+			if err := d.server.ListenAndServeTLS(srvCtx, "tcp", cfg.Bind, d.tlsConfig); err != nil {
 				if srvCtx.Err() == nil {
-					log.Printf("diago %q: TLS ListenAndServe error: %v", d.name, err)
+					log.Printf("diago %q: TLS ListenAndServeTLS error: %v", d.name, err)
 				}
 			}
 		}()
