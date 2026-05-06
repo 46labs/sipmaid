@@ -2,9 +2,14 @@ package endpoint
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log"
+	"math/big"
 	"net"
 	"strconv"
 	"strings"
@@ -161,6 +166,14 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		if cfg.TLSServerName != "" {
 			tlsCfg.ServerName = cfg.TLSServerName
 		}
+		// UAS TLS needs a server certificate for inbound connections.
+		if !strings.Contains(strings.ToUpper(d.name), "UAC") {
+			cert, err := generateSelfSignedCert(host)
+			if err != nil {
+				return fmt.Errorf("diago %q: generate self-signed cert: %w", d.name, err)
+			}
+			tlsCfg.Certificates = []tls.Certificate{cert}
+		}
 		uaOpts = append(uaOpts, sipgo.WithUserAgenTLSConfig(tlsCfg))
 		d.tlsConfig = tlsCfg
 	}
@@ -248,11 +261,20 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}),
 	)
 
-	if transport == "tls" {
-		// TLS is connection-oriented — no listener needed. The client
-		// creates the outbound TLS connection and responses arrive on it.
-		// Signal ready immediately so the client can be created.
+	isUAC := strings.Contains(strings.ToUpper(d.name), "UAC")
+	if transport == "tls" && isUAC {
+		// UAC TLS: no listener needed. The client creates the outbound
+		// TLS connection and responses arrive on it.
 		close(listenReady)
+	} else if transport == "tls" {
+		// UAS TLS: start a TLS listener (cert was set during UA creation).
+		go func() {
+			if err := d.server.ListenAndServe(srvCtx, "tls", cfg.Bind); err != nil {
+				if srvCtx.Err() == nil {
+					log.Printf("diago %q: TLS ListenAndServe error: %v", d.name, err)
+				}
+			}
+		}()
 	} else {
 		go func() {
 			if err := d.server.ListenAndServe(srvCtx, transport, cfg.Bind); err != nil {
@@ -279,7 +301,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// and binding the listener port would conflict. The DUT uses the 'n' flag
 	// (ignore port) for TLS trunk identification.
 	clientAddr := cfg.Bind
-	if transport == "tls" {
+	if transport == "tls" && isUAC {
 		clientAddr = host + ":0"
 	}
 	d.client, err = sipgo.NewClient(d.ua,
@@ -936,5 +958,37 @@ func srtpAlgFromString(alg string) uint16 {
 	default:
 		return uint16(srtp.ProtectionProfileAes128CmHmacSha1_80)
 	}
+}
+
+// generateSelfSignedCert creates an in-memory self-signed TLS certificate
+// for use as a UAS TLS server. The cert is valid for the given host IP/name.
+func generateSelfSignedCert(host string) (tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now(),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		tmpl.IPAddresses = []net.IP{ip}
+	} else {
+		tmpl.DNSNames = []string{host}
+	}
+
+	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+
+	return tls.Certificate{
+		Certificate: [][]byte{certDER},
+		PrivateKey:  key,
+	}, nil
 }
 
