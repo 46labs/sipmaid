@@ -53,6 +53,7 @@ type Diago struct {
 
 	incoming        chan incomingMsg
 	resolveTargetFn func(string) string
+	hostOverrides   map[string]string // hostname -> IP for DNS bypass
 
 	// Track server transactions so we can respond to received requests.
 	mu        sync.Mutex
@@ -109,6 +110,12 @@ func NewDiago(name string) *Diago {
 // names to SIP addresses (e.g., "UAS" -> "127.0.0.1:5061").
 func (d *Diago) SetTargetResolver(resolver func(string) string) {
 	d.resolveTargetFn = resolver
+}
+
+// SetHostOverrides maps SIP hostnames to IPs so that in-dialog requests
+// (ACK, BYE, etc.) bypass DNS resolution for known hosts.
+func (d *Diago) SetHostOverrides(overrides map[string]string) {
+	d.hostOverrides = overrides
 }
 
 // Name returns the endpoint name.
@@ -478,6 +485,10 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		req.SetBody(sdpBody)
 		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
+
+	// Override destination for hostnames that won't resolve locally (e.g.,
+	// Contact/Record-Route hostnames from the DUT in local dev).
+	d.applyHostOverride(req)
 
 	// ACK handling:
 	// - For 2xx (dialog established): send ACK explicitly via WriteRequest.
@@ -878,6 +889,24 @@ func (d *Diago) MarkConsumed(index int) {
 	defer d.mu.Unlock()
 	if index >= 0 && index < len(d.msgLog) {
 		d.msgLog[index].Consumed = true
+	}
+}
+
+// applyHostOverride checks if the request destination contains a hostname
+// in the host overrides map and, if so, replaces it with the known IP via
+// SetDestination. This lets in-dialog requests (ACK, BYE) reach hosts
+// whose DNS names don't resolve in the test environment.
+func (d *Diago) applyHostOverride(req *sip.Request) {
+	if len(d.hostOverrides) == 0 {
+		return
+	}
+	dest := req.Destination()
+	host, port, err := net.SplitHostPort(dest)
+	if err != nil {
+		return
+	}
+	if ip, ok := d.hostOverrides[host]; ok {
+		req.SetDestination(net.JoinHostPort(ip, port))
 	}
 }
 

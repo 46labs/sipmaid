@@ -154,6 +154,17 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				dep.SetTargetResolver(func(name string) string {
 					return addrMap[name]
 				})
+				if vars != nil {
+					overrides := make(map[string]string)
+					for k, v := range vars.All() {
+						if after, ok := strings.CutPrefix(k, "host_override:"); ok {
+							overrides[after] = v
+						}
+					}
+					if len(overrides) > 0 {
+						dep.SetHostOverrides(overrides)
+					}
+				}
 			}
 		}
 		stopEndpoints := func() {
