@@ -1,0 +1,190 @@
+package validate
+
+import (
+	"testing"
+	"time"
+
+	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/stretchr/testify/assert"
+)
+
+func TestValidDialogReference(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC"}, {Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{Dialog: "original", Method: "INVITE", From: "UAC", To: "UAS"},
+			{Dialog: "original", Method: "OK", StatusCode: 200, From: "UAS", To: "UAC"},
+		},
+	}
+	errs := Validate(td)
+	assert.Empty(t, errs)
+}
+
+func TestInvalidDialogName(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeDUT},
+		},
+		Steps: []types.Step{
+			{Dialog: "INVALID", Method: "INVITE"},
+		},
+	}
+	errs := Validate(td)
+	hasRule := false
+	for _, e := range errs {
+		if e.Rule == "dialog_name" {
+			hasRule = true
+		}
+	}
+	assert.True(t, hasRule, "expected dialog_name error, got: %v", errs)
+}
+
+func TestUndeclaredParticipant(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeDUT},
+		},
+		Steps: []types.Step{
+			{From: "UAC", To: "UNKNOWN", Method: "INVITE"},
+		},
+	}
+	errs := Validate(td)
+	hasRule := false
+	for _, e := range errs {
+		if e.Rule == "participant_undeclared" {
+			hasRule = true
+		}
+	}
+	assert.True(t, hasRule, "expected participant_undeclared error")
+}
+
+func TestBenchmarkRequiresFromTo(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
+		Benchmark: &types.BenchmarkConfig{
+			CPS:         500,
+			Concurrency: 200,
+			Duration:    5 * time.Minute,
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "benchmark_from_to")
+}
+
+func TestValidPatternChars(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
+		From:         &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1NXXNXXXXXX"},
+	}
+	errs := Validate(td)
+	for _, e := range errs {
+		assert.NotEqual(t, "from_pattern", e.Rule)
+	}
+}
+
+func TestInvalidPatternChars(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
+		From:         &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1QXXNXXXXXX"},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "from_pattern")
+}
+
+func TestDialogRefBeforeInvite(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC"}, {Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{Dialog: "consult", From: "UAC", To: "UAS", Method: "INVITE",
+				Headers: map[string]string{"Refer-To": "{dialog.original.call_id}"}},
+			{Dialog: "original", From: "UAC", To: "UAS", Method: "INVITE"},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "dialog_ref")
+}
+
+func TestAtLeastOnePassthrough(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "passthrough_required")
+}
+
+func TestDuplicateBindAddress(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC", Bind: "127.0.0.1:15060"},
+			{Name: "UAS", Bind: "127.0.0.1:15060"},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "bind_conflict")
+}
+
+func TestTLSAssertOnNonTLS(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC", Transport: "udp", Type: types.ParticipantTypeDUT},
+			{Name: "UAS", Transport: "udp"},
+		},
+		Steps: []types.Step{
+			{From: "UAC", To: "UAS", Method: "INVITE", Assertions: []types.AssertRule{
+				{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertEquals, Value: "1.2"},
+			}},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "tls_on_non_tls")
+}
+
+func TestDUTOutboundAnnotation(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{From: "DUT", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+				SDP: &types.SDPConfig{Direction: "inactive"}},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "dut_outbound_sdp")
+}

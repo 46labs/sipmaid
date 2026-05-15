@@ -1,0 +1,366 @@
+// Package validate performs pre-run validation of a TestDefinition.
+// It catches structural errors before any SIP traffic is sent.
+package validate
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/46labs/sipmaid/pkg/generate"
+	"github.com/46labs/sipmaid/pkg/types"
+)
+
+// Error describes a single validation failure.
+type Error struct {
+	Line    int
+	Rule    string
+	Message string
+}
+
+func (e Error) String() string {
+	if e.Line > 0 {
+		return fmt.Sprintf("line %d [%s]: %s", e.Line, e.Rule, e.Message)
+	}
+	return fmt.Sprintf("[%s]: %s", e.Rule, e.Message)
+}
+
+var dialogNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+
+// dialogRefRE matches template variables like {dialog.NAME.field}.
+var dialogRefRE = regexp.MustCompile(`\{dialog\.([^.}]+)\.[^}]+\}`)
+
+// validHeaderOps is the set of operators valid for header assertions.
+var validHeaderOps = map[types.AssertOp]bool{
+	types.AssertPresent:  true,
+	types.AssertAbsent:   true,
+	types.AssertEquals:   true,
+	types.AssertMatches:  true,
+	types.AssertContains: true,
+}
+
+// validBodyContentOps is the set of operators valid for body content assertions.
+var validBodyContentOps = map[types.AssertOp]bool{
+	types.AssertEquals:   true,
+	types.AssertMatches:  true,
+	types.AssertContains: true,
+}
+
+// Validate checks a TestDefinition for correctness before execution.
+// It returns all validation errors found; an empty slice means the definition is valid.
+func Validate(td *types.TestDefinition) []Error {
+	var errs []Error
+
+	participantSet := buildParticipantSet(td)
+	transportByName := buildTransportMap(td)
+
+	errs = append(errs, checkPassthrough(td)...)
+	errs = append(errs, checkBindConflicts(td)...)
+	errs = append(errs, checkPatterns(td)...)
+	errs = append(errs, checkBenchmark(td)...)
+	errs = append(errs, checkSteps(td, participantSet, transportByName)...)
+
+	return errs
+}
+
+// buildParticipantSet returns a set of declared participant names.
+func buildParticipantSet(td *types.TestDefinition) map[string]bool {
+	m := make(map[string]bool, len(td.Participants))
+	for _, p := range td.Participants {
+		m[p.Name] = true
+	}
+	return m
+}
+
+// buildTransportMap returns a map from participant name to transport string.
+func buildTransportMap(td *types.TestDefinition) map[string]string {
+	m := make(map[string]string, len(td.Participants))
+	for _, p := range td.Participants {
+		m[p.Name] = strings.ToLower(p.Transport)
+	}
+	return m
+}
+
+// checkPassthrough enforces that if no steps are defined, at least one participant
+// must be a DUT. A test with only controlled SIP endpoints and no defined flow has
+// nothing to exercise.
+func checkPassthrough(td *types.TestDefinition) []Error {
+	if len(td.Steps) > 0 {
+		return nil
+	}
+	for _, p := range td.Participants {
+		if p.Type == types.ParticipantTypeDUT {
+			return nil
+		}
+	}
+	return []Error{{
+		Rule:    "passthrough_required",
+		Message: "no steps defined and no DUT participant — nothing to test",
+	}}
+}
+
+// checkBindConflicts rejects two controlled participants sharing the same bind address.
+func checkBindConflicts(td *types.TestDefinition) []Error {
+	seen := make(map[string]string) // bind -> first participant name
+	var errs []Error
+	for _, p := range td.Participants {
+		if p.Bind == "" {
+			continue
+		}
+		if first, ok := seen[p.Bind]; ok {
+			errs = append(errs, Error{
+				Rule:    "bind_conflict",
+				Message: fmt.Sprintf("participants %q and %q share bind address %s", first, p.Name, p.Bind),
+			})
+		} else {
+			seen[p.Bind] = p.Name
+		}
+	}
+	return errs
+}
+
+// checkPatterns validates from/to random number patterns.
+func checkPatterns(td *types.TestDefinition) []Error {
+	var errs []Error
+	if td.From != nil && td.From.Type == types.GenerateRandom {
+		if err := generate.ValidatePattern(td.From.Pattern); err != nil {
+			errs = append(errs, Error{
+				Rule:    "from_pattern",
+				Message: fmt.Sprintf("invalid from pattern %q: %v", td.From.Pattern, err),
+			})
+		}
+	}
+	if td.To != nil && td.To.Type == types.GenerateRandom {
+		if err := generate.ValidatePattern(td.To.Pattern); err != nil {
+			errs = append(errs, Error{
+				Rule:    "to_pattern",
+				Message: fmt.Sprintf("invalid to pattern %q: %v", td.To.Pattern, err),
+			})
+		}
+	}
+	return errs
+}
+
+// checkBenchmark validates benchmark configuration when present.
+func checkBenchmark(td *types.TestDefinition) []Error {
+	if td.Benchmark == nil {
+		return nil
+	}
+	b := td.Benchmark
+	var errs []Error
+
+	// Required numeric fields.
+	if b.CPS <= 0 || b.Concurrency <= 0 || b.Duration <= 0 {
+		errs = append(errs, Error{
+			Rule:    "benchmark_required",
+			Message: "benchmark requires cps, concurrency, and duration all to be positive",
+		})
+	}
+
+	// From/To required for benchmark load generation.
+	if td.From == nil || td.To == nil {
+		errs = append(errs, Error{
+			Rule:    "benchmark_from_to",
+			Message: "benchmark requires both from and to number generation configs",
+		})
+	}
+
+	// Call duration range sanity.
+	if b.CallDuration != nil {
+		if b.CallDuration.Min <= 0 {
+			errs = append(errs, Error{
+				Rule:    "benchmark_call_duration",
+				Message: "benchmark call_duration.min must be greater than zero",
+			})
+		}
+		if b.CallDuration.Max < b.CallDuration.Min {
+			errs = append(errs, Error{
+				Rule:    "benchmark_call_duration",
+				Message: "benchmark call_duration.max must be >= min",
+			})
+		}
+	}
+
+	// PassThreshold 0-100.
+	if b.PassThreshold < 0 || b.PassThreshold > 100 {
+		errs = append(errs, Error{
+			Rule:    "benchmark_pass_threshold",
+			Message: fmt.Sprintf("benchmark pass_threshold %v is out of range [0,100]", b.PassThreshold),
+		})
+	}
+
+	// MediaSamplePct 0-100.
+	if b.MediaSamplePct < 0 || b.MediaSamplePct > 100 {
+		errs = append(errs, Error{
+			Rule:    "benchmark_media_sample",
+			Message: fmt.Sprintf("benchmark media_sample_pct %v is out of range [0,100]", b.MediaSamplePct),
+		})
+	}
+
+	return errs
+}
+
+// checkSteps validates all step-level rules.
+func checkSteps(td *types.TestDefinition, participants map[string]bool, transport map[string]string) []Error {
+	var errs []Error
+
+	// dialogHasInvite tracks which dialog names have seen an INVITE step.
+	dialogHasInvite := make(map[string]bool)
+
+	// participantTypeByName for DUT checks.
+	participantType := make(map[string]types.ParticipantType, len(td.Participants))
+	for _, p := range td.Participants {
+		participantType[p.Name] = p.Type
+	}
+
+	for i, step := range td.Steps {
+		lineHint := step.Index // 0 if not set; callers may populate this
+
+		// 1. Dialog name format.
+		if step.Dialog != "" && !dialogNameRE.MatchString(step.Dialog) {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "dialog_name",
+				Message: fmt.Sprintf("step %d: dialog name %q must match [a-z][a-z0-9_-]*", i, step.Dialog),
+			})
+		}
+
+		// 2. Participant references (From / To).
+		if step.From != "" && !participants[step.From] {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "participant_undeclared",
+				Message: fmt.Sprintf("step %d: from participant %q is not declared", i, step.From),
+			})
+		}
+		if step.To != "" && !participants[step.To] {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "participant_undeclared",
+				Message: fmt.Sprintf("step %d: to participant %q is not declared", i, step.To),
+			})
+		}
+
+		// 3. Media assertion participant references.
+		if step.Media != nil {
+			for _, mar := range step.Media.Assertions {
+				if mar.Participant != "" && mar.Participant != "both" && !participants[mar.Participant] {
+					errs = append(errs, Error{
+						Line:    lineHint,
+						Rule:    "media_assert_participant",
+						Message: fmt.Sprintf("step %d: media assertion references undeclared participant %q", i, mar.Participant),
+					})
+				}
+			}
+		}
+
+		// 4. Assertion operator validity.
+		for _, a := range step.Assertions {
+			switch a.Domain {
+			case types.AssertHeader, types.AssertAllow:
+				if !validHeaderOps[a.Operator] {
+					errs = append(errs, Error{
+						Line:    lineHint,
+						Rule:    "assert_header_op",
+						Message: fmt.Sprintf("step %d: operator %q not valid for %s assertions", i, a.Operator, a.Domain),
+					})
+				}
+			case types.AssertBody:
+				if a.Subject == "type" && a.Operator != types.AssertEquals {
+					errs = append(errs, Error{
+						Line:    lineHint,
+						Rule:    "assert_body_type_op",
+						Message: fmt.Sprintf("step %d: body.type assertion must use operator 'equals', got %q", i, a.Operator),
+					})
+				}
+				if a.Subject == "content" && !validBodyContentOps[a.Operator] {
+					errs = append(errs, Error{
+						Line:    lineHint,
+						Rule:    "assert_body_content_op",
+						Message: fmt.Sprintf("step %d: operator %q not valid for body.content assertions", i, a.Operator),
+					})
+				}
+			}
+		}
+
+		// 5. Dialog ref ordering — collect {dialog.NAME.*} refs in headers and body.
+		errs = append(errs, checkDialogRefs(step, i, lineHint, dialogHasInvite)...)
+
+		// Mark this dialog as having seen an INVITE after ref checks.
+		if step.Dialog != "" && step.Method == "INVITE" {
+			dialogHasInvite[step.Dialog] = true
+		}
+
+		// 6. TLS assertions on non-TLS participants.
+		for _, a := range step.Assertions {
+			if a.Domain == types.AssertTLS {
+				fromTransport := transport[step.From]
+				toTransport := transport[step.To]
+				if fromTransport != "tls" && toTransport != "tls" {
+					errs = append(errs, Error{
+						Line:    lineHint,
+						Rule:    "tls_on_non_tls",
+						Message: fmt.Sprintf("step %d: tls assertion used but neither participant is using TLS transport", i),
+					})
+					break
+				}
+			}
+		}
+
+		// 7. DUT outbound annotation checks.
+		if step.From != "" && participantType[step.From] == types.ParticipantTypeDUT && step.Type == types.StepTypeSend {
+			if step.SDP != nil {
+				errs = append(errs, Error{
+					Line:    lineHint,
+					Rule:    "dut_outbound_sdp",
+					Message: fmt.Sprintf("step %d: cannot annotate SDP on DUT-originated step (DUT controls its own SDP)", i),
+				})
+			}
+			if step.StructuredBody != nil {
+				errs = append(errs, Error{
+					Line:    lineHint,
+					Rule:    "dut_outbound_body",
+					Message: fmt.Sprintf("step %d: cannot annotate body on DUT-originated step", i),
+				})
+			}
+			if len(step.Headers) > 0 {
+				errs = append(errs, Error{
+					Line:    lineHint,
+					Rule:    "dut_outbound_header",
+					Message: fmt.Sprintf("step %d: cannot annotate headers on DUT-originated step", i),
+				})
+			}
+		}
+	}
+
+	return errs
+}
+
+// checkDialogRefs scans a step's headers and body for {dialog.NAME.*} template
+// references and rejects any that refer to a dialog whose INVITE has not yet been seen.
+func checkDialogRefs(step types.Step, stepIdx, lineHint int, dialogHasInvite map[string]bool) []Error {
+	var errs []Error
+
+	check := func(s string) {
+		for _, m := range dialogRefRE.FindAllStringSubmatch(s, -1) {
+			refDialog := m[1]
+			if !dialogHasInvite[refDialog] {
+				errs = append(errs, Error{
+					Line:    lineHint,
+					Rule:    "dialog_ref",
+					Message: fmt.Sprintf("step %d: references dialog %q before its INVITE has been sent", stepIdx, refDialog),
+				})
+			}
+		}
+	}
+
+	for _, v := range step.Headers {
+		check(v)
+	}
+	check(step.Body)
+	if step.StructuredBody != nil {
+		check(step.StructuredBody.Content)
+	}
+
+	return errs
+}
