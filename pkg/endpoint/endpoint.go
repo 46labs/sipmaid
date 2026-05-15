@@ -34,6 +34,11 @@ type Endpoint interface {
 	SetDialog(name string)
 	// DialogManager returns the dialog manager for variable resolution.
 	DialogManager() *dialog.Manager
+
+	// LastReceivedHeaders returns all headers from the last received SIP message.
+	LastReceivedHeaders() map[string]string
+	// LastReceivedBody returns the body from the last received SIP message.
+	LastReceivedBody() []byte
 }
 
 // Compile-time interface satisfaction checks.
@@ -45,10 +50,12 @@ var (
 // Mock is a test double for Endpoint. It records sent messages and plays back
 // queued responses via a channel.
 type Mock struct {
-	name      string
-	sent      []types.Step
-	responses chan types.Step
-	mu        sync.Mutex
+	name        string
+	sent        []types.Step
+	responses   chan types.Step
+	lastHeaders map[string]string
+	lastBody    []byte
+	mu          sync.Mutex
 }
 
 // NewMock creates a new Mock endpoint with the given name.
@@ -121,6 +128,28 @@ func (m *Mock) SetDialog(_ string) {}
 
 // DialogManager returns nil for the mock endpoint.
 func (m *Mock) DialogManager() *dialog.Manager { return nil }
+
+// LastReceivedHeaders returns the last stored headers for the mock endpoint.
+func (m *Mock) LastReceivedHeaders() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastHeaders
+}
+
+// LastReceivedBody returns the last stored body for the mock endpoint.
+func (m *Mock) LastReceivedBody() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastBody
+}
+
+// SetLastReceived stores headers and body for assertion testing.
+func (m *Mock) SetLastReceived(headers map[string]string, body []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastHeaders = headers
+	m.lastBody = body
+}
 
 // QueueResponse adds a step to the response channel, to be returned by Expect.
 func (m *Mock) QueueResponse(step types.Step) {

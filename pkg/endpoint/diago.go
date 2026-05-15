@@ -67,6 +67,10 @@ type Diago struct {
 	// Call-ID, CSeq, tags, route set, remote URI, and established flag.
 	dialogs *dialog.Manager
 
+	// Last received message headers and body for assertion evaluation.
+	lastHeaders map[string]string
+	lastBody    []byte
+
 	// Media fields — initialized in Start(), used after SDP exchange.
 	mediaSess *media.MediaSession
 	rtpSess   *media.RTPSession
@@ -741,6 +745,7 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 					}
 				}
 			}
+			d.captureLastReceived(nil, msg.response)
 			return true, types.Step{
 				StatusCode: msg.response.StatusCode,
 				Method:     msg.response.Reason,
@@ -768,6 +773,7 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 		}
 
 		if step.Type == types.StepTypeSend && method == step.Method {
+			d.captureLastReceived(msg.request, nil)
 			return true, types.Step{
 				Method: method,
 				Type:   types.StepTypeSend,
@@ -776,6 +782,7 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 
 		// Also match requests when step.Method is set and no status code.
 		if step.Method != "" && step.StatusCode == 0 && method == step.Method {
+			d.captureLastReceived(msg.request, nil)
 			return true, types.Step{
 				Method: method,
 				Type:   types.StepTypeSend,
@@ -903,6 +910,60 @@ func (d *Diago) MarkConsumed(index int) {
 	if index >= 0 && index < len(d.msgLog) {
 		d.msgLog[index].Consumed = true
 	}
+}
+
+// LastReceivedHeaders returns all headers from the last received SIP message.
+func (d *Diago) LastReceivedHeaders() map[string]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastHeaders
+}
+
+// LastReceivedBody returns the body from the last received SIP message.
+func (d *Diago) LastReceivedBody() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastBody
+}
+
+// captureLastReceived extracts headers and body from a received SIP message
+// for assertion evaluation.
+func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
+	headers := make(map[string]string)
+	var body []byte
+
+	if res != nil {
+		for _, name := range []string{
+			"From", "To", "Call-ID", "CSeq", "Contact", "Content-Type",
+			"Allow", "Supported", "Server", "User-Agent", "Via",
+			"Record-Route", "Route", "Require", "P-Asserted-Identity",
+			"Privacy", "Diversion", "History-Info",
+		} {
+			if h := res.GetHeader(name); h != nil {
+				headers[name] = h.Value()
+			}
+		}
+		body = res.Body()
+	}
+
+	if req != nil {
+		for _, name := range []string{
+			"From", "To", "Call-ID", "CSeq", "Contact", "Content-Type",
+			"Allow", "Supported", "Server", "User-Agent", "Via",
+			"Record-Route", "Route", "Require", "P-Asserted-Identity",
+			"Privacy", "Diversion", "History-Info",
+		} {
+			if h := req.GetHeader(name); h != nil {
+				headers[name] = h.Value()
+			}
+		}
+		body = req.Body()
+	}
+
+	d.mu.Lock()
+	d.lastHeaders = headers
+	d.lastBody = body
+	d.mu.Unlock()
 }
 
 // applyHostOverride checks if the request destination contains a hostname

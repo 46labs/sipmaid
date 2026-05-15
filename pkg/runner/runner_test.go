@@ -7,6 +7,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/variables"
 )
 
 func TestRunnerSimpleFlow(t *testing.T) {
@@ -36,7 +37,7 @@ func TestRunnerSimpleFlow(t *testing.T) {
 	r := New(td, map[string]endpoint.Endpoint{
 		"UAC": uac,
 		"UAS": uas,
-	})
+	}, nil)
 
 	result := r.Run(context.Background())
 
@@ -74,7 +75,7 @@ func TestRunnerStepFailure(t *testing.T) {
 	r := New(td, map[string]endpoint.Endpoint{
 		"UAC": uac,
 		"UAS": uas,
-	})
+	}, nil)
 
 	result := r.Run(context.Background())
 
@@ -107,7 +108,7 @@ func TestRunnerMediaStep(t *testing.T) {
 	uac := endpoint.NewMock("UAC")
 	uas := endpoint.NewMock("UAS")
 
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas})
+	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
 	result := r.Run(context.Background())
 
 	if !result.Passed {
@@ -146,7 +147,7 @@ func TestRunnerMediaStepWithPlayAndVerify(t *testing.T) {
 	uac := endpoint.NewMock("UAC")
 	uas := endpoint.NewMock("UAS")
 
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas})
+	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
 	result := r.Run(context.Background())
 
 	// Mock StopRecording returns ("", nil) so audio comparison is skipped
@@ -182,7 +183,7 @@ func TestRunnerWrongStatusCode(t *testing.T) {
 	r := New(td, map[string]endpoint.Endpoint{
 		"UAC": uac,
 		"UAS": uas,
-	})
+	}, nil)
 
 	result := r.Run(context.Background())
 
@@ -191,5 +192,209 @@ func TestRunnerWrongStatusCode(t *testing.T) {
 	}
 	if result.Steps[1].Error == nil {
 		t.Error("expected step 1 to have error")
+	}
+}
+
+func TestRunnerDialogPropagation(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "dialog-propagation",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Dialog: "original"},
+			{Index: 1, From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	uac.QueueResponse(types.Step{StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": uac,
+		"UAS": uas,
+	}, nil)
+
+	result := r.Run(context.Background())
+
+	if !result.Passed {
+		t.Fatalf("expected test to pass, got error: %v", result.Error)
+	}
+
+	// Both steps should have dialog "original" since step 0 sets it and step 1 inherits.
+	for _, sr := range result.Steps {
+		if sr.Dialog != "original" {
+			t.Errorf("step %d: expected dialog %q, got %q", sr.Index, "original", sr.Dialog)
+		}
+	}
+
+	// Result should track the dialog name.
+	if len(result.Dialogs) != 1 || result.Dialogs[0] != "original" {
+		t.Errorf("expected dialogs [original], got %v", result.Dialogs)
+	}
+}
+
+func TestRunnerAssertionEvaluation(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "assertion-eval",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+			{
+				Index: 1, From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
+				Assertions: []types.AssertRule{
+					{Domain: types.AssertHeader, Subject: "Contact", Operator: types.AssertPresent},
+					{Domain: types.AssertHeader, Subject: "Server", Operator: types.AssertEquals, Value: "TestSBC"},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+
+	// Set headers on UAC (the receiver of the response step).
+	uac.SetLastReceived(map[string]string{
+		"Contact": "<sip:dut@10.0.0.1:5060>",
+		"Server":  "TestSBC",
+	}, nil)
+	uac.QueueResponse(types.Step{StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": uac,
+		"UAS": uas,
+	}, nil)
+
+	result := r.Run(context.Background())
+
+	if !result.Passed {
+		t.Fatalf("expected test to pass, got error: %v", result.Error)
+	}
+
+	if len(result.Assertions) != 2 {
+		t.Fatalf("expected 2 assertions, got %d", len(result.Assertions))
+	}
+	for i, ar := range result.Assertions {
+		if !ar.Result.Passed {
+			t.Errorf("assertion %d failed: %s", i, ar.Result.Error)
+		}
+		if ar.StepIndex != 1 {
+			t.Errorf("assertion %d: expected step index 1, got %d", i, ar.StepIndex)
+		}
+	}
+}
+
+func TestRunnerAssertionFailureStopsRun(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "assertion-failure",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index: 0, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+				Assertions: []types.AssertRule{
+					{Domain: types.AssertHeader, Subject: "Contact", Operator: types.AssertPresent},
+				},
+			},
+			{Index: 1, From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+
+	// UAS is the receiver for step 0 (UAC sends to UAS).
+	// Don't set any headers — assertion for Contact present will fail.
+	uac.QueueResponse(types.Step{StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": uac,
+		"UAS": uas,
+	}, nil)
+
+	result := r.Run(context.Background())
+
+	if result.Passed {
+		t.Error("expected test to fail due to assertion failure")
+	}
+
+	if len(result.Assertions) != 1 {
+		t.Fatalf("expected 1 assertion, got %d", len(result.Assertions))
+	}
+	if result.Assertions[0].Result.Passed {
+		t.Error("expected assertion to fail")
+	}
+
+	// Step 1 should be skipped because step 0's assertion failed.
+	if len(result.Steps) != 2 {
+		t.Fatalf("expected 2 steps, got %d", len(result.Steps))
+	}
+	if !result.Steps[1].Skipped {
+		t.Error("expected step 1 to be skipped after assertion failure")
+	}
+}
+
+func TestRunnerVariableResolution(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "var-resolution",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index: 0, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+				Dialog: "original",
+				Headers: map[string]string{
+					"X-Pod-IP":  "{pod_ip}",
+					"X-Call-ID": "{dialog.original.call_id}",
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+
+	vars := variables.New()
+	vars.Set("pod_ip", "10.0.0.42")
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": uac,
+		"UAS": uas,
+	}, vars)
+
+	// The dialog manager needs the "original" dialog with a call_id set.
+	r.dm.Set("original")
+	r.dm.Track("test-call-id-123", "", "", "", nil)
+
+	result := r.Run(context.Background())
+
+	if !result.Passed {
+		t.Fatalf("expected test to pass, got error: %v", result.Error)
+	}
+
+	// Check that the sent step had resolved headers.
+	sent := uac.Sent()
+	if len(sent) < 1 {
+		t.Fatal("expected at least 1 sent message")
+	}
+	// The step that was executed should have resolved headers.
+	if sent[0].Headers["X-Pod-IP"] != "10.0.0.42" {
+		t.Errorf("expected X-Pod-IP=10.0.0.42, got %q", sent[0].Headers["X-Pod-IP"])
+	}
+	if sent[0].Headers["X-Call-ID"] != "test-call-id-123" {
+		t.Errorf("expected X-Call-ID=test-call-id-123, got %q", sent[0].Headers["X-Call-ID"])
 	}
 }

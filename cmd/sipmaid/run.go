@@ -115,7 +115,7 @@ func runRun(cmd *cobra.Command, args []string) error {
 		}
 
 		// Run the test.
-		r := runner.New(td, endpoints)
+		r := runner.New(td, endpoints, nil)
 		result := r.Run(ctx)
 
 		// Output via console reporter.

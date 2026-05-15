@@ -81,7 +81,7 @@ func TestRunnerDiagoIntegration(t *testing.T) {
 	}()
 
 	// Run the test through the runner.
-	r := New(td, endpoints)
+	r := New(td, endpoints, nil)
 	result := r.Run(ctx)
 
 	// Log step results for debugging.
@@ -156,7 +156,7 @@ func TestRunnerDiagoTargetResolution(t *testing.T) {
 		}
 	}()
 
-	r := New(td, endpoints)
+	r := New(td, endpoints, nil)
 	result := r.Run(ctx)
 
 	for _, sr := range result.Steps {

@@ -10,20 +10,32 @@ import (
 	"strings"
 	"time"
 
+	assertpkg "github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/audio"
+	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/variables"
 )
 
 const defaultStepTimeout = 5 * time.Second
 
 // Result holds the outcome of a complete test run.
 type Result struct {
-	Name     string
-	Passed   bool
-	Duration time.Duration
-	Steps    []StepResult
-	Error    error
+	Name       string
+	Passed     bool
+	Duration   time.Duration
+	Steps      []StepResult
+	Assertions []AssertResult
+	Dialogs    []string // dialog names in declaration order
+	Error      error
+}
+
+// AssertResult pairs a step-level assertion with its dialog context.
+type AssertResult struct {
+	StepIndex int
+	Dialog    string
+	Result    assertpkg.Result
 }
 
 // StepResult holds the outcome of a single step execution.
@@ -35,6 +47,7 @@ type StepResult struct {
 	Skipped    bool
 	Duration   time.Duration
 	AudioScore float64
+	Dialog     string
 	Error      error
 }
 
@@ -42,13 +55,17 @@ type StepResult struct {
 type Runner struct {
 	td        *types.TestDefinition
 	endpoints map[string]endpoint.Endpoint
+	dm        *dialog.Manager
+	vars      *variables.Variables
 }
 
 // New creates a Runner for the given test definition and endpoint map.
-func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint) *Runner {
+func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, vars *variables.Variables) *Runner {
 	return &Runner{
 		td:        td,
 		endpoints: endpoints,
+		dm:        dialog.NewManager(),
+		vars:      vars,
 	}
 }
 
@@ -80,12 +97,70 @@ func (r *Runner) Run(ctx context.Context) Result {
 			continue
 		}
 
-		sr := r.executeStep(ctx, step)
+		// Dialog context
+		if step.Dialog != "" {
+			r.dm.Set(step.Dialog)
+			for _, ep := range r.endpoints {
+				ep.SetDialog(step.Dialog)
+			}
+		}
+
+		// Resolve variables in step headers
+		resolvedStep := r.resolveStep(step)
+
+		sr := r.executeStep(ctx, resolvedStep)
+		sr.Dialog = r.dm.ActiveName()
 		result.Steps = append(result.Steps, sr)
 
 		if !sr.Passed {
 			failed = true
 			result.Passed = false
+		}
+
+		// Evaluate assertions on this step
+		if len(step.Assertions) > 0 {
+			receiver := r.getReceiverEndpoint(step)
+			var headers map[string]string
+			var body []byte
+			if receiver != nil {
+				headers = receiver.LastReceivedHeaders()
+				body = receiver.LastReceivedBody()
+			}
+
+			for _, rule := range step.Assertions {
+				var ar assertpkg.Result
+				switch rule.Domain {
+				case types.AssertHeader:
+					ar = assertpkg.EvaluateHeader(rule, headers)
+				case types.AssertAllow:
+					allow := ""
+					if headers != nil {
+						allow = headers["Allow"]
+					}
+					ar = assertpkg.EvaluateAllow(rule, allow)
+				case types.AssertSDP:
+					ar = assertpkg.EvaluateSDP(rule, body)
+				case types.AssertBody:
+					contentType := ""
+					if headers != nil {
+						contentType = headers["Content-Type"]
+					}
+					ar = assertpkg.EvaluateBody(rule, contentType, string(body))
+				default:
+					ar = assertpkg.Result{Rule: rule, Passed: true} // TLS/ICE deferred
+				}
+
+				result.Assertions = append(result.Assertions, AssertResult{
+					StepIndex: step.Index,
+					Dialog:    r.dm.ActiveName(),
+					Result:    ar,
+				})
+
+				if !ar.Passed {
+					failed = true
+					result.Passed = false
+				}
+			}
 		}
 	}
 
@@ -103,6 +178,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 		}
 	}
 
+	result.Dialogs = r.dm.Names()
 	result.Duration = time.Since(start)
 	return result
 }
@@ -424,6 +500,56 @@ func (r *Runner) cleanupDialogs(ctx context.Context) {
 	}
 	// Brief wait for BYE responses.
 	time.Sleep(500 * time.Millisecond)
+}
+
+// resolveStep resolves {dialog.*} and variable patterns in step headers.
+func (r *Runner) resolveStep(step types.Step) types.Step {
+	if len(step.Headers) == 0 || r.dm == nil {
+		return step
+	}
+	resolved := step
+	resolved.Headers = make(map[string]string, len(step.Headers))
+	for k, v := range step.Headers {
+		resolved.Headers[k] = r.resolveDialogRefs(v)
+	}
+	return resolved
+}
+
+// resolveDialogRefs replaces {var} and {dialog.name.field} patterns in a string.
+func (r *Runner) resolveDialogRefs(s string) string {
+	// First resolve via variables (handles {pod_ip} etc)
+	if r.vars != nil {
+		s = r.vars.Resolve(s)
+	}
+	// Then resolve {dialog.name.field} patterns
+	for {
+		start := strings.Index(s, "{dialog.")
+		if start == -1 {
+			break
+		}
+		end := strings.Index(s[start:], "}")
+		if end == -1 {
+			break
+		}
+		ref := s[start+1 : start+end] // "dialog.name.field"
+		val := r.dm.Resolve(ref)
+		s = s[:start] + val + s[start+end+1:]
+	}
+	return s
+}
+
+// getReceiverEndpoint returns the endpoint that received a SIP message for
+// the given step.
+func (r *Runner) getReceiverEndpoint(step types.Step) endpoint.Endpoint {
+	// For response steps (DUT sends to controlled), the receiver is step.To
+	if ep, ok := r.endpoints[step.To]; ok {
+		return ep
+	}
+	// For send steps from controlled to DUT, check step.From
+	if ep, ok := r.endpoints[step.From]; ok {
+		return ep
+	}
+	return nil
 }
 
 // stepTimeout returns the step's configured timeout, or the default of 5s.

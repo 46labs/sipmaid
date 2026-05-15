@@ -180,7 +180,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		}
 
 		// Run the test.
-		r := runner.New(td, endpoints)
+		r := runner.New(td, endpoints, vars)
 		result := r.Run(ctx)
 
 		report.Console(cfg.output, result)
