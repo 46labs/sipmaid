@@ -55,6 +55,9 @@ type TestDefinition struct {
 	Setup         *SetupConfig
 	Teardown      *SetupConfig
 	Steps         []Step
+	Benchmark     *BenchmarkConfig
+	From          *GenerateConfig
+	To            *GenerateConfig
 }
 
 // Participant represents a SIP endpoint or device under test in a scenario.
@@ -91,19 +94,23 @@ type SetupConfig struct {
 
 // Step represents a single action in a test scenario.
 type Step struct {
-	Index      int
-	From       string
-	To         string
-	Method     string
-	StatusCode int
-	Type       StepType
-	Timeout    time.Duration
-	Headers    map[string]string
-	Body       string
-	BodyType   string
-	Media      *MediaConfig
-	Dashed     bool
-	Label      string
+	Index          int
+	From           string
+	To             string
+	Method         string
+	StatusCode     int
+	Type           StepType
+	Timeout        time.Duration
+	Headers        map[string]string
+	Body           string
+	BodyType       string
+	Media          *MediaConfig
+	Dashed         bool
+	Label          string
+	Dialog         string
+	Assertions     []AssertRule
+	SDP            *SDPConfig
+	StructuredBody *BodyConfig
 }
 
 // IsProvisional returns true if this step is a provisional SIP response (1xx).
@@ -118,11 +125,120 @@ func (s *Step) IsRequest() bool {
 
 // MediaConfig holds media-related configuration for a step.
 type MediaConfig struct {
-	Direction MediaDirection
-	Duration  time.Duration
-	PlayFile  string
-	Verify    MediaVerify
-	Threshold float64
+	Direction  MediaDirection
+	Duration   time.Duration
+	PlayFile   string
+	Verify     MediaVerify
+	Threshold  float64
+	Assertions []MediaAssertRule
+}
+
+// --- Assertions ---
+
+// AssertDomain identifies which part of a SIP message or media stream to assert on.
+type AssertDomain string
+
+const (
+	AssertHeader AssertDomain = "header"
+	AssertAllow  AssertDomain = "allow"
+	AssertSDP    AssertDomain = "sdp"
+	AssertMedia  AssertDomain = "media"
+	AssertTLS    AssertDomain = "tls"
+	AssertICE    AssertDomain = "ice"
+	AssertBody   AssertDomain = "body"
+)
+
+// AssertOp identifies the comparison operation for an assertion.
+type AssertOp string
+
+const (
+	AssertPresent  AssertOp = "present"
+	AssertAbsent   AssertOp = "absent"
+	AssertMatches  AssertOp = "matches"
+	AssertContains AssertOp = "contains"
+	AssertEquals   AssertOp = "equals"
+	AssertFormat   AssertOp = "format"
+	AssertStable   AssertOp = "stable"
+	AssertRange    AssertOp = "range"
+)
+
+// AssertRule defines a single assertion on a SIP message or media stream.
+type AssertRule struct {
+	Domain   AssertDomain
+	Subject  string
+	Operator AssertOp
+	Value    string
+}
+
+// --- SDP Config ---
+
+// SDPConfig holds explicit SDP configuration for a step.
+type SDPConfig struct {
+	Direction string
+	Codecs    []string
+	Crypto    string
+	RTCPMux   *bool
+}
+
+// --- Body Config ---
+
+// BodyConfig holds structured body configuration for a step.
+type BodyConfig struct {
+	ContentType string
+	Content     string
+	File        string
+}
+
+// --- Media Assertions ---
+
+// MediaAssertRule defines an assertion on a media stream for a specific participant.
+type MediaAssertRule struct {
+	Participant string
+	Checks      []string
+	Properties  map[string]string
+}
+
+// --- Number Generation ---
+
+// GenerateType identifies the method for generating phone numbers.
+type GenerateType string
+
+const (
+	GenerateRandom GenerateType = "random"
+	GenerateFile   GenerateType = "file"
+)
+
+// GenerateConfig holds number generation configuration for a test.
+type GenerateConfig struct {
+	Type    GenerateType
+	Pattern string
+	File    string
+}
+
+// --- Benchmark ---
+
+// BenchmarkConfig holds load and benchmark configuration for a test.
+type BenchmarkConfig struct {
+	CPS            int
+	Concurrency    int
+	Duration       time.Duration
+	RampUp         *RampConfig
+	CallDuration   *DurationRange
+	PassThreshold  float64
+	MediaSamplePct float64
+}
+
+// RampConfig defines a ramp-up profile for benchmark tests.
+type RampConfig struct {
+	From     int
+	To       int
+	Duration time.Duration
+}
+
+// DurationRange defines a min/max call duration range for benchmark tests.
+type DurationRange struct {
+	Min time.Duration
+	Max time.Duration
 }
 
 // ParseStatusCode extracts a numeric status code from a label like "200 OK".
