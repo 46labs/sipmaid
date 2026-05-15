@@ -92,7 +92,12 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			for _, e := range valErrs {
 				_, _ = fmt.Fprintf(cfg.output, "  validation: %s\n", e)
 			}
+			hasFailure = true
 			continue
+		}
+
+		for _, w := range td.Warnings {
+			_, _ = fmt.Fprintf(cfg.output, "  warning: %s\n", w)
 		}
 
 		if len(cfg.tags) > 0 && !matchesTags(td.Tags, cfg.tags) {

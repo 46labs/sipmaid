@@ -398,3 +398,147 @@ func TestRunnerVariableResolution(t *testing.T) {
 		t.Errorf("expected X-Call-ID=test-call-id-123, got %q", sent[0].Headers["X-Call-ID"])
 	}
 }
+
+func TestRunnerAssertionUsesLastSentForDUTTarget(t *testing.T) {
+	// Bug 2: When a controlled endpoint sends TO a DUT, assertions should
+	// evaluate against the sent message, not the sender's last received message.
+	td := &types.TestDefinition{
+		Name:    "sent-assertion",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+		},
+		Steps: []types.Step{
+			{
+				Index: 0, From: "UAC", To: "DUT", Method: "INVITE", Type: types.StepTypeSend,
+				Assertions: []types.AssertRule{
+					{Domain: types.AssertHeader, Subject: "X-Sent-Header", Operator: types.AssertEquals, Value: "sent-value"},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	// Set stale received headers (should NOT be used for assertions).
+	uac.SetLastReceived(map[string]string{
+		"X-Sent-Header": "wrong-received-value",
+	}, nil)
+	// Set sent headers (should be used for assertions when sending to DUT).
+	uac.SetLastSent(map[string]string{
+		"X-Sent-Header": "sent-value",
+	}, nil)
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": uac,
+	}, nil)
+
+	result := r.Run(context.Background())
+
+	if len(result.Assertions) != 1 {
+		t.Fatalf("expected 1 assertion, got %d", len(result.Assertions))
+	}
+	if !result.Assertions[0].Result.Passed {
+		t.Errorf("assertion should pass using sent headers, got error: %s", result.Assertions[0].Result.Error)
+	}
+}
+
+func TestRunnerAssertionUsesLastReceivedForControlledReceiver(t *testing.T) {
+	// Bug 2 complement: When the receiver is controlled, assertions should
+	// still use LastReceivedHeaders (the existing behavior).
+	td := &types.TestDefinition{
+		Name:    "received-assertion",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index: 0, From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
+				Assertions: []types.AssertRule{
+					{Domain: types.AssertHeader, Subject: "Server", Operator: types.AssertEquals, Value: "TestSBC"},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	uac.QueueResponse(types.Step{StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
+	uac.SetLastReceived(map[string]string{"Server": "TestSBC"}, nil)
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": uac,
+		"UAS": uas,
+	}, nil)
+
+	result := r.Run(context.Background())
+
+	if len(result.Assertions) != 1 {
+		t.Fatalf("expected 1 assertion, got %d", len(result.Assertions))
+	}
+	if !result.Assertions[0].Result.Passed {
+		t.Errorf("assertion should pass using received headers, got error: %s", result.Assertions[0].Result.Error)
+	}
+}
+
+func TestRunnerBodyVariableResolution(t *testing.T) {
+	// Bug 4: Variables should be resolved in step.Body and step.StructuredBody.Content.
+	td := &types.TestDefinition{
+		Name:    "body-var-resolution",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index: 0, From: "UAC", To: "UAS", Method: "MESSAGE", Type: types.StepTypeSend,
+				Body: "Hello from {pod_ip}",
+			},
+			{
+				Index: 1, From: "UAC", To: "UAS", Method: "MESSAGE", Type: types.StepTypeSend,
+				StructuredBody: &types.BodyConfig{
+					ContentType: "application/json",
+					Content:     `{"host": "{pod_ip}"}`,
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+
+	vars := variables.New()
+	vars.Set("pod_ip", "10.0.0.42")
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": uac,
+		"UAS": uas,
+	}, vars)
+
+	result := r.Run(context.Background())
+
+	if !result.Passed {
+		t.Fatalf("expected test to pass, got error: %v", result.Error)
+	}
+
+	sent := uac.Sent()
+	if len(sent) < 2 {
+		t.Fatalf("expected at least 2 sent messages, got %d", len(sent))
+	}
+
+	// Step 0: Body should have resolved variable.
+	if sent[0].Body != "Hello from 10.0.0.42" {
+		t.Errorf("expected body 'Hello from 10.0.0.42', got %q", sent[0].Body)
+	}
+
+	// Step 1: StructuredBody.Content should have resolved variable.
+	if sent[1].StructuredBody == nil {
+		t.Fatal("expected StructuredBody to be set")
+	}
+	if sent[1].StructuredBody.Content != `{"host": "10.0.0.42"}` {
+		t.Errorf("expected content '{\"host\": \"10.0.0.42\"}', got %q", sent[1].StructuredBody.Content)
+	}
+}

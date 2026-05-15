@@ -39,6 +39,11 @@ type Endpoint interface {
 	LastReceivedHeaders() map[string]string
 	// LastReceivedBody returns the body from the last received SIP message.
 	LastReceivedBody() []byte
+
+	// LastSentHeaders returns all headers from the last sent SIP message.
+	LastSentHeaders() map[string]string
+	// LastSentBody returns the body from the last sent SIP message.
+	LastSentBody() []byte
 }
 
 // Compile-time interface satisfaction checks.
@@ -50,12 +55,14 @@ var (
 // Mock is a test double for Endpoint. It records sent messages and plays back
 // queued responses via a channel.
 type Mock struct {
-	name        string
-	sent        []types.Step
-	responses   chan types.Step
-	lastHeaders map[string]string
-	lastBody    []byte
-	mu          sync.Mutex
+	name            string
+	sent            []types.Step
+	responses       chan types.Step
+	lastHeaders     map[string]string
+	lastBody        []byte
+	lastSentHeaders map[string]string
+	lastSentBody    []byte
+	mu              sync.Mutex
 }
 
 // NewMock creates a new Mock endpoint with the given name.
@@ -149,6 +156,28 @@ func (m *Mock) SetLastReceived(headers map[string]string, body []byte) {
 	defer m.mu.Unlock()
 	m.lastHeaders = headers
 	m.lastBody = body
+}
+
+// LastSentHeaders returns the last stored sent headers for the mock endpoint.
+func (m *Mock) LastSentHeaders() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastSentHeaders
+}
+
+// LastSentBody returns the last stored sent body for the mock endpoint.
+func (m *Mock) LastSentBody() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastSentBody
+}
+
+// SetLastSent stores sent headers and body for assertion testing.
+func (m *Mock) SetLastSent(headers map[string]string, body []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastSentHeaders = headers
+	m.lastSentBody = body
 }
 
 // QueueResponse adds a step to the response channel, to be returned by Expect.

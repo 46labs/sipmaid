@@ -71,6 +71,10 @@ type Diago struct {
 	lastHeaders map[string]string
 	lastBody    []byte
 
+	// Last sent message headers and body for assertion evaluation.
+	lastSentHeaders map[string]string
+	lastSentBody    []byte
+
 	// Media fields — initialized in Start(), used after SDP exchange.
 	mediaSess *media.MediaSession
 	rtpSess   *media.RTPSession
@@ -491,6 +495,23 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
 
+	// Apply custom headers from the step.
+	for k, v := range step.Headers {
+		// Skip pseudo-headers used for other purposes.
+		if k == "From-User" || k == "To-User" {
+			continue
+		}
+		req.AppendHeader(sip.NewHeader(k, v))
+	}
+
+	// Apply body from step if present.
+	if step.Body != "" {
+		req.SetBody([]byte(step.Body))
+	}
+
+	// Capture sent headers and body for assertion evaluation.
+	d.captureLastSent(req, nil)
+
 	// Override destination for hostnames that won't resolve locally (e.g.,
 	// Contact/Record-Route hostnames from the DUT in local dev).
 	d.applyHostOverride(req)
@@ -635,6 +656,9 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 			},
 		})
 	}
+
+	// Capture sent headers and body for assertion evaluation.
+	d.captureLastSent(nil, res)
 
 	d.mu.Lock()
 	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Status: step.StatusCode})
@@ -963,6 +987,60 @@ func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
 	d.mu.Lock()
 	d.lastHeaders = headers
 	d.lastBody = body
+	d.mu.Unlock()
+}
+
+// LastSentHeaders returns all headers from the last sent SIP message.
+func (d *Diago) LastSentHeaders() map[string]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastSentHeaders
+}
+
+// LastSentBody returns the body from the last sent SIP message.
+func (d *Diago) LastSentBody() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastSentBody
+}
+
+// captureLastSent extracts headers and body from a sent SIP message
+// for assertion evaluation.
+func (d *Diago) captureLastSent(req *sip.Request, res *sip.Response) {
+	headers := make(map[string]string)
+	var body []byte
+
+	if res != nil {
+		for _, name := range []string{
+			"From", "To", "Call-ID", "CSeq", "Contact", "Content-Type",
+			"Allow", "Supported", "Server", "User-Agent", "Via",
+			"Record-Route", "Route", "Require", "P-Asserted-Identity",
+			"Privacy", "Diversion", "History-Info",
+		} {
+			if h := res.GetHeader(name); h != nil {
+				headers[name] = h.Value()
+			}
+		}
+		body = res.Body()
+	}
+
+	if req != nil {
+		for _, name := range []string{
+			"From", "To", "Call-ID", "CSeq", "Contact", "Content-Type",
+			"Allow", "Supported", "Server", "User-Agent", "Via",
+			"Record-Route", "Route", "Require", "P-Asserted-Identity",
+			"Privacy", "Diversion", "History-Info",
+		} {
+			if h := req.GetHeader(name); h != nil {
+				headers[name] = h.Value()
+			}
+		}
+		body = req.Body()
+	}
+
+	d.mu.Lock()
+	d.lastSentHeaders = headers
+	d.lastSentBody = body
 	d.mu.Unlock()
 }
 

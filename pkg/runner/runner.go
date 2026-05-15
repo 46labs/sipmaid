@@ -119,13 +119,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 
 		// Evaluate assertions on this step
 		if len(step.Assertions) > 0 {
-			receiver := r.getReceiverEndpoint(step)
-			var headers map[string]string
-			var body []byte
-			if receiver != nil {
-				headers = receiver.LastReceivedHeaders()
-				body = receiver.LastReceivedBody()
-			}
+			headers, body := r.getAssertionContext(step)
 
 			for _, rule := range step.Assertions {
 				var ar assertpkg.Result
@@ -502,15 +496,26 @@ func (r *Runner) cleanupDialogs(ctx context.Context) {
 	time.Sleep(500 * time.Millisecond)
 }
 
-// resolveStep resolves {dialog.*} and variable patterns in step headers.
+// resolveStep resolves {dialog.*} and variable patterns in step headers,
+// body, and structured body content.
 func (r *Runner) resolveStep(step types.Step) types.Step {
-	if len(step.Headers) == 0 || r.dm == nil {
+	if r.dm == nil {
 		return step
 	}
 	resolved := step
-	resolved.Headers = make(map[string]string, len(step.Headers))
-	for k, v := range step.Headers {
-		resolved.Headers[k] = r.resolveDialogRefs(v)
+	if len(step.Headers) > 0 {
+		resolved.Headers = make(map[string]string, len(step.Headers))
+		for k, v := range step.Headers {
+			resolved.Headers[k] = r.resolveDialogRefs(v)
+		}
+	}
+	if step.Body != "" {
+		resolved.Body = r.resolveDialogRefs(step.Body)
+	}
+	if step.StructuredBody != nil && step.StructuredBody.Content != "" {
+		sb := *step.StructuredBody
+		sb.Content = r.resolveDialogRefs(sb.Content)
+		resolved.StructuredBody = &sb
 	}
 	return resolved
 }
@@ -536,6 +541,22 @@ func (r *Runner) resolveDialogRefs(s string) string {
 		s = s[:start] + val + s[start+end+1:]
 	}
 	return s
+}
+
+// getAssertionContext returns the headers and body to evaluate assertions
+// against for a given step. If the receiver is controlled, it uses the last
+// received message. If the sender is controlled and receiver is the DUT, it
+// uses the sender's last sent message (since the DUT has no endpoint).
+func (r *Runner) getAssertionContext(step types.Step) (map[string]string, []byte) {
+	// If the receiver is controlled, use their last received message.
+	if ep, ok := r.endpoints[step.To]; ok {
+		return ep.LastReceivedHeaders(), ep.LastReceivedBody()
+	}
+	// If sender is controlled and receiver is DUT, use sender's last sent message.
+	if ep, ok := r.endpoints[step.From]; ok {
+		return ep.LastSentHeaders(), ep.LastSentBody()
+	}
+	return nil, nil
 }
 
 // getReceiverEndpoint returns the endpoint that received a SIP message for
