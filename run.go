@@ -15,6 +15,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/runner"
 	"github.com/46labs/sipmaid/pkg/setup"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/validate"
 	"github.com/46labs/sipmaid/pkg/variables"
 )
 
@@ -83,6 +84,14 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		if err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
 			hasFailure = true
+			continue
+		}
+
+		valErrs := validate.Validate(td)
+		if len(valErrs) > 0 {
+			for _, e := range valErrs {
+				_, _ = fmt.Fprintf(cfg.output, "  validation: %s\n", e)
+			}
 			continue
 		}
 
@@ -185,6 +194,14 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 		report.Console(cfg.output, result)
 
+		fr := convertResult(result, td)
+		md := report.RenderFunctional(fr)
+		_, _ = fmt.Fprint(cfg.output, md)
+
+		if err := os.MkdirAll("results", 0755); err == nil {
+			_ = os.WriteFile(filepath.Join("results", td.Name+".md"), []byte(md), 0644)
+		}
+
 		if !result.Passed {
 			hasFailure = true
 		}
@@ -197,6 +214,43 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		return fmt.Errorf("one or more tests failed")
 	}
 	return nil
+}
+
+// convertResult maps a runner.Result to a report.FunctionalResult for markdown rendering.
+func convertResult(r runner.Result, _ *types.TestDefinition) report.FunctionalResult {
+	fr := report.FunctionalResult{
+		Name:     r.Name,
+		Passed:   r.Passed,
+		Duration: r.Duration,
+		Dialogs:  r.Dialogs,
+		Error:    r.Error,
+	}
+	for _, s := range r.Steps {
+		fr.Steps = append(fr.Steps, report.StepResult{
+			Index:    s.Index,
+			Dialog:   s.Dialog,
+			Label:    s.Expected,
+			Duration: s.Duration,
+			Passed:   s.Passed,
+			Error:    errorString(s.Error),
+		})
+	}
+	for _, a := range r.Assertions {
+		fr.Assertions = append(fr.Assertions, report.AssertionResult{
+			StepIndex: a.StepIndex,
+			Dialog:    a.Dialog,
+			Result:    a.Result,
+		})
+	}
+	return fr
+}
+
+// errorString converts an error to a string, returning empty string for nil.
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // marshalParams converts SetupConfig.Params to json.RawMessage. If a "_raw"

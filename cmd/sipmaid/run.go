@@ -11,6 +11,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/parser"
 	"github.com/46labs/sipmaid/pkg/report"
 	"github.com/46labs/sipmaid/pkg/runner"
+	"github.com/46labs/sipmaid/pkg/validate"
 	"github.com/spf13/cobra"
 )
 
@@ -55,6 +56,14 @@ func runRun(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "✗ %s: %s\n", path, err)
 			hasFailure = true
+			continue
+		}
+
+		valErrs := validate.Validate(td)
+		if len(valErrs) > 0 {
+			for _, e := range valErrs {
+				fmt.Fprintf(os.Stderr, "  validation: %s\n", e)
+			}
 			continue
 		}
 
@@ -118,8 +127,15 @@ func runRun(cmd *cobra.Command, args []string) error {
 		r := runner.New(td, endpoints, nil)
 		result := r.Run(ctx)
 
-		// Output via console reporter.
 		report.Console(os.Stdout, result)
+
+		fr := convertCLIResult(result)
+		md := report.RenderFunctional(fr)
+		fmt.Fprint(os.Stdout, md)
+
+		if err := os.MkdirAll("results", 0755); err == nil {
+			_ = os.WriteFile(filepath.Join("results", td.Name+".md"), []byte(md), 0644)
+		}
 
 		if !result.Passed {
 			hasFailure = true
@@ -132,6 +148,39 @@ func runRun(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("one or more tests failed")
 	}
 	return nil
+}
+
+// convertCLIResult maps a runner.Result to a report.FunctionalResult for markdown rendering.
+func convertCLIResult(r runner.Result) report.FunctionalResult {
+	fr := report.FunctionalResult{
+		Name:     r.Name,
+		Passed:   r.Passed,
+		Duration: r.Duration,
+		Dialogs:  r.Dialogs,
+		Error:    r.Error,
+	}
+	for _, s := range r.Steps {
+		errStr := ""
+		if s.Error != nil {
+			errStr = s.Error.Error()
+		}
+		fr.Steps = append(fr.Steps, report.StepResult{
+			Index:    s.Index,
+			Dialog:   s.Dialog,
+			Label:    s.Expected,
+			Duration: s.Duration,
+			Passed:   s.Passed,
+			Error:    errStr,
+		})
+	}
+	for _, a := range r.Assertions {
+		fr.Assertions = append(fr.Assertions, report.AssertionResult{
+			StepIndex: a.StepIndex,
+			Dialog:    a.Dialog,
+			Result:    a.Result,
+		})
+	}
+	return fr
 }
 
 // collectTestFiles expands directories to *.md files and returns all file paths.
