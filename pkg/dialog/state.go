@@ -39,6 +39,10 @@ type State struct {
 	LocalTag       string
 	RemoteTag      string
 	CSeq           uint32
+	RouteSet       []string // Record-Route URIs as strings
+	RemoteURI      string   // Remote Contact URI as string
+	Established    bool     // true after 2xx + ACK
+	LastInviteCSeq uint32   // CSeq of the last INVITE (for ACK reuse)
 	preUpdatePhase Phase
 }
 

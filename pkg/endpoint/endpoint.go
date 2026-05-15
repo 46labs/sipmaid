@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -28,6 +29,11 @@ type Endpoint interface {
 	MessageLog() []LoggedMessage
 	// MarkConsumed marks the i-th message in the log as consumed by a test step.
 	MarkConsumed(index int)
+
+	// SetDialog switches the active dialog by name (creates if new).
+	SetDialog(name string)
+	// DialogManager returns the dialog manager for variable resolution.
+	DialogManager() *dialog.Manager
 }
 
 // Compile-time interface satisfaction checks.
@@ -109,6 +115,12 @@ func (m *Mock) MessageLog() []LoggedMessage { return nil }
 
 // MarkConsumed is a no-op for the mock endpoint.
 func (m *Mock) MarkConsumed(_ int) {}
+
+// SetDialog is a no-op for the mock endpoint.
+func (m *Mock) SetDialog(_ string) {}
+
+// DialogManager returns nil for the mock endpoint.
+func (m *Mock) DialogManager() *dialog.Manager { return nil }
 
 // QueueResponse adds a step to the response channel, to be returned by Expect.
 func (m *Mock) QueueResponse(step types.Step) {

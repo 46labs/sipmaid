@@ -187,6 +187,74 @@ func TestManagerResolve(t *testing.T) {
 	assert.Equal(t, "", m.Resolve("not_a_dialog_ref"))
 }
 
+func TestManagerTrack(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+
+	m.Track("call-123", "from-tag", "to-tag", "sip:bob@10.0.0.1:5060", []string{"sip:proxy@10.0.0.2:5060;lr"})
+
+	s := m.Active()
+	assert.Equal(t, "call-123", s.CallID)
+	assert.Equal(t, "from-tag", s.LocalTag)
+	assert.Equal(t, "to-tag", s.RemoteTag)
+	assert.Equal(t, "sip:bob@10.0.0.1:5060", s.RemoteURI)
+	assert.Equal(t, []string{"sip:proxy@10.0.0.2:5060;lr"}, s.RouteSet)
+}
+
+func TestManagerTrackPartialUpdate(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.Active().CallID = "original-id"
+	m.Active().LocalTag = "original-tag"
+
+	// Only update RemoteTag; other fields should stay.
+	m.Track("", "", "new-to-tag", "", nil)
+
+	s := m.Active()
+	assert.Equal(t, "original-id", s.CallID)
+	assert.Equal(t, "original-tag", s.LocalTag)
+	assert.Equal(t, "new-to-tag", s.RemoteTag)
+	assert.Equal(t, "", s.RemoteURI)
+	assert.Nil(t, s.RouteSet)
+}
+
+func TestManagerTrackNoActiveDialog(t *testing.T) {
+	m := NewManager()
+	// Should not panic when no active dialog.
+	m.Track("call-id", "tag", "", "", nil)
+}
+
+func TestStateNewFields(t *testing.T) {
+	s := NewState("test")
+	assert.Equal(t, "", s.RemoteURI)
+	assert.Nil(t, s.RouteSet)
+	assert.False(t, s.Established)
+	assert.Equal(t, uint32(0), s.LastInviteCSeq)
+
+	s.RemoteURI = "sip:alice@10.0.0.1"
+	s.RouteSet = []string{"sip:proxy@10.0.0.2;lr"}
+	s.Established = true
+	s.LastInviteCSeq = 1
+
+	assert.Equal(t, "sip:alice@10.0.0.1", s.RemoteURI)
+	assert.Equal(t, []string{"sip:proxy@10.0.0.2;lr"}, s.RouteSet)
+	assert.True(t, s.Established)
+	assert.Equal(t, uint32(1), s.LastInviteCSeq)
+}
+
+func TestManagerResolveNewFields(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.Active().RemoteURI = "sip:bob@10.0.0.1"
+	m.Active().Established = true
+
+	assert.Equal(t, "sip:bob@10.0.0.1", m.Resolve("dialog.call.remote_uri"))
+	assert.Equal(t, "true", m.Resolve("dialog.call.established"))
+
+	m.Active().Established = false
+	assert.Equal(t, "false", m.Resolve("dialog.call.established"))
+}
+
 func TestManagerDefaultDialog(t *testing.T) {
 	m := NewManager()
 	assert.Nil(t, m.Active())

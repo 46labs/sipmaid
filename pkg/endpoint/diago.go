@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/pion/srtp/v3"
 
+	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -62,18 +63,9 @@ type Diago struct {
 	// Message log — every inbound and outbound message for post-test audit.
 	msgLog []LoggedMessage
 
-	// Track the last Call-ID we used for sending requests, and the CSeq counter.
-	callID         string
-	cseq           uint32
-	lastInviteCSeq uint32
-
-	// Dialog state — populated from 2xx response to INVITE.
-	// Used for in-dialog requests (BYE, re-INVITE, etc.).
-	dialogFromTag    string // our From-tag from the INVITE
-	dialogToTag      string // remote To-tag from the 2xx
-	dialogRouteSet   []sip.Uri // Record-Route from 2xx (reversed)
-	dialogRemoteURI  *sip.Uri  // remote Contact from 2xx
-	dialogEstablished bool
+	// Dialog state managed by dialog.Manager. The active dialog holds
+	// Call-ID, CSeq, tags, route set, remote URI, and established flag.
+	dialogs *dialog.Manager
 
 	// Media fields — initialized in Start(), used after SDP exchange.
 	mediaSess *media.MediaSession
@@ -128,8 +120,10 @@ func (d *Diago) Name() string {
 func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.cfg = cfg
 	d.pendingTx = make(map[string]pendingTransaction)
-	d.callID = uuid.New().String()
-	d.cseq = 1
+	d.dialogs = dialog.NewManager()
+	d.dialogs.Set("default")
+	d.dialogs.Active().CallID = uuid.New().String()
+	d.dialogs.Active().CSeq = 1
 
 	host, portStr, err := net.SplitHostPort(cfg.Bind)
 	if err != nil {
@@ -353,7 +347,8 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// In-dialog requests (BYE, re-INVITE after dialog established) use
 	// dialog state: same Call-ID, From-tag, To-tag, Route set.
-	inDialog := d.dialogEstablished && method != sip.INVITE
+	ds := d.dialogs.Active()
+	inDialog := ds.Established && method != sip.INVITE
 
 	// Resolve the target address.
 	targetAddr := d.resolveTarget(step.To)
@@ -376,20 +371,23 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		Host:   targetHost,
 		Port:   targetPort,
 	}
-	if inDialog && d.dialogRemoteURI != nil {
-		recipientURI = *d.dialogRemoteURI
+	if inDialog && ds.RemoteURI != "" {
+		var parsed sip.Uri
+		if err := sip.ParseUri(ds.RemoteURI, &parsed); err == nil {
+			recipientURI = parsed
+		}
 	}
 
 	req := sip.NewRequest(method, recipientURI)
 
 	// From header — reuse tag for in-dialog.
 	fromParams := sip.NewParams()
-	if inDialog && d.dialogFromTag != "" {
-		fromParams.Add("tag", d.dialogFromTag)
+	if inDialog && ds.LocalTag != "" {
+		fromParams.Add("tag", ds.LocalTag)
 	} else {
 		tag := sip.GenerateTagN(16)
 		fromParams.Add("tag", tag)
-		d.dialogFromTag = tag
+		ds.LocalTag = tag
 	}
 	req.AppendHeader(&sip.FromHeader{
 		DisplayName: d.name,
@@ -404,8 +402,8 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// To header — include To-tag for in-dialog.
 	toParams := sip.NewParams()
-	if inDialog && d.dialogToTag != "" {
-		toParams.Add("tag", d.dialogToTag)
+	if inDialog && ds.RemoteTag != "" {
+		toParams.Add("tag", ds.RemoteTag)
 	}
 	req.AppendHeader(&sip.ToHeader{
 		DisplayName: step.To,
@@ -420,8 +418,11 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// Route headers from Record-Route (in-dialog only).
 	if inDialog {
-		for _, routeURI := range d.dialogRouteSet {
-			req.AppendHeader(&sip.RouteHeader{Address: routeURI})
+		for _, rs := range ds.RouteSet {
+			var parsed sip.Uri
+			if err := sip.ParseUri(rs, &parsed); err == nil {
+				req.AppendHeader(&sip.RouteHeader{Address: parsed})
+			}
 		}
 	}
 
@@ -436,17 +437,17 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	})
 
 	// Call-ID
-	callID := sip.CallIDHeader(d.callID)
+	callID := sip.CallIDHeader(ds.CallID)
 	req.AppendHeader(&callID)
 
 	// CSeq — ACK reuses the CSeq of the INVITE it acknowledges (RFC 3261 17.1.1.3).
 	var cseqVal uint32
 	if method == sip.ACK {
-		cseqVal = d.lastInviteCSeq
+		cseqVal = ds.LastInviteCSeq
 	} else {
 		cseqVal = d.nextCSeq()
 		if method == sip.INVITE {
-			d.lastInviteCSeq = cseqVal
+			ds.LastInviteCSeq = cseqVal
 		}
 	}
 	req.AppendHeader(&sip.CSeqHeader{
@@ -498,7 +499,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		d.mu.Lock()
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
 		d.mu.Unlock()
-		if !d.dialogEstablished {
+		if !ds.Established {
 			d.initRTP()
 			return nil
 		}
@@ -543,41 +544,43 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 // INVITE so that subsequent in-dialog requests (BYE, re-INVITE) include the
 // correct To-tag, Route set, and R-URI.
 func (d *Diago) captureDialogState(req *sip.Request, res *sip.Response) {
+	var localTag, remoteTag, remoteURI string
+
 	// Our From-tag (we sent the INVITE).
 	if from := res.From(); from != nil {
 		if tag, ok := from.Params.Get("tag"); ok {
-			d.dialogFromTag = tag
+			localTag = tag
 		}
 	}
 
 	// Remote To-tag from the 2xx.
 	if to := res.To(); to != nil {
 		if tag, ok := to.Params.Get("tag"); ok {
-			d.dialogToTag = tag
+			remoteTag = tag
 		}
 	}
 
 	// Remote Contact — used as R-URI for in-dialog requests.
 	if contact := res.Contact(); contact != nil {
-		uri := contact.Address
-		d.dialogRemoteURI = &uri
+		remoteURI = contact.Address.String()
 	}
 
 	// Record-Route → Route set. For UAC, reverse the order (per RFC 3261 12.1.2).
-	d.dialogRouteSet = nil
+	var routeSet []string
 	for _, h := range res.GetHeaders("Record-Route") {
 		rr, ok := h.(*sip.RecordRouteHeader)
 		if !ok {
 			continue
 		}
-		d.dialogRouteSet = append(d.dialogRouteSet, rr.Address)
+		routeSet = append(routeSet, rr.Address.String())
 	}
 	// Reverse for UAC.
-	for i, j := 0, len(d.dialogRouteSet)-1; i < j; i, j = i+1, j-1 {
-		d.dialogRouteSet[i], d.dialogRouteSet[j] = d.dialogRouteSet[j], d.dialogRouteSet[i]
+	for i, j := 0, len(routeSet)-1; i < j; i, j = i+1, j-1 {
+		routeSet[i], routeSet[j] = routeSet[j], routeSet[i]
 	}
 
-	d.dialogEstablished = true
+	d.dialogs.Track("", localTag, remoteTag, remoteURI, routeSet)
+	d.dialogs.Active().Established = true
 }
 
 // sendResponse builds and sends a SIP response to the last received request
@@ -874,6 +877,16 @@ func (d *Diago) Stop() error {
 	return nil
 }
 
+// SetDialog switches the active dialog by name (creates if new).
+func (d *Diago) SetDialog(name string) {
+	d.dialogs.Set(name)
+}
+
+// DialogManager returns the dialog manager for variable resolution.
+func (d *Diago) DialogManager() *dialog.Manager {
+	return d.dialogs
+}
+
 // MessageLog returns all messages seen by this endpoint.
 func (d *Diago) MessageLog() []LoggedMessage {
 	d.mu.Lock()
@@ -925,8 +938,9 @@ func (d *Diago) resolveTarget(name string) string {
 func (d *Diago) nextCSeq() uint32 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	val := d.cseq
-	d.cseq++
+	ds := d.dialogs.Active()
+	val := ds.CSeq
+	ds.CSeq++
 	return val
 }
 

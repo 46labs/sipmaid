@@ -47,6 +47,30 @@ func (m *Manager) Names() []string {
 	return names
 }
 
+// Track updates dialog state fields on the active dialog. Empty/nil values
+// are skipped so callers can update only the fields they have.
+func (m *Manager) Track(callID, localTag, remoteTag, remoteURI string, routeSet []string) {
+	s := m.Active()
+	if s == nil {
+		return
+	}
+	if callID != "" {
+		s.CallID = callID
+	}
+	if localTag != "" {
+		s.LocalTag = localTag
+	}
+	if remoteTag != "" {
+		s.RemoteTag = remoteTag
+	}
+	if remoteURI != "" {
+		s.RemoteURI = remoteURI
+	}
+	if len(routeSet) > 0 {
+		s.RouteSet = routeSet
+	}
+}
+
 func (m *Manager) Resolve(ref string) string {
 	parts := strings.SplitN(ref, ".", 3)
 	if len(parts) != 3 || parts[0] != "dialog" {
@@ -68,6 +92,13 @@ func (m *Manager) Resolve(ref string) string {
 		return s.LocalTag
 	case "remote_tag":
 		return s.RemoteTag
+	case "remote_uri":
+		return s.RemoteURI
+	case "established":
+		if s.Established {
+			return "true"
+		}
+		return "false"
 	default:
 		return ""
 	}
