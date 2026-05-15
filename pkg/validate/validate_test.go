@@ -188,3 +188,43 @@ func TestDUTOutboundAnnotation(t *testing.T) {
 	}
 	assert.Contains(t, rules, "dut_outbound_sdp")
 }
+
+func TestInvalidSDPAssertSubject(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{From: "DUT", To: "UAS", Assertions: []types.AssertRule{
+				{Domain: types.AssertSDP, Subject: "unknown-attr", Operator: types.AssertPresent},
+			}},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "assert_sdp_subject")
+}
+
+func TestValidSDPAssertSubject(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{From: "DUT", To: "UAS", Assertions: []types.AssertRule{
+				{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertEquals, Value: "AES_CM_128_HMAC_SHA1_80"},
+				{Domain: types.AssertSDP, Subject: "rtcp-mux", Operator: types.AssertPresent},
+				{Domain: types.AssertSDP, Subject: "direction", Operator: types.AssertEquals, Value: "sendrecv"},
+			}},
+		},
+	}
+	errs := Validate(td)
+	for _, e := range errs {
+		assert.NotEqual(t, "assert_sdp_subject", e.Rule, "valid SDP subjects should not error: %s", e.Message)
+	}
+}

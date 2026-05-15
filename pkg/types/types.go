@@ -58,6 +58,7 @@ type TestDefinition struct {
 	Benchmark     *BenchmarkConfig
 	From          *GenerateConfig
 	To            *GenerateConfig
+	Warnings      []string
 }
 
 // Participant represents a SIP endpoint or device under test in a scenario.

@@ -99,11 +99,15 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 					// Pre-media assertion — buffer until Note creates media step.
 					if rule, ok := parseMediaAssertAnnotation(attr.value); ok {
 						pendingMediaAssertions = append(pendingMediaAssertions, rule)
+					} else {
+						td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized assertion %q %q", attr.key, attr.value))
 					}
 				} else if lastStepIndex >= 0 {
 					// Post-message assertion — attach to most recent step.
 					if rule, ok := parseAssertAnnotation(attr.key, attr.value); ok {
 						td.Steps[lastStepIndex].Assertions = append(td.Steps[lastStepIndex].Assertions, rule)
+					} else {
+						td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized assertion %q %q", attr.key, attr.value))
 					}
 				}
 				continue

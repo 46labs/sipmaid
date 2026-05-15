@@ -280,6 +280,19 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 						Message: fmt.Sprintf("step %d: operator %q not valid for body.content assertions", i, a.Operator),
 					})
 				}
+			case types.AssertSDP:
+				validSDPSubjects := map[string]bool{
+					"crypto": true, "codec": true, "direction": true, "rtcp-mux": true,
+					"telephone-event": true, "cn": true, "ice-ufrag": true, "ice-pwd": true,
+					"candidate": true, "profile": true,
+				}
+				if !validSDPSubjects[a.Subject] {
+					errs = append(errs, Error{
+						Line:    lineHint,
+						Rule:    "assert_sdp_subject",
+						Message: fmt.Sprintf("step %d: unknown SDP assertion subject %q", i, a.Subject),
+					})
+				}
 			}
 		}
 

@@ -671,3 +671,21 @@ func TestBackwardCompatibility(t *testing.T) {
 		assert.Empty(t, step.Assertions, "v0.1.x steps should have no assertions")
 	}
 }
+
+func TestParseUnknownAssertWarning(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @assert.headr Contact present
+  %% @assert.unknown foo bar
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	assert.NotEmpty(t, td.Warnings, "should have warnings for unrecognized assertions")
+	assert.Len(t, td.Steps[0].Assertions, 0, "unrecognized assertions should not be added")
+}
