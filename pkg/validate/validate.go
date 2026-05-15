@@ -3,6 +3,7 @@
 package validate
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -58,6 +59,7 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkBindConflicts(td)...)
 	errs = append(errs, checkPatterns(td)...)
 	errs = append(errs, checkBenchmark(td)...)
+	errs = append(errs, checkSetupParams(td)...)
 	errs = append(errs, checkSteps(td, participantSet, transportByName)...)
 
 	return errs
@@ -197,6 +199,26 @@ func checkBenchmark(td *types.TestDefinition) []Error {
 		})
 	}
 
+	return errs
+}
+
+// checkSetupParams validates that setup/teardown params contain valid JSON.
+func checkSetupParams(td *types.TestDefinition) []Error {
+	var errs []Error
+	if td.Setup != nil && td.Setup.Params != nil {
+		if raw, ok := td.Setup.Params["_raw"]; ok && raw != "" {
+			if !json.Valid([]byte(raw)) {
+				errs = append(errs, Error{Rule: "setup_params_json", Message: "malformed @setup.params JSON"})
+			}
+		}
+	}
+	if td.Teardown != nil && td.Teardown.Params != nil {
+		if raw, ok := td.Teardown.Params["_raw"]; ok && raw != "" {
+			if !json.Valid([]byte(raw)) {
+				errs = append(errs, Error{Rule: "teardown_params_json", Message: "malformed @teardown.params JSON"})
+			}
+		}
+	}
 	return errs
 }
 

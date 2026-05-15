@@ -189,7 +189,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 		if startFailed {
 			stopEndpoints()
-			callTeardown(ctx, setupFn)
+			callTeardown(ctx, setupFn, td, cfg.registry)
 			continue
 		}
 
@@ -212,7 +212,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		}
 
 		stopEndpoints()
-		callTeardown(ctx, setupFn)
+		callTeardown(ctx, setupFn, td, cfg.registry)
 	}
 
 	if hasFailure {
@@ -288,12 +288,20 @@ func resolveParticipants(td *types.TestDefinition, vars *variables.Variables) {
 	}
 }
 
-// callTeardown calls Teardown on the setup function if it was invoked.
-func callTeardown(ctx context.Context, fn setup.Func) {
-	if fn == nil {
-		return
+// callTeardown invokes teardown logic. If a separate teardown hook is
+// configured (td.Teardown.Run differs from the setup hook), it is looked up
+// from the registry and its Teardown method is called. Otherwise the setup
+// hook's own Teardown method is used.
+func callTeardown(ctx context.Context, setupFn setup.Func, td *types.TestDefinition, reg *setup.Registry) {
+	if td.Teardown != nil && td.Teardown.Run != "" {
+		if teardownFn, ok := reg.Get(td.Teardown.Run); ok {
+			_ = teardownFn.Teardown(ctx)
+			return
+		}
 	}
-	_ = fn.Teardown(ctx)
+	if setupFn != nil {
+		_ = setupFn.Teardown(ctx)
+	}
 }
 
 // collectFiles expands directories to *.md files and returns all file paths.

@@ -209,6 +209,52 @@ func TestInvalidSDPAssertSubject(t *testing.T) {
 	assert.Contains(t, rules, "assert_sdp_subject")
 }
 
+func TestMalformedSetupParamsJSON(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
+		Setup: &types.SetupConfig{
+			Run:    "test.provision",
+			Params: map[string]string{"_raw": "{invalid json"},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "setup_params_json")
+}
+
+func TestValidSetupParamsJSON(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
+		Setup: &types.SetupConfig{
+			Run:    "test.provision",
+			Params: map[string]string{"_raw": `{"api_url": "https://example.com"}`},
+		},
+	}
+	errs := Validate(td)
+	for _, e := range errs {
+		assert.NotEqual(t, "setup_params_json", e.Rule)
+	}
+}
+
+func TestMalformedTeardownParamsJSON(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
+		Teardown: &types.SetupConfig{
+			Run:    "test.cleanup",
+			Params: map[string]string{"_raw": "not json at all"},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "teardown_params_json")
+}
+
 func TestValidSDPAssertSubject(t *testing.T) {
 	td := &types.TestDefinition{
 		Participants: []types.Participant{

@@ -688,6 +688,30 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 		}, true
 	}
 
+	// assert.tls.SUBJECT (recognized but not yet evaluated at runtime)
+	if strings.HasPrefix(rest, "tls.") {
+		subject := strings.TrimPrefix(rest, "tls.")
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{
+			Domain:   types.AssertTLS,
+			Subject:  subject,
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
+	// assert.ice.SUBJECT (recognized but not yet evaluated at runtime)
+	if strings.HasPrefix(rest, "ice.") {
+		subject := strings.TrimPrefix(rest, "ice.")
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{
+			Domain:   types.AssertICE,
+			Subject:  subject,
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
 	return types.AssertRule{}, false
 }
 

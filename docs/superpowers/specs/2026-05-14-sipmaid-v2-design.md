@@ -382,7 +382,7 @@ func (m *Manager) Resolve(ref string) string            // "{dialog.original.cal
 func (m *Manager) Names() []string                      // all dialog names
 ```
 
-`Manager.Resolve` is called by the variable interpolation system when it encounters `{dialog.<name>.<field>}` references. Supported fields: `call_id`, `local_tag`, `remote_tag`.
+`Manager.Resolve` is called by the variable interpolation system when it encounters `{dialog.<name>.<field>}` references. Supported fields: `call_id`, `local_tag`, `remote_tag`, `remote_uri`, `established`.
 
 **Dialog correlation**: The test author controls which dialog is active via `@dialog <name>`. The runner always knows the current dialog from the carry-forward state. `Track()` always mutates the active dialog — there is no inbound message correlation by Call-ID matching. The mermaid sequence diagram is the source of truth for which dialog a message belongs to. This avoids the complexity of runtime dialog matching and keeps the test file deterministic.
 

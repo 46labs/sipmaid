@@ -672,6 +672,48 @@ func TestBackwardCompatibility(t *testing.T) {
 	}
 }
 
+func TestParseTLSAssertAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15062 transport=tls
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @assert.tls.version >=1.2
+  %% @assert.tls.cert.san matches *.example.com
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps[0].Assertions, 2)
+	assert.Equal(t, types.AssertTLS, td.Steps[0].Assertions[0].Domain)
+	assert.Equal(t, "version", td.Steps[0].Assertions[0].Subject)
+	assert.Equal(t, types.AssertTLS, td.Steps[0].Assertions[1].Domain)
+	assert.Equal(t, "cert.san", td.Steps[0].Assertions[1].Subject)
+	assert.Empty(t, td.Warnings, "TLS assertions should not produce warnings")
+}
+
+func TestParseICEAssertAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @assert.ice.candidate present
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps[0].Assertions, 1)
+	assert.Equal(t, types.AssertICE, td.Steps[0].Assertions[0].Domain)
+	assert.Equal(t, "candidate", td.Steps[0].Assertions[0].Subject)
+	assert.Equal(t, types.AssertPresent, td.Steps[0].Assertions[0].Operator)
+	assert.Empty(t, td.Warnings, "ICE assertions should not produce warnings")
+}
+
 func TestParseUnknownAssertWarning(t *testing.T) {
 	input := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp

@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -539,6 +540,21 @@ func (r *Runner) resolveDialogRefs(s string) string {
 		ref := s[start+1 : start+end] // "dialog.name.field"
 		val := r.dm.Resolve(ref)
 		s = s[:start] + val + s[start+end+1:]
+	}
+	// Warn on any remaining unresolved {var} patterns
+	remaining := s
+	for {
+		idx := strings.Index(remaining, "{")
+		if idx == -1 {
+			break
+		}
+		endIdx := strings.Index(remaining[idx:], "}")
+		if endIdx == -1 {
+			break
+		}
+		ref := remaining[idx : idx+endIdx+1]
+		log.Printf("warning: unresolved variable %s", ref)
+		remaining = remaining[idx+endIdx+1:]
 	}
 	return s
 }
