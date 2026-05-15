@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/46labs/sipmaid/pkg/parser"
+	"github.com/46labs/sipmaid/pkg/validate"
 	"github.com/spf13/cobra"
 )
 
@@ -43,8 +44,21 @@ func runValidate(cmd *cobra.Command, args []string) error {
 		if name == "" {
 			name = "unnamed"
 		}
+
+		valErrs := validate.Validate(td)
+		if len(valErrs) > 0 {
+			fmt.Fprintf(os.Stderr, "✗ %s (%s)\n", path, name)
+			for _, e := range valErrs {
+				fmt.Fprintf(os.Stderr, "  %s\n", e)
+			}
+			hasErr = true
+			continue
+		}
 		fmt.Printf("✓ %s (%s) — %d participants, %d steps\n",
 			path, name, len(td.Participants), len(td.Steps))
+		for _, w := range td.Warnings {
+			fmt.Printf("  warning: %s\n", w)
+		}
 	}
 
 	if hasErr {
