@@ -872,12 +872,10 @@ func (r *Runner) expandBothParticipants(step types.Step) []string {
 		}
 		return out
 	}
-	// Final fallback: all controlled endpoints.
-	var out []string
-	for name := range r.endpoints {
-		out = append(out, name)
-	}
-	return out
+	// No dialog participants known — return empty. This makes unscoped "both"
+	// on a media step with no prior SIP exchange produce zero collectors,
+	// resulting in visible assertion failures rather than silent over-selection.
+	return nil
 }
 
 // mediaParticipants returns the distinct participant names that need collectors
