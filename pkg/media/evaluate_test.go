@@ -191,7 +191,7 @@ func TestEvaluate_RTCPPassthrough_HardFail(t *testing.T) {
 	stats := makeStats("alice")
 	r := media.EvaluateCheck("rtcp_passthrough", stats)
 	assert.False(t, r.Passed)
-	assert.Contains(t, r.Error, "not yet implemented")
+	assert.Contains(t, r.Error, "cross-leg")
 }
 
 func TestIsCrossLegCheck_True(t *testing.T) {

@@ -91,7 +91,7 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 		return assert.Result{
 			Rule:   rule,
 			Passed: false,
-			Error:  "check requires cross-leg comparison (not yet implemented)",
+			Error:  "check requires cross-leg comparison between two collector legs",
 		}
 
 	default:
