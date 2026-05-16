@@ -89,6 +89,9 @@ type Diago struct {
 	// observer is notified for every RTP packet read/written, if set.
 	observer RTPObserver
 
+	// lastTLSState captures the TLS connection state after the last handshake.
+	lastTLSState *tls.ConnectionState
+
 	// Recording state — set by RecordAudio, cleared by StopRecording.
 	recordCancel func()
 	recordFile   string
@@ -189,6 +192,13 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				return fmt.Errorf("diago %q: generate self-signed cert: %w", d.name, err)
 			}
 			tlsCfg.Certificates = []tls.Certificate{cert}
+		}
+		tlsCfg.VerifyConnection = func(state tls.ConnectionState) error {
+			cp := state
+			d.mu.Lock()
+			d.lastTLSState = &cp
+			d.mu.Unlock()
+			return nil
 		}
 		uaOpts = append(uaOpts, sipgo.WithUserAgenTLSConfig(tlsCfg))
 		d.tlsConfig = tlsCfg
@@ -1059,6 +1069,20 @@ func (d *Diago) NegotiatedSDP() []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.negotiatedSDP
+}
+
+// LastReceivedTransport returns the transport-layer context for the last received connection.
+func (d *Diago) LastReceivedTransport() TransportContext {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return TransportContext{TLS: d.lastTLSState}
+}
+
+// LastSentTransport returns the transport-layer context for the last sent connection.
+func (d *Diago) LastSentTransport() TransportContext {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return TransportContext{TLS: d.lastTLSState}
 }
 
 // captureLastSent extracts all headers and body from a sent SIP message

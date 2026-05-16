@@ -4,6 +4,7 @@ package endpoint
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"sync"
 	"time"
@@ -13,6 +14,11 @@ import (
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 )
+
+// TransportContext holds transport-layer metadata captured during a SIP connection.
+type TransportContext struct {
+	TLS *tls.ConnectionState
+}
 
 // Endpoint abstracts a SIP endpoint that can send and receive messages.
 // Implementations include Mock (for testing) and Diago (for real SIP).
@@ -59,6 +65,13 @@ type Endpoint interface {
 	// RTPSession returns the underlying *media.RTPSession for RTCP hook
 	// registration by the runner. Returns nil if RTP is not yet initialized.
 	RTPSession() *media.RTPSession
+
+	// LastReceivedTransport returns the transport-layer context captured for
+	// the last received SIP connection (e.g. TLS state after handshake).
+	LastReceivedTransport() TransportContext
+	// LastSentTransport returns the transport-layer context captured for
+	// the last sent SIP connection.
+	LastSentTransport() TransportContext
 }
 
 // Compile-time interface satisfaction checks.
@@ -215,6 +228,12 @@ func (m *Mock) SetRTPObserver(_ RTPObserver) {}
 
 // RTPSession returns nil for the mock endpoint.
 func (m *Mock) RTPSession() *media.RTPSession { return nil }
+
+// LastReceivedTransport returns an empty TransportContext for the mock endpoint.
+func (m *Mock) LastReceivedTransport() TransportContext { return TransportContext{} }
+
+// LastSentTransport returns an empty TransportContext for the mock endpoint.
+func (m *Mock) LastSentTransport() TransportContext { return TransportContext{} }
 
 // QueueResponse adds a step to the response channel, to be returned by Expect.
 func (m *Mock) QueueResponse(step types.Step) {
