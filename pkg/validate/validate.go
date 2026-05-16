@@ -287,6 +287,21 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 						Message: fmt.Sprintf("step %d: media assertion references undeclared participant %q", i, mar.Participant),
 					})
 				}
+				if mar.Participant == "both" {
+					controlledCount := 0
+					for _, p := range td.Participants {
+						if p.Type != types.ParticipantTypeDUT {
+							controlledCount++
+						}
+					}
+					if controlledCount > 2 {
+						errs = append(errs, Error{
+							Line:    lineHint,
+							Rule:    "media_assert_both_ambiguous",
+							Message: fmt.Sprintf("step %d: @assert.media both is ambiguous with %d controlled participants — use explicit participant names", i, controlledCount),
+						})
+					}
+				}
 				for propKey := range mar.Properties {
 					if !validMediaProperties[propKey] {
 						errs = append(errs, Error{

@@ -143,7 +143,11 @@ func (r *Runner) Run(ctx context.Context) Result {
 					}
 					ar = assertpkg.EvaluateBody(rule, contentType, string(body))
 				default:
-					ar = assertpkg.Result{Rule: rule, Passed: true} // TLS/ICE deferred
+					ar = assertpkg.Result{
+						Rule:   rule,
+						Passed: false,
+						Error:  fmt.Sprintf("assertion domain %q is not yet implemented", rule.Domain),
+					}
 				}
 
 				result.Assertions = append(result.Assertions, AssertResult{
@@ -175,17 +179,19 @@ func (r *Runner) Run(ctx context.Context) Result {
 						result.Passed = false
 					}
 				}
-				// Check-based assertions (ssrc_stable, bidirectional, etc.) — deferred to media collector.
+				// Check-based assertions (ssrc_stable, bidirectional, etc.) require media collector.
 				for _, check := range ma.Checks {
 					result.Assertions = append(result.Assertions, AssertResult{
 						StepIndex: step.Index,
 						Dialog:    r.dm.ActiveName(),
 						Result: assertpkg.Result{
 							Rule:   types.AssertRule{Domain: types.AssertMedia, Subject: check, Operator: types.AssertPresent},
-							Passed: true,
-							Actual: "deferred — requires media collector",
+							Passed: false,
+							Error:  fmt.Sprintf("media check %q requires media collector (not yet implemented)", check),
 						},
 					})
+					failed = true
+					result.Passed = false
 				}
 			}
 		}

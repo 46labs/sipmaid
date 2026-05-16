@@ -636,9 +636,9 @@ func TestRunnerMediaPropertyAssertionCodecFails(t *testing.T) {
 	}
 }
 
-func TestRunnerMediaCheckDeferred(t *testing.T) {
+func TestRunnerMediaCheckUnimplementedFails(t *testing.T) {
 	td := &types.TestDefinition{
-		Name:    "media-check-deferred",
+		Name:    "media-check-unimplemented",
 		Timeout: 5 * time.Second,
 		Participants: []types.Participant{
 			{Name: "UAC", Type: types.ParticipantTypeSIP},
@@ -664,9 +664,9 @@ func TestRunnerMediaCheckDeferred(t *testing.T) {
 	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
 	result := r.Run(context.Background())
 
-	// Deferred checks should pass (they are stubs).
-	if !result.Passed {
-		t.Errorf("expected deferred checks to pass, got error: %v", result.Error)
+	// Unimplemented media checks must fail honestly.
+	if result.Passed {
+		t.Error("expected unimplemented media checks to fail")
 	}
 
 	var mediaAsserts []AssertResult
@@ -676,11 +676,14 @@ func TestRunnerMediaCheckDeferred(t *testing.T) {
 		}
 	}
 	if len(mediaAsserts) != 2 {
-		t.Fatalf("expected 2 deferred media assertions, got %d", len(mediaAsserts))
+		t.Fatalf("expected 2 media assertions, got %d", len(mediaAsserts))
 	}
 	for _, ma := range mediaAsserts {
-		if !ma.Result.Passed {
-			t.Errorf("deferred check should pass: %s", ma.Result.Error)
+		if ma.Result.Passed {
+			t.Errorf("unimplemented media check should fail, got passed for %q", ma.Result.Rule.Subject)
+		}
+		if ma.Result.Error == "" {
+			t.Error("unimplemented media check should have error message")
 		}
 	}
 }
@@ -973,6 +976,44 @@ func TestRunnerBenchmarkSkipped(t *testing.T) {
 	// The benchmark guard is in run.go (sipmaid.Run), not in the runner itself.
 	// Verify the runner still works (it won't skip on its own — the guard is upstream).
 	_ = td
+}
+
+func TestRunnerUnimplementedTLSAssertionFails(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "tls-assert-unimplemented",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index: 0, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+				Assertions: []types.AssertRule{
+					{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertEquals, Value: "1.2"},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+
+	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
+	result := r.Run(context.Background())
+
+	if result.Passed {
+		t.Error("expected test to fail with unimplemented TLS assertion")
+	}
+	if len(result.Assertions) != 1 {
+		t.Fatalf("expected 1 assertion, got %d", len(result.Assertions))
+	}
+	if result.Assertions[0].Result.Passed {
+		t.Error("TLS assertion should fail when not implemented")
+	}
+	if result.Assertions[0].Result.Error == "" {
+		t.Error("TLS assertion should have error message")
+	}
 }
 
 func contains(s, substr string) bool {

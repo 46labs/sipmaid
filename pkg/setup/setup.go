@@ -19,6 +19,15 @@ type Func interface {
 	Teardown(ctx context.Context) error
 }
 
+// FuncWithTeardownParams is an optional extension of Func that accepts
+// parameters during teardown. Hooks that implement this interface will
+// receive @teardown.params when available; otherwise the base Teardown()
+// is called.
+type FuncWithTeardownParams interface {
+	Func
+	TeardownWithParams(ctx context.Context, params json.RawMessage) error
+}
+
 // Registry maps names to Func implementations.
 type Registry struct {
 	funcs map[string]Func

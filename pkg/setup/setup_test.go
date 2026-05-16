@@ -68,6 +68,60 @@ func TestRegistrySetupReturnsVariables(t *testing.T) {
 	}
 }
 
+type mockTeardownWithParams struct {
+	teardownParams json.RawMessage
+	baseCalled     bool
+}
+
+func (m *mockTeardownWithParams) Setup(ctx context.Context, params json.RawMessage) (*variables.Variables, error) {
+	return variables.New(), nil
+}
+
+func (m *mockTeardownWithParams) Teardown(ctx context.Context) error {
+	m.baseCalled = true
+	return nil
+}
+
+func (m *mockTeardownWithParams) TeardownWithParams(ctx context.Context, params json.RawMessage) error {
+	m.teardownParams = params
+	return nil
+}
+
+func TestFuncWithTeardownParams(t *testing.T) {
+	mock := &mockTeardownWithParams{}
+	// Verify it satisfies both interfaces.
+	var _ Func = mock
+	var _ FuncWithTeardownParams = mock
+
+	err := mock.TeardownWithParams(context.Background(), json.RawMessage(`{"cleanup": true}`))
+	if err != nil {
+		t.Fatalf("TeardownWithParams error: %v", err)
+	}
+	if string(mock.teardownParams) != `{"cleanup": true}` {
+		t.Errorf("params = %s", mock.teardownParams)
+	}
+	if mock.baseCalled {
+		t.Error("base Teardown should not have been called")
+	}
+}
+
+func TestFuncWithTeardownParamsFallsBackToBase(t *testing.T) {
+	// A Func that does NOT implement FuncWithTeardownParams should use base Teardown.
+	mock := &mockSetup{}
+	var fn Func = mock
+	_, isTDP := fn.(FuncWithTeardownParams)
+	if isTDP {
+		t.Error("mockSetup should not implement FuncWithTeardownParams")
+	}
+	err := fn.Teardown(context.Background())
+	if err != nil {
+		t.Fatalf("Teardown error: %v", err)
+	}
+	if !mock.teardownCalled {
+		t.Error("base Teardown should have been called")
+	}
+}
+
 func TestRegistryTeardown(t *testing.T) {
 	reg := NewRegistry()
 	mock := &mockSetup{}

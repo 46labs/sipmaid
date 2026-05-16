@@ -197,6 +197,37 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		}
 	}
 
+	// If there are pending media assertions or media attributes without a
+	// closing Note, create a media step so they are not silently dropped.
+	if len(pendingMediaAssertions) > 0 || hasMediaAttrs(pending) {
+		step := types.Step{
+			Index: stepIdx,
+			Type:  types.StepTypeMedia,
+		}
+		if currentDialog != "" {
+			step.Dialog = currentDialog
+		}
+		if hasMediaAttrs(pending) {
+			applyStepAttrs(&step, pending)
+			// Remove consumed media attrs from pending.
+			var remaining []attribute
+			for _, a := range pending {
+				if a.key != "media" && !strings.HasPrefix(a.key, "media.") {
+					remaining = append(remaining, a)
+				}
+			}
+			pending = remaining
+		}
+		if step.Media == nil {
+			step.Media = &types.MediaConfig{}
+		}
+		if len(pendingMediaAssertions) > 0 {
+			step.Media.Assertions = append(step.Media.Assertions, pendingMediaAssertions...)
+			pendingMediaAssertions = nil
+		}
+		td.Steps = append(td.Steps, step)
+	}
+
 	// If there are still pending attributes and no steps/participants consumed
 	// them, apply as config.
 	if len(pending) > 0 {

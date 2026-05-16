@@ -731,3 +731,65 @@ func TestParseUnknownAssertWarning(t *testing.T) {
 	assert.NotEmpty(t, td.Warnings, "should have warnings for unrecognized assertions")
 	assert.Len(t, td.Steps[0].Assertions, 0, "unrecognized assertions should not be added")
 }
+
+func TestParseMediaWithoutNote(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+
+  %% @media sendrecv 3s
+  %% @assert.media UAC srtp=sdes
+  %% @assert.media both bidirectional
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+
+	// Should have created a media step even without a closing Note.
+	var mediaStep *types.Step
+	for i := range td.Steps {
+		if td.Steps[i].Type == types.StepTypeMedia {
+			mediaStep = &td.Steps[i]
+			break
+		}
+	}
+	require.NotNil(t, mediaStep, "media step should be created without closing Note")
+	require.NotNil(t, mediaStep.Media)
+	assert.Equal(t, types.MediaDirectionSendRecv, mediaStep.Media.Direction)
+	assert.Equal(t, 3*time.Second, mediaStep.Media.Duration)
+	assert.Len(t, mediaStep.Media.Assertions, 2)
+}
+
+func TestParseMediaAssertionsOnlyWithoutNote(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+
+  %% @assert.media UAC srtp=sdes
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+
+	var mediaStep *types.Step
+	for i := range td.Steps {
+		if td.Steps[i].Type == types.StepTypeMedia {
+			mediaStep = &td.Steps[i]
+			break
+		}
+	}
+	require.NotNil(t, mediaStep, "media step should be created for orphaned @assert.media")
+	require.NotNil(t, mediaStep.Media)
+	assert.Len(t, mediaStep.Media.Assertions, 1)
+	assert.Equal(t, "UAC", mediaStep.Media.Assertions[0].Participant)
+}

@@ -339,3 +339,48 @@ func TestValidMediaPropertyAndCheck(t *testing.T) {
 		assert.NotEqual(t, "media_assert_check", e.Rule, "valid media check should not error: %s", e.Message)
 	}
 }
+
+func TestMediaAssertBothAmbiguous(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAC"},
+			{Name: "UAS"},
+			{Name: "PROXY"},
+		},
+		Steps: []types.Step{
+			{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{
+					{Participant: "both", Checks: []string{"bidirectional"}},
+				},
+			}},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "media_assert_both_ambiguous")
+}
+
+func TestMediaAssertBothValidWithTwoControlled(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAC"},
+			{Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{
+					{Participant: "both", Checks: []string{"bidirectional"}},
+				},
+			}},
+		},
+	}
+	errs := Validate(td)
+	for _, e := range errs {
+		assert.NotEqual(t, "media_assert_both_ambiguous", e.Rule)
+	}
+}

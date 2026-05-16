@@ -360,21 +360,33 @@ func resolveParticipants(td *types.TestDefinition, vars *variables.Variables) {
 // never called on the teardown hook instance. This is a constraint of the setup.Func
 // interface where Teardown() is designed to clean up its own Setup()'s resources.
 //
-// NOTE: @teardown.params is parsed and validated but not yet passed to the
-// teardown hook. The setup.Func interface's Teardown() method does not accept
-// params. A future change will extend the interface or use context values.
+// If the hook implements setup.FuncWithTeardownParams and @teardown.params is set,
+// TeardownWithParams is called with the raw JSON. Otherwise the base Teardown() is used.
 func callTeardown(ctx context.Context, setupFn setup.Func, td *types.TestDefinition, reg *setup.Registry) error {
+	var fn setup.Func
 	if td.Teardown != nil && td.Teardown.Run != "" {
-		teardownFn, ok := reg.Get(td.Teardown.Run)
+		var ok bool
+		fn, ok = reg.Get(td.Teardown.Run)
 		if !ok {
 			return fmt.Errorf("teardown hook %q not registered", td.Teardown.Run)
 		}
-		return teardownFn.Teardown(ctx)
+	} else if setupFn != nil {
+		fn = setupFn
 	}
-	if setupFn != nil {
-		return setupFn.Teardown(ctx)
+
+	if fn == nil {
+		return nil
 	}
-	return nil
+
+	// If teardown params exist and the hook supports them, use TeardownWithParams.
+	if td.Teardown != nil && td.Teardown.Params != nil {
+		if fwp, ok := fn.(setup.FuncWithTeardownParams); ok {
+			params := marshalParams(td.Teardown.Params)
+			return fwp.TeardownWithParams(ctx, params)
+		}
+	}
+
+	return fn.Teardown(ctx)
 }
 
 // collectFiles expands directories to *.md files and returns all file paths.
