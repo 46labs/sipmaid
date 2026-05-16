@@ -15,8 +15,11 @@ import (
 	"github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
+	"github.com/emiago/diago/media"
+	"github.com/pion/rtcp"
 )
 
 const defaultStepTimeout = 5 * time.Second
@@ -55,11 +58,12 @@ type StepResult struct {
 
 // Runner executes a test definition against a set of endpoints.
 type Runner struct {
-	td                 *types.TestDefinition
-	endpoints          map[string]endpoint.Endpoint
-	dm                 *dialog.Manager
-	vars               *variables.Variables
-	dialogParticipants map[string]map[string]bool // dialog name -> set of controlled participant names
+	td                   *types.TestDefinition
+	endpoints            map[string]endpoint.Endpoint
+	dm                   *dialog.Manager
+	vars                 *variables.Variables
+	dialogParticipants   map[string]map[string]bool // dialog name -> set of controlled participant names
+	lastMediaCollectors  map[string]*mediapkg.Collector
 }
 
 // New creates a Runner for the given test definition and endpoint map.
@@ -112,7 +116,44 @@ func (r *Runner) Run(ctx context.Context) Result {
 		// Resolve variables in step headers
 		resolvedStep := r.resolveStep(step)
 
+		// Set up media collectors BEFORE executing media steps with check assertions.
+		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
+			r.lastMediaCollectors = make(map[string]*mediapkg.Collector)
+			participants := r.mediaParticipants(step)
+			for _, name := range participants {
+				c := mediapkg.New(name)
+				if ep, ok := r.endpoints[name]; ok {
+					ep.SetRTPObserver(c)
+					if rtpSess := ep.RTPSession(); rtpSess != nil {
+						rtpSess.OnReadRTCP(func(_ rtcp.Packet, _ media.RTPReadStats) {
+							c.OnRTCPRead()
+						})
+						rtpSess.OnWriteRTCP(func(_ rtcp.Packet, _ media.RTPWriteStats) {
+							c.OnRTCPWrite()
+						})
+					}
+				}
+				c.Start()
+				r.lastMediaCollectors[name] = c
+			}
+		}
+
 		sr := r.executeStep(ctx, resolvedStep)
+
+		// Stop collectors AFTER media step execution.
+		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
+			for name, c := range r.lastMediaCollectors {
+				c.Stop()
+				if ep, ok := r.endpoints[name]; ok {
+					ep.SetRTPObserver(nil)
+					if rtpSess := ep.RTPSession(); rtpSess != nil {
+						rtpSess.OnReadRTCP(nil)
+						rtpSess.OnWriteRTCP(nil)
+					}
+				}
+			}
+		}
+
 		sr.Dialog = r.dm.ActiveName()
 		result.Steps = append(result.Steps, sr)
 
@@ -200,19 +241,21 @@ func (r *Runner) Run(ctx context.Context) Result {
 						result.Passed = false
 					}
 				}
-				// Check-based assertions (ssrc_stable, bidirectional, etc.) require media collector.
-				for _, check := range ma.Checks {
-					result.Assertions = append(result.Assertions, AssertResult{
-						StepIndex: step.Index,
-						Dialog:    r.dm.ActiveName(),
-						Result: assertpkg.Result{
-							Rule:   types.AssertRule{Domain: types.AssertMedia, Subject: check, Operator: types.AssertPresent},
-							Passed: false,
-							Error:  fmt.Sprintf("media check %q requires media collector (not yet implemented)", check),
-						},
-					})
-					failed = true
-					result.Passed = false
+				// Check-based assertions evaluated against collected RTP/RTCP stats.
+				if len(ma.Checks) > 0 {
+					stats := r.getCollectorStats(ma.Participant)
+					for _, check := range ma.Checks {
+						ar := mediapkg.EvaluateCheck(check, stats)
+						result.Assertions = append(result.Assertions, AssertResult{
+							StepIndex: step.Index,
+							Dialog:    r.dm.ActiveName(),
+							Result:    ar,
+						})
+						if !ar.Passed {
+							failed = true
+							result.Passed = false
+						}
+					}
 				}
 			}
 		}
@@ -784,4 +827,46 @@ func stepLabel(step types.Step) string {
 		method = fmt.Sprintf("%d %s", step.StatusCode, step.Method)
 	}
 	return fmt.Sprintf("%s -> %s: %s", step.From, step.To, method)
+}
+
+// getCollectorStats returns the Stats snapshot for the named participant from
+// the most recently created set of media collectors. If no collector exists for
+// the participant, an empty Stats with the participant name is returned.
+func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
+	if r.lastMediaCollectors == nil {
+		return mediapkg.Stats{Participant: participant}
+	}
+	if c, ok := r.lastMediaCollectors[participant]; ok {
+		return c.Stats()
+	}
+	return mediapkg.Stats{Participant: participant}
+}
+
+// mediaParticipants returns the distinct participant names that need collectors
+// for the media assertions on the given step. "both" expands to step.From and
+// step.To; any other non-empty participant name is used directly.
+func (r *Runner) mediaParticipants(step types.Step) []string {
+	seen := make(map[string]bool)
+	if step.Media != nil {
+		for _, ma := range step.Media.Assertions {
+			if len(ma.Checks) == 0 {
+				continue // no checks — no collector needed
+			}
+			if ma.Participant == "both" {
+				if step.From != "" {
+					seen[step.From] = true
+				}
+				if step.To != "" {
+					seen[step.To] = true
+				}
+			} else if ma.Participant != "" {
+				seen[ma.Participant] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	return out
 }

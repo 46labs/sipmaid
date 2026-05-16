@@ -638,6 +638,9 @@ func TestRunnerMediaPropertyAssertionCodecFails(t *testing.T) {
 }
 
 func TestRunnerMediaCheckUnimplementedFails(t *testing.T) {
+	// With real collector wiring, check-based assertions produce genuine results
+	// from the collected stats (no RTP with mock endpoints => checks fail).
+	// Error messages must NOT contain "not yet implemented".
 	td := &types.TestDefinition{
 		Name:    "media-check-unimplemented",
 		Timeout: 5 * time.Second,
@@ -652,7 +655,7 @@ func TestRunnerMediaCheckUnimplementedFails(t *testing.T) {
 					Direction: types.MediaDirectionSendRecv,
 					Duration:  100 * time.Millisecond,
 					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Checks: []string{"ssrc_stable", "bidirectional"}},
+						{Participant: "UAC", Checks: []string{"ssrc_stable", "bidirectional"}},
 					},
 				},
 			},
@@ -665,9 +668,9 @@ func TestRunnerMediaCheckUnimplementedFails(t *testing.T) {
 	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
 	result := r.Run(context.Background())
 
-	// Unimplemented media checks must fail honestly.
+	// Checks still fail (no real RTP with mock endpoints).
 	if result.Passed {
-		t.Error("expected unimplemented media checks to fail")
+		t.Error("expected media checks to fail with mock endpoints (no real RTP)")
 	}
 
 	var mediaAsserts []AssertResult
@@ -681,10 +684,11 @@ func TestRunnerMediaCheckUnimplementedFails(t *testing.T) {
 	}
 	for _, ma := range mediaAsserts {
 		if ma.Result.Passed {
-			t.Errorf("unimplemented media check should fail, got passed for %q", ma.Result.Rule.Subject)
+			t.Errorf("media check should fail with no RTP traffic, got passed for %q", ma.Result.Rule.Subject)
 		}
-		if ma.Result.Error == "" {
-			t.Error("unimplemented media check should have error message")
+		// Error messages must not say "not yet implemented" — real evaluation is happening.
+		if strings.Contains(ma.Result.Error, "not yet implemented") {
+			t.Errorf("check %q: error should not say 'not yet implemented', got: %q", ma.Result.Rule.Subject, ma.Result.Error)
 		}
 	}
 }
@@ -1115,6 +1119,45 @@ func TestRunnerMediaAssertBothWithoutNote(t *testing.T) {
 	}
 	if !mediaAsserts[0].Result.Passed {
 		t.Errorf("both codec=PCMU should pass when both have PCMU: %s", mediaAsserts[0].Result.Error)
+	}
+}
+
+func TestRunner_MediaCollectorCrossLeg(t *testing.T) {
+	// rtcp_passthrough is a cross-leg check that cannot be evaluated by a
+	// single collector — it must produce a hard failure with "cross-leg" in
+	// the error, not "not yet implemented".
+	td := &types.TestDefinition{
+		Name: "cross-leg-test",
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index: 0,
+				Type:  types.StepTypeMedia,
+				From:  "UAC",
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Duration: 50 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "UAC", Checks: []string{"rtcp_passthrough"}},
+					},
+				},
+			},
+		},
+	}
+	uac := endpoint.NewMock("UAC")
+	endpoints := map[string]endpoint.Endpoint{"UAC": uac}
+	result := New(td, endpoints, nil).Run(context.Background())
+
+	if len(result.Assertions) != 1 {
+		t.Fatalf("expected 1 assertion, got %d", len(result.Assertions))
+	}
+	if result.Assertions[0].Result.Passed {
+		t.Error("cross-leg check rtcp_passthrough should fail")
+	}
+	if !strings.Contains(result.Assertions[0].Result.Error, "cross-leg") {
+		t.Errorf("expected error to contain 'cross-leg', got: %q", result.Assertions[0].Result.Error)
 	}
 }
 
