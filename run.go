@@ -252,6 +252,14 @@ func convertResult(r runner.Result, _ *types.TestDefinition) report.FunctionalRe
 			Result:    a.Result,
 		})
 	}
+	for _, name := range r.Dialogs {
+		if trans, ok := r.DialogTransitions[name]; ok {
+			fr.DialogTransitions = append(fr.DialogTransitions, report.DialogTransition{
+				Name:        name,
+				Transitions: trans,
+			})
+		}
+	}
 	return fr
 }
 
@@ -280,16 +288,18 @@ func marshalParams(params map[string]string) json.RawMessage {
 	return b
 }
 
-// resolveParticipants replaces {var} placeholders in participant Bind and
-// Target fields with values from the setup variables.
+// resolveParticipants replaces {var} placeholders in participant string
+// fields with values from the setup variables. vars.Resolve returns the
+// input unchanged if there are no {...} patterns, so this is safe for all fields.
 func resolveParticipants(td *types.TestDefinition, vars *variables.Variables) {
 	for i := range td.Participants {
-		if td.Participants[i].Bind != "" {
-			td.Participants[i].Bind = vars.Resolve(td.Participants[i].Bind)
-		}
-		if td.Participants[i].Target != "" {
-			td.Participants[i].Target = vars.Resolve(td.Participants[i].Target)
-		}
+		p := &td.Participants[i]
+		p.Bind = vars.Resolve(p.Bind)
+		p.Target = vars.Resolve(p.Target)
+		p.TLSServerName = vars.Resolve(p.TLSServerName)
+		p.SRTPCrypto = vars.Resolve(p.SRTPCrypto)
+		p.Transport = vars.Resolve(p.Transport)
+		p.SRTP = vars.Resolve(p.SRTP)
 	}
 }
 
@@ -297,6 +307,11 @@ func resolveParticipants(td *types.TestDefinition, vars *variables.Variables) {
 // configured (td.Teardown.Run differs from the setup hook), it is looked up
 // from the registry and its Teardown method is called. Otherwise the setup
 // hook's own Teardown method is used.
+//
+// Separate teardown hooks (td.Teardown.Run != td.Setup.Run) must be independently
+// stateless — they cannot depend on state created during Setup() since Setup() was
+// never called on the teardown hook instance. This is a constraint of the setup.Func
+// interface where Teardown() is designed to clean up its own Setup()'s resources.
 //
 // NOTE: @teardown.params is parsed and validated but not yet passed to the
 // teardown hook. The setup.Func interface's Teardown() method does not accept

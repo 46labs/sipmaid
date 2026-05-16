@@ -420,6 +420,8 @@ func (m *Manager) Names() []string                      // all dialog names
 %% @teardown.params <json>            Teardown parameters
 ```
 
+Separate teardown hooks must be stateless — they run without a preceding Setup() call on the same hook instance. If teardown depends on setup state, use the same hook name for both @setup.run and @teardown.run.
+
 ### Benchmark annotations
 
 When the parser encounters any benchmark annotation (`@cps`, `@concurrency`, `@duration`, `@ramp`, `@call.duration`), it populates `BenchmarkConfig`. The runner checks `Benchmark != nil` to select benchmark mode.
@@ -490,6 +492,7 @@ When the parser encounters any benchmark annotation (`@cps`, `@concurrency`, `@d
 - Assertions attach to and evaluate against the immediately preceding executed step.
 - `contains` on `Allow` splits the header value on commas and checks set membership. On other headers, it is a substring match on the full header value.
 - TLS assertions evaluate against `tls.ConnectionState` captured during the endpoint's TLS handshake. Asserting TLS on a non-TLS transport is a validation error caught pre-run.
+- TLS version comparisons (`>=1.2`, `<=1.3`) are stored with operator `equals` and the full comparison string as the value. The TLS evaluator parses the comparison prefix from the value at evaluation time. This avoids adding comparison operators to the general AssertOp enum for a single domain's syntax.
 - If an assertion requires context that is not present (e.g., `@assert.sdp.crypto` on a message with no SDP body), the assertion fails with actual value "no SDP body present". Missing context is a failure, not a skip — silent skips hide real bugs.
 
 **DUT-originated messages**: When the DUT sends a message to a controlled participant (e.g., `DUT->>PROXY: NOTIFY`), pre-step annotations like `@header` and `@body.*` do not apply — the controlled participant is the receiver, not the sender, and cannot construct the outbound message. Pre-step `@header`/`@body.*` annotations on a DUT-originated step are a validation error caught pre-run. Use post-step assertions (`@assert.header`, `@assert.body.type`, `@assert.body.content`) to validate what the DUT sent.

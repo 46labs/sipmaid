@@ -684,3 +684,113 @@ func TestRunnerMediaCheckDeferred(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerMediaVerifyUAC(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-verify-uac",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  100 * time.Millisecond,
+					Verify:    types.MediaVerifyUAC,
+				},
+			},
+		},
+	}
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
+
+	r := New(td, endpoints, nil)
+	result := r.Run(context.Background())
+
+	// UAC should have been the recording target, not UAS.
+	// Mock doesn't actually record, but we verify the step passes.
+	if !result.Passed {
+		t.Errorf("media verify uac should pass: %v", result.Error)
+	}
+}
+
+func TestRunnerMediaVerifyUAS(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-verify-uas",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  100 * time.Millisecond,
+					Verify:    types.MediaVerifyUAS,
+				},
+			},
+		},
+	}
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
+
+	r := New(td, endpoints, nil)
+	result := r.Run(context.Background())
+
+	if !result.Passed {
+		t.Errorf("media verify uas should pass: %v", result.Error)
+	}
+}
+
+func TestRunnerDialogTransitions(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "transition-test",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, Dialog: "call", From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+			{Index: 1, Dialog: "call", From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse},
+		},
+	}
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	uac.QueueResponse(types.Step{StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
+	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
+
+	r := New(td, endpoints, nil)
+	result := r.Run(context.Background())
+
+	if result.DialogTransitions == nil {
+		t.Fatal("expected DialogTransitions to be populated")
+	}
+	trans, ok := result.DialogTransitions["call"]
+	if !ok {
+		t.Fatal("expected transitions for 'call' dialog")
+	}
+	if !contains(trans, "init") {
+		t.Errorf("expected transitions to contain 'init', got %q", trans)
+	}
+}
+
+func contains(s, substr string) bool {
+	return len(s) >= len(substr) && searchSubstring(s, substr)
+}
+
+func searchSubstring(s, substr string) bool {
+	for i := 0; i+len(substr) <= len(s); i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
+}

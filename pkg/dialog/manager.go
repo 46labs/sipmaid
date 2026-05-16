@@ -47,6 +47,20 @@ func (m *Manager) Names() []string {
 	return names
 }
 
+// Transitions returns a map of dialog name to a human-readable transition
+// string (e.g., "init -> dialing -> answered -> terminated").
+func (m *Manager) Transitions() map[string]string {
+	result := make(map[string]string, len(m.dialogs))
+	for name, state := range m.dialogs {
+		phases := make([]string, len(state.PhaseHistory))
+		for i, p := range state.PhaseHistory {
+			phases[i] = string(p)
+		}
+		result[name] = strings.Join(phases, " -> ")
+	}
+	return result
+}
+
 // Track updates dialog state fields on the active dialog. Empty/nil values
 // are skipped so callers can update only the fields they have.
 func (m *Manager) Track(callID, localTag, remoteTag, remoteURI string, routeSet []string) {

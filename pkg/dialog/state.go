@@ -35,6 +35,7 @@ const (
 type State struct {
 	Name           string
 	Phase          Phase
+	PhaseHistory   []Phase // append-only log of phases this dialog has been in
 	CallID         string
 	LocalTag       string
 	RemoteTag      string
@@ -48,8 +49,9 @@ type State struct {
 
 func NewState(name string) *State {
 	return &State{
-		Name:  name,
-		Phase: PhaseInit,
+		Name:         name,
+		Phase:        PhaseInit,
+		PhaseHistory: []Phase{PhaseInit},
 	}
 }
 
@@ -108,10 +110,12 @@ func (s *State) Transition(event Event) error {
 
 	if event == EventReInviteRejected && s.preUpdatePhase != "" {
 		s.Phase = s.preUpdatePhase
+		s.PhaseHistory = append(s.PhaseHistory, s.preUpdatePhase)
 		s.preUpdatePhase = ""
 		return nil
 	}
 
 	s.Phase = next
+	s.PhaseHistory = append(s.PhaseHistory, next)
 	return nil
 }

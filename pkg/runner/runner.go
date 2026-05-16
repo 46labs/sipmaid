@@ -23,13 +23,14 @@ const defaultStepTimeout = 5 * time.Second
 
 // Result holds the outcome of a complete test run.
 type Result struct {
-	Name       string
-	Passed     bool
-	Duration   time.Duration
-	Steps      []StepResult
-	Assertions []AssertResult
-	Dialogs    []string // dialog names in declaration order
-	Error      error
+	Name              string
+	Passed            bool
+	Duration          time.Duration
+	Steps             []StepResult
+	Assertions        []AssertResult
+	Dialogs           []string          // dialog names in declaration order
+	DialogTransitions map[string]string  // dialog name -> "init -> dialing -> answered -> ..."
+	Error             error
 }
 
 // AssertResult pairs a step-level assertion with its dialog context.
@@ -205,6 +206,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 	}
 
 	result.Dialogs = r.dm.Names()
+	result.DialogTransitions = r.dm.Transitions()
 	result.Duration = time.Since(start)
 	return result
 }
@@ -427,9 +429,23 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	}
 
 	if mc.Verify != types.MediaVerifyNone && mc.Verify != "" {
-		// Record on the opposite side from the player.
-		if ep, ok := r.endpoints[step.To]; ok {
-			recordEP = ep
+		switch mc.Verify {
+		case types.MediaVerifyUAC:
+			// Record what UAC receives (from the UAC endpoint's perspective).
+			if ep, ok := r.endpoints[step.From]; ok {
+				recordEP = ep
+			}
+		case types.MediaVerifyUAS:
+			// Record what UAS receives.
+			if ep, ok := r.endpoints[step.To]; ok {
+				recordEP = ep
+			}
+		case types.MediaVerifyBoth:
+			// Record on the To side (existing behavior — both-side recording
+			// requires two recorders which is a media collector feature).
+			if ep, ok := r.endpoints[step.To]; ok {
+				recordEP = ep
+			}
 		}
 	}
 

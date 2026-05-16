@@ -260,3 +260,48 @@ func TestManagerDefaultDialog(t *testing.T) {
 	assert.Nil(t, m.Active())
 	assert.Equal(t, "", m.ActiveName())
 }
+
+func TestPhaseHistory(t *testing.T) {
+	s := NewState("call")
+	assert.Equal(t, []Phase{PhaseInit}, s.PhaseHistory)
+
+	require.NoError(t, s.Transition(EventInviteSent))
+	assert.Equal(t, []Phase{PhaseInit, PhaseDialing}, s.PhaseHistory)
+
+	require.NoError(t, s.Transition(EventAnswered))
+	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswered}, s.PhaseHistory)
+
+	require.NoError(t, s.Transition(EventBye))
+	require.NoError(t, s.Transition(EventByeOK))
+	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswered, PhaseTerminating, PhaseTerminated}, s.PhaseHistory)
+}
+
+func TestPhaseHistoryReInviteRejected(t *testing.T) {
+	s := NewState("call")
+	s.Phase = PhaseAnswered
+	s.PhaseHistory = []Phase{PhaseInit, PhaseDialing, PhaseAnswered}
+
+	require.NoError(t, s.Transition(EventReInviteSent))
+	assert.Equal(t, PhaseUpdating, s.Phase)
+
+	require.NoError(t, s.Transition(EventReInviteRejected))
+	assert.Equal(t, PhaseAnswered, s.Phase)
+	// History should show: ... -> updating -> answered (reverted)
+	assert.Contains(t, s.PhaseHistory, PhaseUpdating)
+	last := s.PhaseHistory[len(s.PhaseHistory)-1]
+	assert.Equal(t, PhaseAnswered, last)
+}
+
+func TestManagerTransitions(t *testing.T) {
+	m := NewManager()
+	m.Set("original")
+	require.NoError(t, m.Active().Transition(EventInviteSent))
+	require.NoError(t, m.Active().Transition(EventAnswered))
+
+	m.Set("consult")
+	require.NoError(t, m.Active().Transition(EventInviteSent))
+
+	trans := m.Transitions()
+	assert.Equal(t, "init -> dialing -> answered", trans["original"])
+	assert.Equal(t, "init -> dialing", trans["consult"])
+}
