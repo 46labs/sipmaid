@@ -407,3 +407,78 @@ func TestMediaAssertBothValidWithTwoControlled(t *testing.T) {
 		assert.NotEqual(t, "media_assert_both_ambiguous", e.Rule)
 	}
 }
+
+// --- TLS assertion validation ---
+
+func TestValidTLSAssertion(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP, Transport: "tls"},
+			{Name: "UAS", Type: types.ParticipantTypeDUT},
+		},
+		Steps: []types.Step{
+			{
+				From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+				Assertions: []types.AssertRule{
+					{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertEquals, Value: "1.3"},
+				},
+			},
+		},
+	}
+	errs := Validate(td)
+	for _, e := range errs {
+		assert.NotEqual(t, "tls_unknown_subject", e.Rule)
+		assert.NotEqual(t, "tls_invalid_operator", e.Rule)
+	}
+}
+
+func TestTLSAssertionBadSubject(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP, Transport: "tls"},
+			{Name: "UAS", Type: types.ParticipantTypeDUT},
+		},
+		Steps: []types.Step{
+			{
+				From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+				Assertions: []types.AssertRule{
+					{Domain: types.AssertTLS, Subject: "foobar", Operator: types.AssertEquals, Value: "x"},
+				},
+			},
+		},
+	}
+	errs := Validate(td)
+	found := false
+	for _, e := range errs {
+		if e.Rule == "tls_unknown_subject" {
+			found = true
+		}
+	}
+	assert.True(t, found, "expected tls_unknown_subject error, got: %v", errs)
+}
+
+func TestTLSAssertionBadOperator(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP, Transport: "tls"},
+			{Name: "UAS", Type: types.ParticipantTypeDUT},
+		},
+		Steps: []types.Step{
+			{
+				From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+				Assertions: []types.AssertRule{
+					// "version" does not support "contains"
+					{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertContains, Value: "1.3"},
+				},
+			},
+		},
+	}
+	errs := Validate(td)
+	found := false
+	for _, e := range errs {
+		if e.Rule == "tls_invalid_operator" {
+			found = true
+		}
+	}
+	assert.True(t, found, "expected tls_invalid_operator error, got: %v", errs)
+}

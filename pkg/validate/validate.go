@@ -61,6 +61,13 @@ var validMediaChecks = map[string]bool{
 	"srtcp_present": true,
 }
 
+// validTLSSubjectOps maps TLS assertion subjects to their valid operators.
+var validTLSSubjectOps = map[string]map[types.AssertOp]bool{
+	"version": {types.AssertEquals: true, types.AssertRange: true},
+	"cipher":  {types.AssertEquals: true, types.AssertContains: true},
+	"sni":     {types.AssertEquals: true, types.AssertContains: true, types.AssertMatches: true},
+}
+
 // Validate checks a TestDefinition for correctness before execution.
 // It returns all validation errors found; an empty slice means the definition is valid.
 func Validate(td *types.TestDefinition) []Error {
@@ -378,7 +385,7 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 			dialogHasInvite[step.Dialog] = true
 		}
 
-		// 6. TLS assertions on non-TLS participants.
+		// 6. TLS assertions on non-TLS participants, and subject/operator validation.
 		for _, a := range step.Assertions {
 			if a.Domain == types.AssertTLS {
 				fromTransport := transport[step.From]
@@ -390,6 +397,14 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 						Message: fmt.Sprintf("step %d: tls assertion used but neither participant is using TLS transport", i),
 					})
 					break
+				}
+				validOps, subjectKnown := validTLSSubjectOps[a.Subject]
+				if !subjectKnown {
+					errs = append(errs, Error{Line: lineHint, Rule: "tls_unknown_subject",
+						Message: fmt.Sprintf("step %d: unknown TLS assertion subject %q (valid: version, cipher, sni)", i, a.Subject)})
+				} else if !validOps[a.Operator] {
+					errs = append(errs, Error{Line: lineHint, Rule: "tls_invalid_operator",
+						Message: fmt.Sprintf("step %d: operator %q not valid for TLS subject %q", i, a.Operator, a.Subject)})
 				}
 			}
 		}
