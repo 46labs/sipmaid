@@ -189,7 +189,9 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 		if startFailed {
 			stopEndpoints()
-			callTeardown(ctx, setupFn, td, cfg.registry)
+			if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+				_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
+			}
 			continue
 		}
 
@@ -212,7 +214,10 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		}
 
 		stopEndpoints()
-		callTeardown(ctx, setupFn, td, cfg.registry)
+		if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
+			hasFailure = true
+		}
 	}
 
 	if hasFailure {
@@ -292,16 +297,22 @@ func resolveParticipants(td *types.TestDefinition, vars *variables.Variables) {
 // configured (td.Teardown.Run differs from the setup hook), it is looked up
 // from the registry and its Teardown method is called. Otherwise the setup
 // hook's own Teardown method is used.
-func callTeardown(ctx context.Context, setupFn setup.Func, td *types.TestDefinition, reg *setup.Registry) {
+//
+// NOTE: @teardown.params is parsed and validated but not yet passed to the
+// teardown hook. The setup.Func interface's Teardown() method does not accept
+// params. A future change will extend the interface or use context values.
+func callTeardown(ctx context.Context, setupFn setup.Func, td *types.TestDefinition, reg *setup.Registry) error {
 	if td.Teardown != nil && td.Teardown.Run != "" {
-		if teardownFn, ok := reg.Get(td.Teardown.Run); ok {
-			_ = teardownFn.Teardown(ctx)
-			return
+		teardownFn, ok := reg.Get(td.Teardown.Run)
+		if !ok {
+			return fmt.Errorf("teardown hook %q not registered", td.Teardown.Run)
 		}
+		return teardownFn.Teardown(ctx)
 	}
 	if setupFn != nil {
-		_ = setupFn.Teardown(ctx)
+		return setupFn.Teardown(ctx)
 	}
+	return nil
 }
 
 // collectFiles expands directories to *.md files and returns all file paths.

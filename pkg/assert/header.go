@@ -3,6 +3,7 @@ package assert
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/types"
@@ -52,6 +53,19 @@ func EvaluateHeader(rule types.AssertRule, headers map[string]string) Result {
 		}
 		if !matched {
 			return Result{Rule: rule, Passed: false, Actual: value, Error: fmt.Sprintf("header %q value %q does not match pattern %q", rule.Subject, value, rule.Value)}
+		}
+		return Result{Rule: rule, Passed: true, Actual: value}
+
+	case types.AssertFormat:
+		if !exists {
+			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("header %q not present", rule.Subject)}
+		}
+		matched, err := regexp.MatchString(rule.Value, value)
+		if err != nil {
+			return Result{Rule: rule, Passed: false, Actual: value, Error: fmt.Sprintf("invalid format regex: %v", err)}
+		}
+		if !matched {
+			return Result{Rule: rule, Passed: false, Actual: value, Error: fmt.Sprintf("header %q value %q does not match format %q", rule.Subject, value, rule.Value)}
 		}
 		return Result{Rule: rule, Passed: true, Actual: value}
 

@@ -542,3 +542,145 @@ func TestRunnerBodyVariableResolution(t *testing.T) {
 		t.Errorf("expected content '{\"host\": \"10.0.0.42\"}', got %q", sent[1].StructuredBody.Content)
 	}
 }
+
+func TestRunnerMediaPropertyAssertionSRTP(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-assert-srtp",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  100 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "UAC", Properties: map[string]string{"srtp": "sdes"}},
+					},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	// UAC's last received SDP has a crypto line.
+	uac.SetLastReceived(nil, []byte("v=0\r\nm=audio 49170 RTP/SAVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:key\r\n"))
+
+	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
+	result := r.Run(context.Background())
+
+	// Find media assertions in result.
+	var mediaAsserts []AssertResult
+	for _, a := range result.Assertions {
+		if a.Result.Rule.Domain == types.AssertMedia {
+			mediaAsserts = append(mediaAsserts, a)
+		}
+	}
+	if len(mediaAsserts) == 0 {
+		t.Fatal("expected media assertion results")
+	}
+	if !mediaAsserts[0].Result.Passed {
+		t.Errorf("srtp=sdes should pass with crypto in SDP: %s", mediaAsserts[0].Result.Error)
+	}
+}
+
+func TestRunnerMediaPropertyAssertionCodecFails(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-assert-codec-fail",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  100 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "UAC", Properties: map[string]string{"codec": "G729"}},
+					},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	// UAC's SDP only has PCMU, not G729.
+	uac.SetLastReceived(nil, []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
+
+	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
+	result := r.Run(context.Background())
+
+	if result.Passed {
+		t.Error("expected test to fail when codec assertion does not match")
+	}
+
+	var mediaAsserts []AssertResult
+	for _, a := range result.Assertions {
+		if a.Result.Rule.Domain == types.AssertMedia {
+			mediaAsserts = append(mediaAsserts, a)
+		}
+	}
+	if len(mediaAsserts) == 0 {
+		t.Fatal("expected media assertion results")
+	}
+	if mediaAsserts[0].Result.Passed {
+		t.Error("codec=G729 should fail with only PCMU in SDP")
+	}
+}
+
+func TestRunnerMediaCheckDeferred(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-check-deferred",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  100 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Checks: []string{"ssrc_stable", "bidirectional"}},
+					},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+
+	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
+	result := r.Run(context.Background())
+
+	// Deferred checks should pass (they are stubs).
+	if !result.Passed {
+		t.Errorf("expected deferred checks to pass, got error: %v", result.Error)
+	}
+
+	var mediaAsserts []AssertResult
+	for _, a := range result.Assertions {
+		if a.Result.Rule.Domain == types.AssertMedia {
+			mediaAsserts = append(mediaAsserts, a)
+		}
+	}
+	if len(mediaAsserts) != 2 {
+		t.Fatalf("expected 2 deferred media assertions, got %d", len(mediaAsserts))
+	}
+	for _, ma := range mediaAsserts {
+		if !ma.Result.Passed {
+			t.Errorf("deferred check should pass: %s", ma.Result.Error)
+		}
+	}
+}

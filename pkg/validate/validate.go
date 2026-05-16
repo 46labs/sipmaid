@@ -38,6 +38,7 @@ var validHeaderOps = map[types.AssertOp]bool{
 	types.AssertEquals:   true,
 	types.AssertMatches:  true,
 	types.AssertContains: true,
+	types.AssertFormat:   true,
 }
 
 // validBodyContentOps is the set of operators valid for body content assertions.

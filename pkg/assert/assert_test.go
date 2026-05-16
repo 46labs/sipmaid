@@ -187,3 +187,26 @@ func TestBodyContentContainsFails(t *testing.T) {
 	r := EvaluateBody(rule, "message/sipfrag", "SIP/2.0 100 Trying")
 	assert.False(t, r.Passed)
 }
+
+func TestHeaderFormat(t *testing.T) {
+	headers := map[string]string{"X-MS-SBC": "46labs/PEE/1.0.0"}
+	rule := types.AssertRule{Domain: types.AssertHeader, Subject: "X-MS-SBC", Operator: types.AssertFormat, Value: `^[^/]+/[^/]+/[^/]+$`}
+	r := EvaluateHeader(rule, headers)
+	assert.True(t, r.Passed, "error: %s", r.Error)
+}
+
+func TestHeaderFormatFails(t *testing.T) {
+	headers := map[string]string{"X-MS-SBC": "invalid"}
+	rule := types.AssertRule{Domain: types.AssertHeader, Subject: "X-MS-SBC", Operator: types.AssertFormat, Value: `^[^/]+/[^/]+/[^/]+$`}
+	r := EvaluateHeader(rule, headers)
+	assert.False(t, r.Passed)
+	assert.Contains(t, r.Error, "does not match format")
+}
+
+func TestHeaderFormatMissing(t *testing.T) {
+	headers := map[string]string{}
+	rule := types.AssertRule{Domain: types.AssertHeader, Subject: "X-MS-SBC", Operator: types.AssertFormat, Value: `^[^/]+/[^/]+/[^/]+$`}
+	r := EvaluateHeader(rule, headers)
+	assert.False(t, r.Passed)
+	assert.Contains(t, r.Error, "not present")
+}
