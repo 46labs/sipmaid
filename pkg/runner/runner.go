@@ -243,16 +243,10 @@ func (r *Runner) Run(ctx context.Context) Result {
 				}
 				// Check-based assertions evaluated against collected RTP/RTCP stats.
 				if len(ma.Checks) > 0 {
-					// Expand "both" to actual participant names.
+					// Expand "both" using the same fallback as property assertions.
 					checkParticipants := []string{ma.Participant}
 					if ma.Participant == "both" {
-						checkParticipants = nil
-						if step.From != "" {
-							checkParticipants = append(checkParticipants, step.From)
-						}
-						if step.To != "" {
-							checkParticipants = append(checkParticipants, step.To)
-						}
+						checkParticipants = r.expandBothParticipants(step)
 					}
 					for _, pName := range checkParticipants {
 						stats := r.getCollectorStats(pName)
@@ -855,9 +849,39 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 	return mediapkg.Stats{Participant: participant}
 }
 
+// expandBothParticipants resolves "both" into concrete controlled endpoint names.
+// Uses step.From/To if available, otherwise falls back to the active dialog's
+// known participants, and finally to all controlled endpoints.
+func (r *Runner) expandBothParticipants(step types.Step) []string {
+	if step.From != "" && step.To != "" {
+		var out []string
+		if _, ok := r.endpoints[step.From]; ok {
+			out = append(out, step.From)
+		}
+		if _, ok := r.endpoints[step.To]; ok {
+			out = append(out, step.To)
+		}
+		return out
+	}
+	// Unscoped: fall back to active dialog's controlled participants.
+	dialogName := r.dm.ActiveName()
+	if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
+		var out []string
+		for name := range participants {
+			out = append(out, name)
+		}
+		return out
+	}
+	// Final fallback: all controlled endpoints.
+	var out []string
+	for name := range r.endpoints {
+		out = append(out, name)
+	}
+	return out
+}
+
 // mediaParticipants returns the distinct participant names that need collectors
-// for the media assertions on the given step. "both" expands to step.From and
-// step.To; any other non-empty participant name is used directly.
+// for the media assertions on the given step.
 func (r *Runner) mediaParticipants(step types.Step) []string {
 	seen := make(map[string]bool)
 	if step.Media != nil {
@@ -866,11 +890,8 @@ func (r *Runner) mediaParticipants(step types.Step) []string {
 				continue // no checks — no collector needed
 			}
 			if ma.Participant == "both" {
-				if step.From != "" {
-					seen[step.From] = true
-				}
-				if step.To != "" {
-					seen[step.To] = true
+				for _, name := range r.expandBothParticipants(step) {
+					seen[name] = true
 				}
 			} else if ma.Participant != "" {
 				seen[ma.Participant] = true

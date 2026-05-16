@@ -1225,3 +1225,56 @@ func TestRunner_MediaCheckBothExpansion(t *testing.T) {
 		}
 	}
 }
+
+func TestRunner_MediaCheckBothUnscopedFallback(t *testing.T) {
+	// Unscoped media step (no From/To) with "both" should fall back to
+	// all controlled endpoints rather than producing zero assertions.
+	td := &types.TestDefinition{
+		Name: "both-unscoped-test",
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index: 0,
+				Type:  types.StepTypeMedia,
+				From:  "", // unscoped
+				To:    "", // unscoped
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Duration: 50 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Checks: []string{"ssrc_stable"}},
+					},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
+	vars := variables.New()
+
+	result := New(td, endpoints, vars).Run(context.Background())
+
+	// Should expand "both" to all controlled endpoints (UAC + UAS)
+	var mediaAsserts []AssertResult
+	for _, a := range result.Assertions {
+		if a.Result.Rule.Domain == types.AssertMedia {
+			mediaAsserts = append(mediaAsserts, a)
+		}
+	}
+	if len(mediaAsserts) < 2 {
+		t.Fatalf("expected at least 2 media assertions from unscoped 'both', got %d", len(mediaAsserts))
+	}
+	for _, ma := range mediaAsserts {
+		if ma.Result.Passed {
+			t.Error("expected ssrc_stable to fail with no RTP packets")
+		}
+		if strings.Contains(ma.Result.Error, "not yet implemented") {
+			t.Error("should not contain 'not yet implemented'")
+		}
+	}
+}
