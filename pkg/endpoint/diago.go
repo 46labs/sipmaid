@@ -1135,12 +1135,15 @@ func applyStepPayload(step types.Step, setBody func([]byte), appendHeader func(s
 		}
 	}
 
-	// Apply SDP overrides (only if body exists and SDP config is set).
+	// Apply SDP overrides only to SDP bodies.
 	if step.SDP != nil {
 		body := existingBody()
 		if len(body) > 0 {
-			modified := applySDP(body, step.SDP)
-			setBody(modified)
+			bodyStr := strings.TrimSpace(string(body))
+			if strings.HasPrefix(bodyStr, "v=") {
+				modified := applySDP(body, step.SDP)
+				setBody(modified)
+			}
 		}
 	}
 
@@ -1163,9 +1166,15 @@ func applySDP(sdp []byte, cfg *types.SDPConfig) []byte {
 				continue
 			}
 		}
-		// Remove existing crypto if we're overriding.
+		// @sdp.crypto replaces the suite in existing crypto lines, preserving key material.
+		// If no crypto line exists, this is a no-op (crypto must be configured at participant level).
 		if cfg.Crypto != "" && strings.HasPrefix(line, "a=crypto:") {
-			continue
+			parts := strings.SplitN(line, " ", 3) // ["a=crypto:1", "OLD_SUITE", "inline:key"]
+			if len(parts) >= 3 {
+				line = parts[0] + " " + cfg.Crypto + " " + parts[2]
+			} else if len(parts) == 2 {
+				line = parts[0] + " " + cfg.Crypto
+			}
 		}
 		// Remove rtcp-mux if we're setting it to false.
 		if cfg.RTCPMux != nil && !*cfg.RTCPMux && line == "a=rtcp-mux" {
@@ -1188,11 +1197,6 @@ func applySDP(sdp []byte, cfg *types.SDPConfig) []byte {
 	// Add direction.
 	if cfg.Direction != "" {
 		toInsert = append(toInsert, "a="+cfg.Direction)
-	}
-
-	// Add crypto.
-	if cfg.Crypto != "" {
-		toInsert = append(toInsert, "a=crypto:1 "+cfg.Crypto+" inline:placeholder")
 	}
 
 	// Add rtcp-mux if true.
@@ -1264,6 +1268,20 @@ func filterCodecs(lines []string, allowed []string) []string {
 				if !ptSet[pt] {
 					continue // drop this rtpmap
 				}
+			}
+		}
+		if strings.HasPrefix(line, "a=fmtp:") {
+			// "a=fmtp:101 0-15" — extract PT
+			parts := strings.SplitN(strings.TrimPrefix(line, "a=fmtp:"), " ", 2)
+			if len(parts) >= 1 && !ptSet[parts[0]] {
+				continue // drop fmtp for removed PT
+			}
+		}
+		if strings.HasPrefix(line, "a=rtcp-fb:") {
+			// "a=rtcp-fb:96 nack" — extract PT
+			parts := strings.SplitN(strings.TrimPrefix(line, "a=rtcp-fb:"), " ", 2)
+			if len(parts) >= 1 && parts[0] != "*" && !ptSet[parts[0]] {
+				continue // drop rtcp-fb for removed PT (but keep * wildcard)
 			}
 		}
 		result = append(result, line)

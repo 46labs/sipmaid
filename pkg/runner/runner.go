@@ -55,19 +55,21 @@ type StepResult struct {
 
 // Runner executes a test definition against a set of endpoints.
 type Runner struct {
-	td        *types.TestDefinition
-	endpoints map[string]endpoint.Endpoint
-	dm        *dialog.Manager
-	vars      *variables.Variables
+	td                 *types.TestDefinition
+	endpoints          map[string]endpoint.Endpoint
+	dm                 *dialog.Manager
+	vars               *variables.Variables
+	dialogParticipants map[string]map[string]bool // dialog name -> set of controlled participant names
 }
 
 // New creates a Runner for the given test definition and endpoint map.
 func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, vars *variables.Variables) *Runner {
 	return &Runner{
-		td:        td,
-		endpoints: endpoints,
-		dm:        dialog.NewManager(),
-		vars:      vars,
+		td:                 td,
+		endpoints:          endpoints,
+		dm:                 dialog.NewManager(),
+		vars:               vars,
+		dialogParticipants: make(map[string]map[string]bool),
 	}
 }
 
@@ -113,6 +115,22 @@ func (r *Runner) Run(ctx context.Context) Result {
 		sr := r.executeStep(ctx, resolvedStep)
 		sr.Dialog = r.dm.ActiveName()
 		result.Steps = append(result.Steps, sr)
+
+		// Track which controlled endpoints participate in each dialog.
+		if step.Type != types.StepTypeMedia {
+			dialogName := r.dm.ActiveName()
+			if dialogName != "" {
+				if r.dialogParticipants[dialogName] == nil {
+					r.dialogParticipants[dialogName] = make(map[string]bool)
+				}
+				if _, ok := r.endpoints[step.From]; ok {
+					r.dialogParticipants[dialogName][step.From] = true
+				}
+				if _, ok := r.endpoints[step.To]; ok {
+					r.dialogParticipants[dialogName][step.To] = true
+				}
+			}
+		}
 
 		if !sr.Passed {
 			failed = true
@@ -545,11 +563,20 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 
 	if participant == "both" {
 		targets := []string{step.From, step.To}
-		// If no Note scoped the participants, use all controlled endpoints.
+		// If no Note scoped the participants, use the active dialog's known participants.
 		if step.From == "" || step.To == "" {
-			targets = nil
-			for name := range r.endpoints {
-				targets = append(targets, name)
+			dialogName := r.dm.ActiveName()
+			if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
+				targets = nil
+				for name := range participants {
+					targets = append(targets, name)
+				}
+			} else {
+				// Final fallback: all controlled endpoints.
+				targets = nil
+				for name := range r.endpoints {
+					targets = append(targets, name)
+				}
 			}
 		}
 		for _, p := range targets {

@@ -92,11 +92,32 @@ func TestApplySDPNoDirection(t *testing.T) {
 }
 
 func TestApplySDPCrypto(t *testing.T) {
+	// @sdp.crypto replaces the suite in an existing crypto line, preserving key material.
+	sdp := []byte("v=0\r\nm=audio 49170 RTP/SAVP 0\r\na=rtpmap:0 PCMU/8000\r\na=crypto:1 AES_CM_128_HMAC_SHA1_32 inline:realbase64key\r\na=sendrecv\r\n")
+	cfg := &types.SDPConfig{Crypto: "AES_CM_128_HMAC_SHA1_80"}
+	result := applySDP(sdp, cfg)
+	resultStr := string(result)
+	if !contains(resultStr, "AES_CM_128_HMAC_SHA1_80") {
+		t.Errorf("expected new suite, got:\n%s", resultStr)
+	}
+	if !contains(resultStr, "inline:realbase64key") {
+		t.Errorf("expected key material preserved, got:\n%s", resultStr)
+	}
+	if contains(resultStr, "AES_CM_128_HMAC_SHA1_32") {
+		t.Errorf("expected old suite removed, got:\n%s", resultStr)
+	}
+	if contains(resultStr, "placeholder") {
+		t.Errorf("expected no placeholder, got:\n%s", resultStr)
+	}
+}
+
+func TestApplySDPCryptoNoopWithoutExisting(t *testing.T) {
+	// If no crypto line exists, @sdp.crypto is a no-op.
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n")
 	cfg := &types.SDPConfig{Crypto: "AES_CM_128_HMAC_SHA1_80"}
 	result := applySDP(sdp, cfg)
-	if !contains(string(result), "a=crypto:1 AES_CM_128_HMAC_SHA1_80") {
-		t.Errorf("expected crypto line, got:\n%s", result)
+	if contains(string(result), "a=crypto") {
+		t.Errorf("expected no crypto line added when none exists, got:\n%s", result)
 	}
 }
 
@@ -136,6 +157,84 @@ func TestApplySDPCodecFilter(t *testing.T) {
 	}
 	if !contains(resultStr, "m=audio 49170 RTP/AVP 0 101") {
 		t.Errorf("expected m= line with PTs 0 101, got:\n%s", resultStr)
+	}
+}
+
+func TestApplySDPCodecFilterWithFmtp(t *testing.T) {
+	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0 8 101\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=fmtp:8 annexb=no\r\n")
+	cfg := &types.SDPConfig{Codecs: []string{"PCMU", "telephone-event"}}
+	result := applySDP(sdp, cfg)
+	resultStr := string(result)
+	if !contains(resultStr, "a=fmtp:101 0-15") {
+		t.Errorf("expected fmtp:101 kept, got:\n%s", resultStr)
+	}
+	if contains(resultStr, "a=fmtp:8") {
+		t.Errorf("expected fmtp:8 removed, got:\n%s", resultStr)
+	}
+	if contains(resultStr, "PCMA") {
+		t.Errorf("expected no PCMA, got:\n%s", resultStr)
+	}
+}
+
+func TestApplySDPCodecFilterWithRtcpFb(t *testing.T) {
+	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0 96\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:96 opus/48000\r\na=rtcp-fb:96 nack\r\na=rtcp-fb:* trr-int 0\r\n")
+	cfg := &types.SDPConfig{Codecs: []string{"PCMU"}}
+	result := applySDP(sdp, cfg)
+	resultStr := string(result)
+	if contains(resultStr, "a=rtcp-fb:96") {
+		t.Errorf("expected rtcp-fb:96 removed, got:\n%s", resultStr)
+	}
+	// Wildcard rtcp-fb should be kept.
+	if !contains(resultStr, "a=rtcp-fb:* trr-int 0") {
+		t.Errorf("expected wildcard rtcp-fb kept, got:\n%s", resultStr)
+	}
+}
+
+func TestApplyStepPayloadSkipsNonSDP(t *testing.T) {
+	// applyStepPayload should not apply SDP overrides to non-SDP bodies.
+	body := []byte("SIP/2.0 200 OK\r\n")
+	var resultBody []byte
+
+	step := types.Step{
+		SDP: &types.SDPConfig{Direction: "inactive"},
+	}
+
+	err := applyStepPayload(step,
+		func(b []byte) { resultBody = b },
+		func(name, val string) {},
+		func() []byte { return body },
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// Body should not have been modified (setBody should not have been called).
+	if resultBody != nil {
+		t.Errorf("expected non-SDP body to be unchanged, but setBody was called with: %s", resultBody)
+	}
+}
+
+func TestApplyStepPayloadAppliesSDP(t *testing.T) {
+	// applyStepPayload should apply SDP overrides when body IS SDP.
+	body := []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=sendrecv\r\n")
+	var resultBody []byte
+
+	step := types.Step{
+		SDP: &types.SDPConfig{Direction: "inactive"},
+	}
+
+	err := applyStepPayload(step,
+		func(b []byte) { resultBody = b },
+		func(name, val string) {},
+		func() []byte { return body },
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resultBody == nil {
+		t.Fatal("expected SDP body to be modified")
+	}
+	if !contains(string(resultBody), "a=inactive") {
+		t.Errorf("expected a=inactive in modified SDP, got:\n%s", resultBody)
 	}
 }
 

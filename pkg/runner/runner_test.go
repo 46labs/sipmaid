@@ -1016,6 +1016,61 @@ func TestRunnerUnimplementedTLSAssertionFails(t *testing.T) {
 	}
 }
 
+func TestRunnerMediaBothUsesDialogParticipants(t *testing.T) {
+	// When a media step has no From/To, "both" should target the active
+	// dialog's controlled participants, not all endpoints.
+	td := &types.TestDefinition{
+		Name:    "dialog-scoped-media",
+		Timeout: 5 * time.Second,
+		Steps: []types.Step{
+			// Dialog "call" uses UAC and UAS.
+			{Index: 0, Dialog: "call", From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+			{Index: 1, Dialog: "call", From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse},
+			// Media step in "call" dialog with no From/To.
+			{Index: 2, Dialog: "call", From: "", To: "", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  100 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Properties: map[string]string{"codec": "PCMU"}},
+					},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	proxy := endpoint.NewMock("PROXY") // extra endpoint NOT in this dialog
+
+	// UAC expects a response for the INVITE flow.
+	uac.QueueResponse(types.Step{StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
+
+	uac.SetNegotiatedSDP([]byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
+	uas.SetNegotiatedSDP([]byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
+	// PROXY does NOT have PCMU — if "both" checks PROXY, it would fail.
+	proxy.SetNegotiatedSDP([]byte("v=0\r\nm=audio 49170 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\n"))
+
+	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas, "PROXY": proxy}
+	r := New(td, endpoints, nil)
+	result := r.Run(context.Background())
+
+	// Should pass because "both" targets UAC/UAS (dialog participants), not PROXY.
+	var mediaAsserts []AssertResult
+	for _, a := range result.Assertions {
+		if a.Result.Rule.Domain == types.AssertMedia {
+			mediaAsserts = append(mediaAsserts, a)
+		}
+	}
+	if len(mediaAsserts) == 0 {
+		t.Fatal("expected media assertion results")
+	}
+	if !mediaAsserts[0].Result.Passed {
+		t.Errorf("both should check dialog participants only, not PROXY: %s", mediaAsserts[0].Result.Error)
+	}
+}
+
 func TestRunnerMediaAssertBothWithoutNote(t *testing.T) {
 	td := &types.TestDefinition{
 		Name:    "media-both-no-note",
