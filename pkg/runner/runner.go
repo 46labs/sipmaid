@@ -243,17 +243,30 @@ func (r *Runner) Run(ctx context.Context) Result {
 				}
 				// Check-based assertions evaluated against collected RTP/RTCP stats.
 				if len(ma.Checks) > 0 {
-					stats := r.getCollectorStats(ma.Participant)
-					for _, check := range ma.Checks {
-						ar := mediapkg.EvaluateCheck(check, stats)
-						result.Assertions = append(result.Assertions, AssertResult{
-							StepIndex: step.Index,
-							Dialog:    r.dm.ActiveName(),
-							Result:    ar,
-						})
-						if !ar.Passed {
-							failed = true
-							result.Passed = false
+					// Expand "both" to actual participant names.
+					checkParticipants := []string{ma.Participant}
+					if ma.Participant == "both" {
+						checkParticipants = nil
+						if step.From != "" {
+							checkParticipants = append(checkParticipants, step.From)
+						}
+						if step.To != "" {
+							checkParticipants = append(checkParticipants, step.To)
+						}
+					}
+					for _, pName := range checkParticipants {
+						stats := r.getCollectorStats(pName)
+						for _, check := range ma.Checks {
+							ar := mediapkg.EvaluateCheck(check, stats)
+							result.Assertions = append(result.Assertions, AssertResult{
+								StepIndex: step.Index,
+								Dialog:    r.dm.ActiveName(),
+								Result:    ar,
+							})
+							if !ar.Passed {
+								failed = true
+								result.Passed = false
+							}
 						}
 					}
 				}

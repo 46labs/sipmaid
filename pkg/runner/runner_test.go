@@ -1173,3 +1173,55 @@ func searchSubstring(s, substr string) bool {
 	}
 	return false
 }
+
+func TestRunner_MediaCheckBothExpansion(t *testing.T) {
+	td := &types.TestDefinition{
+		Name: "both-check-test",
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index: 0,
+				Type:  types.StepTypeMedia,
+				From:  "UAC",
+				To:    "UAS",
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Duration: 50 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Checks: []string{"ssrc_stable"}},
+					},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
+	vars := variables.New()
+
+	result := New(td, endpoints, vars).Run(context.Background())
+
+	// "both" should expand to UAC + UAS, producing 2 assertions (one per participant)
+	var mediaAsserts []AssertResult
+	for _, a := range result.Assertions {
+		if a.Result.Rule.Domain == types.AssertMedia {
+			mediaAsserts = append(mediaAsserts, a)
+		}
+	}
+	if len(mediaAsserts) != 2 {
+		t.Fatalf("expected 2 media assertions (one per participant), got %d", len(mediaAsserts))
+	}
+	// Both should fail (no RTP) but with real errors, not "not yet implemented"
+	for _, ma := range mediaAsserts {
+		if ma.Result.Passed {
+			t.Error("expected ssrc_stable to fail with no RTP packets")
+		}
+		if strings.Contains(ma.Result.Error, "not yet implemented") {
+			t.Error("should not contain 'not yet implemented'")
+		}
+	}
+}

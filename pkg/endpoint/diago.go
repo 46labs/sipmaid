@@ -85,6 +85,7 @@ type Diago struct {
 	rtpSess   *media.RTPSession
 	rtpReader *media.RTPPacketReader
 	rtpWriter *media.RTPPacketWriter
+	rtpRW     RTPReaderWriter // active read/write path (raw session or observer wrapper)
 
 	// observer is notified for every RTP packet read/written, if set.
 	observer RTPObserver
@@ -868,9 +869,11 @@ func (d *Diago) initRTP() {
 	codec := media.CodecAudioFromSession(d.mediaSess)
 	if d.observer != nil {
 		obs := &ObservingRTPSession{inner: d.rtpSess, observer: d.observer}
+		d.rtpRW = obs
 		d.rtpReader = media.NewRTPPacketReader(obs, codec)
 		d.rtpWriter = media.NewRTPPacketWriter(obs, codec)
 	} else {
+		d.rtpRW = d.rtpSess
 		d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
 		d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
 	}
@@ -892,9 +895,11 @@ func (d *Diago) SetRTPObserver(obs RTPObserver) {
 	codec := media.CodecAudioFromSession(d.mediaSess)
 	if obs != nil {
 		wrapper := &ObservingRTPSession{inner: d.rtpSess, observer: obs}
+		d.rtpRW = wrapper
 		d.rtpReader = media.NewRTPPacketReader(wrapper, codec)
 		d.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
 	} else {
+		d.rtpRW = d.rtpSess
 		d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
 		d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
 	}
@@ -931,13 +936,13 @@ func (d *Diago) PlayAudio(ctx context.Context, file string) error {
 // in a background goroutine and must be stopped with StopRecording.
 func (d *Diago) RecordAudio(ctx context.Context, file string) error {
 	d.mu.Lock()
-	sess := d.rtpSess
+	rw := d.rtpRW
 	mSess := d.mediaSess
 	d.mu.Unlock()
-	if sess == nil {
+	if rw == nil {
 		return fmt.Errorf("diago %q: RTP session not initialized", d.name)
 	}
-	cancel, err := startRecordRTP(ctx, file, sess, mSess)
+	cancel, err := startRecordRTP(ctx, file, rw, mSess)
 	if err != nil {
 		return err
 	}
