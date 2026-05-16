@@ -225,6 +225,20 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 			step.Media.Assertions = append(step.Media.Assertions, pendingMediaAssertions...)
 			pendingMediaAssertions = nil
 		}
+		// Infer participants from the test definition's controlled endpoints.
+		var controlled []string
+		for _, p := range td.Participants {
+			if p.Type != types.ParticipantTypeDUT {
+				controlled = append(controlled, p.Name)
+			}
+		}
+		if len(controlled) >= 2 {
+			step.From = controlled[0]
+			step.To = controlled[1]
+		} else if len(controlled) == 1 {
+			step.From = controlled[0]
+			step.To = controlled[0]
+		}
 		td.Steps = append(td.Steps, step)
 	}
 

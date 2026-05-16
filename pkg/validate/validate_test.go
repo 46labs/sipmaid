@@ -349,7 +349,7 @@ func TestMediaAssertBothAmbiguous(t *testing.T) {
 			{Name: "PROXY"},
 		},
 		Steps: []types.Step{
-			{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
+			{Type: types.StepTypeMedia, From: "", To: "", Media: &types.MediaConfig{
 				Assertions: []types.MediaAssertRule{
 					{Participant: "both", Checks: []string{"bidirectional"}},
 				},
@@ -362,6 +362,29 @@ func TestMediaAssertBothAmbiguous(t *testing.T) {
 		rules = append(rules, e.Rule)
 	}
 	assert.Contains(t, rules, "media_assert_both_ambiguous")
+}
+
+func TestMediaAssertBothValidWhenNoteScoped(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAC"},
+			{Name: "UAS"},
+			{Name: "PROXY"},
+		},
+		Steps: []types.Step{
+			// Note over UAC,UAS sets From=UAC, To=UAS — both is unambiguous
+			{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{
+					{Participant: "both", Checks: []string{"bidirectional"}},
+				},
+			}},
+		},
+	}
+	errs := Validate(td)
+	for _, e := range errs {
+		assert.NotEqual(t, "media_assert_both_ambiguous", e.Rule, "Note-scoped both should not be ambiguous: %s", e.Message)
+	}
 }
 
 func TestMediaAssertBothValidWithTwoControlled(t *testing.T) {

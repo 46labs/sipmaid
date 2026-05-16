@@ -1016,6 +1016,46 @@ func TestRunnerUnimplementedTLSAssertionFails(t *testing.T) {
 	}
 }
 
+func TestRunnerMediaAssertBothWithoutNote(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-both-no-note",
+		Timeout: 5 * time.Second,
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  100 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Properties: map[string]string{"codec": "PCMU"}},
+					},
+				},
+			},
+		},
+	}
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	uac.SetNegotiatedSDP([]byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
+	uas.SetNegotiatedSDP([]byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
+
+	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
+	r := New(td, endpoints, nil)
+	result := r.Run(context.Background())
+
+	// both should have actually checked both endpoints, not auto-passed
+	var mediaAsserts []AssertResult
+	for _, a := range result.Assertions {
+		if a.Result.Rule.Domain == types.AssertMedia {
+			mediaAsserts = append(mediaAsserts, a)
+		}
+	}
+	if len(mediaAsserts) == 0 {
+		t.Fatal("expected media assertion results")
+	}
+	if !mediaAsserts[0].Result.Passed {
+		t.Errorf("both codec=PCMU should pass when both have PCMU: %s", mediaAsserts[0].Result.Error)
+	}
+}
+
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && searchSubstring(s, substr)
 }

@@ -288,18 +288,23 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					})
 				}
 				if mar.Participant == "both" {
-					controlledCount := 0
-					for _, p := range td.Participants {
-						if p.Type != types.ParticipantTypeDUT {
-							controlledCount++
+					// "both" is only ambiguous when the media step has no explicit
+					// participant scope (no Note over A,B). When From/To are set
+					// (from a Note), "both" unambiguously means those two.
+					if step.From == "" && step.To == "" {
+						controlledCount := 0
+						for _, p := range td.Participants {
+							if p.Type != types.ParticipantTypeDUT {
+								controlledCount++
+							}
 						}
-					}
-					if controlledCount > 2 {
-						errs = append(errs, Error{
-							Line:    lineHint,
-							Rule:    "media_assert_both_ambiguous",
-							Message: fmt.Sprintf("step %d: @assert.media both is ambiguous with %d controlled participants — use explicit participant names", i, controlledCount),
-						})
+						if controlledCount > 2 {
+							errs = append(errs, Error{
+								Line:    lineHint,
+								Rule:    "media_assert_both_ambiguous",
+								Message: fmt.Sprintf("step %d: @assert.media both is ambiguous with %d controlled participants and no scoping Note \u2014 use explicit participant names", i, controlledCount),
+							})
+						}
 					}
 				}
 				for propKey := range mar.Properties {

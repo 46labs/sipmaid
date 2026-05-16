@@ -759,6 +759,8 @@ func TestParseMediaWithoutNote(t *testing.T) {
 		}
 	}
 	require.NotNil(t, mediaStep, "media step should be created without closing Note")
+	assert.Equal(t, "UAC", mediaStep.From)
+	assert.Equal(t, "UAS", mediaStep.To)
 	require.NotNil(t, mediaStep.Media)
 	assert.Equal(t, types.MediaDirectionSendRecv, mediaStep.Media.Direction)
 	assert.Equal(t, 3*time.Second, mediaStep.Media.Duration)
