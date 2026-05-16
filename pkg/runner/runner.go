@@ -29,7 +29,7 @@ type Result struct {
 	Steps             []StepResult
 	Assertions        []AssertResult
 	Dialogs           []string          // dialog names in declaration order
-	DialogTransitions map[string]string  // dialog name -> "init -> dialing -> answered -> ..."
+	DialogTransitions map[string]string // dialog name -> "init -> dialing -> answered -> ..."
 	Error             error
 }
 
@@ -565,10 +565,13 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 		return assertpkg.Result{Rule: rule, Passed: false, Error: fmt.Sprintf("participant %q not found", participant)}
 	}
 
-	headers := ep.LastReceivedHeaders()
-	body := ep.LastReceivedBody()
-	if headers == nil && body == nil {
-		headers = ep.LastSentHeaders()
+	// Prefer the negotiated SDP (set during INVITE/200 OK exchange) over
+	// LastReceivedBody which may be an ACK with no body.
+	body := ep.NegotiatedSDP()
+	if body == nil {
+		body = ep.LastReceivedBody()
+	}
+	if body == nil {
 		body = ep.LastSentBody()
 	}
 

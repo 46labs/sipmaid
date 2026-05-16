@@ -104,6 +104,11 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			continue
 		}
 
+		if td.Benchmark != nil {
+			_, _ = fmt.Fprintf(cfg.output, "  skipping %s: benchmark mode not yet implemented\n", td.Name)
+			continue
+		}
+
 		// Run setup if configured.
 		var setupFn setup.Func
 		var vars *variables.Variables
@@ -270,6 +275,34 @@ func convertResult(r runner.Result, td *types.TestDefinition) report.FunctionalR
 			}
 			if td.Steps[i].Media != nil {
 				mr.Participants = td.Steps[i].From + " / " + td.Steps[i].To
+			}
+			// Populate SRTP, Codec, Bidirectional, SSRCStable from assertion results.
+			for _, a := range r.Assertions {
+				if a.StepIndex != td.Steps[i].Index || a.Result.Rule.Domain != types.AssertMedia {
+					continue
+				}
+				switch a.Result.Rule.Subject {
+				case "srtp":
+					if a.Result.Passed {
+						mr.SRTP = a.Result.Rule.Value
+					}
+				case "crypto":
+					if a.Result.Passed {
+						if mr.SRTP != "" {
+							mr.SRTP += " " + a.Result.Rule.Value
+						} else {
+							mr.SRTP = a.Result.Rule.Value
+						}
+					}
+				case "codec":
+					if a.Result.Passed {
+						mr.Codec = a.Result.Rule.Value
+					}
+				case "bidirectional":
+					mr.Bidirectional = a.Result.Passed
+				case "ssrc_stable":
+					mr.SSRCStable = a.Result.Passed
+				}
 			}
 			fr.Media = append(fr.Media, mr)
 		}

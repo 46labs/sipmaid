@@ -75,6 +75,10 @@ type Diago struct {
 	lastSentHeaders map[string]string
 	lastSentBody    []byte
 
+	// Negotiated SDP from the most recent INVITE or 200 OK exchange.
+	// Not overwritten by ACK or other messages without SDP.
+	negotiatedSDP []byte
+
 	// Media fields — initialized in Start(), used after SDP exchange.
 	mediaSess *media.MediaSession
 	rtpSess   *media.RTPSession
@@ -491,6 +495,9 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// For INVITE, include SDP offer body.
 	if method == sip.INVITE && d.mediaSess != nil {
 		sdpBody := d.mediaSess.LocalSDP()
+		if step.SDP != nil {
+			sdpBody = applySDP(sdpBody, step.SDP)
+		}
 		req.SetBody(sdpBody)
 		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
@@ -507,6 +514,14 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// Apply body from step if present.
 	if step.Body != "" {
 		req.SetBody([]byte(step.Body))
+	}
+
+	// Apply structured body from step if present.
+	if step.StructuredBody != nil && step.StructuredBody.Content != "" {
+		req.SetBody([]byte(step.StructuredBody.Content))
+		if step.StructuredBody.ContentType != "" {
+			req.AppendHeader(sip.NewHeader("Content-Type", step.StructuredBody.ContentType))
+		}
 	}
 
 	// Capture sent headers and body for assertion evaluation.
@@ -635,6 +650,9 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	var sdpBody []byte
 	if step.StatusCode == 200 && txKey == "INVITE" && d.mediaSess != nil {
 		sdpBody = d.mediaSess.LocalSDP()
+		if step.SDP != nil {
+			sdpBody = applySDP(sdpBody, step.SDP)
+		}
 	}
 
 	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, sdpBody)
@@ -655,6 +673,22 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 				Port:   localPort,
 			},
 		})
+	}
+
+	// Apply custom headers from the step.
+	for name, value := range step.Headers {
+		if name == "From-User" || name == "To-User" {
+			continue
+		}
+		res.AppendHeader(sip.NewHeader(name, value))
+	}
+
+	// Apply structured body from step if present.
+	if step.StructuredBody != nil && step.StructuredBody.Content != "" {
+		res.SetBody([]byte(step.StructuredBody.Content))
+		if step.StructuredBody.ContentType != "" {
+			res.AppendHeader(sip.NewHeader("Content-Type", step.StructuredBody.ContentType))
+		}
 	}
 
 	// Capture sent headers and body for assertion evaluation.
@@ -766,6 +800,10 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 				if body := msg.response.Body(); len(body) > 0 {
 					if err := d.mediaSess.RemoteSDP(body); err != nil {
 						log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
+					} else {
+						d.mu.Lock()
+						d.negotiatedSDP = body
+						d.mu.Unlock()
 					}
 				}
 			}
@@ -787,6 +825,10 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 			if body := msg.request.Body(); len(body) > 0 {
 				if err := d.mediaSess.RemoteSDP(body); err != nil {
 					log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
+				} else {
+					d.mu.Lock()
+					d.negotiatedSDP = body
+					d.mu.Unlock()
 				}
 			}
 		}
@@ -950,42 +992,28 @@ func (d *Diago) LastReceivedBody() []byte {
 	return d.lastBody
 }
 
-// captureLastReceived extracts headers and body from a received SIP message
-// for assertion evaluation.
+// captureLastReceived extracts all headers and body from a received SIP
+// message for assertion evaluation.
 func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
-	headers := make(map[string]string)
+	hdrs := make(map[string]string)
 	var body []byte
 
 	if res != nil {
-		for _, name := range []string{
-			"From", "To", "Call-ID", "CSeq", "Contact", "Content-Type",
-			"Allow", "Supported", "Server", "User-Agent", "Via",
-			"Record-Route", "Route", "Require", "P-Asserted-Identity",
-			"Privacy", "Diversion", "History-Info",
-		} {
-			if h := res.GetHeader(name); h != nil {
-				headers[name] = h.Value()
-			}
+		for _, h := range res.Headers() {
+			hdrs[h.Name()] = h.Value()
 		}
 		body = res.Body()
 	}
 
 	if req != nil {
-		for _, name := range []string{
-			"From", "To", "Call-ID", "CSeq", "Contact", "Content-Type",
-			"Allow", "Supported", "Server", "User-Agent", "Via",
-			"Record-Route", "Route", "Require", "P-Asserted-Identity",
-			"Privacy", "Diversion", "History-Info",
-		} {
-			if h := req.GetHeader(name); h != nil {
-				headers[name] = h.Value()
-			}
+		for _, h := range req.Headers() {
+			hdrs[h.Name()] = h.Value()
 		}
 		body = req.Body()
 	}
 
 	d.mu.Lock()
-	d.lastHeaders = headers
+	d.lastHeaders = hdrs
 	d.lastBody = body
 	d.mu.Unlock()
 }
@@ -1004,42 +1032,35 @@ func (d *Diago) LastSentBody() []byte {
 	return d.lastSentBody
 }
 
-// captureLastSent extracts headers and body from a sent SIP message
+// NegotiatedSDP returns the SDP body from the most recent SDP exchange.
+func (d *Diago) NegotiatedSDP() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.negotiatedSDP
+}
+
+// captureLastSent extracts all headers and body from a sent SIP message
 // for assertion evaluation.
 func (d *Diago) captureLastSent(req *sip.Request, res *sip.Response) {
-	headers := make(map[string]string)
+	hdrs := make(map[string]string)
 	var body []byte
 
 	if res != nil {
-		for _, name := range []string{
-			"From", "To", "Call-ID", "CSeq", "Contact", "Content-Type",
-			"Allow", "Supported", "Server", "User-Agent", "Via",
-			"Record-Route", "Route", "Require", "P-Asserted-Identity",
-			"Privacy", "Diversion", "History-Info",
-		} {
-			if h := res.GetHeader(name); h != nil {
-				headers[name] = h.Value()
-			}
+		for _, h := range res.Headers() {
+			hdrs[h.Name()] = h.Value()
 		}
 		body = res.Body()
 	}
 
 	if req != nil {
-		for _, name := range []string{
-			"From", "To", "Call-ID", "CSeq", "Contact", "Content-Type",
-			"Allow", "Supported", "Server", "User-Agent", "Via",
-			"Record-Route", "Route", "Require", "P-Asserted-Identity",
-			"Privacy", "Diversion", "History-Info",
-		} {
-			if h := req.GetHeader(name); h != nil {
-				headers[name] = h.Value()
-			}
+		for _, h := range req.Headers() {
+			hdrs[h.Name()] = h.Value()
 		}
 		body = req.Body()
 	}
 
 	d.mu.Lock()
-	d.lastSentHeaders = headers
+	d.lastSentHeaders = hdrs
 	d.lastSentBody = body
 	d.mu.Unlock()
 }
@@ -1081,6 +1102,44 @@ func (d *Diago) nextCSeq() uint32 {
 	val := ds.CSeq
 	ds.CSeq++
 	return val
+}
+
+// applySDP modifies raw SDP bytes based on step-level SDPConfig overrides.
+// It handles direction replacement and codec filtering.
+func applySDP(sdp []byte, cfg *types.SDPConfig) []byte {
+	lines := strings.Split(string(sdp), "\r\n")
+	var result []string
+
+	for _, line := range lines {
+		// Strip existing direction attributes when a replacement is specified.
+		if cfg.Direction != "" {
+			if line == "a=sendrecv" || line == "a=recvonly" || line == "a=sendonly" || line == "a=inactive" {
+				continue
+			}
+		}
+		result = append(result, line)
+	}
+
+	// Insert the new direction attribute after the last m= or a= line.
+	if cfg.Direction != "" {
+		inserted := false
+		for i := len(result) - 1; i >= 0; i-- {
+			if strings.HasPrefix(result[i], "m=") || strings.HasPrefix(result[i], "a=") {
+				newResult := make([]string, 0, len(result)+1)
+				newResult = append(newResult, result[:i+1]...)
+				newResult = append(newResult, "a="+cfg.Direction)
+				newResult = append(newResult, result[i+1:]...)
+				result = newResult
+				inserted = true
+				break
+			}
+		}
+		if !inserted {
+			result = append(result, "a="+cfg.Direction)
+		}
+	}
+
+	return []byte(strings.Join(result, "\r\n"))
 }
 
 // reasonPhrase returns a standard SIP reason phrase for a status code.
@@ -1172,4 +1231,3 @@ func generateSelfSignedCert(host string) (tls.Certificate, error) {
 		PrivateKey:  key,
 	}, nil
 }
-

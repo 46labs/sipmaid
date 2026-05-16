@@ -44,6 +44,11 @@ type Endpoint interface {
 	LastSentHeaders() map[string]string
 	// LastSentBody returns the body from the last sent SIP message.
 	LastSentBody() []byte
+
+	// NegotiatedSDP returns the SDP body from the most recent SDP exchange
+	// (INVITE offer or 200 OK answer). Unlike LastReceivedBody, this is not
+	// overwritten by subsequent messages (e.g. ACK) that carry no SDP.
+	NegotiatedSDP() []byte
 }
 
 // Compile-time interface satisfaction checks.
@@ -62,6 +67,7 @@ type Mock struct {
 	lastBody        []byte
 	lastSentHeaders map[string]string
 	lastSentBody    []byte
+	negotiatedSDP   []byte
 	mu              sync.Mutex
 }
 
@@ -178,6 +184,20 @@ func (m *Mock) SetLastSent(headers map[string]string, body []byte) {
 	defer m.mu.Unlock()
 	m.lastSentHeaders = headers
 	m.lastSentBody = body
+}
+
+// NegotiatedSDP returns the stored negotiated SDP body.
+func (m *Mock) NegotiatedSDP() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.negotiatedSDP
+}
+
+// SetNegotiatedSDP stores the negotiated SDP body for assertion testing.
+func (m *Mock) SetNegotiatedSDP(sdp []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.negotiatedSDP = sdp
 }
 
 // QueueResponse adds a step to the response channel, to be returned by Expect.
