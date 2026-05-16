@@ -108,8 +108,8 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	// accurately reflects the number of goroutines currently running calls.
 	var inFlight int64
 
-	deadline := time.Now().Add(bc.Duration)
-	runCtx, runCancel := context.WithDeadline(ctx, deadline)
+	start := time.Now()
+	runCtx, runCancel := context.WithTimeout(ctx, bc.Duration)
 	defer runCancel()
 
 	// Main dispatch loop: block on rate limiter, then spawn a worker.
@@ -155,7 +155,7 @@ done:
 		sem <- struct{}{}
 	}
 
-	return agg.Result(br.td.Name, cps, concurrency, bc.Duration)
+	return agg.Result(br.td.Name, cps, concurrency, time.Since(start))
 }
 
 // executeCall creates ephemeral endpoints via the factory, runs the test

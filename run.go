@@ -106,6 +106,52 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		}
 
 		if td.Benchmark != nil {
+			// Run setup (same as functional path).
+			var benchVars *variables.Variables
+			var benchSetupFn setup.Func
+			if td.Setup != nil && td.Setup.Run != "" {
+				fn, ok := cfg.registry.Get(td.Setup.Run)
+				if !ok {
+					_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
+					hasFailure = true
+					continue
+				}
+				benchSetupFn = fn
+				params := marshalParams(td.Setup.Params)
+				v, err := fn.Setup(ctx, params)
+				if err != nil {
+					_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
+					hasFailure = true
+					continue
+				}
+				benchVars = v
+			}
+			if benchVars != nil {
+				resolveParticipants(td, benchVars)
+			}
+
+			// Build address map for target resolution.
+			benchAddrMap := make(map[string]string)
+			for _, p := range td.Participants {
+				if p.Bind != "" {
+					benchAddrMap[p.Name] = p.Bind
+				}
+				if p.Target != "" {
+					benchAddrMap[p.Name] = p.Target
+				}
+			}
+
+			// Build host overrides from setup vars.
+			var benchHostOverrides map[string]string
+			if benchVars != nil {
+				benchHostOverrides = make(map[string]string)
+				for k, v := range benchVars.All() {
+					if after, ok := strings.CutPrefix(k, "host_override:"); ok {
+						benchHostOverrides[after] = v
+					}
+				}
+			}
+
 			callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
 				eps := make(map[string]endpoint.Endpoint)
 				for _, p := range td.Participants {
@@ -122,6 +168,13 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 							_ = started.Stop()
 						}
 						return nil, err
+					}
+					// Wire target resolver and host overrides (same as functional).
+					ep.SetTargetResolver(func(name string) string {
+						return benchAddrMap[name]
+					})
+					if len(benchHostOverrides) > 0 {
+						ep.SetHostOverrides(benchHostOverrides)
 					}
 					eps[p.Name] = ep
 				}
@@ -147,6 +200,13 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 			if !benchResult.Passed {
 				hasFailure = true
+			}
+
+			// Run teardown.
+			if benchSetupFn != nil {
+				if err := callTeardown(ctx, benchSetupFn, td, cfg.registry); err != nil {
+					_, _ = fmt.Fprintf(cfg.output, "  teardown error: %v\n", err)
+				}
 			}
 			continue
 		}
