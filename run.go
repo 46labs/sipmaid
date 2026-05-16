@@ -227,7 +227,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 }
 
 // convertResult maps a runner.Result to a report.FunctionalResult for markdown rendering.
-func convertResult(r runner.Result, _ *types.TestDefinition) report.FunctionalResult {
+func convertResult(r runner.Result, td *types.TestDefinition) report.FunctionalResult {
 	fr := report.FunctionalResult{
 		Name:     r.Name,
 		Passed:   r.Passed,
@@ -258,6 +258,20 @@ func convertResult(r runner.Result, _ *types.TestDefinition) report.FunctionalRe
 				Name:        name,
 				Transitions: trans,
 			})
+		}
+	}
+	// Populate media results from media steps in the test definition.
+	for i, s := range r.Steps {
+		if i < len(td.Steps) && td.Steps[i].Type == types.StepTypeMedia {
+			mr := report.MediaResult{
+				Dialog:     s.Dialog,
+				Duration:   s.Duration,
+				AudioScore: s.AudioScore,
+			}
+			if td.Steps[i].Media != nil {
+				mr.Participants = td.Steps[i].From + " / " + td.Steps[i].To
+			}
+			fr.Media = append(fr.Media, mr)
 		}
 	}
 	return fr

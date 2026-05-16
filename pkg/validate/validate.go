@@ -48,6 +48,19 @@ var validBodyContentOps = map[types.AssertOp]bool{
 	types.AssertContains: true,
 }
 
+// validMediaProperties is the set of known property keys for @assert.media.
+var validMediaProperties = map[string]bool{
+	"srtp": true, "crypto": true, "rtp": true, "codec": true,
+}
+
+// validMediaChecks is the set of known check names for @assert.media.
+var validMediaChecks = map[string]bool{
+	"ssrc_stable": true, "ssrc_nonzero": true, "bidirectional": true,
+	"no_clipping": true, "cn_present": true, "rtcp_present": true,
+	"rtcp_generated": true, "rtcp_passthrough": true, "rtcp_mux": true,
+	"srtcp_present": true,
+}
+
 // Validate checks a TestDefinition for correctness before execution.
 // It returns all validation errors found; an empty slice means the definition is valid.
 func Validate(td *types.TestDefinition) []Error {
@@ -264,7 +277,7 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 			})
 		}
 
-		// 3. Media assertion participant references.
+		// 3. Media assertion participant references, properties, and checks.
 		if step.Media != nil {
 			for _, mar := range step.Media.Assertions {
 				if mar.Participant != "" && mar.Participant != "both" && !participants[mar.Participant] {
@@ -273,6 +286,24 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 						Rule:    "media_assert_participant",
 						Message: fmt.Sprintf("step %d: media assertion references undeclared participant %q", i, mar.Participant),
 					})
+				}
+				for propKey := range mar.Properties {
+					if !validMediaProperties[propKey] {
+						errs = append(errs, Error{
+							Line:    lineHint,
+							Rule:    "media_assert_property",
+							Message: fmt.Sprintf("step %d: unknown media property %q in @assert.media %s", i, propKey, mar.Participant),
+						})
+					}
+				}
+				for _, check := range mar.Checks {
+					if !validMediaChecks[check] {
+						errs = append(errs, Error{
+							Line:    lineHint,
+							Rule:    "media_assert_check",
+							Message: fmt.Sprintf("step %d: unknown media check %q in @assert.media %s", i, check, mar.Participant),
+						})
+					}
 				}
 			}
 		}

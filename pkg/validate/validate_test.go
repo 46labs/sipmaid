@@ -274,3 +274,68 @@ func TestValidSDPAssertSubject(t *testing.T) {
 		assert.NotEqual(t, "assert_sdp_subject", e.Rule, "valid SDP subjects should not error: %s", e.Message)
 	}
 }
+
+func TestInvalidMediaProperty(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{Type: types.StepTypeMedia, From: "DUT", To: "UAS", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{
+					{Participant: "UAS", Properties: map[string]string{"codce": "PCMU"}},
+				},
+			}},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "media_assert_property")
+}
+
+func TestInvalidMediaCheck(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{Type: types.StepTypeMedia, From: "DUT", To: "UAS", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{
+					{Participant: "UAS", Checks: []string{"ssrc_stabl"}},
+				},
+			}},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "media_assert_check")
+}
+
+func TestValidMediaPropertyAndCheck(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{Type: types.StepTypeMedia, From: "DUT", To: "UAS", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{
+					{Participant: "UAS", Properties: map[string]string{"codec": "PCMU", "srtp": "sdes"}, Checks: []string{"ssrc_stable", "bidirectional"}},
+				},
+			}},
+		},
+	}
+	errs := Validate(td)
+	for _, e := range errs {
+		assert.NotEqual(t, "media_assert_property", e.Rule, "valid media property should not error: %s", e.Message)
+		assert.NotEqual(t, "media_assert_check", e.Rule, "valid media check should not error: %s", e.Message)
+	}
+}

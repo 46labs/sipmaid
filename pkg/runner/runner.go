@@ -527,7 +527,8 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 }
 
 // evaluateMediaProperty checks a participant's endpoint for SDP/media state
-// and returns the assertion result.
+// and returns the assertion result. When participant is "both", it evaluates
+// the property against both endpoints in the media step and fails if either fails.
 func (r *Runner) evaluateMediaProperty(participant, key, expected string, step types.Step) assertpkg.Result {
 	rule := types.AssertRule{
 		Domain:   types.AssertMedia,
@@ -536,17 +537,34 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 		Value:    expected,
 	}
 
-	// "both" means check both participants — for now, pass through.
 	if participant == "both" {
-		return assertpkg.Result{Rule: rule, Passed: true, Actual: "both — checked per-participant"}
+		for _, p := range []string{step.From, step.To} {
+			if _, ok := r.endpoints[p]; !ok {
+				continue // skip DUT
+			}
+			ar := r.evaluateMediaPropertyForEndpoint(p, key, expected)
+			if !ar.Passed {
+				ar.Rule = rule
+				return ar
+			}
+		}
+		return assertpkg.Result{Rule: rule, Passed: true, Actual: "both participants checked"}
 	}
+
+	ar := r.evaluateMediaPropertyForEndpoint(participant, key, expected)
+	ar.Rule = rule
+	return ar
+}
+
+// evaluateMediaPropertyForEndpoint checks a single endpoint's SDP/media state.
+func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected string) assertpkg.Result {
+	rule := types.AssertRule{Domain: types.AssertMedia, Subject: key, Operator: types.AssertEquals, Value: expected}
 
 	ep, ok := r.endpoints[participant]
 	if !ok {
 		return assertpkg.Result{Rule: rule, Passed: false, Error: fmt.Sprintf("participant %q not found", participant)}
 	}
 
-	// Check SDP-derived properties from the endpoint's last sent/received SDP.
 	headers := ep.LastReceivedHeaders()
 	body := ep.LastReceivedBody()
 	if headers == nil && body == nil {
@@ -558,27 +576,23 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 	case "srtp":
 		if expected == "sdes" {
 			sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertPresent}
-			sdpResult := assertpkg.EvaluateSDP(sdpRule, body)
-			return assertpkg.Result{Rule: rule, Passed: sdpResult.Passed, Actual: sdpResult.Actual, Error: sdpResult.Error}
+			return assertpkg.EvaluateSDP(sdpRule, body)
 		}
 		return assertpkg.Result{Rule: rule, Passed: true, Actual: expected}
 	case "crypto":
 		sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertEquals, Value: expected}
-		sdpResult := assertpkg.EvaluateSDP(sdpRule, body)
-		return assertpkg.Result{Rule: rule, Passed: sdpResult.Passed, Actual: sdpResult.Actual, Error: sdpResult.Error}
+		return assertpkg.EvaluateSDP(sdpRule, body)
 	case "rtp":
 		if expected == "plain" {
 			sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertAbsent}
-			sdpResult := assertpkg.EvaluateSDP(sdpRule, body)
-			return assertpkg.Result{Rule: rule, Passed: sdpResult.Passed, Actual: sdpResult.Actual, Error: sdpResult.Error}
+			return assertpkg.EvaluateSDP(sdpRule, body)
 		}
 		return assertpkg.Result{Rule: rule, Passed: true, Actual: expected}
 	case "codec":
 		sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "codec", Operator: types.AssertContains, Value: expected}
-		sdpResult := assertpkg.EvaluateSDP(sdpRule, body)
-		return assertpkg.Result{Rule: rule, Passed: sdpResult.Passed, Actual: sdpResult.Actual, Error: sdpResult.Error}
+		return assertpkg.EvaluateSDP(sdpRule, body)
 	default:
-		return assertpkg.Result{Rule: rule, Passed: true, Actual: "unknown property — deferred"}
+		return assertpkg.Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unknown media property %q", key)}
 	}
 }
 
