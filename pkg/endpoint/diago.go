@@ -879,12 +879,13 @@ func (d *Diago) PlayAudio(ctx context.Context, file string) error {
 // in a background goroutine and must be stopped with StopRecording.
 func (d *Diago) RecordAudio(ctx context.Context, file string) error {
 	d.mu.Lock()
-	sess := d.mediaSess
+	sess := d.rtpSess
+	mSess := d.mediaSess
 	d.mu.Unlock()
 	if sess == nil {
-		return fmt.Errorf("diago %q: media session not initialized", d.name)
+		return fmt.Errorf("diago %q: RTP session not initialized", d.name)
 	}
-	cancel, err := startRecordRTP(ctx, file, sess)
+	cancel, err := startRecordRTP(ctx, file, sess, mSess)
 	if err != nil {
 		return err
 	}

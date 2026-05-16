@@ -70,10 +70,10 @@ func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWr
 // returned cancel function is called, at which point the WAV header is
 // finalized and the file is closed.
 //
-// It uses MediaSession.ReadRTPRawDeadline with short deadlines so the
+// It uses MediaSession.StopRTP with short deadlines before each read so the
 // goroutine can respond to cancellation without blocking indefinitely on
 // the UDP socket.
-func startRecordRTP(ctx context.Context, wavPath string, mediaSess *media.MediaSession) (cancel func(), err error) {
+func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter, mediaSess *media.MediaSession) (cancel func(), err error) {
 	f, err := os.Create(wavPath)
 	if err != nil {
 		return nil, fmt.Errorf("create wav file: %w", err)
@@ -106,8 +106,8 @@ func startRecordRTP(ctx context.Context, wavPath string, mediaSess *media.MediaS
 
 			// Set a short read deadline so we can check for cancellation
 			// periodically instead of blocking forever on the socket.
-			deadline := time.Now().Add(100 * time.Millisecond)
-			n, readErr := mediaSess.ReadRTPRawDeadline(rawBuf, deadline)
+			_ = mediaSess.StopRTP(1, 100*time.Millisecond)
+			n, readErr := reader.ReadRTP(rawBuf, &pkt)
 			if recCtx.Err() != nil {
 				return
 			}
@@ -123,11 +123,6 @@ func startRecordRTP(ctx context.Context, wavPath string, mediaSess *media.MediaS
 				continue
 			}
 
-			// Parse the raw RTP packet to extract payload.
-			pkt = rtp.Packet{}
-			if err := pkt.Unmarshal(rawBuf[:n]); err != nil {
-				continue
-			}
 			payload := pkt.Payload
 			if len(payload) == 0 {
 				continue
@@ -147,8 +142,12 @@ func startRecordRTP(ctx context.Context, wavPath string, mediaSess *media.MediaS
 	}()
 
 	cancelFn := func() {
+		// Immediately unblock any pending read.
+		_ = mediaSess.StopRTP(1, 0)
 		recCancel()
 		wg.Wait()
+		// Clear the deadline so the session can be reused.
+		_ = mediaSess.StartRTP(1)
 		_ = wavWriter.Close()
 		_ = f.Close()
 	}
