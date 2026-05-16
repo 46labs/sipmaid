@@ -86,6 +86,9 @@ type Diago struct {
 	rtpReader *media.RTPPacketReader
 	rtpWriter *media.RTPPacketWriter
 
+	// observer is notified for every RTP packet read/written, if set.
+	observer RTPObserver
+
 	// Recording state — set by RecordAudio, cleared by StopRecording.
 	recordCancel func()
 	recordFile   string
@@ -851,9 +854,48 @@ func (d *Diago) initRTP() {
 		return // already initialized
 	}
 	d.rtpSess = media.NewRTPSession(d.mediaSess)
-	d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
-	d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
+
+	codec := media.CodecAudioFromSession(d.mediaSess)
+	if d.observer != nil {
+		obs := &ObservingRTPSession{inner: d.rtpSess, observer: d.observer}
+		d.rtpReader = media.NewRTPPacketReader(obs, codec)
+		d.rtpWriter = media.NewRTPPacketWriter(obs, codec)
+	} else {
+		d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
+		d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
+	}
+
 	_ = d.rtpSess.MonitorBackground()
+}
+
+// SetRTPObserver installs an observer that is notified for every RTP packet
+// read or written. If the RTP session is already initialized, rebuilds the
+// reader/writer pair to wrap (or unwrap) the observer. Pass nil to remove.
+func (d *Diago) SetRTPObserver(obs RTPObserver) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.observer = obs
+
+	if d.rtpSess == nil {
+		return
+	}
+	codec := media.CodecAudioFromSession(d.mediaSess)
+	if obs != nil {
+		wrapper := &ObservingRTPSession{inner: d.rtpSess, observer: obs}
+		d.rtpReader = media.NewRTPPacketReader(wrapper, codec)
+		d.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
+	} else {
+		d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
+		d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
+	}
+}
+
+// RTPSession returns the underlying *media.RTPSession for RTCP hook
+// registration. Returns nil if RTP is not yet initialized.
+func (d *Diago) RTPSession() *media.RTPSession {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.rtpSess
 }
 
 // RTPReady returns true if the RTP session has been initialized (post-ACK).

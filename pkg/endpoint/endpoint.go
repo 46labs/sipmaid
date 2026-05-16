@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emiago/diago/media"
+
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -49,6 +51,14 @@ type Endpoint interface {
 	// (INVITE offer or 200 OK answer). Unlike LastReceivedBody, this is not
 	// overwritten by subsequent messages (e.g. ACK) that carry no SDP.
 	NegotiatedSDP() []byte
+
+	// SetRTPObserver installs an observer that is notified for every RTP
+	// packet read or written. Pass nil to remove the observer.
+	SetRTPObserver(obs RTPObserver)
+
+	// RTPSession returns the underlying *media.RTPSession for RTCP hook
+	// registration by the runner. Returns nil if RTP is not yet initialized.
+	RTPSession() *media.RTPSession
 }
 
 // Compile-time interface satisfaction checks.
@@ -199,6 +209,12 @@ func (m *Mock) SetNegotiatedSDP(sdp []byte) {
 	defer m.mu.Unlock()
 	m.negotiatedSDP = sdp
 }
+
+// SetRTPObserver is a no-op for the mock endpoint.
+func (m *Mock) SetRTPObserver(_ RTPObserver) {}
+
+// RTPSession returns nil for the mock endpoint.
+func (m *Mock) RTPSession() *media.RTPSession { return nil }
 
 // QueueResponse adds a step to the response channel, to be returned by Expect.
 func (m *Mock) QueueResponse(step types.Step) {
