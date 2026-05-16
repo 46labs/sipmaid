@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/generate"
 	"github.com/46labs/sipmaid/pkg/parser"
 	"github.com/46labs/sipmaid/pkg/report"
 	"github.com/46labs/sipmaid/pkg/runner"
@@ -105,7 +106,48 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		}
 
 		if td.Benchmark != nil {
-			_, _ = fmt.Fprintf(cfg.output, "  skipping %s: benchmark mode not yet implemented\n", td.Name)
+			callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+				eps := make(map[string]endpoint.Endpoint)
+				for _, p := range td.Participants {
+					if p.Type == types.ParticipantTypeDUT {
+						continue
+					}
+					ep := endpoint.NewDiago(p.Name)
+					pCfg := p
+					if pCfg.Bind == "" {
+						pCfg.Bind = "0.0.0.0:0"
+					}
+					if err := ep.Start(ctx, pCfg); err != nil {
+						for _, started := range eps {
+							_ = started.Stop()
+						}
+						return nil, err
+					}
+					eps[p.Name] = ep
+				}
+				return eps, nil
+			}
+
+			var gen runner.NumberGenerator
+			if td.From != nil || td.To != nil {
+				g, err := generate.NewGenerator(td.From, td.To)
+				if err != nil {
+					_, _ = fmt.Fprintf(cfg.output, "✗ %s: number generator: %v\n", td.Name, err)
+					hasFailure = true
+					continue
+				}
+				gen = g
+			}
+
+			br := runner.NewBenchmarkRunner(td, callFactory, gen)
+			benchResult := br.Run(ctx)
+
+			md := report.RenderBenchmark(benchResult)
+			_, _ = fmt.Fprint(cfg.output, md)
+
+			if !benchResult.Passed {
+				hasFailure = true
+			}
 			continue
 		}
 
