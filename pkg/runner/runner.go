@@ -160,6 +160,9 @@ func (r *Runner) Run(ctx context.Context) Result {
 						contentType = headers["Content-Type"]
 					}
 					ar = assertpkg.EvaluateBody(rule, contentType, string(body))
+				case types.AssertTLS:
+					tc := r.getTransportContext(step)
+					ar = assertpkg.EvaluateTLS(rule, tc.TLS)
 				default:
 					ar = assertpkg.Result{
 						Rule:   rule,
@@ -734,6 +737,18 @@ func (r *Runner) getAssertionContext(step types.Step) (map[string]string, []byte
 		return ep.LastSentHeaders(), ep.LastSentBody()
 	}
 	return nil, nil
+}
+
+// getTransportContext returns the transport-layer context for a step by
+// checking the receiver endpoint first, then the sender endpoint.
+func (r *Runner) getTransportContext(step types.Step) endpoint.TransportContext {
+	if ep, ok := r.endpoints[step.To]; ok {
+		return ep.LastReceivedTransport()
+	}
+	if ep, ok := r.endpoints[step.From]; ok {
+		return ep.LastSentTransport()
+	}
+	return endpoint.TransportContext{}
 }
 
 // getReceiverEndpoint returns the endpoint that received a SIP message for

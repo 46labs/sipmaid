@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -978,9 +979,11 @@ func TestRunnerBenchmarkSkipped(t *testing.T) {
 	_ = td
 }
 
-func TestRunnerUnimplementedTLSAssertionFails(t *testing.T) {
+func TestRunnerTLSAssertFailsWithNoTLSState(t *testing.T) {
+	// Mock endpoints return nil TLS state, so TLS assertions should fail
+	// with "no TLS connection state available" rather than "not yet implemented".
 	td := &types.TestDefinition{
-		Name:    "tls-assert-unimplemented",
+		Name:    "tls-assert-no-state",
 		Timeout: 5 * time.Second,
 		Participants: []types.Participant{
 			{Name: "UAC", Type: types.ParticipantTypeSIP},
@@ -1003,16 +1006,20 @@ func TestRunnerUnimplementedTLSAssertionFails(t *testing.T) {
 	result := r.Run(context.Background())
 
 	if result.Passed {
-		t.Error("expected test to fail with unimplemented TLS assertion")
+		t.Error("expected test to fail: mock endpoints have no TLS state")
 	}
 	if len(result.Assertions) != 1 {
 		t.Fatalf("expected 1 assertion, got %d", len(result.Assertions))
 	}
 	if result.Assertions[0].Result.Passed {
-		t.Error("TLS assertion should fail when not implemented")
+		t.Error("TLS assertion should fail when no TLS state is available")
 	}
-	if result.Assertions[0].Result.Error == "" {
+	gotErr := result.Assertions[0].Result.Error
+	if gotErr == "" {
 		t.Error("TLS assertion should have error message")
+	}
+	if !strings.Contains(gotErr, "no TLS") {
+		t.Errorf("expected error to mention 'no TLS', got: %q", gotErr)
 	}
 }
 
