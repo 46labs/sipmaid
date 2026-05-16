@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,12 +107,12 @@ func TestBenchmarkRunner_Concurrency(t *testing.T) {
 // response queued (causing a timeout), the result is marked as failed when the
 // threshold is 100%.
 func TestBenchmarkRunner_PassThreshold(t *testing.T) {
-	callCount := 0
+	var callCount atomic.Int32
 	// Factory that fails every 3rd call by not queuing a response.
 	thresholdFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
-		callCount++
+		n := callCount.Add(1)
 		uac := endpoint.NewMock("UAC")
-		if callCount%3 != 0 {
+		if n%3 != 0 {
 			uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
 		}
 		// On every 3rd call, no response is queued — Expect will timeout.
