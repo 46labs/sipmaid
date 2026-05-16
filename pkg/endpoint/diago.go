@@ -503,11 +503,10 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
 
-	// Apply custom headers, structured body, and SDP overrides.
+	// Apply custom headers and structured body.
 	if err := applyStepPayload(step,
 		func(b []byte) { req.SetBody(b) },
 		func(name, val string) { req.AppendHeader(sip.NewHeader(name, val)) },
-		func() []byte { return req.Body() },
 	); err != nil {
 		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
 	}
@@ -663,11 +662,10 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		})
 	}
 
-	// Apply custom headers, structured body, and SDP overrides.
+	// Apply custom headers and structured body.
 	if err := applyStepPayload(step,
 		func(b []byte) { res.SetBody(b) },
 		func(name, val string) { res.AppendHeader(sip.NewHeader(name, val)) },
-		func() []byte { return res.Body() },
 	); err != nil {
 		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
 	}
@@ -1104,10 +1102,15 @@ func resolveBodyContent(sb *types.BodyConfig) (string, error) {
 	return "", nil
 }
 
-// applyStepPayload applies custom headers, structured body, and SDP overrides
-// from a step to a SIP message. It deduplicates the logic shared between
-// sendRequest and sendResponse.
-func applyStepPayload(step types.Step, setBody func([]byte), appendHeader func(string, string), existingBody func() []byte) error {
+// applyStepPayload applies custom headers and structured body from a step to
+// a SIP message. It deduplicates the logic shared between sendRequest and
+// sendResponse.
+//
+// NOTE: SDP overrides (step.SDP) are NOT applied here. They are applied at
+// the SDP generation site in sendRequest/sendResponse, where we KNOW the body
+// is SDP because we just generated it. This avoids content-sniffing bugs where
+// any body starting with "v=" would be incorrectly rewritten.
+func applyStepPayload(step types.Step, setBody func([]byte), appendHeader func(string, string)) error {
 	// Apply custom headers (skip pseudo-headers).
 	for name, value := range step.Headers {
 		if name == "From-User" || name == "To-User" {
@@ -1131,18 +1134,6 @@ func applyStepPayload(step types.Step, setBody func([]byte), appendHeader func(s
 			setBody([]byte(content))
 			if step.StructuredBody.ContentType != "" {
 				appendHeader("Content-Type", step.StructuredBody.ContentType)
-			}
-		}
-	}
-
-	// Apply SDP overrides only to SDP bodies.
-	if step.SDP != nil {
-		body := existingBody()
-		if len(body) > 0 {
-			bodyStr := strings.TrimSpace(string(body))
-			if strings.HasPrefix(bodyStr, "v=") {
-				modified := applySDP(body, step.SDP)
-				setBody(modified)
 			}
 		}
 	}

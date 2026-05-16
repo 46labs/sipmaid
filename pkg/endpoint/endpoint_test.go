@@ -190,51 +190,79 @@ func TestApplySDPCodecFilterWithRtcpFb(t *testing.T) {
 	}
 }
 
-func TestApplyStepPayloadSkipsNonSDP(t *testing.T) {
-	// applyStepPayload should not apply SDP overrides to non-SDP bodies.
-	body := []byte("SIP/2.0 200 OK\r\n")
-	var resultBody []byte
-
+func TestApplyStepPayloadDoesNotTouchBody(t *testing.T) {
+	// applyStepPayload no longer handles SDP overrides at all.
+	// Even with step.SDP set, it must not modify any existing body —
+	// SDP overrides are applied at the generation site (sendRequest/sendResponse).
 	step := types.Step{
 		SDP: &types.SDPConfig{Direction: "inactive"},
 	}
 
+	var resultBody []byte
 	err := applyStepPayload(step,
 		func(b []byte) { resultBody = b },
 		func(name, val string) {},
-		func() []byte { return body },
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	// Body should not have been modified (setBody should not have been called).
 	if resultBody != nil {
-		t.Errorf("expected non-SDP body to be unchanged, but setBody was called with: %s", resultBody)
+		t.Errorf("expected no body modification, but setBody was called with: %s", resultBody)
 	}
 }
 
-func TestApplyStepPayloadAppliesSDP(t *testing.T) {
-	// applyStepPayload should apply SDP overrides when body IS SDP.
-	body := []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=sendrecv\r\n")
-	var resultBody []byte
-
+func TestApplyStepPayloadNonSDPBodyNotRewritten(t *testing.T) {
+	// A step with both @body.content (non-SDP) and @sdp.direction should
+	// produce the literal body content without SDP rewriting. This is now
+	// structurally guaranteed since applyStepPayload doesn't know about SDP.
 	step := types.Step{
-		SDP: &types.SDPConfig{Direction: "inactive"},
+		Body: "SIP/2.0 200 OK\r\n",
+		SDP:  &types.SDPConfig{Direction: "inactive"},
 	}
 
+	var resultBody []byte
 	err := applyStepPayload(step,
 		func(b []byte) { resultBody = b },
 		func(name, val string) {},
-		func() []byte { return body },
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if resultBody == nil {
-		t.Fatal("expected SDP body to be modified")
+	if string(resultBody) != "SIP/2.0 200 OK\r\n" {
+		t.Errorf("expected literal body 'SIP/2.0 200 OK\\r\\n', got: %q", resultBody)
 	}
-	if !contains(string(resultBody), "a=inactive") {
-		t.Errorf("expected a=inactive in modified SDP, got:\n%s", resultBody)
+}
+
+func TestApplyStepPayloadStructuredBody(t *testing.T) {
+	// Structured body is applied correctly and SDP field is ignored.
+	step := types.Step{
+		StructuredBody: &types.BodyConfig{
+			Content:     "custom payload",
+			ContentType: "text/plain",
+		},
+		SDP: &types.SDPConfig{Direction: "sendonly"},
+	}
+
+	var resultBody []byte
+	var headers []string
+	err := applyStepPayload(step,
+		func(b []byte) { resultBody = b },
+		func(name, val string) { headers = append(headers, name+": "+val) },
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if string(resultBody) != "custom payload" {
+		t.Errorf("expected 'custom payload', got: %q", resultBody)
+	}
+	found := false
+	for _, h := range headers {
+		if h == "Content-Type: text/plain" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected Content-Type: text/plain header, got: %v", headers)
 	}
 }
 
