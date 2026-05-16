@@ -204,7 +204,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		r := runner.New(td, endpoints, vars)
 		result := r.Run(ctx)
 
-		report.Console(cfg.output, result)
+		runner.Console(cfg.output, result)
 
 		fr := convertResult(result, td)
 		md := report.RenderFunctional(fr)
