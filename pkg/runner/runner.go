@@ -544,7 +544,15 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 	}
 
 	if participant == "both" {
-		for _, p := range []string{step.From, step.To} {
+		targets := []string{step.From, step.To}
+		// If no Note scoped the participants, use all controlled endpoints.
+		if step.From == "" || step.To == "" {
+			targets = nil
+			for name := range r.endpoints {
+				targets = append(targets, name)
+			}
+		}
+		for _, p := range targets {
 			if _, ok := r.endpoints[p]; !ok {
 				continue // skip DUT
 			}
@@ -554,7 +562,7 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 				return ar
 			}
 		}
-		return assertpkg.Result{Rule: rule, Passed: true, Actual: "both participants checked"}
+		return assertpkg.Result{Rule: rule, Passed: true, Actual: "all participants checked"}
 	}
 
 	ar := r.evaluateMediaPropertyForEndpoint(participant, key, expected)

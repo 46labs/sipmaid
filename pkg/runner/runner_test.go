@@ -1021,7 +1021,7 @@ func TestRunnerMediaAssertBothWithoutNote(t *testing.T) {
 		Name:    "media-both-no-note",
 		Timeout: 5 * time.Second,
 		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+			{Index: 0, From: "", To: "", Type: types.StepTypeMedia,
 				Media: &types.MediaConfig{
 					Direction: types.MediaDirectionSendRecv,
 					Duration:  100 * time.Millisecond,

@@ -225,20 +225,7 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 			step.Media.Assertions = append(step.Media.Assertions, pendingMediaAssertions...)
 			pendingMediaAssertions = nil
 		}
-		// Infer participants from the test definition's controlled endpoints.
-		var controlled []string
-		for _, p := range td.Participants {
-			if p.Type != types.ParticipantTypeDUT {
-				controlled = append(controlled, p.Name)
-			}
-		}
-		if len(controlled) >= 2 {
-			step.From = controlled[0]
-			step.To = controlled[1]
-		} else if len(controlled) == 1 {
-			step.From = controlled[0]
-			step.To = controlled[0]
-		}
+		// Leave From/To empty. The runner infers participants at execution time.
 		td.Steps = append(td.Steps, step)
 	}
 
@@ -566,8 +553,9 @@ func applyStepAttrs(step *types.Step, attrs []attribute) {
 			step.SDP.Crypto = a.value
 		case "sdp.rtcp-mux":
 			ensureSDP(step)
-			v := true
-			step.SDP.RTCPMux = &v
+			val := strings.ToLower(strings.TrimSpace(a.value))
+			b := val != "false"
+			step.SDP.RTCPMux = &b
 		case "media":
 			ensureMedia(step)
 			parseMediaShorthand(step.Media, a.value)

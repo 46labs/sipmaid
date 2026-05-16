@@ -10,6 +10,7 @@ import (
 	"log"
 	"math/big"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -502,26 +503,13 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
 
-	// Apply custom headers from the step.
-	for k, v := range step.Headers {
-		// Skip pseudo-headers used for other purposes.
-		if k == "From-User" || k == "To-User" {
-			continue
-		}
-		req.AppendHeader(sip.NewHeader(k, v))
-	}
-
-	// Apply body from step if present.
-	if step.Body != "" {
-		req.SetBody([]byte(step.Body))
-	}
-
-	// Apply structured body from step if present.
-	if step.StructuredBody != nil && step.StructuredBody.Content != "" {
-		req.SetBody([]byte(step.StructuredBody.Content))
-		if step.StructuredBody.ContentType != "" {
-			req.AppendHeader(sip.NewHeader("Content-Type", step.StructuredBody.ContentType))
-		}
+	// Apply custom headers, structured body, and SDP overrides.
+	if err := applyStepPayload(step,
+		func(b []byte) { req.SetBody(b) },
+		func(name, val string) { req.AppendHeader(sip.NewHeader(name, val)) },
+		func() []byte { return req.Body() },
+	); err != nil {
+		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
 	}
 
 	// Capture sent headers and body for assertion evaluation.
@@ -675,20 +663,13 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		})
 	}
 
-	// Apply custom headers from the step.
-	for name, value := range step.Headers {
-		if name == "From-User" || name == "To-User" {
-			continue
-		}
-		res.AppendHeader(sip.NewHeader(name, value))
-	}
-
-	// Apply structured body from step if present.
-	if step.StructuredBody != nil && step.StructuredBody.Content != "" {
-		res.SetBody([]byte(step.StructuredBody.Content))
-		if step.StructuredBody.ContentType != "" {
-			res.AppendHeader(sip.NewHeader("Content-Type", step.StructuredBody.ContentType))
-		}
+	// Apply custom headers, structured body, and SDP overrides.
+	if err := applyStepPayload(step,
+		func(b []byte) { res.SetBody(b) },
+		func(name, val string) { res.AppendHeader(sip.NewHeader(name, val)) },
+		func() []byte { return res.Body() },
+	); err != nil {
+		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
 	}
 
 	// Capture sent headers and body for assertion evaluation.
@@ -1104,9 +1085,74 @@ func (d *Diago) nextCSeq() uint32 {
 	return val
 }
 
+// resolveBodyContent returns the body content from a BodyConfig, loading from
+// file if Content is empty and File is set.
+func resolveBodyContent(sb *types.BodyConfig) (string, error) {
+	if sb == nil {
+		return "", nil
+	}
+	if sb.Content != "" {
+		return sb.Content, nil
+	}
+	if sb.File != "" {
+		data, err := os.ReadFile(sb.File)
+		if err != nil {
+			return "", fmt.Errorf("read body file %s: %w", sb.File, err)
+		}
+		return string(data), nil
+	}
+	return "", nil
+}
+
+// applyStepPayload applies custom headers, structured body, and SDP overrides
+// from a step to a SIP message. It deduplicates the logic shared between
+// sendRequest and sendResponse.
+func applyStepPayload(step types.Step, setBody func([]byte), appendHeader func(string, string), existingBody func() []byte) error {
+	// Apply custom headers (skip pseudo-headers).
+	for name, value := range step.Headers {
+		if name == "From-User" || name == "To-User" {
+			continue
+		}
+		appendHeader(name, value)
+	}
+
+	// Apply plain body from step if present.
+	if step.Body != "" {
+		setBody([]byte(step.Body))
+	}
+
+	// Apply structured body (file or inline).
+	if step.StructuredBody != nil {
+		content, err := resolveBodyContent(step.StructuredBody)
+		if err != nil {
+			return err
+		}
+		if content != "" {
+			setBody([]byte(content))
+			if step.StructuredBody.ContentType != "" {
+				appendHeader("Content-Type", step.StructuredBody.ContentType)
+			}
+		}
+	}
+
+	// Apply SDP overrides (only if body exists and SDP config is set).
+	if step.SDP != nil {
+		body := existingBody()
+		if len(body) > 0 {
+			modified := applySDP(body, step.SDP)
+			setBody(modified)
+		}
+	}
+
+	return nil
+}
+
 // applySDP modifies raw SDP bytes based on step-level SDPConfig overrides.
-// It handles direction replacement and codec filtering.
+// It handles direction, crypto, rtcp-mux, and codec filtering.
 func applySDP(sdp []byte, cfg *types.SDPConfig) []byte {
+	if cfg == nil {
+		return sdp
+	}
 	lines := strings.Split(string(sdp), "\r\n")
 	var result []string
 
@@ -1117,29 +1163,113 @@ func applySDP(sdp []byte, cfg *types.SDPConfig) []byte {
 				continue
 			}
 		}
+		// Remove existing crypto if we're overriding.
+		if cfg.Crypto != "" && strings.HasPrefix(line, "a=crypto:") {
+			continue
+		}
+		// Remove rtcp-mux if we're setting it to false.
+		if cfg.RTCPMux != nil && !*cfg.RTCPMux && line == "a=rtcp-mux" {
+			continue
+		}
 		result = append(result, line)
 	}
 
-	// Insert the new direction attribute after the last m= or a= line.
-	if cfg.Direction != "" {
-		inserted := false
-		for i := len(result) - 1; i >= 0; i-- {
-			if strings.HasPrefix(result[i], "m=") || strings.HasPrefix(result[i], "a=") {
-				newResult := make([]string, 0, len(result)+1)
-				newResult = append(newResult, result[:i+1]...)
-				newResult = append(newResult, "a="+cfg.Direction)
-				newResult = append(newResult, result[i+1:]...)
-				result = newResult
-				inserted = true
-				break
-			}
-		}
-		if !inserted {
-			result = append(result, "a="+cfg.Direction)
+	// Find insertion point (after last a= or m= line).
+	insertIdx := len(result) - 1
+	for i := len(result) - 1; i >= 0; i-- {
+		if strings.HasPrefix(result[i], "a=") || strings.HasPrefix(result[i], "m=") {
+			insertIdx = i + 1
+			break
 		}
 	}
 
+	var toInsert []string
+
+	// Add direction.
+	if cfg.Direction != "" {
+		toInsert = append(toInsert, "a="+cfg.Direction)
+	}
+
+	// Add crypto.
+	if cfg.Crypto != "" {
+		toInsert = append(toInsert, "a=crypto:1 "+cfg.Crypto+" inline:placeholder")
+	}
+
+	// Add rtcp-mux if true.
+	if cfg.RTCPMux != nil && *cfg.RTCPMux {
+		toInsert = append(toInsert, "a=rtcp-mux")
+	}
+
+	if len(toInsert) > 0 {
+		newResult := make([]string, 0, len(result)+len(toInsert))
+		newResult = append(newResult, result[:insertIdx]...)
+		newResult = append(newResult, toInsert...)
+		newResult = append(newResult, result[insertIdx:]...)
+		result = newResult
+	}
+
+	// Codec filtering: if Codecs specified, filter m= line and rtpmap entries.
+	if len(cfg.Codecs) > 0 {
+		result = filterCodecs(result, cfg.Codecs)
+	}
+
 	return []byte(strings.Join(result, "\r\n"))
+}
+
+// filterCodecs removes codecs not in the allowed list from SDP lines.
+func filterCodecs(lines []string, allowed []string) []string {
+	// Build a set of allowed codec names (case-insensitive).
+	allowedSet := make(map[string]bool)
+	for _, c := range allowed {
+		allowedSet[strings.ToUpper(c)] = true
+	}
+
+	// First pass: find which payload types correspond to allowed codecs.
+	ptSet := make(map[string]bool)
+	for _, line := range lines {
+		if strings.HasPrefix(line, "a=rtpmap:") {
+			// "a=rtpmap:0 PCMU/8000"
+			parts := strings.Fields(line)
+			if len(parts) >= 2 {
+				pt := strings.TrimPrefix(parts[0], "a=rtpmap:")
+				codecName := strings.Split(parts[1], "/")[0]
+				if allowedSet[strings.ToUpper(codecName)] {
+					ptSet[pt] = true
+				}
+			}
+		}
+	}
+
+	// Second pass: filter.
+	var result []string
+	for _, line := range lines {
+		if strings.HasPrefix(line, "m=audio") {
+			// Rebuild m= line with only allowed PTs.
+			parts := strings.Fields(line)
+			if len(parts) >= 4 {
+				newParts := parts[:3] // m=audio PORT PROFILE
+				for _, pt := range parts[3:] {
+					if ptSet[pt] {
+						newParts = append(newParts, pt)
+					}
+				}
+				result = append(result, strings.Join(newParts, " "))
+				continue
+			}
+		}
+		if strings.HasPrefix(line, "a=rtpmap:") {
+			parts := strings.Fields(line)
+			if len(parts) >= 1 {
+				pt := strings.TrimPrefix(parts[0], "a=rtpmap:")
+				if !ptSet[pt] {
+					continue // drop this rtpmap
+				}
+			}
+		}
+		result = append(result, line)
+	}
+
+	return result
 }
 
 // reasonPhrase returns a standard SIP reason phrase for a status code.
