@@ -1,0 +1,160 @@
+package runner
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/types"
+)
+
+// successFactory always queues a 200 OK response so every call passes.
+func successFactory(from, to string) (map[string]endpoint.Endpoint, error) {
+	uac := endpoint.NewMock("UAC")
+	uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
+	return map[string]endpoint.Endpoint{"UAC": uac}, nil
+}
+
+// minimalTD returns a TestDefinition with a single response step that the
+// mock factory's queued 200 OK will satisfy.
+func minimalTD() *types.TestDefinition {
+	return &types.TestDefinition{
+		Name:    "bench-test",
+		Timeout: 2 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index:      0,
+				From:       "UAC",
+				To:         "UAC",
+				StatusCode: 200,
+				Method:     "INVITE",
+				Type:       types.StepTypeResponse,
+				Timeout:    500 * time.Millisecond,
+			},
+		},
+		Benchmark: &types.BenchmarkConfig{
+			CPS:           2,
+			Concurrency:   2,
+			Duration:      500 * time.Millisecond,
+			PassThreshold: 95.0,
+		},
+	}
+}
+
+// TestBenchmarkRunner_Basic verifies that at least some calls are executed
+// over a 500ms window at 2 CPS.
+func TestBenchmarkRunner_Basic(t *testing.T) {
+	td := minimalTD()
+
+	br := NewBenchmarkRunner(td, successFactory, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	result := br.Run(ctx)
+
+	if result.TotalCalls == 0 {
+		t.Error("expected TotalCalls > 0, got 0")
+	}
+	t.Logf("Basic: TotalCalls=%d Successful=%d Failed=%d", result.TotalCalls, result.Successful, result.Failed)
+}
+
+// TestBenchmarkRunner_Concurrency verifies that PeakConc never exceeds the
+// configured Concurrency limit (3) even at high CPS (100).
+func TestBenchmarkRunner_Concurrency(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "conc-test",
+		Timeout: 2 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index:      0,
+				From:       "UAC",
+				To:         "UAC",
+				StatusCode: 200,
+				Method:     "INVITE",
+				Type:       types.StepTypeResponse,
+				Timeout:    500 * time.Millisecond,
+			},
+		},
+		Benchmark: &types.BenchmarkConfig{
+			CPS:           100,
+			Concurrency:   3,
+			Duration:      200 * time.Millisecond,
+			PassThreshold: 0, // no threshold required
+		},
+	}
+
+	br := NewBenchmarkRunner(td, successFactory, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	result := br.Run(ctx)
+
+	if result.PeakConc > 3 {
+		t.Errorf("PeakConc = %d, expected <= 3", result.PeakConc)
+	}
+	t.Logf("Concurrency: TotalCalls=%d PeakConc=%d", result.TotalCalls, result.PeakConc)
+}
+
+// TestBenchmarkRunner_PassThreshold verifies that when every 3rd call has no
+// response queued (causing a timeout), the result is marked as failed when the
+// threshold is 100%.
+func TestBenchmarkRunner_PassThreshold(t *testing.T) {
+	callCount := 0
+	// Factory that fails every 3rd call by not queuing a response.
+	thresholdFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+		callCount++
+		uac := endpoint.NewMock("UAC")
+		if callCount%3 != 0 {
+			uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
+		}
+		// On every 3rd call, no response is queued — Expect will timeout.
+		return map[string]endpoint.Endpoint{"UAC": uac}, nil
+	}
+
+	td := &types.TestDefinition{
+		Name:    "threshold-test",
+		Timeout: 1 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index:      0,
+				From:       "UAC",
+				To:         "UAC",
+				StatusCode: 200,
+				Method:     "INVITE",
+				Type:       types.StepTypeResponse,
+				Timeout:    200 * time.Millisecond, // short timeout so failures are fast
+			},
+		},
+		Benchmark: &types.BenchmarkConfig{
+			CPS:           10,
+			Concurrency:   5,
+			Duration:      500 * time.Millisecond,
+			PassThreshold: 100.0, // 100% required — any failure causes Passed=false
+		},
+	}
+
+	br := NewBenchmarkRunner(td, thresholdFactory, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	result := br.Run(ctx)
+
+	if result.Passed {
+		t.Error("expected result.Passed == false when some calls timed out with 100% threshold")
+	}
+	if result.Failed == 0 {
+		t.Error("expected Failed > 0 when every 3rd call has no response")
+	}
+	t.Logf("PassThreshold: TotalCalls=%d Successful=%d Failed=%d Passed=%v",
+		result.TotalCalls, result.Successful, result.Failed, result.Passed)
+}
