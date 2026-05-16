@@ -1,0 +1,52 @@
+package report
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+func RenderBenchmark(r BenchmarkResult) string {
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "# %s\n\n", r.Name)
+
+	if r.Passed {
+		b.WriteString("**Result:** PASS\n")
+	} else {
+		b.WriteString("**Result:** FAIL\n")
+	}
+
+	fmt.Fprintf(&b, "**Duration:** %s\n", r.Duration)
+	fmt.Fprintf(&b, "**Pass Rate:** %.1f%% (threshold: %.1f%%)\n", r.PassPercent, r.Threshold)
+	fmt.Fprintf(&b, "**Total Calls:** %d (success: %d, failed: %d)\n", r.TotalCalls, r.Successful, r.Failed)
+	fmt.Fprintf(&b, "**CPS:** target %d, achieved %.2f\n", r.CPSTarget, r.CPSAchieved)
+	fmt.Fprintf(&b, "**Concurrency:** max %d, peak %d\n", r.Concurrency, r.PeakConc)
+
+	b.WriteString("\n## Latency\n\n")
+	b.WriteString("| Percentile | Duration |\n")
+	b.WriteString("|------------|----------|\n")
+	fmt.Fprintf(&b, "| P50 | %s |\n", r.Latency.P50)
+	fmt.Fprintf(&b, "| P95 | %s |\n", r.Latency.P95)
+	fmt.Fprintf(&b, "| P99 | %s |\n", r.Latency.P99)
+	fmt.Fprintf(&b, "| Max | %s |\n", r.Latency.Max)
+
+	if len(r.Failures) > 0 {
+		b.WriteString("\n## Failures\n\n")
+		b.WriteString("| Category | Count |\n")
+		b.WriteString("|----------|-------|\n")
+
+		// Sort categories for deterministic output.
+		cats := make([]string, 0, len(r.Failures))
+		for cat := range r.Failures {
+			cats = append(cats, string(cat))
+		}
+		sort.Strings(cats)
+
+		for _, cat := range cats {
+			fmt.Fprintf(&b, "| %s | %d |\n", cat, r.Failures[FailCategory(cat)])
+		}
+	}
+
+	return b.String()
+}
