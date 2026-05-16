@@ -48,5 +48,13 @@ func RenderBenchmark(r BenchmarkResult) string {
 		}
 	}
 
+	if r.MediaSampled > 0 {
+		b.WriteString("\n## Media Sampling\n\n")
+		fmt.Fprintf(&b, "**Sampled:** %d calls\n", r.MediaSampled)
+		fmt.Fprintf(&b, "**Passed:** %d\n", r.MediaPassed)
+		fmt.Fprintf(&b, "**Failed:** %d\n", r.MediaFailed)
+		b.WriteString("\n*Media sampling is diagnostic — failures do not affect the overall pass/fail threshold.*\n")
+	}
+
 	return b.String()
 }

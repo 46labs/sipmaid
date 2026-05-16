@@ -95,6 +95,11 @@ type BenchmarkResult struct {
 	Failures map[FailCategory]int
 
 	RampProfile []RampPoint
+
+	// Media sampling results (diagnostic, non-gating).
+	MediaSampled int
+	MediaPassed  int
+	MediaFailed  int
 }
 
 // RampPoint records CPS at a point in time during ramp-up.

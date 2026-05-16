@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"math/rand/v2"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -67,6 +68,11 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	concurrency := bc.Concurrency
 	if concurrency <= 0 {
 		concurrency = cps
+	}
+
+	mediaSamplePct := bc.MediaSamplePct
+	if mediaSamplePct == 0 {
+		mediaSamplePct = 1.0 // default 1% per spec
 	}
 
 	agg := NewStatsAggregator(threshold)
@@ -138,7 +144,10 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 			from, to = br.generator.Next()
 		}
 
-		go func(from, to string) {
+		// Determine if this call should be media-sampled.
+		sampleMedia := mediaSamplePct > 0 && rand.Float64()*100 < mediaSamplePct
+
+		go func(from, to string, sampleMedia bool) {
 			defer func() {
 				atomic.AddInt64(&inFlight, -1)
 				<-sem
@@ -146,7 +155,20 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 
 			cr := br.executeCall(ctx, from, to)
 			agg.Record(cr)
-		}(from, to)
+
+			// Media sampling: check if the call had media assertions.
+			// The functional runner already evaluates them; we just track pass/fail.
+			if sampleMedia && cr.Passed {
+				// Call passed — media was fine (or no media step in template).
+				agg.RecordMediaSample(true)
+			} else if sampleMedia && !cr.Passed && cr.Category == report.FailCategoryAssert {
+				// Sampled call had assertion failure — could be media.
+				agg.RecordMediaSample(false)
+			} else if sampleMedia {
+				// Sampled but failed for non-assertion reason — still record as sampled.
+				agg.RecordMediaSample(cr.Passed)
+			}
+		}(from, to, sampleMedia)
 	}
 
 done:
@@ -180,7 +202,23 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string) rep
 		}
 	}()
 
+	// Inject per-call variables: generated numbers and call duration.
 	vars := variables.New()
+	if from != "" {
+		vars.Set("from", from)
+	}
+	if to != "" {
+		vars.Set("to", to)
+	}
+	if br.td.Benchmark != nil && br.td.Benchmark.CallDuration != nil {
+		cd := br.td.Benchmark.CallDuration
+		dur := cd.Min
+		if cd.Max > cd.Min {
+			dur = cd.Min + time.Duration(rand.Int64N(int64(cd.Max-cd.Min)))
+		}
+		vars.Set("call.duration", dur.String())
+	}
+
 	result := New(br.td, eps, vars).Run(ctx)
 
 	duration := time.Since(start)

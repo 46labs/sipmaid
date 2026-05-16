@@ -11,10 +11,13 @@ import (
 // StatsAggregator collects CallResult values concurrently and computes
 // aggregate benchmark statistics on demand.
 type StatsAggregator struct {
-	mu        sync.Mutex
-	results   []report.CallResult
-	peakConc  int
-	threshold float64
+	mu           sync.Mutex
+	results      []report.CallResult
+	peakConc     int
+	threshold    float64
+	mediaSampled int
+	mediaPassed  int
+	mediaFailed  int
 }
 
 // NewStatsAggregator returns a StatsAggregator with the given pass threshold
@@ -28,6 +31,18 @@ func (a *StatsAggregator) Record(r report.CallResult) {
 	a.mu.Lock()
 	a.results = append(a.results, r)
 	a.mu.Unlock()
+}
+
+// RecordMediaSample records a media sampling result. Safe for concurrent use.
+func (a *StatsAggregator) RecordMediaSample(passed bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.mediaSampled++
+	if passed {
+		a.mediaPassed++
+	} else {
+		a.mediaFailed++
+	}
 }
 
 // TrackConcurrency updates the peak concurrency if current exceeds it.
@@ -93,7 +108,10 @@ func (a *StatsAggregator) Result(name string, cpsTarget, concurrency int, durati
 		Concurrency: concurrency,
 		PeakConc:    peakConc,
 		Latency:     latency,
-		Failures:    failures,
+		Failures:     failures,
+		MediaSampled: a.mediaSampled,
+		MediaPassed:  a.mediaPassed,
+		MediaFailed:  a.mediaFailed,
 	}
 }
 
