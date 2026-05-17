@@ -146,3 +146,53 @@ func TestBenchmarkIntegration_MediaSamplingSemantics(t *testing.T) {
 	assert.Greater(t, result.MediaSampled, 0, "should have sampled calls")
 	assert.Greater(t, result.MediaFailed, 0, "media should fail (no real RTP)")
 }
+
+func TestBenchmarkIntegration_UnsampledSkipsMedia(t *testing.T) {
+	// With MediaSamplePct=0, no calls should execute media steps.
+	// We verify by using a media step that would fail if executed.
+	td := &types.TestDefinition{
+		Name: "bench-unsampled",
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP, Bind: "127.0.0.1:0"},
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+		},
+		Steps: []types.Step{
+			{Index: 0, Type: types.StepTypeSend, From: "UAC", To: "DUT", Method: "INVITE"},
+			{
+				Index: 1,
+				Type:  types.StepTypeMedia,
+				From:  "UAC",
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Duration: 10 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "UAC", Checks: []string{"bidirectional"}},
+					},
+				},
+			},
+		},
+		Benchmark: &types.BenchmarkConfig{
+			CPS:            5,
+			Concurrency:    5,
+			Duration:       400 * time.Millisecond,
+			PassThreshold:  100, // require 100% pass
+			MediaSamplePct: -1,  // negative disables sampling entirely
+		},
+	}
+
+	callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+		uac := endpoint.NewMock("UAC")
+		uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
+		return map[string]endpoint.Endpoint{"UAC": uac}, nil
+	}
+
+	br := NewBenchmarkRunner(td, callFactory, nil)
+	result := br.Run(context.Background())
+
+	// All calls should pass because media steps are stripped entirely.
+	assert.True(t, result.Passed, "benchmark should pass when media is not sampled")
+	assert.Equal(t, 100.0, result.PassPercent)
+	assert.Equal(t, 0, result.Failed)
+	// No media sampling should have occurred.
+	assert.Equal(t, 0, result.MediaSampled)
+}

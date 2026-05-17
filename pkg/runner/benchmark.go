@@ -73,6 +73,8 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	mediaSamplePct := bc.MediaSamplePct
 	if mediaSamplePct == 0 {
 		mediaSamplePct = 1.0 // default 1% per spec
+	} else if mediaSamplePct < 0 {
+		mediaSamplePct = 0 // negative disables sampling entirely
 	}
 
 	agg := NewStatsAggregator(threshold)
