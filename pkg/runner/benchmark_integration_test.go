@@ -112,6 +112,9 @@ func TestBenchmarkIntegration_MediaSamplingSemantics(t *testing.T) {
 					},
 				},
 			},
+			// BYE after media — exercises the skipped-step path. If media fails
+			// and causes this to be skipped, it must NOT count as a non-media failure.
+			{Index: 2, Type: types.StepTypeSend, From: "UAC", To: "DUT", Method: "BYE"},
 		},
 		Benchmark: &types.BenchmarkConfig{
 			CPS:            5,
@@ -125,6 +128,8 @@ func TestBenchmarkIntegration_MediaSamplingSemantics(t *testing.T) {
 	callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
 		uac := endpoint.NewMock("UAC")
 		uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
+		// Queue BYE response too in case it's not skipped.
+		uac.QueueResponse(types.Step{StatusCode: 200, Method: "BYE"})
 		return map[string]endpoint.Endpoint{"UAC": uac}, nil
 	}
 

@@ -336,7 +336,7 @@ func (br *BenchmarkRunner) excludeMediaFromResult(r Result) Result {
 		hasNonMediaFailure = true
 	}
 	for _, s := range r.Steps {
-		if !s.Passed && !s.IsMedia {
+		if !s.Passed && !s.IsMedia && !s.Skipped {
 			hasNonMediaFailure = true
 			break
 		}
