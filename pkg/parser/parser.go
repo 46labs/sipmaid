@@ -77,6 +77,9 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 
 	lines := strings.Split(block, "\n")
 	var pending []attribute
+	var pendingMediaAssertions []types.MediaAssertRule
+	var currentDialog string
+	lastStepIndex := -1
 	stepIdx := 0
 
 	for i := 0; i < len(lines); i++ {
@@ -90,6 +93,30 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 
 		// Check for %% @keyword attribute.
 		if attr, ok := parseAttribute(line); ok {
+			// Post-message assertions attach to lastStepIndex.
+			if strings.HasPrefix(attr.key, "assert.") {
+				if strings.HasPrefix(attr.key, "assert.media") {
+					// Pre-media assertion — buffer until Note creates media step.
+					if rule, ok := parseMediaAssertAnnotation(attr.value); ok {
+						pendingMediaAssertions = append(pendingMediaAssertions, rule)
+					} else {
+						td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized assertion %q %q", attr.key, attr.value))
+					}
+				} else if lastStepIndex >= 0 {
+					// Post-message assertion — attach to most recent step.
+					if rule, ok := parseAssertAnnotation(attr.key, attr.value); ok {
+						td.Steps[lastStepIndex].Assertions = append(td.Steps[lastStepIndex].Assertions, rule)
+					} else {
+						td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized assertion %q %q", attr.key, attr.value))
+					}
+				}
+				continue
+			}
+			// Dialog annotation updates carry-forward state.
+			if attr.key == "dialog" {
+				currentDialog = attr.value
+				continue
+			}
 			pending = append(pending, attr)
 			continue
 		}
@@ -111,7 +138,17 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 				step.From = from
 				step.To = to
 				applyStepAttrs(&step, pending)
+				if currentDialog != "" {
+					step.Dialog = currentDialog
+				}
+				// Drain pending media assertions into this step.
+				if len(pendingMediaAssertions) > 0 {
+					ensureMedia(&step)
+					step.Media.Assertions = append(step.Media.Assertions, pendingMediaAssertions...)
+					pendingMediaAssertions = nil
+				}
 				td.Steps = append(td.Steps, step)
+				lastStepIndex = len(td.Steps) - 1
 				stepIdx++
 				pending = nil
 				continue
@@ -149,11 +186,46 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		if step, ok := parseMessage(line); ok {
 			step.Index = stepIdx
 			applyStepAttrs(&step, pending)
+			if currentDialog != "" {
+				step.Dialog = currentDialog
+			}
 			td.Steps = append(td.Steps, step)
+			lastStepIndex = len(td.Steps) - 1
 			stepIdx++
 			pending = nil
 			continue
 		}
+	}
+
+	// If there are pending media assertions or media attributes without a
+	// closing Note, create a media step so they are not silently dropped.
+	if len(pendingMediaAssertions) > 0 || hasMediaAttrs(pending) {
+		step := types.Step{
+			Index: stepIdx,
+			Type:  types.StepTypeMedia,
+		}
+		if currentDialog != "" {
+			step.Dialog = currentDialog
+		}
+		if hasMediaAttrs(pending) {
+			applyStepAttrs(&step, pending)
+			// Remove consumed media attrs from pending.
+			var remaining []attribute
+			for _, a := range pending {
+				if a.key != "media" && !strings.HasPrefix(a.key, "media.") {
+					remaining = append(remaining, a)
+				}
+			}
+			pending = remaining
+		}
+		if step.Media == nil {
+			step.Media = &types.MediaConfig{}
+		}
+		if len(pendingMediaAssertions) > 0 {
+			step.Media.Assertions = append(step.Media.Assertions, pendingMediaAssertions...)
+		}
+		// Leave From/To empty. The runner infers participants at execution time.
+		td.Steps = append(td.Steps, step)
 	}
 
 	// If there are still pending attributes and no steps/participants consumed
@@ -328,6 +400,9 @@ func applyConfigAttrs(td *types.TestDefinition, attrs []attribute) {
 		case "media.sample_rate":
 			ensureMediaDefaults(td)
 			td.MediaDefaults.SampleRate = atoi(a.value)
+		case "media.sample":
+			ensureBenchmark(td)
+			td.Benchmark.MediaSamplePct = atof(a.value)
 		case "setup.run":
 			ensureSetup(td)
 			td.Setup.Run = a.value
@@ -347,6 +422,30 @@ func applyConfigAttrs(td *types.TestDefinition, attrs []attribute) {
 				td.Teardown.Params = make(map[string]string)
 			}
 			td.Teardown.Params["_raw"] = a.value
+		case "cps":
+			ensureBenchmark(td)
+			td.Benchmark.CPS = atoi(a.value)
+		case "concurrency":
+			ensureBenchmark(td)
+			td.Benchmark.Concurrency = atoi(a.value)
+		case "duration":
+			ensureBenchmark(td)
+			if d, err := time.ParseDuration(a.value); err == nil {
+				td.Benchmark.Duration = d
+			}
+		case "ramp":
+			ensureBenchmark(td)
+			td.Benchmark.RampUp = parseRamp(a.value)
+		case "call.duration":
+			ensureBenchmark(td)
+			td.Benchmark.CallDuration = parseDurationRange(a.value)
+		case "pass.threshold":
+			ensureBenchmark(td)
+			td.Benchmark.PassThreshold = atof(a.value)
+		case "from":
+			td.From = parseGenerateConfig(a.value)
+		case "to":
+			td.To = parseGenerateConfig(a.value)
 		default:
 			// Check for participant config: participant.NAME key=value...
 			if strings.HasPrefix(a.key, "participant.") {
@@ -427,6 +526,35 @@ func applyStepAttrs(step *types.Step, attrs []attribute) {
 			step.Body = a.value
 		case "body_type":
 			step.BodyType = a.value
+		case "body.type":
+			ensureStructuredBody(step)
+			step.StructuredBody.ContentType = a.value
+		case "body.content":
+			ensureStructuredBody(step)
+			step.StructuredBody.Content = a.value
+		case "body.file":
+			ensureStructuredBody(step)
+			step.StructuredBody.File = a.value
+		case "sdp.direction":
+			ensureSDP(step)
+			step.SDP.Direction = a.value
+		case "sdp.codec":
+			ensureSDP(step)
+			parts := strings.Split(a.value, ",")
+			for _, p := range parts {
+				c := strings.TrimSpace(p)
+				if c != "" {
+					step.SDP.Codecs = append(step.SDP.Codecs, c)
+				}
+			}
+		case "sdp.crypto":
+			ensureSDP(step)
+			step.SDP.Crypto = a.value
+		case "sdp.rtcp-mux":
+			ensureSDP(step)
+			val := strings.ToLower(strings.TrimSpace(a.value))
+			b := val != "false"
+			step.SDP.RTCPMux = &b
 		case "media":
 			ensureMedia(step)
 			parseMediaShorthand(step.Media, a.value)
@@ -521,6 +649,254 @@ func extractNoteParticipants(line string) (string, string) {
 
 // ---------- helpers ----------
 
+// ---------- parseAssertAnnotation ----------
+
+// parseAssertAnnotation parses an assert.* key and its value into an AssertRule.
+// Supported forms:
+//
+//	assert.header Contact present
+//	assert.header Contact matches *.example.com
+//	assert.allow contains REFER, NOTIFY
+//	assert.sdp.crypto AES_CM_128_HMAC_SHA1_80
+//	assert.sdp.rtcp-mux present
+//	assert.sdp.codec absent G729
+//	assert.sdp.direction sendrecv
+//	assert.body.type equals message/sipfrag
+//	assert.body.content contains 200 OK
+func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
+	rest := strings.TrimPrefix(key, "assert.")
+
+	// assert.sdp.SUBJECT
+	if strings.HasPrefix(rest, "sdp.") {
+		subject := strings.TrimPrefix(rest, "sdp.")
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{
+			Domain:   types.AssertSDP,
+			Subject:  subject,
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
+	// assert.body.SUBJECT
+	if strings.HasPrefix(rest, "body.") {
+		subject := strings.TrimPrefix(rest, "body.")
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{
+			Domain:   types.AssertBody,
+			Subject:  subject,
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
+	// assert.header SUBJECT OP [VALUE]
+	if rest == "header" {
+		parts := strings.Fields(value)
+		if len(parts) < 2 {
+			return types.AssertRule{}, false
+		}
+		subject := parts[0]
+		op := types.AssertOp(parts[1])
+		val := ""
+		if len(parts) > 2 {
+			val = strings.Join(parts[2:], " ")
+		}
+		return types.AssertRule{
+			Domain:   types.AssertHeader,
+			Subject:  subject,
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
+	// assert.allow OP VALUE
+	if rest == "allow" {
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{
+			Domain:   types.AssertAllow,
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
+	// assert.tls.SUBJECT (recognized but not yet evaluated at runtime)
+	if strings.HasPrefix(rest, "tls.") {
+		subject := strings.TrimPrefix(rest, "tls.")
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{
+			Domain:   types.AssertTLS,
+			Subject:  subject,
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
+	// assert.ice.SUBJECT (recognized but not yet evaluated at runtime)
+	if strings.HasPrefix(rest, "ice.") {
+		subject := strings.TrimPrefix(rest, "ice.")
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{
+			Domain:   types.AssertICE,
+			Subject:  subject,
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
+	return types.AssertRule{}, false
+}
+
+// parseAssertOpValue parses a value string into operator and value.
+// If the first word is a known operator, it splits there.
+// For SDP fields like "crypto AES_CM_128..." where the value is just a value,
+// it defaults to equals.
+func parseAssertOpValue(value string) (types.AssertOp, string) {
+	parts := strings.SplitN(value, " ", 2)
+	if len(parts) == 0 {
+		return types.AssertPresent, ""
+	}
+
+	first := parts[0]
+	rest := ""
+	if len(parts) > 1 {
+		rest = parts[1]
+	}
+
+	switch types.AssertOp(first) {
+	case types.AssertPresent:
+		return types.AssertPresent, rest
+	case types.AssertAbsent:
+		return types.AssertAbsent, rest
+	case types.AssertMatches:
+		return types.AssertMatches, rest
+	case types.AssertContains:
+		return types.AssertContains, rest
+	case types.AssertEquals:
+		return types.AssertEquals, rest
+	case types.AssertFormat:
+		return types.AssertFormat, rest
+	case types.AssertStable:
+		return types.AssertStable, rest
+	case types.AssertRange:
+		return types.AssertRange, rest
+	}
+
+	// Not a known operator — treat entire value as the assertion value with equals.
+	return types.AssertEquals, value
+}
+
+// ---------- parseMediaAssertAnnotation ----------
+
+// parseMediaAssertAnnotation parses an @assert.media value into a MediaAssertRule.
+// Forms:
+//
+//	UAC srtp=sdes crypto=AES_CM_128_HMAC_SHA1_80  -> properties
+//	both bidirectional ssrc_stable                  -> checks
+func parseMediaAssertAnnotation(value string) (types.MediaAssertRule, bool) {
+	fields := strings.Fields(value)
+	if len(fields) < 2 {
+		return types.MediaAssertRule{}, false
+	}
+
+	rule := types.MediaAssertRule{
+		Participant: fields[0],
+		Properties:  make(map[string]string),
+	}
+
+	for _, f := range fields[1:] {
+		if eqIdx := strings.Index(f, "="); eqIdx != -1 {
+			rule.Properties[f[:eqIdx]] = f[eqIdx+1:]
+		} else {
+			rule.Checks = append(rule.Checks, f)
+		}
+	}
+
+	return rule, true
+}
+
+// ---------- parseRamp ----------
+
+// parseRamp parses "0-500 over 30s" into a RampConfig.
+func parseRamp(value string) *types.RampConfig {
+	// Split on " over "
+	parts := strings.SplitN(value, " over ", 2)
+	if len(parts) != 2 {
+		return nil
+	}
+	rangePart := parts[0]
+	durPart := strings.TrimSpace(parts[1])
+
+	// Parse range "0-500"
+	dashIdx := strings.Index(rangePart, "-")
+	if dashIdx == -1 {
+		return nil
+	}
+	from := atoi(rangePart[:dashIdx])
+	to := atoi(rangePart[dashIdx+1:])
+
+	d, err := time.ParseDuration(durPart)
+	if err != nil {
+		return nil
+	}
+
+	return &types.RampConfig{
+		From:     from,
+		To:       to,
+		Duration: d,
+	}
+}
+
+// ---------- parseDurationRange ----------
+
+// parseDurationRange parses "30s-120s" into a DurationRange.
+func parseDurationRange(value string) *types.DurationRange {
+	dashIdx := strings.Index(value, "-")
+	if dashIdx == -1 {
+		return nil
+	}
+	minStr := value[:dashIdx]
+	maxStr := value[dashIdx+1:]
+
+	minD, err := time.ParseDuration(minStr)
+	if err != nil {
+		return nil
+	}
+	maxD, err := time.ParseDuration(maxStr)
+	if err != nil {
+		return nil
+	}
+
+	return &types.DurationRange{
+		Min: minD,
+		Max: maxD,
+	}
+}
+
+// ---------- parseGenerateConfig ----------
+
+// parseGenerateConfig parses "random +1NXXNXXXXXX" or "file path.csv" into GenerateConfig.
+func parseGenerateConfig(value string) *types.GenerateConfig {
+	parts := strings.SplitN(value, " ", 2)
+	if len(parts) < 2 {
+		return nil
+	}
+	gc := &types.GenerateConfig{}
+	switch parts[0] {
+	case "random":
+		gc.Type = types.GenerateRandom
+		gc.Pattern = parts[1]
+	case "file":
+		gc.Type = types.GenerateFile
+		gc.File = parts[1]
+	default:
+		return nil
+	}
+	return gc
+}
+
+// ---------- ensure helpers ----------
+
 func ensureMediaDefaults(td *types.TestDefinition) {
 	if td.MediaDefaults == nil {
 		td.MediaDefaults = &types.MediaDefaults{}
@@ -539,9 +915,27 @@ func ensureTeardown(td *types.TestDefinition) {
 	}
 }
 
+func ensureBenchmark(td *types.TestDefinition) {
+	if td.Benchmark == nil {
+		td.Benchmark = &types.BenchmarkConfig{}
+	}
+}
+
 func ensureMedia(step *types.Step) {
 	if step.Media == nil {
 		step.Media = &types.MediaConfig{}
+	}
+}
+
+func ensureSDP(step *types.Step) {
+	if step.SDP == nil {
+		step.SDP = &types.SDPConfig{}
+	}
+}
+
+func ensureStructuredBody(step *types.Step) {
+	if step.StructuredBody == nil {
+		step.StructuredBody = &types.BodyConfig{}
 	}
 }
 

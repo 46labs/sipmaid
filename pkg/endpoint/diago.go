@@ -10,6 +10,7 @@ import (
 	"log"
 	"math/big"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/pion/srtp/v3"
 
+	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -62,24 +64,34 @@ type Diago struct {
 	// Message log — every inbound and outbound message for post-test audit.
 	msgLog []LoggedMessage
 
-	// Track the last Call-ID we used for sending requests, and the CSeq counter.
-	callID         string
-	cseq           uint32
-	lastInviteCSeq uint32
+	// Dialog state managed by dialog.Manager. The active dialog holds
+	// Call-ID, CSeq, tags, route set, remote URI, and established flag.
+	dialogs *dialog.Manager
 
-	// Dialog state — populated from 2xx response to INVITE.
-	// Used for in-dialog requests (BYE, re-INVITE, etc.).
-	dialogFromTag    string // our From-tag from the INVITE
-	dialogToTag      string // remote To-tag from the 2xx
-	dialogRouteSet   []sip.Uri // Record-Route from 2xx (reversed)
-	dialogRemoteURI  *sip.Uri  // remote Contact from 2xx
-	dialogEstablished bool
+	// Last received message headers and body for assertion evaluation.
+	lastHeaders map[string]string
+	lastBody    []byte
+
+	// Last sent message headers and body for assertion evaluation.
+	lastSentHeaders map[string]string
+	lastSentBody    []byte
+
+	// Negotiated SDP from the most recent INVITE or 200 OK exchange.
+	// Not overwritten by ACK or other messages without SDP.
+	negotiatedSDP []byte
 
 	// Media fields — initialized in Start(), used after SDP exchange.
 	mediaSess *media.MediaSession
 	rtpSess   *media.RTPSession
 	rtpReader *media.RTPPacketReader
 	rtpWriter *media.RTPPacketWriter
+	rtpRW     RTPReaderWriter // active read/write path (raw session or observer wrapper)
+
+	// observer is notified for every RTP packet read/written, if set.
+	observer RTPObserver
+
+	// lastTLSState captures the TLS connection state after the last handshake.
+	lastTLSState *tls.ConnectionState
 
 	// Recording state — set by RecordAudio, cleared by StopRecording.
 	recordCancel func()
@@ -128,8 +140,10 @@ func (d *Diago) Name() string {
 func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.cfg = cfg
 	d.pendingTx = make(map[string]pendingTransaction)
-	d.callID = uuid.New().String()
-	d.cseq = 1
+	d.dialogs = dialog.NewManager()
+	d.dialogs.Set("default")
+	d.dialogs.Active().CallID = uuid.New().String()
+	d.dialogs.Active().CSeq = 1
 
 	host, portStr, err := net.SplitHostPort(cfg.Bind)
 	if err != nil {
@@ -179,6 +193,13 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				return fmt.Errorf("diago %q: generate self-signed cert: %w", d.name, err)
 			}
 			tlsCfg.Certificates = []tls.Certificate{cert}
+		}
+		tlsCfg.VerifyConnection = func(state tls.ConnectionState) error {
+			cp := state
+			d.mu.Lock()
+			d.lastTLSState = &cp
+			d.mu.Unlock()
+			return nil
 		}
 		uaOpts = append(uaOpts, sipgo.WithUserAgenTLSConfig(tlsCfg))
 		d.tlsConfig = tlsCfg
@@ -353,7 +374,8 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// In-dialog requests (BYE, re-INVITE after dialog established) use
 	// dialog state: same Call-ID, From-tag, To-tag, Route set.
-	inDialog := d.dialogEstablished && method != sip.INVITE
+	ds := d.dialogs.Active()
+	inDialog := ds.Established && method != sip.INVITE
 
 	// Resolve the target address.
 	targetAddr := d.resolveTarget(step.To)
@@ -376,20 +398,23 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		Host:   targetHost,
 		Port:   targetPort,
 	}
-	if inDialog && d.dialogRemoteURI != nil {
-		recipientURI = *d.dialogRemoteURI
+	if inDialog && ds.RemoteURI != "" {
+		var parsed sip.Uri
+		if err := sip.ParseUri(ds.RemoteURI, &parsed); err == nil {
+			recipientURI = parsed
+		}
 	}
 
 	req := sip.NewRequest(method, recipientURI)
 
 	// From header — reuse tag for in-dialog.
 	fromParams := sip.NewParams()
-	if inDialog && d.dialogFromTag != "" {
-		fromParams.Add("tag", d.dialogFromTag)
+	if inDialog && ds.LocalTag != "" {
+		fromParams.Add("tag", ds.LocalTag)
 	} else {
 		tag := sip.GenerateTagN(16)
 		fromParams.Add("tag", tag)
-		d.dialogFromTag = tag
+		ds.LocalTag = tag
 	}
 	req.AppendHeader(&sip.FromHeader{
 		DisplayName: d.name,
@@ -404,8 +429,8 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// To header — include To-tag for in-dialog.
 	toParams := sip.NewParams()
-	if inDialog && d.dialogToTag != "" {
-		toParams.Add("tag", d.dialogToTag)
+	if inDialog && ds.RemoteTag != "" {
+		toParams.Add("tag", ds.RemoteTag)
 	}
 	req.AppendHeader(&sip.ToHeader{
 		DisplayName: step.To,
@@ -420,8 +445,11 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// Route headers from Record-Route (in-dialog only).
 	if inDialog {
-		for _, routeURI := range d.dialogRouteSet {
-			req.AppendHeader(&sip.RouteHeader{Address: routeURI})
+		for _, rs := range ds.RouteSet {
+			var parsed sip.Uri
+			if err := sip.ParseUri(rs, &parsed); err == nil {
+				req.AppendHeader(&sip.RouteHeader{Address: parsed})
+			}
 		}
 	}
 
@@ -436,17 +464,17 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	})
 
 	// Call-ID
-	callID := sip.CallIDHeader(d.callID)
+	callID := sip.CallIDHeader(ds.CallID)
 	req.AppendHeader(&callID)
 
 	// CSeq — ACK reuses the CSeq of the INVITE it acknowledges (RFC 3261 17.1.1.3).
 	var cseqVal uint32
 	if method == sip.ACK {
-		cseqVal = d.lastInviteCSeq
+		cseqVal = ds.LastInviteCSeq
 	} else {
 		cseqVal = d.nextCSeq()
 		if method == sip.INVITE {
-			d.lastInviteCSeq = cseqVal
+			ds.LastInviteCSeq = cseqVal
 		}
 	}
 	req.AppendHeader(&sip.CSeqHeader{
@@ -482,9 +510,23 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// For INVITE, include SDP offer body.
 	if method == sip.INVITE && d.mediaSess != nil {
 		sdpBody := d.mediaSess.LocalSDP()
+		if step.SDP != nil {
+			sdpBody = applySDP(sdpBody, step.SDP)
+		}
 		req.SetBody(sdpBody)
 		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
+
+	// Apply custom headers and structured body.
+	if err := applyStepPayload(step,
+		func(b []byte) { req.SetBody(b) },
+		func(name, val string) { req.AppendHeader(sip.NewHeader(name, val)) },
+	); err != nil {
+		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
+	}
+
+	// Capture sent headers and body for assertion evaluation.
+	d.captureLastSent(req, nil)
 
 	// Override destination for hostnames that won't resolve locally (e.g.,
 	// Contact/Record-Route hostnames from the DUT in local dev).
@@ -498,7 +540,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		d.mu.Lock()
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
 		d.mu.Unlock()
-		if !d.dialogEstablished {
+		if !ds.Established {
 			d.initRTP()
 			return nil
 		}
@@ -543,41 +585,43 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 // INVITE so that subsequent in-dialog requests (BYE, re-INVITE) include the
 // correct To-tag, Route set, and R-URI.
 func (d *Diago) captureDialogState(req *sip.Request, res *sip.Response) {
+	var localTag, remoteTag, remoteURI string
+
 	// Our From-tag (we sent the INVITE).
 	if from := res.From(); from != nil {
 		if tag, ok := from.Params.Get("tag"); ok {
-			d.dialogFromTag = tag
+			localTag = tag
 		}
 	}
 
 	// Remote To-tag from the 2xx.
 	if to := res.To(); to != nil {
 		if tag, ok := to.Params.Get("tag"); ok {
-			d.dialogToTag = tag
+			remoteTag = tag
 		}
 	}
 
 	// Remote Contact — used as R-URI for in-dialog requests.
 	if contact := res.Contact(); contact != nil {
-		uri := contact.Address
-		d.dialogRemoteURI = &uri
+		remoteURI = contact.Address.String()
 	}
 
 	// Record-Route → Route set. For UAC, reverse the order (per RFC 3261 12.1.2).
-	d.dialogRouteSet = nil
+	var routeSet []string
 	for _, h := range res.GetHeaders("Record-Route") {
 		rr, ok := h.(*sip.RecordRouteHeader)
 		if !ok {
 			continue
 		}
-		d.dialogRouteSet = append(d.dialogRouteSet, rr.Address)
+		routeSet = append(routeSet, rr.Address.String())
 	}
 	// Reverse for UAC.
-	for i, j := 0, len(d.dialogRouteSet)-1; i < j; i, j = i+1, j-1 {
-		d.dialogRouteSet[i], d.dialogRouteSet[j] = d.dialogRouteSet[j], d.dialogRouteSet[i]
+	for i, j := 0, len(routeSet)-1; i < j; i, j = i+1, j-1 {
+		routeSet[i], routeSet[j] = routeSet[j], routeSet[i]
 	}
 
-	d.dialogEstablished = true
+	d.dialogs.Track("", localTag, remoteTag, remoteURI, routeSet)
+	d.dialogs.Active().Established = true
 }
 
 // sendResponse builds and sends a SIP response to the last received request
@@ -607,6 +651,9 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	var sdpBody []byte
 	if step.StatusCode == 200 && txKey == "INVITE" && d.mediaSess != nil {
 		sdpBody = d.mediaSess.LocalSDP()
+		if step.SDP != nil {
+			sdpBody = applySDP(sdpBody, step.SDP)
+		}
 	}
 
 	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, sdpBody)
@@ -628,6 +675,17 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 			},
 		})
 	}
+
+	// Apply custom headers and structured body.
+	if err := applyStepPayload(step,
+		func(b []byte) { res.SetBody(b) },
+		func(name, val string) { res.AppendHeader(sip.NewHeader(name, val)) },
+	); err != nil {
+		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
+	}
+
+	// Capture sent headers and body for assertion evaluation.
+	d.captureLastSent(nil, res)
 
 	d.mu.Lock()
 	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Status: step.StatusCode})
@@ -735,9 +793,14 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 				if body := msg.response.Body(); len(body) > 0 {
 					if err := d.mediaSess.RemoteSDP(body); err != nil {
 						log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
+					} else {
+						d.mu.Lock()
+						d.negotiatedSDP = body
+						d.mu.Unlock()
 					}
 				}
 			}
+			d.captureLastReceived(nil, msg.response)
 			return true, types.Step{
 				StatusCode: msg.response.StatusCode,
 				Method:     msg.response.Reason,
@@ -755,6 +818,10 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 			if body := msg.request.Body(); len(body) > 0 {
 				if err := d.mediaSess.RemoteSDP(body); err != nil {
 					log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
+				} else {
+					d.mu.Lock()
+					d.negotiatedSDP = body
+					d.mu.Unlock()
 				}
 			}
 		}
@@ -765,6 +832,7 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 		}
 
 		if step.Type == types.StepTypeSend && method == step.Method {
+			d.captureLastReceived(msg.request, nil)
 			return true, types.Step{
 				Method: method,
 				Type:   types.StepTypeSend,
@@ -773,6 +841,7 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 
 		// Also match requests when step.Method is set and no status code.
 		if step.Method != "" && step.StatusCode == 0 && method == step.Method {
+			d.captureLastReceived(msg.request, nil)
 			return true, types.Step{
 				Method: method,
 				Type:   types.StepTypeSend,
@@ -796,9 +865,52 @@ func (d *Diago) initRTP() {
 		return // already initialized
 	}
 	d.rtpSess = media.NewRTPSession(d.mediaSess)
-	d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
-	d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
+
+	codec := media.CodecAudioFromSession(d.mediaSess)
+	if d.observer != nil {
+		obs := &ObservingRTPSession{inner: d.rtpSess, observer: d.observer}
+		d.rtpRW = obs
+		d.rtpReader = media.NewRTPPacketReader(obs, codec)
+		d.rtpWriter = media.NewRTPPacketWriter(obs, codec)
+	} else {
+		d.rtpRW = d.rtpSess
+		d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
+		d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
+	}
+
 	_ = d.rtpSess.MonitorBackground()
+}
+
+// SetRTPObserver installs an observer that is notified for every RTP packet
+// read or written. If the RTP session is already initialized, rebuilds the
+// reader/writer pair to wrap (or unwrap) the observer. Pass nil to remove.
+func (d *Diago) SetRTPObserver(obs RTPObserver) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.observer = obs
+
+	if d.rtpSess == nil {
+		return
+	}
+	codec := media.CodecAudioFromSession(d.mediaSess)
+	if obs != nil {
+		wrapper := &ObservingRTPSession{inner: d.rtpSess, observer: obs}
+		d.rtpRW = wrapper
+		d.rtpReader = media.NewRTPPacketReader(wrapper, codec)
+		d.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
+	} else {
+		d.rtpRW = d.rtpSess
+		d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
+		d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
+	}
+}
+
+// RTPSession returns the underlying *media.RTPSession for RTCP hook
+// registration. Returns nil if RTP is not yet initialized.
+func (d *Diago) RTPSession() *media.RTPSession {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.rtpSess
 }
 
 // RTPReady returns true if the RTP session has been initialized (post-ACK).
@@ -824,12 +936,13 @@ func (d *Diago) PlayAudio(ctx context.Context, file string) error {
 // in a background goroutine and must be stopped with StopRecording.
 func (d *Diago) RecordAudio(ctx context.Context, file string) error {
 	d.mu.Lock()
-	sess := d.mediaSess
+	rw := d.rtpRW
+	mSess := d.mediaSess
 	d.mu.Unlock()
-	if sess == nil {
-		return fmt.Errorf("diago %q: media session not initialized", d.name)
+	if rw == nil {
+		return fmt.Errorf("diago %q: RTP session not initialized", d.name)
 	}
-	cancel, err := startRecordRTP(ctx, file, sess)
+	cancel, err := startRecordRTP(ctx, file, rw, mSess)
 	if err != nil {
 		return err
 	}
@@ -874,6 +987,16 @@ func (d *Diago) Stop() error {
 	return nil
 }
 
+// SetDialog switches the active dialog by name (creates if new).
+func (d *Diago) SetDialog(name string) {
+	d.dialogs.Set(name)
+}
+
+// DialogManager returns the dialog manager for variable resolution.
+func (d *Diago) DialogManager() *dialog.Manager {
+	return d.dialogs
+}
+
 // MessageLog returns all messages seen by this endpoint.
 func (d *Diago) MessageLog() []LoggedMessage {
 	d.mu.Lock()
@@ -890,6 +1013,107 @@ func (d *Diago) MarkConsumed(index int) {
 	if index >= 0 && index < len(d.msgLog) {
 		d.msgLog[index].Consumed = true
 	}
+}
+
+// LastReceivedHeaders returns all headers from the last received SIP message.
+func (d *Diago) LastReceivedHeaders() map[string]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastHeaders
+}
+
+// LastReceivedBody returns the body from the last received SIP message.
+func (d *Diago) LastReceivedBody() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastBody
+}
+
+// captureLastReceived extracts all headers and body from a received SIP
+// message for assertion evaluation.
+func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
+	hdrs := make(map[string]string)
+	var body []byte
+
+	if res != nil {
+		for _, h := range res.Headers() {
+			hdrs[h.Name()] = h.Value()
+		}
+		body = res.Body()
+	}
+
+	if req != nil {
+		for _, h := range req.Headers() {
+			hdrs[h.Name()] = h.Value()
+		}
+		body = req.Body()
+	}
+
+	d.mu.Lock()
+	d.lastHeaders = hdrs
+	d.lastBody = body
+	d.mu.Unlock()
+}
+
+// LastSentHeaders returns all headers from the last sent SIP message.
+func (d *Diago) LastSentHeaders() map[string]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastSentHeaders
+}
+
+// LastSentBody returns the body from the last sent SIP message.
+func (d *Diago) LastSentBody() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastSentBody
+}
+
+// NegotiatedSDP returns the SDP body from the most recent SDP exchange.
+func (d *Diago) NegotiatedSDP() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.negotiatedSDP
+}
+
+// LastReceivedTransport returns the transport-layer context for the last received connection.
+func (d *Diago) LastReceivedTransport() TransportContext {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return TransportContext{TLS: d.lastTLSState}
+}
+
+// LastSentTransport returns the transport-layer context for the last sent connection.
+func (d *Diago) LastSentTransport() TransportContext {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return TransportContext{TLS: d.lastTLSState}
+}
+
+// captureLastSent extracts all headers and body from a sent SIP message
+// for assertion evaluation.
+func (d *Diago) captureLastSent(req *sip.Request, res *sip.Response) {
+	hdrs := make(map[string]string)
+	var body []byte
+
+	if res != nil {
+		for _, h := range res.Headers() {
+			hdrs[h.Name()] = h.Value()
+		}
+		body = res.Body()
+	}
+
+	if req != nil {
+		for _, h := range req.Headers() {
+			hdrs[h.Name()] = h.Value()
+		}
+		body = req.Body()
+	}
+
+	d.mu.Lock()
+	d.lastSentHeaders = hdrs
+	d.lastSentBody = body
+	d.mu.Unlock()
 }
 
 // applyHostOverride checks if the request destination contains a hostname
@@ -925,9 +1149,208 @@ func (d *Diago) resolveTarget(name string) string {
 func (d *Diago) nextCSeq() uint32 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	val := d.cseq
-	d.cseq++
+	ds := d.dialogs.Active()
+	val := ds.CSeq
+	ds.CSeq++
 	return val
+}
+
+// resolveBodyContent returns the body content from a BodyConfig, loading from
+// file if Content is empty and File is set.
+func resolveBodyContent(sb *types.BodyConfig) (string, error) {
+	if sb == nil {
+		return "", nil
+	}
+	if sb.Content != "" {
+		return sb.Content, nil
+	}
+	if sb.File != "" {
+		data, err := os.ReadFile(sb.File)
+		if err != nil {
+			return "", fmt.Errorf("read body file %s: %w", sb.File, err)
+		}
+		return string(data), nil
+	}
+	return "", nil
+}
+
+// applyStepPayload applies custom headers and structured body from a step to
+// a SIP message. It deduplicates the logic shared between sendRequest and
+// sendResponse.
+//
+// NOTE: SDP overrides (step.SDP) are NOT applied here. They are applied at
+// the SDP generation site in sendRequest/sendResponse, where we KNOW the body
+// is SDP because we just generated it. This avoids content-sniffing bugs where
+// any body starting with "v=" would be incorrectly rewritten.
+func applyStepPayload(step types.Step, setBody func([]byte), appendHeader func(string, string)) error {
+	// Apply custom headers (skip pseudo-headers).
+	for name, value := range step.Headers {
+		if name == "From-User" || name == "To-User" {
+			continue
+		}
+		appendHeader(name, value)
+	}
+
+	// Apply plain body from step if present.
+	if step.Body != "" {
+		setBody([]byte(step.Body))
+	}
+
+	// Apply structured body (file or inline).
+	if step.StructuredBody != nil {
+		content, err := resolveBodyContent(step.StructuredBody)
+		if err != nil {
+			return err
+		}
+		if content != "" {
+			setBody([]byte(content))
+			if step.StructuredBody.ContentType != "" {
+				appendHeader("Content-Type", step.StructuredBody.ContentType)
+			}
+		}
+	}
+
+	return nil
+}
+
+// applySDP modifies raw SDP bytes based on step-level SDPConfig overrides.
+// It handles direction, crypto, rtcp-mux, and codec filtering.
+func applySDP(sdp []byte, cfg *types.SDPConfig) []byte {
+	if cfg == nil {
+		return sdp
+	}
+	lines := strings.Split(string(sdp), "\r\n")
+	var result []string
+
+	for _, line := range lines {
+		// Strip existing direction attributes when a replacement is specified.
+		if cfg.Direction != "" {
+			if line == "a=sendrecv" || line == "a=recvonly" || line == "a=sendonly" || line == "a=inactive" {
+				continue
+			}
+		}
+		// @sdp.crypto replaces the suite in existing crypto lines, preserving key material.
+		// If no crypto line exists, this is a no-op (crypto must be configured at participant level).
+		if cfg.Crypto != "" && strings.HasPrefix(line, "a=crypto:") {
+			parts := strings.SplitN(line, " ", 3) // ["a=crypto:1", "OLD_SUITE", "inline:key"]
+			if len(parts) >= 3 {
+				line = parts[0] + " " + cfg.Crypto + " " + parts[2]
+			} else if len(parts) == 2 {
+				line = parts[0] + " " + cfg.Crypto
+			}
+		}
+		// Remove rtcp-mux if we're setting it to false.
+		if cfg.RTCPMux != nil && !*cfg.RTCPMux && line == "a=rtcp-mux" {
+			continue
+		}
+		result = append(result, line)
+	}
+
+	// Find insertion point (after last a= or m= line).
+	insertIdx := len(result) - 1
+	for i := len(result) - 1; i >= 0; i-- {
+		if strings.HasPrefix(result[i], "a=") || strings.HasPrefix(result[i], "m=") {
+			insertIdx = i + 1
+			break
+		}
+	}
+
+	var toInsert []string
+
+	// Add direction.
+	if cfg.Direction != "" {
+		toInsert = append(toInsert, "a="+cfg.Direction)
+	}
+
+	// Add rtcp-mux if true.
+	if cfg.RTCPMux != nil && *cfg.RTCPMux {
+		toInsert = append(toInsert, "a=rtcp-mux")
+	}
+
+	if len(toInsert) > 0 {
+		newResult := make([]string, 0, len(result)+len(toInsert))
+		newResult = append(newResult, result[:insertIdx]...)
+		newResult = append(newResult, toInsert...)
+		newResult = append(newResult, result[insertIdx:]...)
+		result = newResult
+	}
+
+	// Codec filtering: if Codecs specified, filter m= line and rtpmap entries.
+	if len(cfg.Codecs) > 0 {
+		result = filterCodecs(result, cfg.Codecs)
+	}
+
+	return []byte(strings.Join(result, "\r\n"))
+}
+
+// filterCodecs removes codecs not in the allowed list from SDP lines.
+func filterCodecs(lines []string, allowed []string) []string {
+	// Build a set of allowed codec names (case-insensitive).
+	allowedSet := make(map[string]bool)
+	for _, c := range allowed {
+		allowedSet[strings.ToUpper(c)] = true
+	}
+
+	// First pass: find which payload types correspond to allowed codecs.
+	ptSet := make(map[string]bool)
+	for _, line := range lines {
+		if strings.HasPrefix(line, "a=rtpmap:") {
+			// "a=rtpmap:0 PCMU/8000"
+			parts := strings.Fields(line)
+			if len(parts) >= 2 {
+				pt := strings.TrimPrefix(parts[0], "a=rtpmap:")
+				codecName := strings.Split(parts[1], "/")[0]
+				if allowedSet[strings.ToUpper(codecName)] {
+					ptSet[pt] = true
+				}
+			}
+		}
+	}
+
+	// Second pass: filter.
+	var result []string
+	for _, line := range lines {
+		if strings.HasPrefix(line, "m=audio") {
+			// Rebuild m= line with only allowed PTs.
+			parts := strings.Fields(line)
+			if len(parts) >= 4 {
+				newParts := parts[:3] // m=audio PORT PROFILE
+				for _, pt := range parts[3:] {
+					if ptSet[pt] {
+						newParts = append(newParts, pt)
+					}
+				}
+				result = append(result, strings.Join(newParts, " "))
+				continue
+			}
+		}
+		if strings.HasPrefix(line, "a=rtpmap:") {
+			parts := strings.Fields(line)
+			if len(parts) >= 1 {
+				pt := strings.TrimPrefix(parts[0], "a=rtpmap:")
+				if !ptSet[pt] {
+					continue // drop this rtpmap
+				}
+			}
+		}
+		if strings.HasPrefix(line, "a=fmtp:") {
+			// "a=fmtp:101 0-15" — extract PT
+			parts := strings.SplitN(strings.TrimPrefix(line, "a=fmtp:"), " ", 2)
+			if len(parts) >= 1 && !ptSet[parts[0]] {
+				continue // drop fmtp for removed PT
+			}
+		}
+		if strings.HasPrefix(line, "a=rtcp-fb:") {
+			// "a=rtcp-fb:96 nack" — extract PT
+			parts := strings.SplitN(strings.TrimPrefix(line, "a=rtcp-fb:"), " ", 2)
+			if len(parts) >= 1 && parts[0] != "*" && !ptSet[parts[0]] {
+				continue // drop rtcp-fb for removed PT (but keep * wildcard)
+			}
+		}
+		result = append(result, line)
+	}
+
+	return result
 }
 
 // reasonPhrase returns a standard SIP reason phrase for a status code.
@@ -1019,4 +1442,3 @@ func generateSelfSignedCert(host string) (tls.Certificate, error) {
 		PrivateKey:  key,
 	}, nil
 }
-

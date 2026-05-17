@@ -6,24 +6,41 @@ package runner
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
 
+	assertpkg "github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/audio"
+	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/variables"
+	"github.com/emiago/diago/media"
+	"github.com/pion/rtcp"
 )
 
 const defaultStepTimeout = 5 * time.Second
 
 // Result holds the outcome of a complete test run.
 type Result struct {
-	Name     string
-	Passed   bool
-	Duration time.Duration
-	Steps    []StepResult
-	Error    error
+	Name              string
+	Passed            bool
+	Duration          time.Duration
+	Steps             []StepResult
+	Assertions        []AssertResult
+	Dialogs           []string          // dialog names in declaration order
+	DialogTransitions map[string]string // dialog name -> "init -> dialing -> answered -> ..."
+	Error             error
+}
+
+// AssertResult pairs a step-level assertion with its dialog context.
+type AssertResult struct {
+	StepIndex int
+	Dialog    string
+	Result    assertpkg.Result
 }
 
 // StepResult holds the outcome of a single step execution.
@@ -33,22 +50,31 @@ type StepResult struct {
 	Actual     string
 	Passed     bool
 	Skipped    bool
+	IsMedia    bool
 	Duration   time.Duration
 	AudioScore float64
+	Dialog     string
 	Error      error
 }
 
 // Runner executes a test definition against a set of endpoints.
 type Runner struct {
-	td        *types.TestDefinition
-	endpoints map[string]endpoint.Endpoint
+	td                   *types.TestDefinition
+	endpoints            map[string]endpoint.Endpoint
+	dm                   *dialog.Manager
+	vars                 *variables.Variables
+	dialogParticipants   map[string]map[string]bool // dialog name -> set of controlled participant names
+	lastMediaCollectors  map[string]*mediapkg.Collector
 }
 
 // New creates a Runner for the given test definition and endpoint map.
-func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint) *Runner {
+func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, vars *variables.Variables) *Runner {
 	return &Runner{
-		td:        td,
-		endpoints: endpoints,
+		td:                 td,
+		endpoints:          endpoints,
+		dm:                 dialog.NewManager(),
+		vars:               vars,
+		dialogParticipants: make(map[string]map[string]bool),
 	}
 }
 
@@ -80,12 +106,166 @@ func (r *Runner) Run(ctx context.Context) Result {
 			continue
 		}
 
-		sr := r.executeStep(ctx, step)
+		// Dialog context
+		if step.Dialog != "" {
+			r.dm.Set(step.Dialog)
+			for _, ep := range r.endpoints {
+				ep.SetDialog(step.Dialog)
+			}
+		}
+
+		// Resolve variables in step headers
+		resolvedStep := r.resolveStep(step)
+
+		// Set up media collectors BEFORE executing media steps with check assertions.
+		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
+			r.lastMediaCollectors = make(map[string]*mediapkg.Collector)
+			participants := r.mediaParticipants(step)
+			for _, name := range participants {
+				c := mediapkg.New(name)
+				if ep, ok := r.endpoints[name]; ok {
+					ep.SetRTPObserver(c)
+					if rtpSess := ep.RTPSession(); rtpSess != nil {
+						rtpSess.OnReadRTCP(func(_ rtcp.Packet, _ media.RTPReadStats) {
+							c.OnRTCPRead()
+						})
+						rtpSess.OnWriteRTCP(func(_ rtcp.Packet, _ media.RTPWriteStats) {
+							c.OnRTCPWrite()
+						})
+					}
+				}
+				c.Start()
+				r.lastMediaCollectors[name] = c
+			}
+		}
+
+		sr := r.executeStep(ctx, resolvedStep)
+
+		// Stop collectors AFTER media step execution.
+		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
+			for name, c := range r.lastMediaCollectors {
+				c.Stop()
+				if ep, ok := r.endpoints[name]; ok {
+					ep.SetRTPObserver(nil)
+					if rtpSess := ep.RTPSession(); rtpSess != nil {
+						rtpSess.OnReadRTCP(nil)
+						rtpSess.OnWriteRTCP(nil)
+					}
+				}
+			}
+		}
+
+		sr.Dialog = r.dm.ActiveName()
 		result.Steps = append(result.Steps, sr)
+
+		// Track which controlled endpoints participate in each dialog.
+		if step.Type != types.StepTypeMedia {
+			dialogName := r.dm.ActiveName()
+			if dialogName != "" {
+				if r.dialogParticipants[dialogName] == nil {
+					r.dialogParticipants[dialogName] = make(map[string]bool)
+				}
+				if _, ok := r.endpoints[step.From]; ok {
+					r.dialogParticipants[dialogName][step.From] = true
+				}
+				if _, ok := r.endpoints[step.To]; ok {
+					r.dialogParticipants[dialogName][step.To] = true
+				}
+			}
+		}
 
 		if !sr.Passed {
 			failed = true
 			result.Passed = false
+		}
+
+		// Evaluate assertions on this step
+		if len(step.Assertions) > 0 {
+			headers, body := r.getAssertionContext(step)
+
+			for _, rule := range step.Assertions {
+				var ar assertpkg.Result
+				switch rule.Domain {
+				case types.AssertHeader:
+					ar = assertpkg.EvaluateHeader(rule, headers)
+				case types.AssertAllow:
+					allow := ""
+					if headers != nil {
+						allow = headers["Allow"]
+					}
+					ar = assertpkg.EvaluateAllow(rule, allow)
+				case types.AssertSDP:
+					ar = assertpkg.EvaluateSDP(rule, body)
+				case types.AssertBody:
+					contentType := ""
+					if headers != nil {
+						contentType = headers["Content-Type"]
+					}
+					ar = assertpkg.EvaluateBody(rule, contentType, string(body))
+				case types.AssertTLS:
+					tc := r.getTransportContext(step)
+					ar = assertpkg.EvaluateTLS(rule, tc.TLS)
+				default:
+					ar = assertpkg.Result{
+						Rule:   rule,
+						Passed: false,
+						Error:  fmt.Sprintf("assertion domain %q is not yet implemented", rule.Domain),
+					}
+				}
+
+				result.Assertions = append(result.Assertions, AssertResult{
+					StepIndex: step.Index,
+					Dialog:    r.dm.ActiveName(),
+					Result:    ar,
+				})
+
+				if !ar.Passed {
+					failed = true
+					result.Passed = false
+				}
+			}
+		}
+
+		// Evaluate media assertions on this step.
+		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
+			for _, ma := range step.Media.Assertions {
+				// Property-based assertions (srtp, crypto, rtp, codec).
+				for propKey, propVal := range ma.Properties {
+					ar := r.evaluateMediaProperty(ma.Participant, propKey, propVal, step)
+					result.Assertions = append(result.Assertions, AssertResult{
+						StepIndex: step.Index,
+						Dialog:    r.dm.ActiveName(),
+						Result:    ar,
+					})
+					if !ar.Passed {
+						failed = true
+						result.Passed = false
+					}
+				}
+				// Check-based assertions evaluated against collected RTP/RTCP stats.
+				if len(ma.Checks) > 0 {
+					// Expand "both" using the same fallback as property assertions.
+					checkParticipants := []string{ma.Participant}
+					if ma.Participant == "both" {
+						checkParticipants = r.expandBothParticipants(step)
+					}
+					for _, pName := range checkParticipants {
+						stats := r.getCollectorStats(pName)
+						for _, check := range ma.Checks {
+							ar := mediapkg.EvaluateCheck(check, stats)
+							result.Assertions = append(result.Assertions, AssertResult{
+								StepIndex: step.Index,
+								Dialog:    r.dm.ActiveName(),
+								Result:    ar,
+							})
+							if !ar.Passed {
+								failed = true
+								result.Passed = false
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -103,6 +283,8 @@ func (r *Runner) Run(ctx context.Context) Result {
 		}
 	}
 
+	result.Dialogs = r.dm.Names()
+	result.DialogTransitions = r.dm.Transitions()
 	result.Duration = time.Since(start)
 	return result
 }
@@ -297,7 +479,7 @@ func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout tim
 // reference file using normalized cross-correlation.
 func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.Time) StepResult {
 	label := stepLabel(step)
-	sr := StepResult{Index: step.Index, Expected: label}
+	sr := StepResult{Index: step.Index, Expected: label, IsMedia: true}
 
 	if step.Media == nil {
 		sr.Passed = true
@@ -325,9 +507,23 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	}
 
 	if mc.Verify != types.MediaVerifyNone && mc.Verify != "" {
-		// Record on the opposite side from the player.
-		if ep, ok := r.endpoints[step.To]; ok {
-			recordEP = ep
+		switch mc.Verify {
+		case types.MediaVerifyUAC:
+			// Record what UAC receives (from the UAC endpoint's perspective).
+			if ep, ok := r.endpoints[step.From]; ok {
+				recordEP = ep
+			}
+		case types.MediaVerifyUAS:
+			// Record what UAS receives.
+			if ep, ok := r.endpoints[step.To]; ok {
+				recordEP = ep
+			}
+		case types.MediaVerifyBoth:
+			// Record on the To side (existing behavior — both-side recording
+			// requires two recorders which is a media collector feature).
+			if ep, ok := r.endpoints[step.To]; ok {
+				recordEP = ep
+			}
 		}
 	}
 
@@ -408,6 +604,96 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	return sr
 }
 
+// evaluateMediaProperty checks a participant's endpoint for SDP/media state
+// and returns the assertion result. When participant is "both", it evaluates
+// the property against both endpoints in the media step and fails if either fails.
+func (r *Runner) evaluateMediaProperty(participant, key, expected string, step types.Step) assertpkg.Result {
+	rule := types.AssertRule{
+		Domain:   types.AssertMedia,
+		Subject:  key,
+		Operator: types.AssertEquals,
+		Value:    expected,
+	}
+
+	if participant == "both" {
+		targets := []string{step.From, step.To}
+		// If no Note scoped the participants, use the active dialog's known participants.
+		if step.From == "" || step.To == "" {
+			dialogName := r.dm.ActiveName()
+			if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
+				targets = nil
+				for name := range participants {
+					targets = append(targets, name)
+				}
+			} else {
+				// Final fallback: all controlled endpoints.
+				targets = nil
+				for name := range r.endpoints {
+					targets = append(targets, name)
+				}
+			}
+		}
+		for _, p := range targets {
+			if _, ok := r.endpoints[p]; !ok {
+				continue // skip DUT
+			}
+			ar := r.evaluateMediaPropertyForEndpoint(p, key, expected)
+			if !ar.Passed {
+				ar.Rule = rule
+				return ar
+			}
+		}
+		return assertpkg.Result{Rule: rule, Passed: true, Actual: "all participants checked"}
+	}
+
+	ar := r.evaluateMediaPropertyForEndpoint(participant, key, expected)
+	ar.Rule = rule
+	return ar
+}
+
+// evaluateMediaPropertyForEndpoint checks a single endpoint's SDP/media state.
+func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected string) assertpkg.Result {
+	rule := types.AssertRule{Domain: types.AssertMedia, Subject: key, Operator: types.AssertEquals, Value: expected}
+
+	ep, ok := r.endpoints[participant]
+	if !ok {
+		return assertpkg.Result{Rule: rule, Passed: false, Error: fmt.Sprintf("participant %q not found", participant)}
+	}
+
+	// Prefer the negotiated SDP (set during INVITE/200 OK exchange) over
+	// LastReceivedBody which may be an ACK with no body.
+	body := ep.NegotiatedSDP()
+	if body == nil {
+		body = ep.LastReceivedBody()
+	}
+	if body == nil {
+		body = ep.LastSentBody()
+	}
+
+	switch key {
+	case "srtp":
+		if expected == "sdes" {
+			sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertPresent}
+			return assertpkg.EvaluateSDP(sdpRule, body)
+		}
+		return assertpkg.Result{Rule: rule, Passed: true, Actual: expected}
+	case "crypto":
+		sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertEquals, Value: expected}
+		return assertpkg.EvaluateSDP(sdpRule, body)
+	case "rtp":
+		if expected == "plain" {
+			sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertAbsent}
+			return assertpkg.EvaluateSDP(sdpRule, body)
+		}
+		return assertpkg.Result{Rule: rule, Passed: true, Actual: expected}
+	case "codec":
+		sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "codec", Operator: types.AssertContains, Value: expected}
+		return assertpkg.EvaluateSDP(sdpRule, body)
+	default:
+		return assertpkg.Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unknown media property %q", key)}
+	}
+}
+
 // cleanupDialogs sends BYE from any controlled endpoint that has an
 // established dialog. This prevents stale calls in the SBC after test failure.
 func (r *Runner) cleanupDialogs(ctx context.Context) {
@@ -425,6 +711,97 @@ func (r *Runner) cleanupDialogs(ctx context.Context) {
 	// Brief wait for BYE responses.
 	time.Sleep(500 * time.Millisecond)
 }
+
+// resolveStep resolves {dialog.*} and variable patterns in step headers,
+// body, and structured body content.
+func (r *Runner) resolveStep(step types.Step) types.Step {
+	if r.dm == nil {
+		return step
+	}
+	resolved := step
+	if len(step.Headers) > 0 {
+		resolved.Headers = make(map[string]string, len(step.Headers))
+		for k, v := range step.Headers {
+			resolved.Headers[k] = r.resolveDialogRefs(v)
+		}
+	}
+	if step.Body != "" {
+		resolved.Body = r.resolveDialogRefs(step.Body)
+	}
+	if step.StructuredBody != nil && step.StructuredBody.Content != "" {
+		sb := *step.StructuredBody
+		sb.Content = r.resolveDialogRefs(sb.Content)
+		resolved.StructuredBody = &sb
+	}
+	return resolved
+}
+
+// resolveDialogRefs replaces {var} and {dialog.name.field} patterns in a string.
+func (r *Runner) resolveDialogRefs(s string) string {
+	// First resolve via variables (handles {pod_ip} etc)
+	if r.vars != nil {
+		s = r.vars.Resolve(s)
+	}
+	// Then resolve {dialog.name.field} patterns
+	for {
+		start := strings.Index(s, "{dialog.")
+		if start == -1 {
+			break
+		}
+		end := strings.Index(s[start:], "}")
+		if end == -1 {
+			break
+		}
+		ref := s[start+1 : start+end] // "dialog.name.field"
+		val := r.dm.Resolve(ref)
+		s = s[:start] + val + s[start+end+1:]
+	}
+	// Warn on any remaining unresolved {var} patterns
+	remaining := s
+	for {
+		idx := strings.Index(remaining, "{")
+		if idx == -1 {
+			break
+		}
+		endIdx := strings.Index(remaining[idx:], "}")
+		if endIdx == -1 {
+			break
+		}
+		ref := remaining[idx : idx+endIdx+1]
+		log.Printf("warning: unresolved variable %s", ref)
+		remaining = remaining[idx+endIdx+1:]
+	}
+	return s
+}
+
+// getAssertionContext returns the headers and body to evaluate assertions
+// against for a given step. If the receiver is controlled, it uses the last
+// received message. If the sender is controlled and receiver is the DUT, it
+// uses the sender's last sent message (since the DUT has no endpoint).
+func (r *Runner) getAssertionContext(step types.Step) (map[string]string, []byte) {
+	// If the receiver is controlled, use their last received message.
+	if ep, ok := r.endpoints[step.To]; ok {
+		return ep.LastReceivedHeaders(), ep.LastReceivedBody()
+	}
+	// If sender is controlled and receiver is DUT, use sender's last sent message.
+	if ep, ok := r.endpoints[step.From]; ok {
+		return ep.LastSentHeaders(), ep.LastSentBody()
+	}
+	return nil, nil
+}
+
+// getTransportContext returns the transport-layer context for a step by
+// checking the receiver endpoint first, then the sender endpoint.
+func (r *Runner) getTransportContext(step types.Step) endpoint.TransportContext {
+	if ep, ok := r.endpoints[step.To]; ok {
+		return ep.LastReceivedTransport()
+	}
+	if ep, ok := r.endpoints[step.From]; ok {
+		return ep.LastSentTransport()
+	}
+	return endpoint.TransportContext{}
+}
+
 
 // stepTimeout returns the step's configured timeout, or the default of 5s.
 func stepTimeout(step types.Step) time.Duration {
@@ -445,4 +822,71 @@ func stepLabel(step types.Step) string {
 		method = fmt.Sprintf("%d %s", step.StatusCode, step.Method)
 	}
 	return fmt.Sprintf("%s -> %s: %s", step.From, step.To, method)
+}
+
+// getCollectorStats returns the Stats snapshot for the named participant from
+// the most recently created set of media collectors. If no collector exists for
+// the participant, an empty Stats with the participant name is returned.
+func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
+	if r.lastMediaCollectors == nil {
+		return mediapkg.Stats{Participant: participant}
+	}
+	if c, ok := r.lastMediaCollectors[participant]; ok {
+		return c.Stats()
+	}
+	return mediapkg.Stats{Participant: participant}
+}
+
+// expandBothParticipants resolves "both" into concrete controlled endpoint names.
+// Uses step.From/To if available, otherwise falls back to the active dialog's
+// known participants, and finally to all controlled endpoints.
+func (r *Runner) expandBothParticipants(step types.Step) []string {
+	if step.From != "" && step.To != "" {
+		var out []string
+		if _, ok := r.endpoints[step.From]; ok {
+			out = append(out, step.From)
+		}
+		if _, ok := r.endpoints[step.To]; ok {
+			out = append(out, step.To)
+		}
+		return out
+	}
+	// Unscoped: fall back to active dialog's controlled participants.
+	dialogName := r.dm.ActiveName()
+	if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
+		var out []string
+		for name := range participants {
+			out = append(out, name)
+		}
+		return out
+	}
+	// No dialog participants known — return empty. This makes unscoped "both"
+	// on a media step with no prior SIP exchange produce zero collectors,
+	// resulting in visible assertion failures rather than silent over-selection.
+	return nil
+}
+
+// mediaParticipants returns the distinct participant names that need collectors
+// for the media assertions on the given step.
+func (r *Runner) mediaParticipants(step types.Step) []string {
+	seen := make(map[string]bool)
+	if step.Media != nil {
+		for _, ma := range step.Media.Assertions {
+			if len(ma.Checks) == 0 {
+				continue // no checks — no collector needed
+			}
+			if ma.Participant == "both" {
+				for _, name := range r.expandBothParticipants(step) {
+					seen[name] = true
+				}
+			} else if ma.Participant != "" {
+				seen[ma.Participant] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	return out
 }

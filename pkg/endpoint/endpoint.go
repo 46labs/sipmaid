@@ -4,12 +4,21 @@ package endpoint
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/emiago/diago/media"
+
+	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 )
+
+// TransportContext holds transport-layer metadata captured during a SIP connection.
+type TransportContext struct {
+	TLS *tls.ConnectionState
+}
 
 // Endpoint abstracts a SIP endpoint that can send and receive messages.
 // Implementations include Mock (for testing) and Diago (for real SIP).
@@ -28,6 +37,41 @@ type Endpoint interface {
 	MessageLog() []LoggedMessage
 	// MarkConsumed marks the i-th message in the log as consumed by a test step.
 	MarkConsumed(index int)
+
+	// SetDialog switches the active dialog by name (creates if new).
+	SetDialog(name string)
+	// DialogManager returns the dialog manager for variable resolution.
+	DialogManager() *dialog.Manager
+
+	// LastReceivedHeaders returns all headers from the last received SIP message.
+	LastReceivedHeaders() map[string]string
+	// LastReceivedBody returns the body from the last received SIP message.
+	LastReceivedBody() []byte
+
+	// LastSentHeaders returns all headers from the last sent SIP message.
+	LastSentHeaders() map[string]string
+	// LastSentBody returns the body from the last sent SIP message.
+	LastSentBody() []byte
+
+	// NegotiatedSDP returns the SDP body from the most recent SDP exchange
+	// (INVITE offer or 200 OK answer). Unlike LastReceivedBody, this is not
+	// overwritten by subsequent messages (e.g. ACK) that carry no SDP.
+	NegotiatedSDP() []byte
+
+	// SetRTPObserver installs an observer that is notified for every RTP
+	// packet read or written. Pass nil to remove the observer.
+	SetRTPObserver(obs RTPObserver)
+
+	// RTPSession returns the underlying *media.RTPSession for RTCP hook
+	// registration by the runner. Returns nil if RTP is not yet initialized.
+	RTPSession() *media.RTPSession
+
+	// LastReceivedTransport returns the transport-layer context captured for
+	// the last received SIP connection (e.g. TLS state after handshake).
+	LastReceivedTransport() TransportContext
+	// LastSentTransport returns the transport-layer context captured for
+	// the last sent SIP connection.
+	LastSentTransport() TransportContext
 }
 
 // Compile-time interface satisfaction checks.
@@ -39,10 +83,15 @@ var (
 // Mock is a test double for Endpoint. It records sent messages and plays back
 // queued responses via a channel.
 type Mock struct {
-	name      string
-	sent      []types.Step
-	responses chan types.Step
-	mu        sync.Mutex
+	name            string
+	sent            []types.Step
+	responses       chan types.Step
+	lastHeaders     map[string]string
+	lastBody        []byte
+	lastSentHeaders map[string]string
+	lastSentBody    []byte
+	negotiatedSDP   []byte
+	mu              sync.Mutex
 }
 
 // NewMock creates a new Mock endpoint with the given name.
@@ -109,6 +158,82 @@ func (m *Mock) MessageLog() []LoggedMessage { return nil }
 
 // MarkConsumed is a no-op for the mock endpoint.
 func (m *Mock) MarkConsumed(_ int) {}
+
+// SetDialog is a no-op for the mock endpoint.
+func (m *Mock) SetDialog(_ string) {}
+
+// DialogManager returns nil for the mock endpoint.
+func (m *Mock) DialogManager() *dialog.Manager { return nil }
+
+// LastReceivedHeaders returns the last stored headers for the mock endpoint.
+func (m *Mock) LastReceivedHeaders() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastHeaders
+}
+
+// LastReceivedBody returns the last stored body for the mock endpoint.
+func (m *Mock) LastReceivedBody() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastBody
+}
+
+// SetLastReceived stores headers and body for assertion testing.
+func (m *Mock) SetLastReceived(headers map[string]string, body []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastHeaders = headers
+	m.lastBody = body
+}
+
+// LastSentHeaders returns the last stored sent headers for the mock endpoint.
+func (m *Mock) LastSentHeaders() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastSentHeaders
+}
+
+// LastSentBody returns the last stored sent body for the mock endpoint.
+func (m *Mock) LastSentBody() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastSentBody
+}
+
+// SetLastSent stores sent headers and body for assertion testing.
+func (m *Mock) SetLastSent(headers map[string]string, body []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastSentHeaders = headers
+	m.lastSentBody = body
+}
+
+// NegotiatedSDP returns the stored negotiated SDP body.
+func (m *Mock) NegotiatedSDP() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.negotiatedSDP
+}
+
+// SetNegotiatedSDP stores the negotiated SDP body for assertion testing.
+func (m *Mock) SetNegotiatedSDP(sdp []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.negotiatedSDP = sdp
+}
+
+// SetRTPObserver is a no-op for the mock endpoint.
+func (m *Mock) SetRTPObserver(_ RTPObserver) {}
+
+// RTPSession returns nil for the mock endpoint.
+func (m *Mock) RTPSession() *media.RTPSession { return nil }
+
+// LastReceivedTransport returns an empty TransportContext for the mock endpoint.
+func (m *Mock) LastReceivedTransport() TransportContext { return TransportContext{} }
+
+// LastSentTransport returns an empty TransportContext for the mock endpoint.
+func (m *Mock) LastSentTransport() TransportContext { return TransportContext{} }
 
 // QueueResponse adds a step to the response channel, to be returned by Expect.
 func (m *Mock) QueueResponse(step types.Step) {

@@ -4,32 +4,37 @@ SIP/RTP test framework where tests are Mermaid sequence diagrams. Pure Go, power
 
 ## How it works
 
-Define a test as a Mermaid sequence diagram in a `.md` file. Each arrow is an assertion — if the actual SIP flow deviates, the test fails.
+Define a test as a Mermaid sequence diagram in a `.md` file. Each arrow is a SIP message. Annotations add assertions, media analysis, and benchmark configuration.
 
 ```mermaid
 sequenceDiagram
-  %% @name basic-call
-  %% @timeout 15s
-  %% @participant.UAC bind=127.0.0.1:5060 transport=udp
-  %% @participant.UAS bind=127.0.0.1:5062 transport=udp
+  %% @name cert-11340
+  %% @timeout 30s
+  %% @participant.UAC bind=0.0.0.0:5060 transport=tls
+  %% @participant.DUT type=passthrough target=10.0.0.1:5061 transport=tls
+  %% @participant.UAS bind=0.0.0.0:5062 transport=tls
 
   participant UAC
+  participant DUT
   participant UAS
 
-  UAC->>UAS: INVITE
-  UAS->>UAC: 200 OK
-  UAC->>UAS: ACK
+  %% @assert.tls.version range >=1.2
+  UAC->>DUT: INVITE
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
 
-  %% @media sendrecv 2s
-  %% @media.play audio/reference.wav
-  %% @media.verify both
+  %% @media sendrecv 3s
+  %% @assert.media both bidirectional ssrc_stable
   Note over UAC,UAS: RTP Media
 
-  UAC->>UAS: BYE
-  UAS->>UAC: 200 OK
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
 ```
-
-Metadata uses `%% @keyword` comments (invisible in rendered diagrams) or `Note` blocks with `@keyword` (visible). The author controls what renders.
 
 ## Install
 
@@ -40,10 +45,10 @@ go build ./cmd/sipmaid
 ## Usage
 
 ```bash
-# Validate test definitions (parse check, no execution)
+# Validate test definitions (parse + validation, no execution)
 sipmaid validate tests/*.md
 
-# Run a test (real SIP signaling + RTP)
+# Run a functional test (real SIP + RTP)
 sipmaid run tests/media-call.md
 
 # Run all tests in a directory
@@ -53,34 +58,68 @@ sipmaid run tests/
 sipmaid run --tags smoke tests/
 ```
 
-## Example output
+## Features
+
+### Multi-dialog support
+
+Test call transfers, conference scenarios, and any multi-leg flow with `@dialog`:
 
 ```
-=== RUN   media-call
-  ✓ Step 1 : UAC -> UAS: INVITE (0s)
-  ✓ Step 2 : UAS -> UAC: 200  (10ms)
-  ✓ Step 3 : UAC -> UAS: ACK (0s)
-  ✓ Step 4 : RTP Media (2.3s) [audio: 1.00]
-  ✓ Step 5 : UAC -> UAS: BYE (0s)
-  ✓ Step 6 : UAS -> UAC: 200  (11ms)
---- PASS  media-call (2.3s)
+%% @dialog original
+UAC->>DUT: INVITE
+...
+%% @dialog transfer
+UAC->>DUT: REFER
 ```
 
-## Verify with sngrep
+### Assertion framework
 
-```bash
-# Terminal 1
-sudo sngrep -d lo
+Assert on SIP headers, SDP attributes, TLS transport, and media streams:
 
-# Terminal 2
-sipmaid run tests/media-call.md
+```
+%% @assert.header Contact contains example.com
+%% @assert.sdp.crypto AES_CM_128_HMAC_SHA1_80
+%% @assert.tls.version range >=1.2
+%% @assert.media UAC bidirectional ssrc_stable rtcp_present
 ```
 
-You'll see the full SIP ladder with SDP bodies and RTP packets flowing.
+### Media collectors
+
+Per-participant RTP/RTCP observation during media phases:
+- SSRC stability, packet counts, bidirectional audio energy
+- RTCP presence/generation detection
+- Comfort noise (PT 13), clipping detection
+- Audio playback, recording, and cross-correlation comparison
+
+### Benchmark mode
+
+High-throughput parallel load testing with CPS rate control:
+
+```
+%% @cps 500
+%% @concurrency 200
+%% @duration 5m
+%% @ramp 10-500 over 30s
+%% @from random +1NXXNXXXXXX
+%% @to file numbers/destinations.csv
+%% @pass.threshold 95%
+```
+
+Produces markdown reports with latency percentiles, failure categories, and media sampling results.
+
+### TLS assertions
+
+Verify TLS version, cipher suite, and SNI on both client and server paths:
+
+```
+%% @assert.tls.version range >=1.2
+%% @assert.tls.cipher contains AES_256
+%% @assert.tls.sni equals sbc.example.com
+```
 
 ## Test syntax
 
-### Test-level config (`%% @keyword` before participants)
+### Test-level annotations
 
 | Keyword | Example | Description |
 |---------|---------|-------------|
@@ -88,21 +127,38 @@ You'll see the full SIP ladder with SDP bodies and RTP packets flowing.
 | `@description` | `A basic call` | Human-readable description |
 | `@tags` | `smoke, media` | Comma-separated, for `--tags` filtering |
 | `@timeout` | `30s` | Overall test deadline |
-| `@participant.<name>` | `bind=0.0.0.0:5060 transport=udp` | Endpoint config |
+| `@participant.<name>` | `bind=0.0.0.0:5060 transport=tls` | Endpoint config |
 | `@media.codec` | `PCMU` | Default codec |
-| `@setup.run` | `provisioning.CreateTrunk` | Go setup function |
-| `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown function |
+| `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
+| `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook |
 
-### Per-step attributes (`%% @keyword` before a message arrow)
+### Per-step annotations
 
 | Keyword | Example | Description |
 |---------|---------|-------------|
+| `@dialog` | `original` | Switch dialog context |
 | `@timeout` | `5s` | Max wait for this step |
-| `@header` | `From: <sip:alice@example.com>` | SIP header to set/assert |
-| `@media` | `sendrecv 5s` | RTP direction and duration |
+| `@header` | `From: <sip:alice@example.com>` | SIP header to set |
+| `@assert.header` | `Contact contains example.com` | Assert on received header |
+| `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80` | Assert on SDP attribute |
+| `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |
+| `@assert.body` | `contains SIP/2.0 200 OK` | Assert on message body |
+| `@media` | `sendrecv 3s` | RTP direction and duration |
 | `@media.play` | `audio/reference.wav` | WAV file to play |
-| `@media.verify` | `both` | Verify audio on: `uac`, `uas`, `both` |
-| `@media.threshold` | `0.85` | Minimum audio match score (0.0-1.0) |
+| `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both` |
+| `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
+
+### Media checks
+
+| Check | Pass condition |
+|-------|---------------|
+| `ssrc_stable` | Single inbound SSRC observed |
+| `ssrc_nonzero` | All SSRCs are non-zero |
+| `bidirectional` | Audio energy in both directions |
+| `no_clipping` | No energy spike at call start |
+| `rtcp_present` | RTCP packets received |
+| `rtcp_generated` | RTCP packets sent |
+| `cn_present` | Comfort noise (PT 13) detected |
 
 ### DUT (device under test)
 
@@ -110,18 +166,23 @@ You'll see the full SIP ladder with SDP bodies and RTP packets flowing.
 %% @participant.DUT type=passthrough target=10.0.0.1:5060
 ```
 
-The DUT is not controlled by sipmaid — it sits between UAC and UAS. Sipmaid sends to the DUT and expects the DUT to forward. Setup/teardown provisions the DUT via Go code.
+The DUT sits between controlled endpoints. Sipmaid sends to it and expects forwarding. Setup/teardown hooks provision the DUT via Go code.
 
 ## Architecture
 
 ```
 cmd/sipmaid/       CLI (validate, run)
 pkg/parser/        Mermaid → test definition AST
-pkg/runner/        Step-by-step execution engine
-pkg/endpoint/      SIP endpoint abstraction (sipgo)
+pkg/types/         Core types (Step, AssertRule, BenchmarkConfig)
+pkg/validate/      Pre-run validation
+pkg/runner/        Functional + benchmark execution engines
+pkg/endpoint/      SIP endpoint abstraction (sipgo/diago)
+pkg/media/         RTP/RTCP media collectors
+pkg/assert/        Assertion evaluation (header, SDP, TLS, body)
+pkg/dialog/        Multi-dialog state machine
+pkg/generate/      Number generation (patterns, file pools)
+pkg/report/        Markdown report rendering
 pkg/audio/         PCM audio comparison
-pkg/types/         Core types
-pkg/report/        Console reporter
 pkg/variables/     {variable} resolution
 pkg/setup/         Setup/teardown interface
 ```

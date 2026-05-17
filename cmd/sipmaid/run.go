@@ -2,15 +2,8 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 
-	"github.com/46labs/sipmaid/pkg/endpoint"
-	"github.com/46labs/sipmaid/pkg/parser"
-	"github.com/46labs/sipmaid/pkg/report"
-	"github.com/46labs/sipmaid/pkg/runner"
+	"github.com/46labs/sipmaid"
 	"github.com/spf13/cobra"
 )
 
@@ -31,159 +24,13 @@ func init() {
 }
 
 func runRun(cmd *cobra.Command, args []string) error {
-	files, err := collectTestFiles(args)
-	if err != nil {
-		return err
+	ctx := context.Background()
+
+	var opts []sipmaid.RunOption
+	if runTags != "" {
+		opts = append(opts, sipmaid.WithTags(sipmaid.ParseTags(runTags)...))
 	}
+	opts = append(opts, sipmaid.WithRegistry(sipmaid.GetRegistry()))
 
-	if len(files) == 0 {
-		return fmt.Errorf("no test files found")
-	}
-
-	tagFilter := parseTags(runTags)
-	hasFailure := false
-
-	for _, path := range files {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "✗ %s: %s\n", path, err)
-			hasFailure = true
-			continue
-		}
-
-		td, err := parser.Parse(string(data))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "✗ %s: %s\n", path, err)
-			hasFailure = true
-			continue
-		}
-
-		// Filter by tags if a filter is specified.
-		if len(tagFilter) > 0 && !matchesTags(td.Tags, tagFilter) {
-			continue
-		}
-
-		// Create diago endpoints for controlled participants.
-		endpoints := make(map[string]endpoint.Endpoint)
-		for _, p := range td.Participants {
-			if p.IsControlled() {
-				ep := endpoint.NewDiago(p.Name)
-				endpoints[p.Name] = ep
-			}
-		}
-
-		// Build address map from participant configs.
-		addrMap := make(map[string]string)
-		for _, p := range td.Participants {
-			if p.Bind != "" {
-				addrMap[p.Name] = p.Bind
-			}
-			if p.Target != "" {
-				addrMap[p.Name] = p.Target
-			}
-		}
-
-		// Start endpoints and set up target resolution.
-		ctx := context.Background()
-		startFailed := false
-		for _, p := range td.Participants {
-			ep, ok := endpoints[p.Name]
-			if !ok {
-				continue
-			}
-			if err := ep.Start(ctx, p); err != nil {
-				fmt.Fprintf(os.Stderr, "✗ %s: failed to start %s: %s\n", path, p.Name, err)
-				hasFailure = true
-				startFailed = true
-				continue
-			}
-			if dep, ok := ep.(*endpoint.Diago); ok {
-				dep.SetTargetResolver(func(name string) string {
-					return addrMap[name]
-				})
-			}
-		}
-		stopEndpoints := func() {
-			for _, ep := range endpoints {
-				_ = ep.Stop()
-			}
-		}
-
-		if startFailed {
-			stopEndpoints()
-			continue
-		}
-
-		// Run the test.
-		r := runner.New(td, endpoints)
-		result := r.Run(ctx)
-
-		// Output via console reporter.
-		report.Console(os.Stdout, result)
-
-		if !result.Passed {
-			hasFailure = true
-		}
-
-		stopEndpoints()
-	}
-
-	if hasFailure {
-		return fmt.Errorf("one or more tests failed")
-	}
-	return nil
-}
-
-// collectTestFiles expands directories to *.md files and returns all file paths.
-func collectTestFiles(args []string) ([]string, error) {
-	var files []string
-
-	for _, arg := range args {
-		info, err := os.Stat(arg)
-		if err != nil {
-			return nil, fmt.Errorf("cannot access %s: %w", arg, err)
-		}
-
-		if info.IsDir() {
-			matches, err := filepath.Glob(filepath.Join(arg, "*.md"))
-			if err != nil {
-				return nil, fmt.Errorf("glob failed for %s: %w", arg, err)
-			}
-			files = append(files, matches...)
-		} else {
-			files = append(files, arg)
-		}
-	}
-
-	return files, nil
-}
-
-// parseTags splits a comma-separated tag string into a slice of trimmed tags.
-func parseTags(s string) []string {
-	if s == "" {
-		return nil
-	}
-	parts := strings.Split(s, ",")
-	var tags []string
-	for _, p := range parts {
-		t := strings.TrimSpace(p)
-		if t != "" {
-			tags = append(tags, t)
-		}
-	}
-	return tags
-}
-
-// matchesTags returns true if the test has at least one tag that matches the filter.
-func matchesTags(testTags, filter []string) bool {
-	tagSet := make(map[string]bool, len(testTags))
-	for _, t := range testTags {
-		tagSet[t] = true
-	}
-	for _, f := range filter {
-		if tagSet[f] {
-			return true
-		}
-	}
-	return false
+	return sipmaid.Run(ctx, args, opts...)
 }

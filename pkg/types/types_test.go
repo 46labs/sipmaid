@@ -3,6 +3,9 @@ package types
 import (
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewTestDefinition(t *testing.T) {
@@ -91,4 +94,78 @@ func TestMediaConfig(t *testing.T) {
 	if mc.Duration != 5*time.Second {
 		t.Errorf("expected 5s, got %v", mc.Duration)
 	}
+}
+
+func TestAssertRuleDomains(t *testing.T) {
+	rule := AssertRule{
+		Domain:   AssertHeader,
+		Subject:  "Contact",
+		Operator: AssertMatches,
+		Value:    "*.example.com",
+	}
+	assert.Equal(t, AssertDomain("header"), rule.Domain)
+	assert.Equal(t, AssertOp("matches"), rule.Operator)
+}
+
+func TestGenerateConfigTypes(t *testing.T) {
+	gen := GenerateConfig{
+		Type:    GenerateRandom,
+		Pattern: "+1NXXNXXXXXX",
+	}
+	assert.Equal(t, GenerateType("random"), gen.Type)
+
+	genFile := GenerateConfig{
+		Type: GenerateFile,
+		File: "numbers/originating.csv",
+	}
+	assert.Equal(t, GenerateType("file"), genFile.Type)
+}
+
+func TestBenchmarkConfigDefaults(t *testing.T) {
+	bc := BenchmarkConfig{
+		CPS:            500,
+		Concurrency:    200,
+		Duration:       5 * time.Minute,
+		PassThreshold:  95,
+		MediaSamplePct: 1,
+	}
+	assert.Equal(t, 500, bc.CPS)
+	assert.Equal(t, float64(95), bc.PassThreshold)
+}
+
+func TestDurationRange(t *testing.T) {
+	dr := DurationRange{
+		Min: 30 * time.Second,
+		Max: 120 * time.Second,
+	}
+	assert.True(t, dr.Max >= dr.Min)
+}
+
+func TestStepNewFields(t *testing.T) {
+	step := Step{
+		Dialog: "original",
+		Assertions: []AssertRule{
+			{Domain: AssertHeader, Subject: "Contact", Operator: AssertPresent},
+		},
+		SDP:            &SDPConfig{Direction: "inactive"},
+		StructuredBody: &BodyConfig{ContentType: "message/sipfrag", Content: "SIP/2.0 200 OK"},
+	}
+	assert.Equal(t, "original", step.Dialog)
+	require.Len(t, step.Assertions, 1)
+	assert.Equal(t, "inactive", step.SDP.Direction)
+	assert.Equal(t, "message/sipfrag", step.StructuredBody.ContentType)
+}
+
+func TestMediaConfigAssertions(t *testing.T) {
+	mc := MediaConfig{
+		Direction: MediaDirectionSendRecv,
+		Duration:  3 * time.Second,
+		Assertions: []MediaAssertRule{
+			{Participant: "PROXY", Properties: map[string]string{"srtp": "sdes"}},
+			{Participant: "both", Checks: []string{"bidirectional", "ssrc_stable"}},
+		},
+	}
+	require.Len(t, mc.Assertions, 2)
+	assert.Equal(t, "PROXY", mc.Assertions[0].Participant)
+	assert.Contains(t, mc.Assertions[1].Checks, "bidirectional")
 }

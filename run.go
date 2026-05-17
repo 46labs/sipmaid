@@ -10,11 +10,13 @@ import (
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/generate"
 	"github.com/46labs/sipmaid/pkg/parser"
 	"github.com/46labs/sipmaid/pkg/report"
 	"github.com/46labs/sipmaid/pkg/runner"
 	"github.com/46labs/sipmaid/pkg/setup"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/validate"
 	"github.com/46labs/sipmaid/pkg/variables"
 )
 
@@ -86,7 +88,126 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			continue
 		}
 
+		valErrs := validate.Validate(td)
+		if len(valErrs) > 0 {
+			for _, e := range valErrs {
+				_, _ = fmt.Fprintf(cfg.output, "  validation: %s\n", e)
+			}
+			hasFailure = true
+			continue
+		}
+
+		for _, w := range td.Warnings {
+			_, _ = fmt.Fprintf(cfg.output, "  warning: %s\n", w)
+		}
+
 		if len(cfg.tags) > 0 && !matchesTags(td.Tags, cfg.tags) {
+			continue
+		}
+
+		if td.Benchmark != nil {
+			// Run setup (same as functional path).
+			var benchVars *variables.Variables
+			var benchSetupFn setup.Func
+			if td.Setup != nil && td.Setup.Run != "" {
+				fn, ok := cfg.registry.Get(td.Setup.Run)
+				if !ok {
+					_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
+					hasFailure = true
+					continue
+				}
+				benchSetupFn = fn
+				params := marshalParams(td.Setup.Params)
+				v, err := fn.Setup(ctx, params)
+				if err != nil {
+					_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
+					hasFailure = true
+					continue
+				}
+				benchVars = v
+			}
+			if benchVars != nil {
+				resolveParticipants(td, benchVars)
+			}
+
+			// Build address map for target resolution.
+			benchAddrMap := make(map[string]string)
+			for _, p := range td.Participants {
+				if p.Bind != "" {
+					benchAddrMap[p.Name] = p.Bind
+				}
+				if p.Target != "" {
+					benchAddrMap[p.Name] = p.Target
+				}
+			}
+
+			// Build host overrides from setup vars.
+			var benchHostOverrides map[string]string
+			if benchVars != nil {
+				benchHostOverrides = make(map[string]string)
+				for k, v := range benchVars.All() {
+					if after, ok := strings.CutPrefix(k, "host_override:"); ok {
+						benchHostOverrides[after] = v
+					}
+				}
+			}
+
+			callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+				eps := make(map[string]endpoint.Endpoint)
+				for _, p := range td.Participants {
+					if p.Type == types.ParticipantTypeDUT {
+						continue
+					}
+					ep := endpoint.NewDiago(p.Name)
+					pCfg := p
+					if pCfg.Bind == "" {
+						pCfg.Bind = "0.0.0.0:0"
+					}
+					if err := ep.Start(ctx, pCfg); err != nil {
+						for _, started := range eps {
+							_ = started.Stop()
+						}
+						return nil, err
+					}
+					// Wire target resolver and host overrides (same as functional).
+					ep.SetTargetResolver(func(name string) string {
+						return benchAddrMap[name]
+					})
+					if len(benchHostOverrides) > 0 {
+						ep.SetHostOverrides(benchHostOverrides)
+					}
+					eps[p.Name] = ep
+				}
+				return eps, nil
+			}
+
+			var gen runner.NumberGenerator
+			if td.From != nil || td.To != nil {
+				g, err := generate.NewGenerator(td.From, td.To)
+				if err != nil {
+					_, _ = fmt.Fprintf(cfg.output, "✗ %s: number generator: %v\n", td.Name, err)
+					hasFailure = true
+					continue
+				}
+				gen = g
+			}
+
+			br := runner.NewBenchmarkRunner(td, callFactory, gen)
+			benchResult := br.Run(ctx)
+
+			md := report.RenderBenchmark(benchResult)
+			_, _ = fmt.Fprint(cfg.output, md)
+
+			if !benchResult.Passed {
+				hasFailure = true
+			}
+
+			// Run teardown.
+			if benchSetupFn != nil {
+				if err := callTeardown(ctx, benchSetupFn, td, cfg.registry); err != nil {
+					_, _ = fmt.Fprintf(cfg.output, "  teardown error: %v\n", err)
+				}
+			}
 			continue
 		}
 
@@ -175,28 +296,128 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 		if startFailed {
 			stopEndpoints()
-			callTeardown(ctx, setupFn)
+			if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+				_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
+			}
 			continue
 		}
 
 		// Run the test.
-		r := runner.New(td, endpoints)
+		r := runner.New(td, endpoints, vars)
 		result := r.Run(ctx)
 
-		report.Console(cfg.output, result)
+		runner.Console(cfg.output, result)
+
+		fr := convertResult(result, td)
+		md := report.RenderFunctional(fr)
+		_, _ = fmt.Fprint(cfg.output, md)
+
+		if err := os.MkdirAll("results", 0755); err == nil {
+			_ = os.WriteFile(filepath.Join("results", td.Name+".md"), []byte(md), 0644)
+		}
 
 		if !result.Passed {
 			hasFailure = true
 		}
 
 		stopEndpoints()
-		callTeardown(ctx, setupFn)
+		if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
+			hasFailure = true
+		}
 	}
 
 	if hasFailure {
 		return fmt.Errorf("one or more tests failed")
 	}
 	return nil
+}
+
+// convertResult maps a runner.Result to a report.FunctionalResult for markdown rendering.
+func convertResult(r runner.Result, td *types.TestDefinition) report.FunctionalResult {
+	fr := report.FunctionalResult{
+		Name:     r.Name,
+		Passed:   r.Passed,
+		Duration: r.Duration,
+		Dialogs:  r.Dialogs,
+		Error:    r.Error,
+	}
+	for _, s := range r.Steps {
+		fr.Steps = append(fr.Steps, report.StepResult{
+			Index:    s.Index,
+			Dialog:   s.Dialog,
+			Label:    s.Expected,
+			Duration: s.Duration,
+			Passed:   s.Passed,
+			Error:    errorString(s.Error),
+		})
+	}
+	for _, a := range r.Assertions {
+		fr.Assertions = append(fr.Assertions, report.AssertionResult{
+			StepIndex: a.StepIndex,
+			Dialog:    a.Dialog,
+			Result:    a.Result,
+		})
+	}
+	for _, name := range r.Dialogs {
+		if trans, ok := r.DialogTransitions[name]; ok {
+			fr.DialogTransitions = append(fr.DialogTransitions, report.DialogTransition{
+				Name:        name,
+				Transitions: trans,
+			})
+		}
+	}
+	// Populate media results from media steps in the test definition.
+	for i, s := range r.Steps {
+		if i < len(td.Steps) && td.Steps[i].Type == types.StepTypeMedia {
+			mr := report.MediaResult{
+				Dialog:     s.Dialog,
+				Duration:   s.Duration,
+				AudioScore: s.AudioScore,
+			}
+			if td.Steps[i].Media != nil {
+				mr.Participants = td.Steps[i].From + " / " + td.Steps[i].To
+			}
+			// Populate SRTP, Codec, Bidirectional, SSRCStable from assertion results.
+			for _, a := range r.Assertions {
+				if a.StepIndex != td.Steps[i].Index || a.Result.Rule.Domain != types.AssertMedia {
+					continue
+				}
+				switch a.Result.Rule.Subject {
+				case "srtp":
+					if a.Result.Passed {
+						mr.SRTP = a.Result.Rule.Value
+					}
+				case "crypto":
+					if a.Result.Passed {
+						if mr.SRTP != "" {
+							mr.SRTP += " " + a.Result.Rule.Value
+						} else {
+							mr.SRTP = a.Result.Rule.Value
+						}
+					}
+				case "codec":
+					if a.Result.Passed {
+						mr.Codec = a.Result.Rule.Value
+					}
+				case "bidirectional":
+					mr.Bidirectional = a.Result.Passed
+				case "ssrc_stable":
+					mr.SSRCStable = a.Result.Passed
+				}
+			}
+			fr.Media = append(fr.Media, mr)
+		}
+	}
+	return fr
+}
+
+// errorString converts an error to a string, returning empty string for nil.
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // marshalParams converts SetupConfig.Params to json.RawMessage. If a "_raw"
@@ -216,25 +437,58 @@ func marshalParams(params map[string]string) json.RawMessage {
 	return b
 }
 
-// resolveParticipants replaces {var} placeholders in participant Bind and
-// Target fields with values from the setup variables.
+// resolveParticipants replaces {var} placeholders in participant string
+// fields with values from the setup variables. vars.Resolve returns the
+// input unchanged if there are no {...} patterns, so this is safe for all fields.
 func resolveParticipants(td *types.TestDefinition, vars *variables.Variables) {
 	for i := range td.Participants {
-		if td.Participants[i].Bind != "" {
-			td.Participants[i].Bind = vars.Resolve(td.Participants[i].Bind)
-		}
-		if td.Participants[i].Target != "" {
-			td.Participants[i].Target = vars.Resolve(td.Participants[i].Target)
-		}
+		p := &td.Participants[i]
+		p.Bind = vars.Resolve(p.Bind)
+		p.Target = vars.Resolve(p.Target)
+		p.TLSServerName = vars.Resolve(p.TLSServerName)
+		p.SRTPCrypto = vars.Resolve(p.SRTPCrypto)
+		p.Transport = vars.Resolve(p.Transport)
+		p.SRTP = vars.Resolve(p.SRTP)
 	}
 }
 
-// callTeardown calls Teardown on the setup function if it was invoked.
-func callTeardown(ctx context.Context, fn setup.Func) {
-	if fn == nil {
-		return
+// callTeardown invokes teardown logic. If a separate teardown hook is
+// configured (td.Teardown.Run differs from the setup hook), it is looked up
+// from the registry and its Teardown method is called. Otherwise the setup
+// hook's own Teardown method is used.
+//
+// Separate teardown hooks (td.Teardown.Run != td.Setup.Run) must be independently
+// stateless — they cannot depend on state created during Setup() since Setup() was
+// never called on the teardown hook instance. This is a constraint of the setup.Func
+// interface where Teardown() is designed to clean up its own Setup()'s resources.
+//
+// If the hook implements setup.FuncWithTeardownParams and @teardown.params is set,
+// TeardownWithParams is called with the raw JSON. Otherwise the base Teardown() is used.
+func callTeardown(ctx context.Context, setupFn setup.Func, td *types.TestDefinition, reg *setup.Registry) error {
+	var fn setup.Func
+	if td.Teardown != nil && td.Teardown.Run != "" {
+		var ok bool
+		fn, ok = reg.Get(td.Teardown.Run)
+		if !ok {
+			return fmt.Errorf("teardown hook %q not registered", td.Teardown.Run)
+		}
+	} else if setupFn != nil {
+		fn = setupFn
 	}
-	_ = fn.Teardown(ctx)
+
+	if fn == nil {
+		return nil
+	}
+
+	// If teardown params exist and the hook supports them, use TeardownWithParams.
+	if td.Teardown != nil && td.Teardown.Params != nil {
+		if fwp, ok := fn.(setup.FuncWithTeardownParams); ok {
+			params := marshalParams(td.Teardown.Params)
+			return fwp.TeardownWithParams(ctx, params)
+		}
+	}
+
+	return fn.Teardown(ctx)
 }
 
 // collectFiles expands directories to *.md files and returns all file paths.

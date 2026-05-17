@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExtractMermaidBlock(t *testing.T) {
@@ -354,4 +356,442 @@ func TestParseTLSParticipant(t *testing.T) {
 	if uas.TLSInsecure {
 		t.Error("UAS tls_insecure: should be false for UDP participant")
 	}
+}
+
+func TestParseDialogAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  %% @dialog original
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+
+  %% @dialog consult
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	assert.Equal(t, "original", td.Steps[0].Dialog)
+	assert.Equal(t, "original", td.Steps[1].Dialog)
+	assert.Equal(t, "consult", td.Steps[2].Dialog)
+}
+
+func TestParseAssertAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  %% @assert.header Contact present
+  %% @assert.allow contains REFER, NOTIFY
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	step := td.Steps[1]
+	require.Len(t, step.Assertions, 2)
+	assert.Equal(t, types.AssertHeader, step.Assertions[0].Domain)
+	assert.Equal(t, "Contact", step.Assertions[0].Subject)
+	assert.Equal(t, types.AssertPresent, step.Assertions[0].Operator)
+	assert.Equal(t, types.AssertAllow, step.Assertions[1].Domain)
+	assert.Equal(t, types.AssertContains, step.Assertions[1].Operator)
+	assert.Equal(t, "REFER, NOTIFY", step.Assertions[1].Value)
+}
+
+func TestParseSDPAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  %% @sdp.direction inactive
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.NotNil(t, td.Steps[0].SDP)
+	assert.Equal(t, "inactive", td.Steps[0].SDP.Direction)
+}
+
+func TestParseBodyAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  %% @body.type message/sipfrag
+  %% @body.content SIP/2.0 200 OK
+  UAC->>UAS: NOTIFY
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.NotNil(t, td.Steps[0].StructuredBody)
+	assert.Equal(t, "message/sipfrag", td.Steps[0].StructuredBody.ContentType)
+	assert.Equal(t, "SIP/2.0 200 OK", td.Steps[0].StructuredBody.Content)
+}
+
+func TestParseBenchmarkAnnotations(t *testing.T) {
+	input := `sequenceDiagram
+  %% @cps 500
+  %% @concurrency 200
+  %% @duration 300s
+  %% @ramp 0-500 over 30s
+  %% @call.duration 30s-120s
+  %% @from random +1NXXNXXXXXX
+  %% @to file numbers/dest.csv
+  %% @participant.UAC bind=0.0.0.0:0 transport=udp
+  %% @participant.UAS bind=0.0.0.0:0 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.NotNil(t, td.Benchmark)
+	assert.Equal(t, 500, td.Benchmark.CPS)
+	assert.Equal(t, 200, td.Benchmark.Concurrency)
+	assert.Equal(t, 300*time.Second, td.Benchmark.Duration)
+	require.NotNil(t, td.Benchmark.RampUp)
+	assert.Equal(t, 0, td.Benchmark.RampUp.From)
+	assert.Equal(t, 500, td.Benchmark.RampUp.To)
+	assert.Equal(t, 30*time.Second, td.Benchmark.RampUp.Duration)
+	require.NotNil(t, td.Benchmark.CallDuration)
+	assert.Equal(t, 30*time.Second, td.Benchmark.CallDuration.Min)
+	assert.Equal(t, 120*time.Second, td.Benchmark.CallDuration.Max)
+	require.NotNil(t, td.From)
+	assert.Equal(t, types.GenerateRandom, td.From.Type)
+	assert.Equal(t, "+1NXXNXXXXXX", td.From.Pattern)
+	require.NotNil(t, td.To)
+	assert.Equal(t, types.GenerateFile, td.To.Type)
+	assert.Equal(t, "numbers/dest.csv", td.To.File)
+}
+
+func TestParseMediaAssertAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  UAC->>UAS: ACK
+
+  %% @media sendrecv 3s
+  %% @assert.media UAC srtp=sdes crypto=AES_CM_128_HMAC_SHA1_80
+  %% @assert.media UAS rtp=plain
+  %% @assert.media both bidirectional ssrc_stable
+  Note over UAC,UAS: RTP Media
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	var mediaStep *types.Step
+	for i := range td.Steps {
+		if td.Steps[i].Type == types.StepTypeMedia {
+			mediaStep = &td.Steps[i]
+			break
+		}
+	}
+	require.NotNil(t, mediaStep)
+	require.NotNil(t, mediaStep.Media)
+	require.Len(t, mediaStep.Media.Assertions, 3)
+	assert.Equal(t, "UAC", mediaStep.Media.Assertions[0].Participant)
+	assert.Equal(t, "sdes", mediaStep.Media.Assertions[0].Properties["srtp"])
+	assert.Equal(t, "both", mediaStep.Media.Assertions[2].Participant)
+	assert.Contains(t, mediaStep.Media.Assertions[2].Checks, "bidirectional")
+	assert.Contains(t, mediaStep.Media.Assertions[2].Checks, "ssrc_stable")
+}
+
+func TestParseAssertSDPAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  %% @assert.sdp.crypto AES_CM_128_HMAC_SHA1_80
+  %% @assert.sdp.rtcp-mux present
+  %% @assert.sdp.direction sendrecv
+  %% @assert.sdp.codec absent G729
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	step := td.Steps[1]
+	require.Len(t, step.Assertions, 4)
+	assert.Equal(t, types.AssertSDP, step.Assertions[0].Domain)
+	assert.Equal(t, "crypto", step.Assertions[0].Subject)
+	assert.Equal(t, types.AssertEquals, step.Assertions[0].Operator)
+	assert.Equal(t, "AES_CM_128_HMAC_SHA1_80", step.Assertions[0].Value)
+	assert.Equal(t, "rtcp-mux", step.Assertions[1].Subject)
+	assert.Equal(t, types.AssertPresent, step.Assertions[1].Operator)
+	assert.Equal(t, "codec", step.Assertions[3].Subject)
+	assert.Equal(t, types.AssertAbsent, step.Assertions[3].Operator)
+	assert.Equal(t, "G729", step.Assertions[3].Value)
+}
+
+func TestParseAssertBodyAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: NOTIFY
+  %% @assert.body.type equals message/sipfrag
+  %% @assert.body.content contains 200 OK
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	step := td.Steps[0]
+	require.Len(t, step.Assertions, 2)
+	assert.Equal(t, types.AssertBody, step.Assertions[0].Domain)
+	assert.Equal(t, "type", step.Assertions[0].Subject)
+	assert.Equal(t, types.AssertEquals, step.Assertions[0].Operator)
+	assert.Equal(t, "message/sipfrag", step.Assertions[0].Value)
+	assert.Equal(t, "content", step.Assertions[1].Subject)
+	assert.Equal(t, types.AssertContains, step.Assertions[1].Operator)
+	assert.Equal(t, "200 OK", step.Assertions[1].Value)
+}
+
+func TestParsePassThresholdAndMediaSample(t *testing.T) {
+	input := `sequenceDiagram
+  %% @cps 1000
+  %% @concurrency 500
+  %% @duration 60s
+  %% @pass.threshold 99
+  %% @media.sample 5
+  %% @from random +1NXXNXXXXXX
+  %% @to random +1NXXNXXXXXX
+  %% @participant.UAC bind=0.0.0.0:0 transport=udp
+  %% @participant.UAS bind=0.0.0.0:0 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.NotNil(t, td.Benchmark)
+	assert.Equal(t, float64(99), td.Benchmark.PassThreshold)
+	assert.Equal(t, float64(5), td.Benchmark.MediaSamplePct)
+}
+
+func TestParseTeardownAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @setup.run test.provision
+  %% @teardown.run test.cleanup
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.NotNil(t, td.Setup)
+	assert.Equal(t, "test.provision", td.Setup.Run)
+	require.NotNil(t, td.Teardown)
+	assert.Equal(t, "test.cleanup", td.Teardown.Run)
+}
+
+func TestParseAnnotationLifetime(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  %% @header From-User: +15551234567
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  UAC->>UAS: BYE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	assert.Equal(t, "+15551234567", td.Steps[0].Headers["From-User"])
+	_, hasFromUser := td.Steps[2].Headers["From-User"]
+	assert.False(t, hasFromUser, "From-User header should not carry forward to BYE")
+}
+
+func TestBackwardCompatibility(t *testing.T) {
+	input := "# Basic Call\n\n```mermaid\nsequenceDiagram\n" +
+		"  %% @name basic-call\n" +
+		"  %% @description INVITE through SBC\n" +
+		"  %% @tags smoke, sip\n" +
+		"  %% @timeout 30s\n" +
+		"  %% @participant.UAC bind=127.0.0.1:15060 transport=udp\n" +
+		"  %% @participant.DUT type=passthrough target=127.0.0.1:5060\n" +
+		"  %% @participant.UAS bind=127.0.0.1:15062 transport=udp\n\n" +
+		"  participant UAC\n  participant DUT\n  participant UAS\n\n" +
+		"  %% @header From-User: +15551234567\n" +
+		"  %% @header To-User: +18005559999\n" +
+		"  UAC->>DUT: INVITE\n" +
+		"  DUT-->>UAC: 100 Trying\n" +
+		"  DUT->>UAS: INVITE\n" +
+		"  UAS->>DUT: 200 OK\n" +
+		"  DUT->>UAC: 200 OK\n" +
+		"  UAC->>DUT: ACK\n" +
+		"  DUT->>UAS: ACK\n\n" +
+		"  UAC->>DUT: BYE\n" +
+		"  DUT->>UAS: BYE\n" +
+		"  UAS->>DUT: 200 OK\n" +
+		"  DUT->>UAC: 200 OK\n" +
+		"```"
+
+	td, err := Parse(input)
+	require.NoError(t, err)
+	assert.Equal(t, "basic-call", td.Name)
+	assert.Nil(t, td.Benchmark, "v0.1.x tests should not trigger benchmark mode")
+	assert.Len(t, td.Participants, 3)
+	assert.Len(t, td.Steps, 11)
+	for _, step := range td.Steps {
+		assert.Empty(t, step.Dialog, "v0.1.x steps should have no explicit dialog")
+		assert.Empty(t, step.Assertions, "v0.1.x steps should have no assertions")
+	}
+}
+
+func TestParseTLSAssertAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15062 transport=tls
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @assert.tls.version >=1.2
+  %% @assert.tls.cert.san matches *.example.com
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps[0].Assertions, 2)
+	assert.Equal(t, types.AssertTLS, td.Steps[0].Assertions[0].Domain)
+	assert.Equal(t, "version", td.Steps[0].Assertions[0].Subject)
+	assert.Equal(t, types.AssertTLS, td.Steps[0].Assertions[1].Domain)
+	assert.Equal(t, "cert.san", td.Steps[0].Assertions[1].Subject)
+	assert.Empty(t, td.Warnings, "TLS assertions should not produce warnings")
+}
+
+func TestParseICEAssertAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @assert.ice.candidate present
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps[0].Assertions, 1)
+	assert.Equal(t, types.AssertICE, td.Steps[0].Assertions[0].Domain)
+	assert.Equal(t, "candidate", td.Steps[0].Assertions[0].Subject)
+	assert.Equal(t, types.AssertPresent, td.Steps[0].Assertions[0].Operator)
+	assert.Empty(t, td.Warnings, "ICE assertions should not produce warnings")
+}
+
+func TestParseUnknownAssertWarning(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @assert.headr Contact present
+  %% @assert.unknown foo bar
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	assert.NotEmpty(t, td.Warnings, "should have warnings for unrecognized assertions")
+	assert.Len(t, td.Steps[0].Assertions, 0, "unrecognized assertions should not be added")
+}
+
+func TestParseMediaWithoutNote(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+
+  %% @media sendrecv 3s
+  %% @assert.media UAC srtp=sdes
+  %% @assert.media both bidirectional
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+
+	// Should have created a media step even without a closing Note.
+	var mediaStep *types.Step
+	for i := range td.Steps {
+		if td.Steps[i].Type == types.StepTypeMedia {
+			mediaStep = &td.Steps[i]
+			break
+		}
+	}
+	require.NotNil(t, mediaStep, "media step should be created without closing Note")
+	assert.Empty(t, mediaStep.From, "From should be empty — runner infers at execution time")
+	assert.Empty(t, mediaStep.To, "To should be empty — runner infers at execution time")
+	require.NotNil(t, mediaStep.Media)
+	assert.Equal(t, types.MediaDirectionSendRecv, mediaStep.Media.Direction)
+	assert.Equal(t, 3*time.Second, mediaStep.Media.Duration)
+	assert.Len(t, mediaStep.Media.Assertions, 2)
+}
+
+func TestParseMediaAssertionsOnlyWithoutNote(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+
+  %% @assert.media UAC srtp=sdes
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+
+	var mediaStep *types.Step
+	for i := range td.Steps {
+		if td.Steps[i].Type == types.StepTypeMedia {
+			mediaStep = &td.Steps[i]
+			break
+		}
+	}
+	require.NotNil(t, mediaStep, "media step should be created for orphaned @assert.media")
+	require.NotNil(t, mediaStep.Media)
+	assert.Len(t, mediaStep.Media.Assertions, 1)
+	assert.Equal(t, "UAC", mediaStep.Media.Assertions[0].Participant)
 }

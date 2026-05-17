@@ -1,16 +1,13 @@
-// Package report provides output formatters for test results.
-package report
+package runner
 
 import (
 	"fmt"
 	"io"
 	"time"
-
-	"github.com/46labs/sipmaid/pkg/runner"
 )
 
 // Console writes a human-readable test result to the given writer.
-func Console(w io.Writer, result runner.Result) {
+func Console(w io.Writer, result Result) {
 	_, _ = fmt.Fprintf(w, "=== RUN   %s\n", result.Name)
 
 	for _, sr := range result.Steps {
