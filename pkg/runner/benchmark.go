@@ -213,20 +213,28 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 	// Build a TD copy with media assertions conditionally stripped.
 	td := br.td
 	if !sampleMedia {
-		td = br.stripMediaAssertions(td)
+		td = br.stripMediaSteps(td)
 	}
 
 	result := New(td, eps, vars).Run(ctx)
 
 	duration := time.Since(start)
 
-	// If this call was media-sampled, check media assertion outcomes specifically.
+	// If this call was media-sampled, check all media outcomes (step + assertions).
 	if sampleMedia {
 		mediaAllPassed := true
-		for _, a := range result.Assertions {
-			if a.Result.Rule.Domain == types.AssertMedia && !a.Result.Passed {
+		for _, s := range result.Steps {
+			if s.IsMedia && !s.Passed {
 				mediaAllPassed = false
 				break
+			}
+		}
+		if mediaAllPassed {
+			for _, a := range result.Assertions {
+				if a.Result.Rule.Domain == types.AssertMedia && !a.Result.Passed {
+					mediaAllPassed = false
+					break
+				}
 			}
 		}
 		agg.RecordMediaSample(mediaAllPassed)
@@ -300,39 +308,35 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
-// stripMediaAssertions returns a shallow copy of the TD with media assertions
-// removed from all steps. This prevents media analysis from running on
-// unsampled benchmark calls.
-func (br *BenchmarkRunner) stripMediaAssertions(td *types.TestDefinition) *types.TestDefinition {
+// stripMediaSteps returns a shallow copy of the TD with media steps entirely
+// removed. Unsampled benchmark calls skip all media work (no playback,
+// recording, audio comparison, or media-duration waits).
+func (br *BenchmarkRunner) stripMediaSteps(td *types.TestDefinition) *types.TestDefinition {
 	cp := *td
-	cp.Steps = make([]types.Step, len(td.Steps))
-	for i, step := range td.Steps {
-		cp.Steps[i] = step
-		if step.Media != nil && len(step.Media.Assertions) > 0 {
-			mc := *step.Media
-			mc.Assertions = nil
-			cp.Steps[i].Media = &mc
+	cp.Steps = make([]types.Step, 0, len(td.Steps))
+	for _, step := range td.Steps {
+		if step.Type == types.StepTypeMedia {
+			continue // skip entire media step
 		}
+		cp.Steps = append(cp.Steps, step)
 	}
 	return &cp
 }
 
-// excludeMediaFromResult re-evaluates the runner Result treating media
-// assertion failures as non-gating. Returns a modified Result where Passed
-// reflects only non-media outcomes.
+// excludeMediaFromResult re-evaluates the runner Result treating all media
+// failures (step execution + assertions) as non-gating. Returns a modified
+// Result where Passed reflects only non-media outcomes.
 func (br *BenchmarkRunner) excludeMediaFromResult(r Result) Result {
-	// If it already passed, nothing to reconsider.
 	if r.Passed {
 		return r
 	}
 
-	// Check if the only failures were media assertions.
 	hasNonMediaFailure := false
 	if r.Error != nil {
 		hasNonMediaFailure = true
 	}
 	for _, s := range r.Steps {
-		if !s.Passed {
+		if !s.Passed && !s.IsMedia {
 			hasNonMediaFailure = true
 			break
 		}
@@ -347,7 +351,6 @@ func (br *BenchmarkRunner) excludeMediaFromResult(r Result) Result {
 	}
 
 	if !hasNonMediaFailure {
-		// Only media assertions failed — treat call as passed for benchmark purposes.
 		r.Passed = true
 	}
 	return r

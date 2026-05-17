@@ -50,6 +50,7 @@ type StepResult struct {
 	Actual     string
 	Passed     bool
 	Skipped    bool
+	IsMedia    bool
 	Duration   time.Duration
 	AudioScore float64
 	Dialog     string
@@ -478,7 +479,7 @@ func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout tim
 // reference file using normalized cross-correlation.
 func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.Time) StepResult {
 	label := stepLabel(step)
-	sr := StepResult{Index: step.Index, Expected: label}
+	sr := StepResult{Index: step.Index, Expected: label, IsMedia: true}
 
 	if step.Media == nil {
 		sr.Passed = true
