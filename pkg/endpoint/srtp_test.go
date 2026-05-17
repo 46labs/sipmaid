@@ -145,17 +145,17 @@ func TestDiagoSDESSRTP(t *testing.T) {
 
 	recFile := "/tmp/sipmaid-test-srtp-rec.wav"
 
-	// 1. Start UAS on 127.0.0.1:15082 — plain RTP (no SRTP).
+	// 1. Start UAS on 127.0.0.1:15086 — plain RTP (no SRTP).
 	uas := NewDiago("UAS")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC" {
-			return "127.0.0.1:15080"
+			return "127.0.0.1:15084"
 		}
 		return ""
 	})
 	err := uas.Start(ctx, types.Participant{
 		Name:      "UAS",
-		Bind:      "127.0.0.1:15082",
+		Bind:      "127.0.0.1:15086",
 		Transport: "udp",
 	})
 	if err != nil {
@@ -163,17 +163,17 @@ func TestDiagoSDESSRTP(t *testing.T) {
 	}
 	defer uas.Stop()
 
-	// 2. Start UAC on 127.0.0.1:15080 — SDES-SRTP.
+	// 2. Start UAC on 127.0.0.1:15084 — SDES-SRTP.
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
-			return "127.0.0.1:15082"
+			return "127.0.0.1:15086"
 		}
 		return ""
 	})
 	err = uac.Start(ctx, types.Participant{
 		Name:       "UAC",
-		Bind:       "127.0.0.1:15080",
+		Bind:       "127.0.0.1:15084",
 		Transport:  "udp",
 		SRTP:       "sdes",
 		SRTPCrypto: "AES_CM_128_HMAC_SHA1_80",
