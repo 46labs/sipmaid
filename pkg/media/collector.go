@@ -133,10 +133,10 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.ssrcRecv[pkt.Header.SSRC] = struct{}{}
+	c.ssrcRecv[pkt.SSRC] = struct{}{}
 	c.packetsRecv++
 
-	pt := pkt.Header.PayloadType
+	pt := pkt.PayloadType
 
 	// Comfort Noise detection.
 	if pt == payloadTypeCN {
@@ -167,10 +167,10 @@ func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.ssrcSent[pkt.Header.SSRC] = struct{}{}
+	c.ssrcSent[pkt.SSRC] = struct{}{}
 	c.packetsSent++
 
-	if pkt.Header.PayloadType == payloadTypeUlaw && len(pkt.Payload) > 0 {
+	if pkt.PayloadType == payloadTypeUlaw && len(pkt.Payload) > 0 {
 		for _, b := range pkt.Payload {
 			sample := g711.DecodeUlawFrame(b)
 			c.sumSqSent += float64(sample) * float64(sample)

@@ -223,7 +223,6 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		}
 		if len(pendingMediaAssertions) > 0 {
 			step.Media.Assertions = append(step.Media.Assertions, pendingMediaAssertions...)
-			pendingMediaAssertions = nil
 		}
 		// Leave From/To empty. The runner infers participants at execution time.
 		td.Steps = append(td.Steps, step)

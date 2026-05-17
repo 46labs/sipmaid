@@ -20,7 +20,7 @@ func NewFilePool(path string) (*FilePool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open number pool %s: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var numbers []string
 	scanner := bufio.NewScanner(f)

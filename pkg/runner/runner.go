@@ -802,19 +802,6 @@ func (r *Runner) getTransportContext(step types.Step) endpoint.TransportContext 
 	return endpoint.TransportContext{}
 }
 
-// getReceiverEndpoint returns the endpoint that received a SIP message for
-// the given step.
-func (r *Runner) getReceiverEndpoint(step types.Step) endpoint.Endpoint {
-	// For response steps (DUT sends to controlled), the receiver is step.To
-	if ep, ok := r.endpoints[step.To]; ok {
-		return ep
-	}
-	// For send steps from controlled to DUT, check step.From
-	if ep, ok := r.endpoints[step.From]; ok {
-		return ep
-	}
-	return nil
-}
 
 // stepTimeout returns the step's configured timeout, or the default of 5s.
 func stepTimeout(step types.Step) time.Duration {
