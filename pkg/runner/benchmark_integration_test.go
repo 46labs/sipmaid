@@ -86,3 +86,58 @@ func TestBenchmarkIntegration_WithRamp(t *testing.T) {
 
 	assert.Greater(t, result.TotalCalls, 0)
 }
+
+func TestBenchmarkIntegration_MediaSamplingSemantics(t *testing.T) {
+	// Test that:
+	// 1. Unsampled calls skip media assertions entirely
+	// 2. Sampled media failures are non-gating (don't fail the call)
+	td := &types.TestDefinition{
+		Name: "bench-media-sampling",
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP, Bind: "127.0.0.1:0"},
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+		},
+		Steps: []types.Step{
+			{Index: 0, Type: types.StepTypeSend, From: "UAC", To: "DUT", Method: "INVITE"},
+			{
+				Index: 1,
+				Type:  types.StepTypeMedia,
+				From:  "UAC",
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Duration: 10 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						// This will always fail with mocks (no real RTP).
+						{Participant: "UAC", Checks: []string{"bidirectional"}},
+					},
+				},
+			},
+		},
+		Benchmark: &types.BenchmarkConfig{
+			CPS:            5,
+			Concurrency:    5,
+			Duration:       400 * time.Millisecond,
+			PassThreshold:  90,
+			MediaSamplePct: 100, // sample ALL calls so we can verify semantics
+		},
+	}
+
+	callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+		uac := endpoint.NewMock("UAC")
+		uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
+		return map[string]endpoint.Endpoint{"UAC": uac}, nil
+	}
+
+	br := NewBenchmarkRunner(td, callFactory, nil)
+	result := br.Run(context.Background())
+
+	// All calls should PASS because media failures are non-gating.
+	// The SIP flow itself succeeds (INVITE -> 200 OK).
+	assert.True(t, result.Passed, "benchmark should pass — media failures are non-gating")
+	assert.Equal(t, 100.0, result.PassPercent, "all calls should be marked successful")
+	assert.Equal(t, 0, result.Failed)
+
+	// But media sampling should report failures (bidirectional fails with no RTP).
+	assert.Greater(t, result.MediaSampled, 0, "should have sampled calls")
+	assert.Greater(t, result.MediaFailed, 0, "media should fail (no real RTP)")
+}

@@ -153,21 +153,8 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 				<-sem
 			}()
 
-			cr := br.executeCall(ctx, from, to)
+			cr := br.executeCall(ctx, from, to, sampleMedia, agg)
 			agg.Record(cr)
-
-			// Media sampling: check if the call had media assertions.
-			// The functional runner already evaluates them; we just track pass/fail.
-			if sampleMedia && cr.Passed {
-				// Call passed — media was fine (or no media step in template).
-				agg.RecordMediaSample(true)
-			} else if sampleMedia && !cr.Passed && cr.Category == report.FailCategoryAssert {
-				// Sampled call had assertion failure — could be media.
-				agg.RecordMediaSample(false)
-			} else if sampleMedia {
-				// Sampled but failed for non-assertion reason — still record as sampled.
-				agg.RecordMediaSample(cr.Passed)
-			}
 		}(from, to, sampleMedia)
 	}
 
@@ -182,7 +169,11 @@ done:
 
 // executeCall creates ephemeral endpoints via the factory, runs the test
 // definition once, stops all endpoints, and returns a categorized CallResult.
-func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string) report.CallResult {
+//
+// If sampleMedia is false, media assertions are stripped from the TD before
+// running (they don't execute at all). If sampleMedia is true, media assertions
+// run but their failures are non-gating — they're tracked separately via agg.
+func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sampleMedia bool, agg *StatsAggregator) report.CallResult {
 	start := time.Now()
 
 	eps, err := br.callFactory(from, to)
@@ -219,9 +210,30 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string) rep
 		vars.Set("call.duration", dur.String())
 	}
 
-	result := New(br.td, eps, vars).Run(ctx)
+	// Build a TD copy with media assertions conditionally stripped.
+	td := br.td
+	if !sampleMedia {
+		td = br.stripMediaAssertions(td)
+	}
+
+	result := New(td, eps, vars).Run(ctx)
 
 	duration := time.Since(start)
+
+	// If this call was media-sampled, check media assertion outcomes specifically.
+	if sampleMedia {
+		mediaAllPassed := true
+		for _, a := range result.Assertions {
+			if a.Result.Rule.Domain == types.AssertMedia && !a.Result.Passed {
+				mediaAllPassed = false
+				break
+			}
+		}
+		agg.RecordMediaSample(mediaAllPassed)
+
+		// Re-evaluate pass/fail excluding media assertions (non-gating).
+		result = br.excludeMediaFromResult(result)
+	}
 
 	if result.Passed {
 		return report.CallResult{
@@ -286,4 +298,57 @@ func containsAny(s string, subs ...string) bool {
 		}
 	}
 	return false
+}
+
+// stripMediaAssertions returns a shallow copy of the TD with media assertions
+// removed from all steps. This prevents media analysis from running on
+// unsampled benchmark calls.
+func (br *BenchmarkRunner) stripMediaAssertions(td *types.TestDefinition) *types.TestDefinition {
+	cp := *td
+	cp.Steps = make([]types.Step, len(td.Steps))
+	for i, step := range td.Steps {
+		cp.Steps[i] = step
+		if step.Media != nil && len(step.Media.Assertions) > 0 {
+			mc := *step.Media
+			mc.Assertions = nil
+			cp.Steps[i].Media = &mc
+		}
+	}
+	return &cp
+}
+
+// excludeMediaFromResult re-evaluates the runner Result treating media
+// assertion failures as non-gating. Returns a modified Result where Passed
+// reflects only non-media outcomes.
+func (br *BenchmarkRunner) excludeMediaFromResult(r Result) Result {
+	// If it already passed, nothing to reconsider.
+	if r.Passed {
+		return r
+	}
+
+	// Check if the only failures were media assertions.
+	hasNonMediaFailure := false
+	if r.Error != nil {
+		hasNonMediaFailure = true
+	}
+	for _, s := range r.Steps {
+		if !s.Passed {
+			hasNonMediaFailure = true
+			break
+		}
+	}
+	if !hasNonMediaFailure {
+		for _, a := range r.Assertions {
+			if !a.Result.Passed && a.Result.Rule.Domain != types.AssertMedia {
+				hasNonMediaFailure = true
+				break
+			}
+		}
+	}
+
+	if !hasNonMediaFailure {
+		// Only media assertions failed — treat call as passed for benchmark purposes.
+		r.Passed = true
+	}
+	return r
 }
