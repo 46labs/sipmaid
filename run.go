@@ -308,6 +308,10 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 		runner.Console(cfg.output, result)
 
+		if result.Error != nil {
+			_, _ = fmt.Fprintf(cfg.output, "  ERROR: %s\n", result.Error)
+		}
+
 		fr := convertResult(result, td)
 		md := report.RenderFunctional(fr)
 		_, _ = fmt.Fprint(cfg.output, md)
