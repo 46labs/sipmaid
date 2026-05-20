@@ -373,9 +373,11 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	}
 
 	// In-dialog requests (BYE, re-INVITE after dialog established) use
-	// dialog state: same Call-ID, From-tag, To-tag, Route set.
+	// dialog state: same Call-ID, From-tag, To-tag, Route set. A second
+	// INVITE on an established dialog is a re-INVITE — RFC 3261 §14 — and
+	// must carry the dialog's To-tag, RouteSet, and remote-target R-URI.
 	ds := d.dialogs.Active()
-	inDialog := ds.Established && method != sip.INVITE
+	inDialog := ds.Established
 
 	// Resolve the target address.
 	targetAddr := d.resolveTarget(step.To)
