@@ -6,10 +6,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
 )
+
+// mockWithDialog wraps endpoint.Mock with a real DialogManager so cleanup
+// tests can stage Established / non-Established dialog states.
+type mockWithDialog struct {
+	*endpoint.Mock
+	dm *dialog.Manager
+}
+
+func newMockWithDialog(name string) *mockWithDialog {
+	return &mockWithDialog{Mock: endpoint.NewMock(name), dm: dialog.NewManager()}
+}
+
+func (m *mockWithDialog) DialogManager() *dialog.Manager { return m.dm }
+
+// mockNoDialogManager returns nil from DialogManager() to verify the
+// nil-DialogManager skip path in cleanupDialogs.
+type mockNoDialogManager struct{ *endpoint.Mock }
+
+func (m *mockNoDialogManager) DialogManager() *dialog.Manager { return nil }
 
 func TestRunnerSimpleFlow(t *testing.T) {
 	td := &types.TestDefinition{
@@ -1272,4 +1292,84 @@ func TestRunner_MediaCheckBothUnscopedNoDialogContext(t *testing.T) {
 	if len(mediaAsserts) != 0 {
 		t.Fatalf("expected 0 media assertions from unscoped 'both' with no dialog context, got %d", len(mediaAsserts))
 	}
+}
+
+func TestCleanupDialogsGating(t *testing.T) {
+	tests := []struct {
+		name      string
+		setup     func() endpoint.Endpoint
+		wantSends int
+	}{
+		{
+			name: "nil DialogManager — skipped",
+			setup: func() endpoint.Endpoint {
+				return &mockNoDialogManager{Mock: endpoint.NewMock("nil-dm")}
+			},
+			wantSends: 0,
+		},
+		{
+			name: "no active dialog — skipped",
+			setup: func() endpoint.Endpoint {
+				return newMockWithDialog("no-active")
+			},
+			wantSends: 0,
+		},
+		{
+			name: "active dialog but not Established — skipped",
+			setup: func() endpoint.Endpoint {
+				ep := newMockWithDialog("not-established")
+				ep.dm.Set("default")
+				return ep
+			},
+			wantSends: 0,
+		},
+		{
+			name: "Established dialog — BYE attempted",
+			setup: func() endpoint.Endpoint {
+				ep := newMockWithDialog("established")
+				ep.dm.Set("default")
+				ep.dm.Active().Established = true
+				return ep
+			},
+			wantSends: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ep := tt.setup()
+			td := &types.TestDefinition{}
+			endpoints := map[string]endpoint.Endpoint{ep.Name(): ep}
+			r := New(td, endpoints, variables.New())
+
+			start := time.Now()
+			r.cleanupDialogs(context.Background())
+			elapsed := time.Since(start)
+
+			got := len(getSent(ep))
+			if got != tt.wantSends {
+				t.Fatalf("Send call count: got %d, want %d", got, tt.wantSends)
+			}
+
+			// Conditional sleep: only fires when at least one BYE was attempted.
+			if tt.wantSends == 0 && elapsed >= 100*time.Millisecond {
+				t.Fatalf("expected no 500ms sleep when nothing attempted, got %v", elapsed)
+			}
+			if tt.wantSends > 0 && elapsed < 400*time.Millisecond {
+				t.Fatalf("expected ~500ms sleep after attempted BYE, got %v", elapsed)
+			}
+		})
+	}
+}
+
+// getSent extracts the sent-step list from a Mock-based endpoint via
+// type-switch since the embed exposes the parent Mock methods.
+func getSent(ep endpoint.Endpoint) []types.Step {
+	switch e := ep.(type) {
+	case *mockWithDialog:
+		return e.Sent()
+	case *mockNoDialogManager:
+		return e.Sent()
+	}
+	return nil
 }

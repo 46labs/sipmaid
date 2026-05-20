@@ -694,22 +694,49 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 	}
 }
 
-// cleanupDialogs sends BYE from any controlled endpoint that has an
-// established dialog. This prevents stale calls in the SBC after test failure.
+// cleanupDialogs gates the post-test cleanup-BYE attempt on dialog state.
+//
+// Scope of this function: iteration honesty + skipping the unconditional
+// 500ms sleep on tests that have nothing to clean up. It does NOT make the
+// cleanup-BYE actually transmit — `sendRequest` still bails on the empty
+// `step.To` (returns an error which is discarded here). A future change is
+// needed to either expose a `CleanupDialog()` on the Endpoint interface or
+// to let `sendRequest` derive the target from `dialog.RemoteURI` when
+// `step.To` is empty. Tracking: see open issues / outstanding-observations list.
+//
+// On the predicate: gating on `ds.Established` alone is loose because phase
+// can advance to PhaseTerminating/Terminated while Established stays sticky
+// (pkg/dialog/state.go:45). But the FSM is currently dormant — Phase stays
+// at PhaseInit for every dialog because nothing calls state.Transition().
+// Once the FSM is wired (separate outstanding observation), tighten this
+// predicate to `Established && Phase in {Answered, Held, Updating}`.
 func (r *Runner) cleanupDialogs(ctx context.Context) {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
+	attempted := false
 	for _, ep := range r.endpoints {
+		dm := ep.DialogManager()
+		if dm == nil {
+			continue
+		}
+		ds := dm.Active()
+		if ds == nil || !ds.Established {
+			continue
+		}
 		byeStep := types.Step{
 			Method: "BYE",
 			Type:   types.StepTypeSend,
 		}
-		// Send returns an error if no dialog is established — that's fine.
+		// Send errors are discarded — cleanup is post-test best-effort.
+		// In current code, this errors on empty step.To; see scope note above.
 		_ = ep.Send(cleanupCtx, byeStep)
+		attempted = true
 	}
-	// Brief wait for BYE responses.
-	time.Sleep(500 * time.Millisecond)
+	if attempted {
+		// Brief wait so any BYE responses can land before the audit runs.
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 // resolveStep resolves {dialog.*} and variable patterns in step headers,
