@@ -2,3 +2,9 @@
 *.wav
 !audio/reference.wav
 .superpowers/
+
+# e2e DUT environment — local-only, not committed
+e2e/
+
+# sipmaid run output
+results/
