@@ -520,3 +520,64 @@ func TestDiagoMediaPlayback(t *testing.T) {
 
 	t.Log("Media playback and recording test completed successfully")
 }
+
+// TestDiagoNamedDialogCallIDAndCSeq pins the Fix #4 regression at the
+// SIP-message boundary: a fresh INVITE sent on a named dialog (created
+// via SetDialog) must carry a non-empty Call-ID and CSeq=1. Before
+// dialog.NewState auto-initialized these fields, named dialogs went on
+// the wire with Call-ID:"" and CSeq:0, which proxies reject.
+func TestDiagoNamedDialogCallIDAndCSeq(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	uas := NewDiago("UAS")
+	uas.SetTargetResolver(func(name string) string {
+		if name == "UAC" {
+			return "127.0.0.1:15060"
+		}
+		return ""
+	})
+	if err := uas.Start(ctx, types.Participant{
+		Name: "UAS", Bind: "127.0.0.1:15062", Transport: "udp",
+	}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer uas.Stop()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(name string) string {
+		if name == "UAS" {
+			return "127.0.0.1:15062"
+		}
+		return ""
+	})
+	if err := uac.Start(ctx, types.Participant{
+		Name: "UAC", Bind: "127.0.0.1:15060", Transport: "udp",
+	}); err != nil {
+		t.Fatalf("UAC start: %v", err)
+	}
+	defer uac.Stop()
+
+	// Switch to a named dialog before any send — this exercises the gap
+	// that existed before dialog.NewState auto-init.
+	uac.SetDialog("call")
+
+	if err := uac.Send(ctx, types.Step{
+		From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+	}); err != nil {
+		t.Fatalf("UAC send INVITE on named dialog: %v", err)
+	}
+
+	if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 3*time.Second); err != nil {
+		t.Fatalf("UAS expect INVITE: %v", err)
+	}
+
+	// The UAS-received INVITE carries the wire-level Call-ID and CSeq.
+	rxHeaders := uas.LastReceivedHeaders()
+	if got := rxHeaders["Call-ID"]; got == "" {
+		t.Fatalf("Call-ID on UAS-received INVITE must be non-empty; got empty (this is the Fix #4 regression)")
+	}
+	if got := rxHeaders["CSeq"]; got != "1 INVITE" {
+		t.Fatalf("CSeq on UAS-received INVITE: got %q, want %q", got, "1 INVITE")
+	}
+}

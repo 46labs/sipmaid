@@ -1,6 +1,10 @@
 package dialog
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/google/uuid"
+)
 
 type Phase string
 
@@ -47,11 +51,20 @@ type State struct {
 	preUpdatePhase Phase
 }
 
+// NewState returns a State initialized for a fresh SIP dialog. Every new
+// dialog — whether the implicit "default" created at endpoint Start or one
+// created from a `%% @dialog name` annotation — needs a Call-ID and CSeq
+// counter from the moment it exists. Without this, a sender that switches
+// to a fresh named dialog before establishment would send INVITE/REGISTER
+// with empty Call-ID and CSeq=0, which proxies reject and which corrupts
+// subsequent in-dialog request construction.
 func NewState(name string) *State {
 	return &State{
 		Name:         name,
 		Phase:        PhaseInit,
 		PhaseHistory: []Phase{PhaseInit},
+		CallID:       uuid.New().String(),
+		CSeq:         1,
 	}
 }
 

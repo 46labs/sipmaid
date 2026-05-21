@@ -13,6 +13,34 @@ func TestNewState(t *testing.T) {
 	assert.Equal(t, PhaseInit, s.Phase)
 }
 
+func TestNewStateAutoInitCallIDAndCSeq(t *testing.T) {
+	s := NewState("original")
+	assert.NotEmpty(t, s.CallID, "Call-ID must be auto-initialized so a fresh dialog can send immediately")
+	assert.Equal(t, uint32(1), s.CSeq, "CSeq must start at 1 per RFC 3261 §8.1.1.5")
+	assert.Equal(t, uint32(0), s.LastInviteCSeq, "LastInviteCSeq tracks INVITEs actually sent; 0 until first INVITE")
+}
+
+func TestNewStateUniqueCallIDs(t *testing.T) {
+	// Two named dialogs created back-to-back must not share a Call-ID;
+	// otherwise the proxy would treat them as the same dialog and reject
+	// the second establishment.
+	a := NewState("a")
+	b := NewState("b")
+	assert.NotEqual(t, a.CallID, b.CallID, "each new dialog must get a unique Call-ID")
+}
+
+func TestManagerSetNamedDialogIsInitialized(t *testing.T) {
+	// The original gap: parser's `%% @dialog name` calls Manager.Set(name)
+	// which constructs the state via NewState. Verify the named dialog has
+	// Call-ID and CSeq populated, matching the implicit "default" dialog's
+	// behavior at endpoint Start time.
+	m := NewManager()
+	m.Set("call")
+	ds := m.Active()
+	assert.NotEmpty(t, ds.CallID, "named dialog created via Manager.Set must have Call-ID")
+	assert.Equal(t, uint32(1), ds.CSeq, "named dialog created via Manager.Set must have CSeq=1")
+}
+
 func TestHappyPathTransitions(t *testing.T) {
 	s := NewState("call")
 

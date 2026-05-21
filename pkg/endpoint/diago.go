@@ -19,7 +19,6 @@ import (
 	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
-	"github.com/google/uuid"
 	"github.com/pion/srtp/v3"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
@@ -141,9 +140,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.cfg = cfg
 	d.pendingTx = make(map[string]pendingTransaction)
 	d.dialogs = dialog.NewManager()
-	d.dialogs.Set("default")
-	d.dialogs.Active().CallID = uuid.New().String()
-	d.dialogs.Active().CSeq = 1
+	d.dialogs.Set("default") // Call-ID and CSeq=1 set by dialog.NewState.
 
 	host, portStr, err := net.SplitHostPort(cfg.Bind)
 	if err != nil {
