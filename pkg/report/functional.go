@@ -5,6 +5,27 @@ import (
 	"strings"
 )
 
+// chooseFence returns a backtick fence longer than any consecutive run of
+// backticks in content, per CommonMark §4.5. Minimum width is three.
+func chooseFence(content string) string {
+	longest, current := 0, 0
+	for _, r := range content {
+		if r == '`' {
+			current++
+			if current > longest {
+				longest = current
+			}
+		} else {
+			current = 0
+		}
+	}
+	n := longest + 1
+	if n < 3 {
+		n = 3
+	}
+	return strings.Repeat("`", n)
+}
+
 func RenderFunctional(r FunctionalResult) string {
 	var b strings.Builder
 
@@ -17,6 +38,20 @@ func RenderFunctional(r FunctionalResult) string {
 	fmt.Fprintf(&b, "**Duration:** %s\n", r.Duration)
 	if len(r.Dialogs) > 0 {
 		fmt.Fprintf(&b, "**Dialogs:** %s\n", strings.Join(r.Dialogs, ", "))
+	}
+
+	if r.Error != nil {
+		errText := r.Error.Error()
+		fence := chooseFence(errText)
+		b.WriteString("\n## Error\n\n")
+		b.WriteString(fence)
+		b.WriteString("\n")
+		b.WriteString(errText)
+		if !strings.HasSuffix(errText, "\n") {
+			b.WriteString("\n")
+		}
+		b.WriteString(fence)
+		b.WriteString("\n")
 	}
 
 	b.WriteString("\n## Steps\n\n")
