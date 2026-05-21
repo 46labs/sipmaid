@@ -3,9 +3,11 @@
 package endpoint
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -165,18 +167,20 @@ func (m *Mock) SetDialog(_ string) {}
 // DialogManager returns nil for the mock endpoint.
 func (m *Mock) DialogManager() *dialog.Manager { return nil }
 
-// LastReceivedHeaders returns the last stored headers for the mock endpoint.
+// LastReceivedHeaders returns a defensive copy of the last received headers.
+// Callers may iterate or mutate without affecting subsequent reads.
 func (m *Mock) LastReceivedHeaders() map[string]string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.lastHeaders
+	return maps.Clone(m.lastHeaders)
 }
 
-// LastReceivedBody returns the last stored body for the mock endpoint.
+// LastReceivedBody returns a defensive copy of the last received body.
+// bytes.Clone(nil) returns nil, preserving the "no body" signal.
 func (m *Mock) LastReceivedBody() []byte {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.lastBody
+	return bytes.Clone(m.lastBody)
 }
 
 // SetLastReceived stores headers and body for assertion testing.
@@ -187,18 +191,19 @@ func (m *Mock) SetLastReceived(headers map[string]string, body []byte) {
 	m.lastBody = body
 }
 
-// LastSentHeaders returns the last stored sent headers for the mock endpoint.
+// LastSentHeaders returns a defensive copy of the last sent headers.
 func (m *Mock) LastSentHeaders() map[string]string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.lastSentHeaders
+	return maps.Clone(m.lastSentHeaders)
 }
 
-// LastSentBody returns the last stored sent body for the mock endpoint.
+// LastSentBody returns a defensive copy of the last sent body.
+// bytes.Clone(nil) returns nil, preserving the "no body" signal.
 func (m *Mock) LastSentBody() []byte {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.lastSentBody
+	return bytes.Clone(m.lastSentBody)
 }
 
 // SetLastSent stores sent headers and body for assertion testing.
@@ -209,11 +214,11 @@ func (m *Mock) SetLastSent(headers map[string]string, body []byte) {
 	m.lastSentBody = body
 }
 
-// NegotiatedSDP returns the stored negotiated SDP body.
+// NegotiatedSDP returns a defensive copy of the stored negotiated SDP body.
 func (m *Mock) NegotiatedSDP() []byte {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.negotiatedSDP
+	return bytes.Clone(m.negotiatedSDP)
 }
 
 // SetNegotiatedSDP stores the negotiated SDP body for assertion testing.

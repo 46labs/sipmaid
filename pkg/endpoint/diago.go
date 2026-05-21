@@ -1,6 +1,7 @@
 package endpoint
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,6 +9,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"os"
@@ -1014,18 +1016,22 @@ func (d *Diago) MarkConsumed(index int) {
 	}
 }
 
-// LastReceivedHeaders returns all headers from the last received SIP message.
+// LastReceivedHeaders returns a defensive copy of the headers from the last
+// received SIP message. Callers may iterate or mutate without racing the
+// next captureLastReceived.
 func (d *Diago) LastReceivedHeaders() map[string]string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.lastHeaders
+	return maps.Clone(d.lastHeaders)
 }
 
-// LastReceivedBody returns the body from the last received SIP message.
+// LastReceivedBody returns a defensive copy of the body from the last
+// received SIP message. bytes.Clone(nil) returns nil, preserving the
+// "no body" signal for ACKs and bodyless requests.
 func (d *Diago) LastReceivedBody() []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.lastBody
+	return bytes.Clone(d.lastBody)
 }
 
 // captureLastReceived extracts all headers and body from a received SIP
@@ -1054,39 +1060,64 @@ func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
 	d.mu.Unlock()
 }
 
-// LastSentHeaders returns all headers from the last sent SIP message.
+// LastSentHeaders returns a defensive copy of the headers from the last
+// sent SIP message. Callers may iterate or mutate without racing the next
+// captureLastSent.
 func (d *Diago) LastSentHeaders() map[string]string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.lastSentHeaders
+	return maps.Clone(d.lastSentHeaders)
 }
 
-// LastSentBody returns the body from the last sent SIP message.
+// LastSentBody returns a defensive copy of the body from the last sent
+// SIP message. bytes.Clone(nil) returns nil, preserving the "no body" signal.
 func (d *Diago) LastSentBody() []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.lastSentBody
+	return bytes.Clone(d.lastSentBody)
 }
 
-// NegotiatedSDP returns the SDP body from the most recent SDP exchange.
+// NegotiatedSDP returns a defensive copy of the SDP body from the most
+// recent SDP exchange. Same contract as Last*Body — callers may iterate or
+// mutate without observing subsequent captures or racing concurrent updates.
 func (d *Diago) NegotiatedSDP() []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.negotiatedSDP
+	return bytes.Clone(d.negotiatedSDP)
 }
 
-// LastReceivedTransport returns the transport-layer context for the last received connection.
+// LastReceivedTransport returns a defensive copy of the transport-layer
+// context for the last received connection. The returned TransportContext
+// holds a fresh *tls.ConnectionState (shallow copy), so the caller cannot
+// race the next handshake on outer-struct fields. Inner slices like
+// PeerCertificates remain shared — adequate for assertion reads
+// (Version, CipherSuite, ServerName) but not for code that mutates the
+// cert lists.
 func (d *Diago) LastReceivedTransport() TransportContext {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return TransportContext{TLS: d.lastTLSState}
+	return TransportContext{TLS: cloneTLSStatePtr(d.lastTLSState)}
 }
 
-// LastSentTransport returns the transport-layer context for the last sent connection.
+// LastSentTransport returns a defensive copy of the transport-layer context
+// for the last sent connection. See LastReceivedTransport for the shallow-copy
+// caveat on inner slices.
 func (d *Diago) LastSentTransport() TransportContext {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return TransportContext{TLS: d.lastTLSState}
+	return TransportContext{TLS: cloneTLSStatePtr(d.lastTLSState)}
+}
+
+// cloneTLSStatePtr returns a pointer to a shallow copy of the TLS state, or
+// nil if the input is nil. This decouples the outer ConnectionState struct
+// from the stored field so callers can iterate or mutate top-level fields
+// without affecting subsequent reads.
+func cloneTLSStatePtr(s *tls.ConnectionState) *tls.ConnectionState {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	return &cp
 }
 
 // captureLastSent extracts all headers and body from a sent SIP message

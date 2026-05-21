@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"context"
+	"crypto/tls"
 	"os"
 	"path/filepath"
 	"testing"
@@ -326,4 +327,108 @@ func searchSubstring(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+// TestMockLastReceivedDefensiveCopy pins the Round 4 contract: the
+// Last*Headers/Last*Body accessors return defensive copies, so callers
+// can iterate or mutate without affecting stored state and without
+// racing the next capture.
+func TestMockLastReceivedDefensiveCopy(t *testing.T) {
+	m := NewMock("ep")
+	original := map[string]string{"Call-ID": "abc-123"}
+	originalBody := []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1")
+	m.SetLastReceived(original, originalBody)
+
+	t.Run("LastReceivedHeaders returns a copy", func(t *testing.T) {
+		got := m.LastReceivedHeaders()
+		got["Call-ID"] = "MUTATED"
+		// Caller mutation must not bleed back into the stored map.
+		again := m.LastReceivedHeaders()
+		if again["Call-ID"] != "abc-123" {
+			t.Fatalf("stored map mutated through accessor: got Call-ID=%q, want %q", again["Call-ID"], "abc-123")
+		}
+		// And mutating the source after the read must not affect the prior caller snapshot.
+		original["Call-ID"] = "FROM-SOURCE"
+		if got["Call-ID"] != "MUTATED" {
+			t.Fatalf("caller snapshot leaked source mutation: got %q", got["Call-ID"])
+		}
+	})
+
+	t.Run("LastReceivedBody returns a copy", func(t *testing.T) {
+		got := m.LastReceivedBody()
+		if len(got) > 0 {
+			got[0] = 'X'
+		}
+		again := m.LastReceivedBody()
+		if again[0] != 'v' {
+			t.Fatalf("stored body mutated through accessor: got first byte %q, want 'v'", again[0])
+		}
+	})
+
+	t.Run("nil headers returns nil", func(t *testing.T) {
+		m2 := NewMock("ep2")
+		m2.SetLastReceived(nil, nil)
+		if h := m2.LastReceivedHeaders(); h != nil {
+			t.Fatalf("expected nil headers from nil source, got %v", h)
+		}
+		if b := m2.LastReceivedBody(); b != nil {
+			t.Fatalf("expected nil body from nil source, got %v", b)
+		}
+	})
+}
+
+func TestMockLastSentDefensiveCopy(t *testing.T) {
+	m := NewMock("ep")
+	m.SetLastSent(map[string]string{"From": "<sip:uac@example.com>"}, []byte("sdp"))
+
+	got := m.LastSentHeaders()
+	got["From"] = "MUTATED"
+	again := m.LastSentHeaders()
+	if again["From"] != "<sip:uac@example.com>" {
+		t.Fatalf("LastSentHeaders is not a defensive copy: got %q", again["From"])
+	}
+
+	body := m.LastSentBody()
+	body[0] = 'X'
+	againBody := m.LastSentBody()
+	if againBody[0] != 's' {
+		t.Fatalf("LastSentBody is not a defensive copy: got first byte %q", againBody[0])
+	}
+}
+
+func TestMockNegotiatedSDPDefensiveCopy(t *testing.T) {
+	m := NewMock("ep")
+	m.SetNegotiatedSDP([]byte("v=0\r\nm=audio 30000 RTP/AVP 0"))
+
+	got := m.NegotiatedSDP()
+	got[0] = 'X'
+	again := m.NegotiatedSDP()
+	if again[0] != 'v' {
+		t.Fatalf("NegotiatedSDP is not a defensive copy: got first byte %q, want 'v'", again[0])
+	}
+}
+
+// TestCloneTLSStatePtr pins the defensive-copy contract for transport
+// context. The accessor methods on Diago use this helper; the test
+// exercises the helper directly because constructing a fully-formed
+// Diago with a real TLS handshake is out of scope for a unit test.
+func TestCloneTLSStatePtr(t *testing.T) {
+	t.Run("nil input returns nil", func(t *testing.T) {
+		if got := cloneTLSStatePtr(nil); got != nil {
+			t.Fatalf("expected nil for nil input, got %v", got)
+		}
+	})
+
+	t.Run("returns a new pointer", func(t *testing.T) {
+		original := &tls.ConnectionState{Version: tls.VersionTLS13, ServerName: "example.com"}
+		copy := cloneTLSStatePtr(original)
+		if copy == original {
+			t.Fatalf("expected fresh pointer, got same address")
+		}
+		// Outer struct mutation on the copy must not affect the original.
+		copy.ServerName = "mutated"
+		if original.ServerName != "example.com" {
+			t.Fatalf("original ServerName mutated through copy: got %q", original.ServerName)
+		}
+	})
 }
