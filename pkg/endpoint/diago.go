@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -270,6 +271,80 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		d.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done}
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		d.mu.Unlock()
+
+		// For INVITE, register an OnCancel callback so sipmaid can observe
+		// CANCEL even though sipgo's transaction layer absorbs it (auto-200
+		// to CANCEL, never invokes server.OnCancel for matched-INVITE
+		// CANCELs — see sipgo sip/transaction_layer.go handleRequest). Without
+		// this hook, tests cannot match `DUT->>UAS: CANCEL` steps because the
+		// message never reaches sipmaid's incoming channel.
+		//
+		// Same shape applies to ACKs to non-2xx responses (e.g., ACK to 487
+		// after CANCEL): sipgo's INVITE server tx consumes them at the
+		// transaction layer (server_input_ack → inviteStateConfirmed) and
+		// does NOT call server.OnAck. The d.server.OnAck handler only fires
+		// for in-dialog ACKs to 2xx. Drain tx.Acks() to surface non-2xx
+		// ACKs so tests can match them.
+		if req.IsInvite() {
+			tx.OnCancel(func(cancelReq *sip.Request) {
+				d.mu.Lock()
+				d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
+				d.mu.Unlock()
+				d.captureLastReceived(cancelReq, nil)
+				// d.incoming is buffered (100). Non-blocking send is the
+				// safe choice — blocking here would wedge sipgo's
+				// transaction goroutine, breaking subsequent message
+				// dispatch. Drop with a log if the buffer is full.
+				select {
+				case d.incoming <- incomingMsg{request: cancelReq}:
+				default:
+					log.Printf("diago %q: dropped CANCEL observation, incoming channel full", d.name)
+				}
+			})
+
+			// Failure-mode note: if the peer never sends a non-2xx ACK,
+			// the blocking INVITE handler waits until ctx is cancelled
+			// (test/scenario timeout). That is RFC-correct — the UAS
+			// must keep the server tx alive until ACK or timer_h fires —
+			// but it changes the user-visible failure mode for malformed
+			// scenarios from immediate "handler returned" to
+			// timeout-driven failure. Tests should set @timeout
+			// generously enough to cover the full ACK round-trip.
+			go func() {
+				for {
+					select {
+					case <-done:
+						return
+					case <-ctx.Done():
+						return
+					case ack, ok := <-tx.Acks():
+						if !ok {
+							return
+						}
+						d.mu.Lock()
+						d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
+						d.mu.Unlock()
+						d.captureLastReceived(ack, nil)
+						select {
+						case d.incoming <- incomingMsg{request: ack}:
+						default:
+							log.Printf("diago %q: dropped ACK observation, incoming channel full", d.name)
+						}
+						// Close done so the OnInvite handler can return
+						// and sipgo's TerminateGracefully can run. The
+						// 4xx-6xx response path defers this close to here
+						// so the ACK doesn't get absorbed into a
+						// prematurely-terminated tx.
+						select {
+						case <-done: // already closed
+						default:
+							close(done)
+						}
+						return
+					}
+				}
+			}()
+		}
 
 		d.incoming <- incomingMsg{
 			request: req,
@@ -1006,10 +1081,40 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 
 	err = pt.tx.Respond(res)
 
-	// After sending a final response, unblock the handler goroutine so
-	// sipgo's TerminateGracefully can complete cleanly.
-	if step.StatusCode >= 200 && doneCh != nil {
-		close(doneCh)
+	// sipgo's Respond returns tx.Err() at the end, which retains
+	// ErrTransactionCanceled after a CANCEL was received earlier. The
+	// underlying actRespondComplete still puts the response on the wire
+	// (passResp inside the FSM). Swallow the error ONLY in the canonical
+	// case: a 487 Request Terminated on an INVITE that was just CANCELed.
+	// Narrowing avoids hiding genuine post-CANCEL response failures with
+	// other status codes; per RFC 3261 §9.2 the only response a UAS sends
+	// to a CANCELed pending INVITE is 487.
+	if err != nil &&
+		errors.Is(err, sip.ErrTransactionCanceled) &&
+		string(pt.req.Method) == "INVITE" &&
+		step.StatusCode == 487 {
+		err = nil
+	}
+
+	// Close doneCh policy on final responses:
+	//   - 2xx INVITE: close immediately — the tx transitions to Accepted
+	//     and the ACK arrives on a SEPARATE in-dialog transaction; the
+	//     INVITE server tx can be released.
+	//   - 3xx-6xx (including 487): DO NOT close yet — the ACK to the
+	//     non-2xx is part of the SAME INVITE transaction (FSM:
+	//     Completed → Confirmed via server_input_ack). If we terminate
+	//     prematurely, sipgo's TerminateGracefully runs and tx.done is
+	//     closed before the ACK arrives — ackSend then logs "ACK missed".
+	//     The Acks() drainer goroutine on this tx closes doneCh after
+	//     the ACK lands.
+	//   - Non-INVITE (BYE/etc.): close on any 2xx.
+	if doneCh != nil {
+		switch {
+		case step.StatusCode >= 200 && step.StatusCode < 300:
+			close(doneCh)
+		case step.StatusCode >= 300 && string(pt.req.Method) != "INVITE":
+			close(doneCh)
+		}
 	}
 
 	return err
