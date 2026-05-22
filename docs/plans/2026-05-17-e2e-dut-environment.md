@@ -1180,7 +1180,7 @@ rtpengine by default rewrites the `m=audio` line but should preserve crypto attr
 **Files:**
 - Modify: `e2e/justfile` (replace stub with the full recipe)
 
-- [ ] **Step 1: Replace `e2e/justfile` contents**
+- [x] **Step 1: Replace `e2e/justfile` contents**
 
 ```just
 # sipmaid e2e DUT recipes — gitignored, local-only.
@@ -1221,32 +1221,32 @@ rebuild:
     docker compose -f e2e/compose.yaml up -d --wait
 ```
 
-- [ ] **Step 2: Run the full suite via just**
+- [x] **Step 2: Run the full suite via just**
 
 Run: `just -f e2e/justfile test`
 Expected: all 8 scenarios PASS. Report lines for each test print to stdout; results markdown files appear under sipmaid's results output directory.
 
-- [ ] **Step 3: Run a single test by name via just**
+- [x] **Step 3: Run a single test by name via just**
 
 Run: `just -f e2e/justfile test dut-cancel.md`
 Expected: only `dut-cancel.md` runs, PASSes.
 
-- [ ] **Step 4: Run by glob**
+- [x] **Step 4: Run by glob**
 
 Run: `just -f e2e/justfile test 'dut-basic-*'`
 Expected: both `dut-basic-udp.md` and `dut-basic-tls.md` run.
 
-- [ ] **Step 5: Tear down to confirm clean shutdown**
+- [x] **Step 5: Tear down to confirm clean shutdown**
 
 Run: `just -f e2e/justfile down && docker compose -f e2e/compose.yaml ps`
 Expected: no `sipmaid-dut` services listed.
 
-- [ ] **Step 6: Final state check**
+- [x] **Step 6: Final state check**
 
 Run: `git status --short`
 Expected: a single modified file (`.gitignore`) and an untracked `docs/specs/2026-05-17-e2e-dut-environment-design.md` and `docs/plans/2026-05-17-e2e-dut-environment.md`. The entire `e2e/` tree should be silently ignored — not listed.
 
-- [ ] **Step 7: Done — do not commit**
+- [x] **Step 7: Done — do not commit**
 
 Stop here per user instruction. The DUT is operational, the scenarios pass, and nothing is staged. If the user later wants to keep any of this, they'll direct it as a separate, scoped commit.
 
