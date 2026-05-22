@@ -4,6 +4,7 @@ package endpoint
 
 import (
 	"context"
+	"crypto/tls"
 	"os"
 	"testing"
 	"time"
@@ -519,6 +520,47 @@ func TestDiagoMediaPlayback(t *testing.T) {
 	os.Remove(recFile)
 
 	t.Log("Media playback and recording test completed successfully")
+}
+
+// TestDiagoTLSEndpointAcceptsInbound pins the Round 6 contract: every
+// TLS-configured Diago endpoint listens with a server cert regardless of
+// the name heuristic (which was removed). A peer can establish a fresh
+// inbound TLS connection to a "UAC"-named endpoint's bind port and the
+// handshake succeeds. Before Round 6, the listener was suppressed for
+// UAC-named endpoints and this dial would have been refused.
+func TestDiagoTLSEndpointAcceptsInbound(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// "UAC"-named endpoint over TLS — pre-Round-6, this would NOT bind a
+	// TLS listener. Post-Round-6, the listener is always bound.
+	d := NewDiago("UAC")
+	if err := d.Start(ctx, types.Participant{
+		Name: "UAC", Bind: "127.0.0.1:15071", Transport: "tls",
+	}); err != nil {
+		t.Fatalf("Start UAC over TLS: %v", err)
+	}
+	defer d.Stop()
+
+	// Brief settle: ListenAndServeTLS runs in a goroutine; the Start path
+	// waits on listenReady before returning for the TLS case, so dialing
+	// immediately should succeed. Add a tiny retry only if needed.
+	conn, err := tls.Dial("tcp", "127.0.0.1:15071", &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatalf("inbound TLS dial to UAC endpoint failed (listener not bound?): %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if err := conn.Handshake(); err != nil {
+		t.Fatalf("inbound TLS handshake to UAC endpoint failed: %v", err)
+	}
+
+	// Confirm the inbound capture fired — proves both that the listener
+	// accepted AND that the VerifyConnection wiring writes to the receive
+	// side (Round 5 contract still holds).
+	if d.LastReceivedTransport().TLS == nil {
+		t.Fatalf("expected lastReceivedTLSState populated after inbound handshake, got nil")
+	}
 }
 
 // TestDiagoNamedDialogCallIDAndCSeq pins the Fix #4 regression at the

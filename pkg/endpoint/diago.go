@@ -210,14 +210,18 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 
 		// Inbound config — used by the SIP server when this endpoint accepts
 		// an incoming TLS connection. Its VerifyConnection writes to
-		// lastReceivedTLSState. UAS-named endpoints need a server cert here.
-		inboundCfg := &tls.Config{}
-		if !strings.Contains(strings.ToUpper(d.name), "UAC") {
-			cert, err := generateSelfSignedCert(host)
-			if err != nil {
-				return fmt.Errorf("diago %q: generate self-signed cert: %w", d.name, err)
-			}
-			inboundCfg.Certificates = []tls.Certificate{cert}
+		// lastReceivedTLSState. Every TLS endpoint gets a self-signed cert
+		// regardless of expected role: a "UAC" endpoint's bind port can
+		// receive in-dialog requests (BYE, re-INVITE) from a peer and so
+		// must be ready to terminate TLS on inbound connections. Role-based
+		// gating by name was removed in Round 6 in favor of always-on
+		// listener parity with UDP/TCP.
+		cert, err := generateSelfSignedCert(host)
+		if err != nil {
+			return fmt.Errorf("diago %q: generate self-signed cert: %w", d.name, err)
+		}
+		inboundCfg := &tls.Config{
+			Certificates: []tls.Certificate{cert},
 		}
 		inboundCfg.VerifyConnection = func(state tls.ConnectionState) error {
 			cp := state
@@ -314,13 +318,12 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}),
 	)
 
-	isUAC := strings.Contains(strings.ToUpper(d.name), "UAC")
-	if transport == "tls" && isUAC {
-		// UAC TLS: no listener needed. The client creates the outbound
-		// TLS connection and responses arrive on it.
-		close(listenReady)
-	} else if transport == "tls" {
-		// UAS TLS: start a TLS listener with the self-signed cert.
+	if transport == "tls" {
+		// TLS listener on every TLS-configured endpoint, regardless of
+		// whether this endpoint primarily dials or accepts. This matches
+		// UDP/TCP behavior (the else branch below also listens unconditionally)
+		// and is required because in SIP a "UAC" can still receive in-dialog
+		// requests (BYE, re-INVITE) on its bind port.
 		go func() {
 			if err := d.server.ListenAndServeTLS(srvCtx, "tcp", cfg.Bind, d.inboundTLSConfig); err != nil {
 				if srvCtx.Err() == nil {
@@ -350,11 +353,17 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	}
 
 	// Create Client bound to the correct source IP.
-	// For TLS, use port 0 (ephemeral) since TCP source port is not meaningful
-	// and binding the listener port would conflict. The DUT uses the 'n' flag
-	// (ignore port) for TLS trunk identification.
+	//
+	// For TLS, two ports are at play:
+	// - The transport SOCKET source port (WithClientConnectionAddr) must be
+	//   ephemeral because cfg.Bind is owned by the TLS listener; binding the
+	//   same port for outbound would conflict.
+	// - The SIP Via/Contact port advertised to peers (WithClientPort(portInt))
+	//   stays at cfg.Bind so the peer knows where to reach this endpoint for
+	//   in-dialog requests (BYE, re-INVITE). The DUT uses the 'n' flag
+	//   (ignore port) for TLS trunk identification.
 	clientAddr := cfg.Bind
-	if transport == "tls" && isUAC {
+	if transport == "tls" {
 		clientAddr = host + ":0"
 	}
 	d.client, err = sipgo.NewClient(d.ua,
@@ -1470,7 +1479,10 @@ func srtpAlgFromString(alg string) uint16 {
 }
 
 // generateSelfSignedCert creates an in-memory self-signed TLS certificate
-// for use as a UAS TLS server. The cert is valid for the given host IP/name.
+// for an endpoint's inbound listener. Every TLS-capable Diago endpoint
+// generates one regardless of expected client/server role — UAC endpoints
+// can still receive inbound TLS connections for in-dialog requests. The
+// cert is valid for the given host IP/name.
 func generateSelfSignedCert(host string) (tls.Certificate, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
