@@ -10,7 +10,8 @@ type Phase string
 
 const (
 	PhaseInit        Phase = "init"
-	PhaseDialing     Phase = "dialing"
+	PhaseDialing     Phase = "dialing"      // UAC: INVITE sent, awaiting provisional/final
+	PhaseRinging     Phase = "ringing"      // UAS: INVITE received, awaiting local answer/reject
 	PhaseEarly       Phase = "early"
 	PhaseAnswered    Phase = "answered"
 	PhaseHeld        Phase = "held"
@@ -22,6 +23,7 @@ const (
 type Event string
 
 const (
+	// UAC-side events (this endpoint initiated the dialog).
 	EventInviteSent       Event = "invite_sent"
 	EventProvisional      Event = "provisional"
 	EventAnswered         Event = "answered"
@@ -34,6 +36,12 @@ const (
 	EventResumed          Event = "resumed"
 	EventReInviteRejected Event = "reinvite_rejected"
 	EventTransportFailure Event = "transport_failure"
+
+	// UAS-side events (this endpoint accepted the dialog).
+	EventInviteReceived Event = "invite_received"
+	EventAnswerSent     Event = "answer_sent"
+	EventByeReceived    Event = "bye_received"
+	EventByeOKSent      Event = "bye_ok_sent"
 )
 
 type State struct {
@@ -70,13 +78,24 @@ func NewState(name string) *State {
 
 var transitions = map[Phase]map[Event]Phase{
 	PhaseInit: {
-		EventInviteSent: PhaseDialing,
+		EventInviteSent:     PhaseDialing,  // UAC: we initiated
+		EventInviteReceived: PhaseRinging,  // UAS: we accepted an incoming INVITE
 	},
 	PhaseDialing: {
 		EventProvisional:      PhaseEarly,
 		EventAnswered:         PhaseAnswered,
 		EventCancelled:        PhaseTerminated,
 		EventErrorResponse:    PhaseTerminated,
+		EventTransportFailure: PhaseTerminated,
+	},
+	PhaseRinging: {
+		// UAS-side: waiting to commit a final response. EventAnswerSent
+		// progresses on 2xx; EventErrorResponse covers 3xx-6xx (reusing
+		// the existing terminal event since the outcome is identical
+		// from the dialog's perspective).
+		EventAnswerSent:       PhaseAnswered,
+		EventErrorResponse:    PhaseTerminated,
+		EventCancelled:        PhaseTerminated,
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseEarly: {
@@ -88,6 +107,7 @@ var transitions = map[Phase]map[Event]Phase{
 	PhaseAnswered: {
 		EventReInviteSent:     PhaseUpdating,
 		EventBye:              PhaseTerminating,
+		EventByeReceived:      PhaseTerminating, // UAS observed a BYE
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseUpdating: {
@@ -99,10 +119,12 @@ var transitions = map[Phase]map[Event]Phase{
 	PhaseHeld: {
 		EventReInviteSent:     PhaseUpdating,
 		EventBye:              PhaseTerminating,
+		EventByeReceived:      PhaseTerminating,
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseTerminating: {
-		EventByeOK:            PhaseTerminated,
+		EventByeOK:            PhaseTerminated, // UAC sent BYE, got 2xx
+		EventByeOKSent:        PhaseTerminated, // UAS received BYE, sent 2xx
 		EventTransportFailure: PhaseTerminated,
 	},
 }

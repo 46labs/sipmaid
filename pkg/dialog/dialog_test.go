@@ -29,6 +29,43 @@ func TestNewStateUniqueCallIDs(t *testing.T) {
 	assert.NotEqual(t, a.CallID, b.CallID, "each new dialog must get a unique Call-ID")
 }
 
+// TestUASTransitions pins the Round 12 UAS-side path through the FSM:
+// receiving an INVITE, sending a 2xx answer, then receiving a BYE and
+// confirming with 2xx. Each step uses the receive-side event mirror of
+// the UAC path tested in TestHappyPathTransitions.
+func TestUASTransitions(t *testing.T) {
+	s := NewState("incoming")
+	require.NoError(t, s.Transition(EventInviteReceived))
+	assert.Equal(t, PhaseRinging, s.Phase)
+
+	require.NoError(t, s.Transition(EventAnswerSent))
+	assert.Equal(t, PhaseAnswered, s.Phase)
+
+	require.NoError(t, s.Transition(EventByeReceived))
+	assert.Equal(t, PhaseTerminating, s.Phase)
+
+	require.NoError(t, s.Transition(EventByeOKSent))
+	assert.Equal(t, PhaseTerminated, s.Phase)
+
+	// PhaseHistory captures every step.
+	assert.Equal(t,
+		[]Phase{PhaseInit, PhaseRinging, PhaseAnswered, PhaseTerminating, PhaseTerminated},
+		s.PhaseHistory,
+	)
+}
+
+// TestUASRingingErrorTerminates pins the UAS rejecting an INVITE (sending
+// a 3xx-6xx final): the dialog transitions Init → Ringing → Terminated
+// without ever reaching Answered.
+func TestUASRingingErrorTerminates(t *testing.T) {
+	s := NewState("rejected")
+	require.NoError(t, s.Transition(EventInviteReceived))
+	assert.Equal(t, PhaseRinging, s.Phase)
+
+	require.NoError(t, s.Transition(EventErrorResponse))
+	assert.Equal(t, PhaseTerminated, s.Phase)
+}
+
 func TestManagerSetNamedDialogIsInitialized(t *testing.T) {
 	// The original gap: parser's `%% @dialog name` calls Manager.Set(name)
 	// which constructs the state via NewState. Verify the named dialog has

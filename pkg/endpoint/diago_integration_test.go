@@ -636,6 +636,198 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	}
 }
 
+// TestDiagoUASFSMTransitionsThroughCallFlow pins the Round 12 UAS-side
+// FSM wiring: a full INVITE/200/ACK/BYE/200 cycle through real UDP
+// loopback sockets must advance the UAS dialog through
+// Init → Ringing → Answered → Terminating → Terminated, mirroring the
+// UAC progression but using the receive-side event set
+// (InviteReceived / AnswerSent / ByeReceived / ByeOKSent).
+func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	uas := NewDiago("UAS-uasfsm")
+	uas.SetTargetResolver(func(name string) string {
+		if name == "UAC-uasfsm" {
+			return "127.0.0.1:15082"
+		}
+		return ""
+	})
+	if err := uas.Start(ctx, types.Participant{
+		Name: "UAS-uasfsm", Bind: "127.0.0.1:15083", Transport: "udp",
+	}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer uas.Stop()
+
+	uac := NewDiago("UAC-uasfsm")
+	uac.SetTargetResolver(func(name string) string {
+		if name == "UAS-uasfsm" {
+			return "127.0.0.1:15083"
+		}
+		return ""
+	})
+	if err := uac.Start(ctx, types.Participant{
+		Name: "UAC-uasfsm", Bind: "127.0.0.1:15082", Transport: "udp",
+	}); err != nil {
+		t.Fatalf("UAC start: %v", err)
+	}
+	defer uac.Stop()
+
+	// UAS pre-INVITE: PhaseInit.
+	if got := uas.DialogManager().Active().Phase; got != dialog.PhaseInit {
+		t.Fatalf("UAS pre-INVITE phase: got %q, want %q", got, dialog.PhaseInit)
+	}
+
+	if err := uac.Send(ctx, types.Step{
+		From: "UAC-uasfsm", To: "UAS-uasfsm", Method: "INVITE", Type: types.StepTypeSend,
+	}); err != nil {
+		t.Fatalf("send INVITE: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 3*time.Second); err != nil {
+		t.Fatalf("UAS expect INVITE: %v", err)
+	}
+	// After INVITE receipt: UAS should be Ringing.
+	if got := uas.DialogManager().Active().Phase; got != dialog.PhaseRinging {
+		t.Fatalf("UAS post-INVITE phase: got %q, want %q", got, dialog.PhaseRinging)
+	}
+
+	if err := uas.Send(ctx, types.Step{
+		From: "UAS-uasfsm", To: "UAC-uasfsm", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
+	}); err != nil {
+		t.Fatalf("UAS send 200: %v", err)
+	}
+	// After sending 200: UAS should be Answered.
+	if got := uas.DialogManager().Active().Phase; got != dialog.PhaseAnswered {
+		t.Fatalf("UAS post-200 phase: got %q, want %q", got, dialog.PhaseAnswered)
+	}
+
+	if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 3*time.Second); err != nil {
+		t.Fatalf("UAC expect 200: %v", err)
+	}
+	if err := uac.Send(ctx, types.Step{
+		From: "UAC-uasfsm", To: "UAS-uasfsm", Method: "ACK", Type: types.StepTypeSend,
+	}); err != nil {
+		t.Fatalf("UAC send ACK: %v", err)
+	}
+
+	// UAC initiates the BYE; UAS should observe and advance to Terminating.
+	if err := uac.Send(ctx, types.Step{
+		From: "UAC-uasfsm", To: "UAS-uasfsm", Method: "BYE", Type: types.StepTypeSend,
+	}); err != nil {
+		t.Fatalf("UAC send BYE: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 3*time.Second); err != nil {
+		t.Fatalf("UAS expect BYE: %v", err)
+	}
+	if got := uas.DialogManager().Active().Phase; got != dialog.PhaseTerminating {
+		t.Fatalf("UAS post-BYE phase: got %q, want %q", got, dialog.PhaseTerminating)
+	}
+
+	if err := uas.Send(ctx, types.Step{
+		From: "UAS-uasfsm", To: "UAC-uasfsm", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
+	}); err != nil {
+		t.Fatalf("UAS send 200 to BYE: %v", err)
+	}
+	if got := uas.DialogManager().Active().Phase; got != dialog.PhaseTerminated {
+		t.Fatalf("UAS post-200-to-BYE phase: got %q, want %q", got, dialog.PhaseTerminated)
+	}
+
+	// PhaseHistory captures the full UAS progression.
+	got := uas.DialogManager().Active().PhaseHistory
+	want := []dialog.Phase{dialog.PhaseInit, dialog.PhaseRinging, dialog.PhaseAnswered, dialog.PhaseTerminating, dialog.PhaseTerminated}
+	if len(got) != len(want) {
+		t.Fatalf("UAS PhaseHistory length: got %d (%v), want %d (%v)", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("UAS PhaseHistory[%d]: got %q, want %q (full: %v)", i, got[i], want[i], got)
+		}
+	}
+}
+
+// TestDiagoUASFSMEventsRouteToOriginatingDialog pins the Round 12 UAS-side
+// dialog-capture invariant: blockingHandler captures the active dialog at
+// REQUEST RECEIPT time. If the test switches the active dialog between
+// INVITE receipt and 200 OK send, the FSM events for the response side
+// (EventAnswerSent in this case) must land on the originating dialog —
+// not whichever dialog happens to be active at sendResponse time.
+//
+// This is the receive-side counterpart of TestDiagoFSMEventsRouteToOriginatingDialog
+// (UAC client-tx side, Round 8).
+func TestDiagoUASFSMEventsRouteToOriginatingDialog(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	uas := NewDiago("UAS-route2")
+	uas.SetTargetResolver(func(name string) string {
+		if name == "UAC-route2" {
+			return "127.0.0.1:15092"
+		}
+		return ""
+	})
+	if err := uas.Start(ctx, types.Participant{
+		Name: "UAS-route2", Bind: "127.0.0.1:15093", Transport: "udp",
+	}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer uas.Stop()
+
+	uac := NewDiago("UAC-route2")
+	uac.SetTargetResolver(func(name string) string {
+		if name == "UAS-route2" {
+			return "127.0.0.1:15093"
+		}
+		return ""
+	})
+	if err := uac.Start(ctx, types.Participant{
+		Name: "UAC-route2", Bind: "127.0.0.1:15092", Transport: "udp",
+	}); err != nil {
+		t.Fatalf("UAC start: %v", err)
+	}
+	defer uac.Stop()
+
+	// UAC sends INVITE; UAS will receive it on default dialog.
+	if err := uac.Send(ctx, types.Step{
+		From: "UAC-route2", To: "UAS-route2", Method: "INVITE", Type: types.StepTypeSend,
+	}); err != nil {
+		t.Fatalf("send INVITE: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 3*time.Second); err != nil {
+		t.Fatalf("UAS expect INVITE: %v", err)
+	}
+
+	// After INVITE receipt, UAS default dialog is Ringing.
+	if got := uas.DialogManager().Get("default").Phase; got != dialog.PhaseRinging {
+		t.Fatalf("UAS default post-INVITE phase: got %q, want %q", got, dialog.PhaseRinging)
+	}
+
+	// Switch UAS to a new dialog BEFORE sending the 200 OK. If the
+	// response-side event fire looked up Active() at send time, the
+	// EventAnswerSent would land on "transfer" instead of "default".
+	uas.SetDialog("transfer")
+	if got := uas.DialogManager().Active().Name; got != "transfer" {
+		t.Fatalf("expected active dialog to be 'transfer', got %q", got)
+	}
+
+	if err := uas.Send(ctx, types.Step{
+		From: "UAS-route2", To: "UAC-route2", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
+	}); err != nil {
+		t.Fatalf("UAS send 200: %v", err)
+	}
+
+	// default dialog (the originating one) must have advanced to Answered.
+	if got := uas.DialogManager().Get("default").Phase; got != dialog.PhaseAnswered {
+		t.Fatalf("UAS default post-200 phase: got %q, want %q (EventAnswerSent misrouted?)",
+			got, dialog.PhaseAnswered)
+	}
+	// transfer dialog must remain at Init — event must NOT have been misrouted.
+	if got := uas.DialogManager().Get("transfer").Phase; got != dialog.PhaseInit {
+		t.Fatalf("UAS transfer post-200 phase: got %q, want %q (event misrouted)",
+			got, dialog.PhaseInit)
+	}
+}
+
 // TestDiagoFSMEventsRouteToOriginatingDialog pins the Round 8 dialog-capture
 // fix. Before this fix, the response goroutine fired FSM events on
 // dialogs.Active() at callback time. If a test switched to a different

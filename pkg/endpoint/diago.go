@@ -122,9 +122,10 @@ type Diago struct {
 // The done channel is closed after a final response (2xx+) is sent, which
 // unblocks the sipgo request handler and allows TerminateGracefully to run.
 type pendingTransaction struct {
-	tx   sip.ServerTransaction
-	req  *sip.Request
-	done chan struct{}
+	tx     sip.ServerTransaction
+	req    *sip.Request
+	done   chan struct{}
+	dialog *dialog.State // UAS-side originating dialog, captured at request receipt
 }
 
 // NewDiago creates a new Diago endpoint with the given name.
@@ -267,10 +268,36 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		done := make(chan struct{})
 		method := string(req.Method)
 
+		// Capture the active dialog AT REQUEST RECEIPT so subsequent
+		// sendResponse calls fire UAS-side FSM events against the
+		// originating dialog — same pattern as Round 8 used for UAC
+		// client-tx events. A later SetDialog must not misroute the
+		// EventAnswerSent / EventByeOKSent transitions.
 		d.mu.Lock()
-		d.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done}
+		originDialog := d.dialogs.Active()
+		d.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		d.mu.Unlock()
+
+		// Fire UAS-side FSM events on the originating dialog. These are
+		// the receive-side mirror of the UAC events fired in
+		// sendRequest's fireOnSent.
+		switch req.Method {
+		case sip.INVITE:
+			// Initial INVITE on a fresh dialog (PhaseInit → PhaseRinging).
+			// Re-INVITE-received tracking is intentionally out of scope
+			// here: on PhaseAnswered (re-INVITE arriving in an established
+			// dialog), EventInviteReceived has no matching transition and
+			// is silently swallowed by transitionOn. A future round can
+			// add a distinct EventReInviteReceived event with a
+			// PhaseAnswered → PhaseUpdating path, mirroring the UAC-side
+			// EventReInviteSent. For now the UAS dialog stays at
+			// PhaseAnswered through a re-INVITE, which under-reports the
+			// transient updating state but does not corrupt the dialog.
+			transitionOn(originDialog, dialog.EventInviteReceived)
+		case sip.BYE:
+			transitionOn(originDialog, dialog.EventByeReceived)
+		}
 
 		// For INVITE, register an OnCancel callback so sipmaid can observe
 		// CANCEL even though sipgo's transaction layer absorbs it (auto-200
@@ -291,6 +318,14 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
 				d.mu.Unlock()
 				d.captureLastReceived(cancelReq, nil)
+				// Fire UAS-side EventCancelled at CANCEL receipt — Round 12
+				// added the PhaseRinging + EventCancelled → PhaseTerminated
+				// transition. Without this fire, the UAS dialog would
+				// remain in PhaseRinging until the 487 was sent (then
+				// terminate via EventErrorResponse). Firing here makes
+				// the phase reflect reality between CANCEL receipt and
+				// 487 send.
+				transitionOn(originDialog, dialog.EventCancelled)
 				// d.incoming is buffered (100). Non-blocking send is the
 				// safe choice — blocking here would wedge sipgo's
 				// transaction goroutine, breaking subsequent message
@@ -1094,6 +1129,21 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		string(pt.req.Method) == "INVITE" &&
 		step.StatusCode == 487 {
 		err = nil
+	}
+
+	// Fire UAS-side FSM events on the dialog captured at request receipt
+	// (pt.dialog) — Round 12. Only fire when wire transmission was
+	// genuine (err == nil after the swallow logic above): a failed
+	// Respond should not advance the dialog FSM.
+	if err == nil && pt.dialog != nil {
+		switch {
+		case string(pt.req.Method) == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300:
+			transitionOn(pt.dialog, dialog.EventAnswerSent)
+		case string(pt.req.Method) == "INVITE" && step.StatusCode >= 300:
+			transitionOn(pt.dialog, dialog.EventErrorResponse)
+		case string(pt.req.Method) == "BYE" && step.StatusCode >= 200 && step.StatusCode < 300:
+			transitionOn(pt.dialog, dialog.EventByeOKSent)
+		}
 	}
 
 	// Close doneCh policy on final responses:
