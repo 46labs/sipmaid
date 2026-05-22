@@ -1,8 +1,9 @@
 # E2E DUT environment — implementation plan
 
-> **Resume here (as of 2026-05-20):**
-> - Tasks 1–9 complete (checkboxes marked `[x]`). DUT stack is running via `docker compose -f e2e/compose.yaml up -d --wait`; verify with `docker compose -f e2e/compose.yaml ps` (both services should report `healthy`).
-> - **Next: Task 10 — `dut-cancel.md`**.
+> **Resume here (as of 2026-05-22):**
+> - Tasks 1–10 complete (checkboxes marked `[x]`). DUT stack is running via `docker compose -f e2e/compose.yaml up -d --wait`; verify with `docker compose -f e2e/compose.yaml ps` (both services should report `healthy`).
+> - **Next: Task 11 — TLS listener + cert entrypoint + `dut-basic-tls.md`**.
+> - **10 rounds of sipmaid v2 source fixes closed during the Task 10 cycle** (each with codex sign-off, all committed): re-INVITE construction, audit-error surfacing, dialog.NewState auto-init, cleanupDialogs gating, render result.Error in markdown, defensive-copy accessors, directional TLS state split, name-based-role removal, TLS cert caching, dialog FSM event wiring, CANCEL construction per RFC 3261 §9.1, and CANCEL/non-2xx-ACK observability.
 > - **Sipmaid v2 source changes (Task 9):** `pkg/endpoint/diago.go:378` was `inDialog := ds.Established && method != sip.INVITE` — the `&& method != sip.INVITE` exclusion blocked re-INVITE construction (no To-tag, no Route, fresh Call-ID). Dropped to `inDialog := ds.Established`. Also `run.go:309` now prints `result.Error` after the Console output so audit failures (like the canonical "expected N messages, got N+1") are visible without source-diving. These are tracked-file changes — per user direction, the throw-away `e2e/` work doesn't commit, but the sipmaid fixes are real and stay.
 > - **Re-INVITE convention discovered:** opensips DOES emit a `DUT-->>UAC: 100 Trying` for re-INVITEs when they're properly recognized as in-dialog (`topology_hiding_match()` succeeds). Earlier sessions that saw "no 100 Trying on re-INVITE" were observing the broken pre-fix path where the re-INVITE failed `has_totag()` and got 404'd before any provisional could be emitted. With the diago fix, the re-INVITE flows correctly and the 100 Trying step IS expected in the test.
 > - **opensips cfg now includes `force_dialog=1`** on the topology_hiding modparam (line 24). Added during Task 9 diagnosis; matches the plan's Task 7 step 3 anticipated fix.
@@ -826,7 +827,7 @@ After committing Task 9's deliverables per `## Commit posture`, `git status --sh
 **Files:**
 - Create: `e2e/tests/dut-cancel.md`
 
-- [ ] **Step 1: Write `e2e/tests/dut-cancel.md`**
+- [x] **Step 1: Write `e2e/tests/dut-cancel.md`**
 
 ````markdown
 ```mermaid
@@ -862,14 +863,18 @@ sequenceDiagram
 ```
 ````
 
-Conventions inherited from Tasks 7-8: phone-number identities, `DUT-->>UAC: 100 Trying` immediately after the INVITE (opensips auto-emits before forwarding upstream), and the CANCEL assertion attaches to UAS's reception. UAS doesn't emit its own 100 Trying — sipmaid's UAS endpoint only emits responses the test script directs.
+Conventions inherited from Tasks 7-8: phone-number identities and `DUT-->>UAC: 100 Trying` after the INVITE.
 
-- [ ] **Step 2: Run the scenario**
+**Two CANCEL-specific conventions discovered during implementation (Round 10):**
+1. **UAS auto-emits 100 Trying** ~200ms after receiving an INVITE — opensips waits for this provisional before forwarding CANCEL downstream (RFC 3261 §9.1 proxy semantics). So the mermaid MUST include a `UAS-->>DUT: 100 Trying` step between the inbound INVITE and the CANCEL flow.
+2. **No `UAS-->>DUT: 200 OK` step for the CANCEL** — sipgo's transport layer auto-200s the CANCEL at the transaction level (before reaching sipmaid's test layer). The CANCEL flow goes: UAS receives CANCEL via tx.OnCancel hook → UAS sends 487 to the (still pending) INVITE → ACK arrives via tx.Acks() drainer.
+
+- [x] **Step 2: Run the scenario**
 
 Run: `./e2e/.sipmaid run e2e/tests/dut-cancel.md`
 Expected: PASS. UAS observes CANCEL with CSeq method `CANCEL`; UAC observes 487; ACK on 487 completes.
 
-- [ ] **Step 3: Verify rtpengine cleared the session**
+- [x] **Step 3: Verify rtpengine cleared the session**
 
 Immediately after the test, check rtpengine logs:
 
@@ -878,13 +883,13 @@ docker compose -f e2e/compose.yaml logs rtpengine 2>&1 | tail -40
 ```
 Expected: log lines showing `delete` for the relevant call-id, and `0` active sessions reported on subsequent control calls. If `delete` doesn't appear, the `failure_route[MANAGE_FAILURE]` didn't fire — confirm the route ran via opensips logs (`grep -i 'failure\|MANAGE_FAILURE'`).
 
-- [ ] **Step 4: If failure_route never fires**
+- [x] **Step 4: If failure_route never fires**
 
 Likely cause: opensips didn't see the 487 as a "negative final reply" because `t_on_failure` was only set on the initial INVITE branch and the failure handler chained through differently. Add an `xlog("L_NOTICE", "MANAGE_FAILURE: status=$T_reply_code\n")` line at the top of the failure_route and re-run; the log will show whether the route is reached.
 
-- [ ] **Step 5: Checkpoint**
+- [x] **Step 5: Checkpoint**
 
-`git status --short` shows `.gitignore` as the only tracked-file modification, plus untracked `docs/specs/` and `docs/plans/` entries (intentional — both files are written but not committed per user direction). No `e2e/` paths should appear — the `e2e/` line in `.gitignore` covers them. Move to Task 11.
+Task 10 closed during the Round 9-10 sipmaid fix cycle. The dut-cancel.md scenario passes end-to-end through opensips. Tracked sipmaid source changes from those rounds: `pkg/endpoint/diago.go` (CANCEL construction per RFC 3261 §9.1, OnCancel hook, tx.Acks drainer for non-2xx ACK observability, narrowed ErrTransactionCanceled swallow for the canonical 487-after-CANCEL case). Move to Task 11.
 
 ---
 
