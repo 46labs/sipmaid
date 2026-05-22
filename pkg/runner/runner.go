@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	assertpkg "github.com/46labs/sipmaid/pkg/assert"
@@ -489,10 +490,11 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 
 	mc := step.Media
 
-	// Determine endpoints for play and record.
-	// PlayFile plays from step.From endpoint (or first controlled endpoint).
-	// Verify records on step.To endpoint (or based on mc.Verify).
-	var playEP, recordEP endpoint.Endpoint
+	// Determine endpoint for the legacy single-PlayFile play (step.From or
+	// fallback to any controlled endpoint). Recording endpoints are
+	// computed separately below into a `recordings` slice to support
+	// verify=both bidirectional recording.
+	var playEP endpoint.Endpoint
 
 	if mc.PlayFile != "" {
 		if ep, ok := r.endpoints[step.From]; ok {
@@ -506,50 +508,118 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		}
 	}
 
-	if mc.Verify != types.MediaVerifyNone && mc.Verify != "" {
-		switch mc.Verify {
-		case types.MediaVerifyUAC:
-			// Record what UAC receives (from the UAC endpoint's perspective).
-			if ep, ok := r.endpoints[step.From]; ok {
-				recordEP = ep
-			}
-		case types.MediaVerifyUAS:
-			// Record what UAS receives.
-			if ep, ok := r.endpoints[step.To]; ok {
-				recordEP = ep
-			}
-		case types.MediaVerifyBoth:
-			// Record on the To side (existing behavior — both-side recording
-			// requires two recorders which is a media collector feature).
-			if ep, ok := r.endpoints[step.To]; ok {
-				recordEP = ep
-			}
-		}
-	}
-
-	// Start recording before playback so we capture everything.
-	recordFile := ""
-	if recordEP != nil {
-		recordFile = fmt.Sprintf("/tmp/sipmaid-recording-%d-%d.wav", time.Now().UnixNano(), step.Index)
-		if err := recordEP.RecordAudio(ctx, recordFile); err != nil {
-			sr.Error = fmt.Errorf("start recording: %w", err)
+	// Validate all PlayFiles participants FIRST — before starting any
+	// recorders. If we started recorders and then bailed on an unknown
+	// participant, the started recorders would leak (no StopRecording
+	// call). Pre-validation makes the error path side-effect-free.
+	for name := range mc.PlayFiles {
+		if _, ok := r.endpoints[name]; !ok {
+			sr.Error = fmt.Errorf("playback: unknown participant %q in @media.play", name)
 			sr.Duration = time.Since(start)
 			return sr
 		}
 	}
 
-	// Play audio (blocks for duration of file or context timeout).
+	// Build the set of recording endpoints. For verify=both we record on
+	// BOTH sides so each endpoint actively reads from its RTP socket —
+	// the observer (set up above for `@assert.media` evaluation) only
+	// fires through the read path, so without RecordAudio the receive
+	// counts stay at zero even when packets arrive. The "primary"
+	// recording (used for audio cross-correlation vs mc.PlayFile) is
+	// step.To, preserving legacy single-recording behavior.
+	type recordJob struct {
+		ep        endpoint.Endpoint
+		name      string
+		file      string
+		isPrimary bool
+	}
+	var recordings []recordJob
+
+	if mc.Verify != types.MediaVerifyNone && mc.Verify != "" {
+		switch mc.Verify {
+		case types.MediaVerifyUAC:
+			if ep, ok := r.endpoints[step.From]; ok {
+				recordings = append(recordings, recordJob{ep: ep, name: step.From, isPrimary: true})
+			}
+		case types.MediaVerifyUAS:
+			if ep, ok := r.endpoints[step.To]; ok {
+				recordings = append(recordings, recordJob{ep: ep, name: step.To, isPrimary: true})
+			}
+		case types.MediaVerifyBoth:
+			if ep, ok := r.endpoints[step.To]; ok {
+				recordings = append(recordings, recordJob{ep: ep, name: step.To, isPrimary: true})
+			}
+			if ep, ok := r.endpoints[step.From]; ok {
+				recordings = append(recordings, recordJob{ep: ep, name: step.From, isPrimary: false})
+			}
+		}
+	}
+
+	// Start all recordings before playback so we capture every packet.
+	for i := range recordings {
+		recordings[i].file = fmt.Sprintf("/tmp/sipmaid-recording-%d-%d-%s.wav",
+			time.Now().UnixNano(), step.Index, recordings[i].name)
+		if err := recordings[i].ep.RecordAudio(ctx, recordings[i].file); err != nil {
+			sr.Error = fmt.Errorf("start recording on %q: %w", recordings[i].name, err)
+			sr.Duration = time.Since(start)
+			return sr
+		}
+	}
+
+	// Build the full set of plays for this step. PlayFile (single-arg form
+	// @media.play <file>) plays on playEP (step.From). PlayFiles (two-arg
+	// form @media.play <participant>=<file>) plays on each named endpoint.
+	// Both fire if both are set — the user can keep the legacy PlayFile and
+	// add per-participant overrides on top.
+	type playJob struct {
+		ep   endpoint.Endpoint
+		file string
+		name string
+	}
+	var plays []playJob
 	if playEP != nil && mc.PlayFile != "" {
+		plays = append(plays, playJob{ep: playEP, file: mc.PlayFile, name: step.From})
+	}
+	for participantName, file := range mc.PlayFiles {
+		// Participants were validated above; this lookup is safe.
+		ep := r.endpoints[participantName]
+		plays = append(plays, playJob{ep: ep, file: file, name: participantName})
+	}
+
+	if len(plays) > 0 {
 		mediaCtx := ctx
 		if mc.Duration > 0 {
 			var cancel context.CancelFunc
 			mediaCtx, cancel = context.WithTimeout(ctx, mc.Duration+500*time.Millisecond)
 			defer cancel()
 		}
-		if err := playEP.PlayAudio(mediaCtx, mc.PlayFile); err != nil && ctx.Err() == nil {
-			sr.Error = fmt.Errorf("playback: %w", err)
-			sr.Duration = time.Since(start)
-			return sr
+		// Drive plays in parallel — each side's PlayAudio blocks for the
+		// file duration; running sequentially would serialize directions
+		// and break bidirectional semantics. On first error, cancel the
+		// fan-out so siblings stop promptly rather than waiting out their
+		// full file duration.
+		playCtx, cancelPlays := context.WithCancel(mediaCtx)
+		defer cancelPlays()
+		var wg sync.WaitGroup
+		errCh := make(chan error, len(plays))
+		for _, p := range plays {
+			wg.Add(1)
+			go func(p playJob) {
+				defer wg.Done()
+				if err := p.ep.PlayAudio(playCtx, p.file); err != nil && playCtx.Err() == nil {
+					errCh <- fmt.Errorf("playback on %q: %w", p.name, err)
+					cancelPlays()
+				}
+			}(p)
+		}
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			if err != nil {
+				sr.Error = err
+				sr.Duration = time.Since(start)
+				return sr
+			}
 		}
 	} else if mc.Duration > 0 {
 		// No playback, just wait for duration (recording only).
@@ -562,40 +632,46 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// Small delay for last RTP packets to arrive.
 	time.Sleep(200 * time.Millisecond)
 
-	// Stop recording and compare audio.
-	if recordEP != nil {
-		recordedPath, err := recordEP.StopRecording()
+	// Stop all recordings. The primary recording (step.To for verify=both)
+	// drives the audio comparison vs mc.PlayFile; secondary recordings are
+	// kept to activate the observer-read path and then discarded.
+	var primaryRecorded string
+	for _, rj := range recordings {
+		recPath, err := rj.ep.StopRecording()
 		if err != nil {
-			sr.Error = fmt.Errorf("stop recording: %w", err)
+			sr.Error = fmt.Errorf("stop recording on %q: %w", rj.name, err)
 			sr.Duration = time.Since(start)
 			return sr
 		}
-
-		// Audio comparison if we have both reference and recording.
-		if mc.PlayFile != "" && recordedPath != "" {
-			score, err := audio.CompareWAVFiles(mc.PlayFile, recordedPath)
-			if err != nil {
-				sr.Error = fmt.Errorf("audio comparison: %w", err)
-				sr.Duration = time.Since(start)
-				return sr
-			}
-			sr.AudioScore = score
-
-			threshold := mc.Threshold
-			if threshold == 0 {
-				threshold = 0.7
-			}
-			if score < threshold {
-				sr.Error = fmt.Errorf("audio match %.2f below threshold %.2f", score, threshold)
-				sr.Duration = time.Since(start)
-				return sr
-			}
+		if rj.isPrimary {
+			primaryRecorded = recPath
+		} else if recPath != "" {
+			_ = os.Remove(recPath)
 		}
+	}
 
-		// Clean up temp recording.
-		if recordedPath != "" {
-			_ = os.Remove(recordedPath)
+	// Audio comparison on the primary recording, if we have a reference.
+	if mc.PlayFile != "" && primaryRecorded != "" {
+		score, err := audio.CompareWAVFiles(mc.PlayFile, primaryRecorded)
+		if err != nil {
+			sr.Error = fmt.Errorf("audio comparison: %w", err)
+			sr.Duration = time.Since(start)
+			return sr
 		}
+		sr.AudioScore = score
+
+		threshold := mc.Threshold
+		if threshold == 0 {
+			threshold = 0.7
+		}
+		if score < threshold {
+			sr.Error = fmt.Errorf("audio match %.2f below threshold %.2f", score, threshold)
+			sr.Duration = time.Since(start)
+			return sr
+		}
+	}
+	if primaryRecorded != "" {
+		_ = os.Remove(primaryRecorded)
 	}
 
 	sr.Passed = true

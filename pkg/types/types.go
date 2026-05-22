@@ -126,9 +126,16 @@ func (s *Step) IsRequest() bool {
 
 // MediaConfig holds media-related configuration for a step.
 type MediaConfig struct {
-	Direction  MediaDirection
-	Duration   time.Duration
-	PlayFile   string
+	Direction MediaDirection
+	Duration  time.Duration
+	// PlayFile is the default audio file played from step.From — preserved
+	// for the single-arg `@media.play <file>` syntax.
+	PlayFile string
+	// PlayFiles maps participant name → audio file for explicit per-side
+	// playback via `@media.play <participant>=<file>`. Multiple entries
+	// drive bidirectional media: each side gets its own play goroutine.
+	// PlayFile and PlayFiles coexist — both fire if both are set.
+	PlayFiles  map[string]string
 	Verify     MediaVerify
 	Threshold  float64
 	Assertions []MediaAssertRule

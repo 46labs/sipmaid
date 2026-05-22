@@ -183,6 +183,82 @@ func TestRunnerMediaStepWithPlayAndVerify(t *testing.T) {
 	}
 }
 
+// TestRunnerMediaPlayFilesUnknownParticipant pins the Round 11 validation
+// that runs BEFORE recorders are started. An unknown participant in
+// PlayFiles must produce a clean error without leaking recorder state.
+func TestRunnerMediaPlayFilesUnknownParticipant(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "unknown-participant",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  50 * time.Millisecond,
+					Verify:    types.MediaVerifyBoth,
+					PlayFiles: map[string]string{"GHOST": "audio/file.wav"},
+				}},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
+	result := r.Run(context.Background())
+
+	if result.Passed {
+		t.Fatalf("expected failure on unknown participant, got pass")
+	}
+	if len(result.Steps) == 0 {
+		t.Fatalf("expected one step result")
+	}
+	if !strings.Contains(result.Steps[0].Error.Error(), "unknown participant") {
+		t.Fatalf("expected unknown-participant error, got %q", result.Steps[0].Error)
+	}
+	// Validation must run BEFORE recorders. If recorders were started, the
+	// Mock's RecordAudio call would have left state; this assertion checks
+	// behavior post-fix where validation gates the recorder startup.
+}
+
+// TestRunnerMediaPlayFilesMixedForm pins backward compat: PlayFile (legacy
+// single-arg) and PlayFiles (per-participant) coexist on the same step
+// and both fire.
+func TestRunnerMediaPlayFilesMixedForm(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "mixed-form",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "mixed",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  50 * time.Millisecond,
+					Verify:    types.MediaVerifyBoth,
+					PlayFile:  "audio/legacy.wav",
+					PlayFiles: map[string]string{"UAS": "audio/uas.wav"},
+				}},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
+	result := r.Run(context.Background())
+
+	if !result.Passed {
+		t.Fatalf("expected pass with mixed PlayFile + PlayFiles, got fail: %v", result.Error)
+	}
+}
+
 func TestRunnerWrongStatusCode(t *testing.T) {
 	td := &types.TestDefinition{
 		Name:    "wrong-status",

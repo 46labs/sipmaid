@@ -560,7 +560,20 @@ func applyStepAttrs(step *types.Step, attrs []attribute) {
 			parseMediaShorthand(step.Media, a.value)
 		case "media.play":
 			ensureMedia(step)
-			step.Media.PlayFile = a.value
+			// Two accepted forms:
+			//   @media.play <file>                  — legacy single file, plays from step.From
+			//   @media.play <participant>=<file>    — explicit participant
+			// The latter enables bidirectional media when used twice (one
+			// per side). Both forms can coexist on the same step. The `=`
+			// separator avoids ambiguity with filenames containing spaces.
+			if i := strings.Index(a.value, "="); i > 0 {
+				if step.Media.PlayFiles == nil {
+					step.Media.PlayFiles = make(map[string]string)
+				}
+				step.Media.PlayFiles[strings.TrimSpace(a.value[:i])] = strings.TrimSpace(a.value[i+1:])
+			} else {
+				step.Media.PlayFile = a.value
+			}
 		case "media.verify":
 			ensureMedia(step)
 			step.Media.Verify = types.MediaVerify(a.value)

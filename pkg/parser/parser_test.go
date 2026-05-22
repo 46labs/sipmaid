@@ -795,3 +795,94 @@ func TestParseMediaAssertionsOnlyWithoutNote(t *testing.T) {
 	assert.Len(t, mediaStep.Media.Assertions, 1)
 	assert.Equal(t, "UAC", mediaStep.Media.Assertions[0].Participant)
 }
+
+// TestParseMediaPlayPerParticipant pins the Round 11 two-arg form of
+// @media.play. With only a file path, PlayFile is set (single-side play
+// from step.From, existing behavior). With a participant name preceding
+// the file, PlayFiles[participant] is populated, enabling bidirectional
+// media via two annotations (one per side).
+func TestParseMediaPlayPerParticipant(t *testing.T) {
+	input := `sequenceDiagram
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  UAC->>UAS: ACK
+
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/uac.wav
+  %% @media.play UAS=audio/uas.wav
+  %% @media.verify both
+  Note over UAC,UAS: bidirectional
+
+  UAC->>UAS: BYE
+  UAS->>UAC: 200 OK
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var mediaStep *types.Step
+	for i := range td.Steps {
+		if td.Steps[i].Media != nil {
+			mediaStep = &td.Steps[i]
+			break
+		}
+	}
+	if mediaStep == nil {
+		t.Fatal("no media step")
+	}
+	// Two-arg form populates PlayFiles, not the default PlayFile.
+	if mediaStep.Media.PlayFile != "" {
+		t.Errorf("unexpected PlayFile %q — should be empty when only two-arg form is used", mediaStep.Media.PlayFile)
+	}
+	if got := mediaStep.Media.PlayFiles["UAC"]; got != "audio/uac.wav" {
+		t.Errorf("PlayFiles[UAC]: got %q, want audio/uac.wav", got)
+	}
+	if got := mediaStep.Media.PlayFiles["UAS"]; got != "audio/uas.wav" {
+		t.Errorf("PlayFiles[UAS]: got %q, want audio/uas.wav", got)
+	}
+}
+
+// TestParseMediaPlayMixedForms verifies that the single-arg and two-arg
+// forms coexist: the single-arg form sets PlayFile (step.From default),
+// the two-arg form adds to PlayFiles, and the runner fires both.
+func TestParseMediaPlayMixedForms(t *testing.T) {
+	input := `sequenceDiagram
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  UAC->>UAS: ACK
+
+  %% @media sendrecv 3s
+  %% @media.play audio/default.wav
+  %% @media.play UAS=audio/uas.wav
+  Note over UAC,UAS: mixed
+
+  UAC->>UAS: BYE
+  UAS->>UAC: 200 OK
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var mediaStep *types.Step
+	for i := range td.Steps {
+		if td.Steps[i].Media != nil {
+			mediaStep = &td.Steps[i]
+			break
+		}
+	}
+	if mediaStep == nil {
+		t.Fatal("no media step")
+	}
+	if mediaStep.Media.PlayFile != "audio/default.wav" {
+		t.Errorf("PlayFile: got %q, want audio/default.wav", mediaStep.Media.PlayFile)
+	}
+	if got := mediaStep.Media.PlayFiles["UAS"]; got != "audio/uas.wav" {
+		t.Errorf("PlayFiles[UAS]: got %q, want audio/uas.wav", got)
+	}
+}
