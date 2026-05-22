@@ -408,6 +408,33 @@ func TestMockNegotiatedSDPDefensiveCopy(t *testing.T) {
 	}
 }
 
+// TestDirectionIsHeld pins the SDP-direction parser used by the FSM event
+// wiring: a=inactive/sendonly/recvonly are "held" semantics; a=sendrecv
+// or no direction attribute is "active" (resumed).
+func TestDirectionIsHeld(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"sendrecv → not held", "v=0\r\nm=audio 30000 RTP/AVP 0\r\na=sendrecv\r\n", false},
+		{"sendonly → held", "v=0\r\na=sendonly\r\n", true},
+		{"recvonly → held", "v=0\r\na=recvonly\r\n", true},
+		{"inactive → held", "v=0\r\na=inactive\r\n", true},
+		{"no direction → not held", "v=0\r\nm=audio 30000 RTP/AVP 0\r\n", false},
+		{"empty body → not held", "", false},
+		{"a=sendrecv with surrounding lines → not held", "v=0\r\nc=IN IP4 1.1.1.1\r\na=sendrecv\r\nm=audio 0\r\n", false},
+		{"a=inactive with surrounding lines → held", "v=0\r\nc=IN IP4 1.1.1.1\r\na=inactive\r\nm=audio 0\r\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := directionIsHeld([]byte(tt.body)); got != tt.want {
+				t.Fatalf("directionIsHeld(%q) = %v, want %v", tt.body, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestDiagoLastTransportCallbackWiring exercises the VerifyConnection
 // closures captured by Start to confirm the wiring: inbound config writes
 // to lastReceivedTLSState, outbound config writes to lastSentTLSState.

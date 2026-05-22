@@ -594,10 +594,22 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: string(method)})
 	d.mu.Unlock()
 
+	// Capture the originating dialog BEFORE TransactionRequest so the
+	// response goroutine fires FSM events against THIS dialog even if
+	// SetDialog("other") switches the active dialog before the response
+	// arrives. Without this capture, async response handling could route
+	// EventAnswered/EventReInviteRejected/EventByeOK onto a different
+	// dialog and corrupt result.DialogTransitions in multi-dialog flows.
+	originDialog := ds
+
 	tx, err := d.client.TransactionRequest(ctx, req)
 	if err != nil {
+		transitionOn(originDialog, dialog.EventTransportFailure)
 		return fmt.Errorf("diago %q: TransactionRequest %s: %w", d.name, method, err)
 	}
+
+	// Fire send-side FSM events on the originating dialog.
+	fireOnSent(originDialog, method, inDialog)
 
 	// Read responses from the transaction and queue them for Expect().
 	// For 2xx responses to INVITE, capture dialog state (To-tag,
@@ -608,8 +620,9 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 			d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 			d.mu.Unlock()
 			if method == sip.INVITE && res.StatusCode >= 200 && res.StatusCode < 300 {
-				d.captureDialogState(req, res)
+				captureDialogState(originDialog, req, res)
 			}
+			fireOnReceived(originDialog, method, res, inDialog)
 			d.incoming <- incomingMsg{
 				response: res,
 			}
@@ -619,10 +632,123 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	return nil
 }
 
+// FSM event wiring is UAC-side only — events are defined from the
+// caller's perspective (EventInviteSent = "this endpoint sent the INVITE",
+// EventAnswered = "this endpoint received the 2xx", etc.). UAS-side
+// dialogs (where this endpoint RECEIVES an INVITE rather than sending one)
+// have no parallel event set in pkg/dialog/state.go today and remain at
+// PhaseInit. Queued as a future workstream.
+
+// transitionOn applies an FSM event to the SPECIFIED dialog state.
+// Errors from Transition (invalid-event-for-current-phase) are
+// intentionally swallowed: these can happen for transient/duplicate
+// events (e.g., two 1xx responses on the same INVITE; a 487 after the
+// send-side EventCancelled already terminated the dialog) and are not
+// test failures. The FSM is a best-effort progression record exposed via
+// result.DialogTransitions.
+//
+// The state pointer must be captured at send time, NOT looked up via
+// dialogs.Active() at callback time: response handling is async, so a
+// later SetDialog() could route the event to the wrong dialog otherwise.
+func transitionOn(ds *dialog.State, event dialog.Event) {
+	if ds == nil {
+		return
+	}
+	_ = ds.Transition(event)
+}
+
+// fireOnSent transitions the originating dialog FSM after a successfully-sent request.
+func fireOnSent(ds *dialog.State, method sip.RequestMethod, wasInDialog bool) {
+	switch method {
+	case sip.INVITE:
+		if wasInDialog {
+			transitionOn(ds, dialog.EventReInviteSent)
+		} else {
+			transitionOn(ds, dialog.EventInviteSent)
+		}
+	case sip.BYE:
+		transitionOn(ds, dialog.EventBye)
+	case sip.CANCEL:
+		transitionOn(ds, dialog.EventCancelled)
+	}
+}
+
+// fireOnReceived transitions the originating dialog FSM based on a received
+// response. origMethod is the method of the request the response answers;
+// wasInDialog is whether the request was sent in an established dialog
+// (re-INVITE vs initial INVITE distinction).
+func fireOnReceived(ds *dialog.State, origMethod sip.RequestMethod, res *sip.Response, wasInDialog bool) {
+	status := res.StatusCode
+	switch origMethod {
+	case sip.INVITE:
+		switch {
+		case status >= 100 && status < 200:
+			transitionOn(ds, dialog.EventProvisional)
+		case status >= 200 && status < 300:
+			if wasInDialog {
+				// Re-INVITE 2xx: held vs resumed depends on the negotiated
+				// SDP direction in the response (RFC 3264 — answer wins).
+				// a=inactive/sendonly/recvonly → Held; a=sendrecv or no
+				// direction line → Resumed.
+				if directionIsHeld(res.Body()) {
+					transitionOn(ds, dialog.EventHeld)
+				} else {
+					transitionOn(ds, dialog.EventResumed)
+				}
+			} else {
+				transitionOn(ds, dialog.EventAnswered)
+			}
+		case status == 487:
+			// 487 Request Terminated: UAS confirming our CANCEL took effect.
+			// State has already advanced to terminated via EventCancelled on
+			// send; the FSM swallows the now-invalid event silently.
+			transitionOn(ds, dialog.EventCancelled)
+		case status == 488 || status == 491:
+			if wasInDialog {
+				transitionOn(ds, dialog.EventReInviteRejected)
+			} else {
+				transitionOn(ds, dialog.EventErrorResponse)
+			}
+		case status >= 300:
+			transitionOn(ds, dialog.EventErrorResponse)
+		}
+	case sip.BYE:
+		if status >= 200 && status < 300 {
+			transitionOn(ds, dialog.EventByeOK)
+		}
+	}
+}
+
+// directionIsHeld reports whether an SDP body indicates a "hold"-style
+// media direction (a=inactive, a=sendonly, or a=recvonly). Returns false
+// for a=sendrecv or no direction attribute (treated as "active media").
+//
+// Limitation: this is a shallow scan — any a=inactive/sendonly/recvonly
+// line anywhere in the body returns true. For SDP with multiple m= sections
+// where some streams are held and others are not, this would misclassify.
+// Acceptable for sipmaid's current single-m= scenarios; revisit if
+// multi-stream SDP becomes a test target.
+func directionIsHeld(body []byte) bool {
+	for _, raw := range strings.Split(string(body), "\r\n") {
+		line := strings.TrimSpace(raw)
+		switch line {
+		case "a=inactive", "a=sendonly", "a=recvonly":
+			return true
+		}
+	}
+	return false
+}
+
 // captureDialogState extracts dialog identifiers from a 2xx response to an
-// INVITE so that subsequent in-dialog requests (BYE, re-INVITE) include the
-// correct To-tag, Route set, and R-URI.
-func (d *Diago) captureDialogState(req *sip.Request, res *sip.Response) {
+// INVITE and writes them onto the SPECIFIED dialog state so subsequent
+// in-dialog requests (BYE, re-INVITE) include the correct To-tag, Route
+// set, and R-URI. The state must be the dialog that originated the
+// request (captured at send time) — using d.dialogs.Active() here would
+// race with SetDialog calls that occurred between send and response.
+func captureDialogState(ds *dialog.State, req *sip.Request, res *sip.Response) {
+	if ds == nil {
+		return
+	}
 	var localTag, remoteTag, remoteURI string
 
 	// Our From-tag (we sent the INVITE).
@@ -658,8 +784,21 @@ func (d *Diago) captureDialogState(req *sip.Request, res *sip.Response) {
 		routeSet[i], routeSet[j] = routeSet[j], routeSet[i]
 	}
 
-	d.dialogs.Track("", localTag, remoteTag, remoteURI, routeSet)
-	d.dialogs.Active().Established = true
+	// Write directly to the captured state, mirroring Manager.Track's
+	// "empty values are skipped" semantics so existing CallID survives.
+	if localTag != "" {
+		ds.LocalTag = localTag
+	}
+	if remoteTag != "" {
+		ds.RemoteTag = remoteTag
+	}
+	if remoteURI != "" {
+		ds.RemoteURI = remoteURI
+	}
+	if len(routeSet) > 0 {
+		ds.RouteSet = routeSet
+	}
+	ds.Established = true
 }
 
 // sendResponse builds and sends a SIP response to the last received request
