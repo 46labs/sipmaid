@@ -22,6 +22,7 @@ import (
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
 	"github.com/pion/srtp/v3"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -1478,23 +1479,83 @@ func srtpAlgFromString(alg string) uint16 {
 	}
 }
 
-// generateSelfSignedCert creates an in-memory self-signed TLS certificate
+// certCache memoizes self-signed certs per host. RSA-2048 generation costs
+// ~50ms per cert; benchmark mode that spins up many endpoints on the same
+// host would otherwise pay that cost for every endpoint. Caching keys on
+// the host string because the cert embeds host in its SubjectAltName.
+// RSA stays as the key type (vs cheaper ECDSA) to preserve wolfSSL
+// compatibility with the opensips DUT — see commit c2e04c4.
+//
+// Concurrency: reads are lock-free via sync.Map. Misses are deduplicated
+// per-host via singleflight, so N goroutines simultaneously starting N
+// endpoints for the SAME host produce exactly one RSA generation. Distinct
+// hosts generate in parallel.
+//
+// Cache invalidation: there is none. Certs carry a 24h NotAfter, but the
+// cache hands out the same cert until process exit. For typical test runs
+// (seconds to minutes) this is invisible. For long-lived benchmark
+// processes running past 24h, the cert expires while still cached and
+// inbound TLS handshakes will start failing. Restart the process if this
+// matters; runtime refresh is out of scope here.
+var (
+	certCache       sync.Map // host -> tls.Certificate
+	certCacheGroup  singleflight.Group
+)
+
+// generateSelfSignedCert returns an in-memory self-signed TLS certificate
 // for an endpoint's inbound listener. Every TLS-capable Diago endpoint
-// generates one regardless of expected client/server role — UAC endpoints
-// can still receive inbound TLS connections for in-dialog requests. The
-// cert is valid for the given host IP/name.
+// gets one regardless of expected client/server role — UAC endpoints can
+// still receive inbound TLS connections for in-dialog requests.
 func generateSelfSignedCert(host string) (tls.Certificate, error) {
+	if v, ok := certCache.Load(host); ok {
+		return v.(tls.Certificate), nil
+	}
+	v, err, _ := certCacheGroup.Do(host, func() (any, error) {
+		if v, ok := certCache.Load(host); ok {
+			return v, nil
+		}
+		cert, err := newSelfSignedCert(host)
+		if err != nil {
+			return nil, err
+		}
+		certCache.Store(host, cert)
+		return cert, nil
+	})
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return v.(tls.Certificate), nil
+}
+
+// newSelfSignedCert is the uncached cert factory. Use generateSelfSignedCert
+// for normal endpoint setup; this exists for tests that need a fresh cert
+// uncoupled from the process cache.
+func newSelfSignedCert(host string) (tls.Certificate, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return tls.Certificate{}, err
 	}
 
+	// Random 128-bit serial — RFC 5280 §4.1.2.2 requires unique serial per
+	// issuer, and these self-signed certs share their issuer (themselves).
+	// Using a constant SerialNumber=1 confused TLS clients that cache by
+	// (issuer, serial); randomizing fixes that. rand.Int returns [0, max),
+	// so generate in [0, 2^128-1) and add 1 to guarantee a positive serial
+	// (RFC 5280 §4.1.2.2 says serial MUST be positive).
+	serialMax := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(1))
+	serialMinusOne, err := rand.Int(rand.Reader, serialMax)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	serial := new(big.Int).Add(serialMinusOne, big.NewInt(1))
+
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		SerialNumber:          serial,
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		tmpl.IPAddresses = []net.IP{ip}
