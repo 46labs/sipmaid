@@ -1,8 +1,9 @@
 # E2E DUT environment — implementation plan
 
 > **Resume here (as of 2026-05-22):**
-> - Tasks 1–10 complete (checkboxes marked `[x]`). DUT stack is running via `docker compose -f e2e/compose.yaml up -d --wait`; verify with `docker compose -f e2e/compose.yaml ps` (both services should report `healthy`).
-> - **Next: Task 11 — TLS listener + cert entrypoint + `dut-basic-tls.md`**.
+> - Tasks 1–11 complete (checkboxes marked `[x]`). DUT stack is running via `docker compose -f e2e/compose.yaml up -d --wait`; verify with `docker compose -f e2e/compose.yaml ps` (both services should report `healthy`).
+> - **Next: Task 12 — `dut-media-anchored.md`** (RTP through rtpengine).
+> - **Task 11 lessons:** opensips tls_mgm per-domain param syntax is `[domain_name]value` in a single string (NOT `"[domain]"` as separate arg, NOT `name[domain]` as the param name). wolfSSL method strings use underscore (`TLSv1_2`, not `TLSv1.2`), no `+` suffix; range is `TLSv1_2-TLSv1_3`. Server and client domains MUST have distinct names because `set_domain_attr` searches server_domains first. There is no `tls_library` modparam in opensips 3.6 — library selection is by which `tls_*.so` is loaded. Transport-aware dispatch uses `$(socket_in(proto))`, NOT `proto == TLS` (bare keyword) or `$Rp` (not a valid pvar).
 > - **10 rounds of sipmaid v2 source fixes closed during the Task 10 cycle** (each with codex sign-off, all committed): re-INVITE construction, audit-error surfacing, dialog.NewState auto-init, cleanupDialogs gating, render result.Error in markdown, defensive-copy accessors, directional TLS state split, name-based-role removal, TLS cert caching, dialog FSM event wiring, CANCEL construction per RFC 3261 §9.1, and CANCEL/non-2xx-ACK observability.
 > - **Sipmaid v2 source changes (Task 9):** `pkg/endpoint/diago.go:378` was `inDialog := ds.Established && method != sip.INVITE` — the `&& method != sip.INVITE` exclusion blocked re-INVITE construction (no To-tag, no Route, fresh Call-ID). Dropped to `inDialog := ds.Established`. Also `run.go:309` now prints `result.Error` after the Console output so audit failures (like the canonical "expected N messages, got N+1") are visible without source-diving. These are tracked-file changes — per user direction, the throw-away `e2e/` work doesn't commit, but the sipmaid fixes are real and stay.
 > - **Re-INVITE convention discovered:** opensips DOES emit a `DUT-->>UAC: 100 Trying` for re-INVITEs when they're properly recognized as in-dialog (`topology_hiding_match()` succeeds). Earlier sessions that saw "no 100 Trying on re-INVITE" were observing the broken pre-fix path where the re-INVITE failed `has_totag()` and got 404'd before any provisional could be emitted. With the diago fix, the re-INVITE flows correctly and the 100 Trying step IS expected in the test.
@@ -900,7 +901,7 @@ Task 10 closed during the Round 9-10 sipmaid fix cycle. The dut-cancel.md scenar
 - Modify: `e2e/opensips/entrypoint.sh` (add cert generation)
 - Create: `e2e/tests/dut-basic-tls.md`
 
-- [ ] **Step 1: Replace `e2e/opensips/entrypoint.sh`**
+- [x] **Step 1: Replace `e2e/opensips/entrypoint.sh`**
 
 ```sh
 #!/bin/sh
@@ -920,7 +921,7 @@ exec opensips -F -m 128 -M 8
 
 Then: `chmod +x e2e/opensips/entrypoint.sh`
 
-- [ ] **Step 2: Add TLS listener and tls_mgm config to `opensips.cfg`**
+- [x] **Step 2: Add TLS listener and tls_mgm config to `opensips.cfg`**
 
 Insert after the existing `socket=udp:...` line:
 
@@ -948,7 +949,7 @@ modparam("tls_mgm", "method",       "[default]", "TLSv1.2+")
 modparam("tls_mgm", "server_domain", "default=*:5061")
 ```
 
-- [ ] **Step 3: Restart opensips and verify cert generation**
+- [x] **Step 3: Restart opensips and verify cert generation**
 
 Run:
 ```bash
@@ -957,17 +958,17 @@ docker compose -f e2e/compose.yaml exec -T opensips ls -la /etc/opensips/certs/
 ```
 Expected: `cert.pem` and `key.pem` present, key has 600 permissions.
 
-- [ ] **Step 4: Verify TLS listener is up**
+- [x] **Step 4: Verify TLS listener is up**
 
 Run: `ss -lnt | grep ':5061 '`
 Expected: TCP listener on port 5061 (TLS rides TCP).
 
-- [ ] **Step 5: Verify opensips healthcheck still green**
+- [x] **Step 5: Verify opensips healthcheck still green**
 
 Run: `docker compose -f e2e/compose.yaml ps`
 Expected: `opensips` status `healthy`.
 
-- [ ] **Step 6: Write `e2e/tests/dut-basic-tls.md`**
+- [x] **Step 6: Write `e2e/tests/dut-basic-tls.md`**
 
 ````markdown
 ```mermaid
@@ -1005,12 +1006,12 @@ sequenceDiagram
 
 Conventions inherited from Tasks 7-8: phone-number identities, `DUT-->>UAC: 100 Trying` step. The `@assert.tls.version` annotation attaches to the preceding step (per `pkg/parser/parser.go:96`) and evaluates against that step's transport context (`pkg/runner/runner.go:205-207`) — placing it right after `UAC->>DUT: INVITE` asserts on UAC's outbound TLS connection to DUT.
 
-- [ ] **Step 7: Run the scenario**
+- [x] **Step 7: Run the scenario**
 
 Run: `./e2e/.sipmaid run e2e/tests/dut-basic-tls.md`
 Expected: PASS. TLS version asserted ≥ 1.2 on both legs.
 
-- [ ] **Step 8: If TLS handshake fails**
+- [x] **Step 8: If TLS handshake fails**
 
 Inspect cert presence and validity:
 
@@ -1022,9 +1023,9 @@ docker compose -f e2e/compose.yaml exec -T opensips \
 
 If sipmaid logs "tls: bad certificate" or similar, sipmaid is verifying the server cert and our self-signed isn't trusted. Check `pkg/endpoint/diago.go` for TLS client config — should be `InsecureSkipVerify: true` for the UAC side per the pattern from commit `c2e04c4`.
 
-- [ ] **Step 9: Checkpoint**
+- [x] **Step 9: Checkpoint**
 
-`git status --short` shows `.gitignore` as the only tracked-file modification, plus untracked `docs/specs/` and `docs/plans/` entries (intentional — both files are written but not committed per user direction). No `e2e/` paths should appear — the `e2e/` line in `.gitignore` covers them. Move to Task 12.
+Task 11 closed. `dut-basic-tls.md` passes with TLS 1.3 negotiated on the UAC→DUT leg. opensips uses wolfSSL with separate `srv_default` and `cli_default` domains (set_domain_attr macro in modules/tls_mgm/tls_params.c searches server_domains first, so a shared "default" name silently skips client config — distinct names are required). R-URI dispatch is transport-aware via `$(socket_in(proto))`: TLS-in routes to UAS:15063/TLS, UDP-in routes to UAS:15062/UDP. Move to Task 12.
 
 ---
 
