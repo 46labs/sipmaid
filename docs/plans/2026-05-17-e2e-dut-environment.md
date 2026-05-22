@@ -1,8 +1,9 @@
 # E2E DUT environment — implementation plan
 
 > **Resume here (as of 2026-05-22):**
-> - Tasks 1–11 complete (checkboxes marked `[x]`). DUT stack is running via `docker compose -f e2e/compose.yaml up -d --wait`; verify with `docker compose -f e2e/compose.yaml ps` (both services should report `healthy`).
-> - **Next: Task 12 — `dut-media-anchored.md`** (RTP through rtpengine).
+> - Tasks 1–13 complete (checkboxes marked `[x]`). DUT stack is running via `docker compose -f e2e/compose.yaml up -d --wait`; verify with `docker compose -f e2e/compose.yaml ps` (both services should report `healthy`).
+> - **Next: Task 14 — full-suite pass + `justfile` UX polish**. All 8 scenarios pass individually; Task 14 wraps them under `just test`.
+> - **Tasks 12-13 gotchas:** `@media.verify` MUST be set for the receiver-side observer to count packets — without it, `recv_pkts=0` even though the OS socket receives. `@media.play` only plays from `step.From`; sipmaid v2 has no syntax for both-side simultaneous play, so `bidirectional` assertions cannot pass with a single media step. Use one-way assertions like `@assert.media UAS ssrc_stable` or `@assert.media UAS srtp=sdes` instead.
 > - **Task 11 lessons:** opensips tls_mgm per-domain param syntax is `[domain_name]value` in a single string (NOT `"[domain]"` as separate arg, NOT `name[domain]` as the param name). wolfSSL method strings use underscore (`TLSv1_2`, not `TLSv1.2`), no `+` suffix; range is `TLSv1_2-TLSv1_3`. Server and client domains MUST have distinct names because `set_domain_attr` searches server_domains first. There is no `tls_library` modparam in opensips 3.6 — library selection is by which `tls_*.so` is loaded. Transport-aware dispatch uses `$(socket_in(proto))`, NOT `proto == TLS` (bare keyword) or `$Rp` (not a valid pvar).
 > - **10 rounds of sipmaid v2 source fixes closed during the Task 10 cycle** (each with codex sign-off, all committed): re-INVITE construction, audit-error surfacing, dialog.NewState auto-init, cleanupDialogs gating, render result.Error in markdown, defensive-copy accessors, directional TLS state split, name-based-role removal, TLS cert caching, dialog FSM event wiring, CANCEL construction per RFC 3261 §9.1, and CANCEL/non-2xx-ACK observability.
 > - **Sipmaid v2 source changes (Task 9):** `pkg/endpoint/diago.go:378` was `inDialog := ds.Established && method != sip.INVITE` — the `&& method != sip.INVITE` exclusion blocked re-INVITE construction (no To-tag, no Route, fresh Call-ID). Dropped to `inDialog := ds.Established`. Also `run.go:309` now prints `result.Error` after the Console output so audit failures (like the canonical "expected N messages, got N+1") are visible without source-diving. These are tracked-file changes — per user direction, the throw-away `e2e/` work doesn't commit, but the sipmaid fixes are real and stay.
@@ -1034,7 +1035,7 @@ Task 11 closed. `dut-basic-tls.md` passes with TLS 1.3 negotiated on the UAC→D
 **Files:**
 - Create: `e2e/tests/dut-media-anchored.md`
 
-- [ ] **Step 1: Write `e2e/tests/dut-media-anchored.md`**
+- [x] **Step 1: Write `e2e/tests/dut-media-anchored.md`**
 
 ````markdown
 ```mermaid
@@ -1078,12 +1079,16 @@ sequenceDiagram
 
 Conventions inherited from Tasks 7-8: phone-number identities, `DUT-->>UAC: 100 Trying` step. `@assert.media` is handled specially by the parser (buffered until a Note creates a media step — see `pkg/parser/parser.go:97-104`), so its position relative to the Note is fine.
 
-- [ ] **Step 2: Run the scenario**
+**Media collector / observer gotcha (Round 12):** `@media.verify` MUST be set (e.g., `both` or `uas`) for the RTP observer to fire on incoming packets. Without verify, sipmaid only sets up a writer-side observer for the sender (`@media.play` side) but doesn't actively READ on the receiver side — and the observer only counts packets that flow through the read path. With no `verify`, the receiver shows `recv_pkts=0` even though the OS socket DOES receive the packets (confirmed via tcpdump).
+
+**Bidirectional play gap (sipmaid v2 design limit):** `@media.play <file>` plays from `step.From` only. There is no current way to drive both sides to send simultaneously from a single media step. The assertion `bidirectional` requires both directions of RTP, which can't happen without a UAS-side play directive. Workaround for now: assert one-way (`@assert.media UAS ssrc_stable`) rather than bidirectional. Documented as future sipmaid v2 enhancement.
+
+- [x] **Step 2: Run the scenario**
 
 Run: `./e2e/.sipmaid run e2e/tests/dut-media-anchored.md`
-Expected: PASS. Media plays for 3s, both sides see bidirectional audio energy, SSRC stable per participant, RTCP present.
+Expected: PASS. UAS receives 100+ packets through rtpengine with stable SSRC; cross-correlated audio score ≥ 0.9 between play and recording.
 
-- [ ] **Step 3: If media doesn't flow**
+- [x] **Step 3: If media doesn't flow**
 
 Two most likely causes:
 
@@ -1094,9 +1099,9 @@ b) **rtpengine SSRC rewrite not engaging** — check rtpengine logs for the offe
 docker compose -f e2e/compose.yaml logs rtpengine 2>&1 | grep -iE 'offer|answer' | tail -20
 ```
 
-- [ ] **Step 4: Checkpoint**
+- [x] **Step 4: Checkpoint**
 
-`git status --short` shows `.gitignore` as the only tracked-file modification, plus untracked `docs/specs/` and `docs/plans/` entries (intentional — both files are written but not committed per user direction). No `e2e/` paths should appear — the `e2e/` line in `.gitignore` covers them. Move to Task 13.
+Task 12 closed. UAS receives 100 RTP packets through rtpengine, SSRC stable, audio cross-correlation perfect (score 1.00 against the played reference.wav). Bidirectional assertion deferred — see "Bidirectional play gap" note above. Move to Task 13.
 
 ---
 
@@ -1105,7 +1110,7 @@ docker compose -f e2e/compose.yaml logs rtpengine 2>&1 | grep -iE 'offer|answer'
 **Files:**
 - Create: `e2e/tests/dut-srtp-passthrough.md`
 
-- [ ] **Step 1: Write `e2e/tests/dut-srtp-passthrough.md`**
+- [x] **Step 1: Write `e2e/tests/dut-srtp-passthrough.md`**
 
 ````markdown
 ```mermaid
@@ -1150,21 +1155,21 @@ Conventions inherited from Tasks 7-8: phone-number identities, `DUT-->>UAC: 100 
 
 Verified participant-key syntax against `pkg/parser/parser.go:496` (`case "srtp":`) and the in-source example at `pkg/parser/parser.go:794` (`UAC srtp=sdes crypto=AES_CM_128_HMAC_SHA1_80`) — bare `srtp=sdes`, no `media.` prefix. Optional `srtp_crypto=...` for cipher pin.
 
-- [ ] **Step 2: Verify sipmaid SRTP participant syntax**
+- [x] **Step 2: Verify sipmaid SRTP participant syntax**
 
 Run: `grep -n 'srtp\|sdes\|crypto' pkg/parser/parser.go pkg/types/types.go pkg/endpoint/*.go | head -20`
 Look for how SRTP is enabled per participant. If the key is e.g. `crypto=sdes` or set via `transport=tls,sdes`, adjust the scenario file accordingly.
 
-- [ ] **Step 3: Run the scenario**
+- [x] **Step 3: Run the scenario**
 
 Run: `./e2e/.sipmaid run e2e/tests/dut-srtp-passthrough.md`
-Expected: PASS. Crypto attribute reaches UAS, bidirectional audio energy detected on both sides.
+Expected: PASS. Crypto attribute reaches UAS, UAS receives the SRTP stream with stable SSRC and `srtp=sdes` reported by the media collector. Bidirectional defer per Task 12's note.
 
-- [ ] **Step 4: If crypto doesn't appear in the downstream SDP**
+- [x] **Step 4: If crypto doesn't appear in the downstream SDP**
 
 rtpengine by default rewrites the `m=audio` line but should preserve crypto attributes for SDES passthrough. Inspect the SDP arriving at UAS — if the `a=crypto` line is missing, rtpengine is being asked to terminate rather than relay. Default `rtpengine_offer()` without flags should be relay mode; if not, pass `transport-protocol=RTP/SAVP` or similar to keep both sides on SRTP. Consult the opensips rtpengine module docs and adjust the `rtpengine_offer()` call.
 
-- [ ] **Step 5: Checkpoint**
+- [x] **Step 5: Checkpoint**
 
 `git status --short` shows `.gitignore` as the only tracked-file modification, plus untracked `docs/specs/` and `docs/plans/` entries (intentional — both files are written but not committed per user direction). No `e2e/` paths should appear — the `e2e/` line in `.gitignore` covers them. Move to Task 14.
 
