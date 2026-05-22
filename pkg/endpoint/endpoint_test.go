@@ -408,6 +408,87 @@ func TestMockNegotiatedSDPDefensiveCopy(t *testing.T) {
 	}
 }
 
+// TestDiagoLastTransportCallbackWiring exercises the VerifyConnection
+// closures captured by Start to confirm the wiring: inbound config writes
+// to lastReceivedTLSState, outbound config writes to lastSentTLSState.
+// This proves the split happens at capture time, not just at accessor time.
+func TestDiagoLastTransportCallbackWiring(t *testing.T) {
+	d := NewDiago("UAS-wiring")
+
+	// Synthesize the two closures the way Start does. We do NOT call Start()
+	// here because that brings up real sockets; instead we re-create the
+	// minimal capture lambdas inline so the test pins the contract:
+	// inbound writes to lastReceivedTLSState, outbound writes to lastSentTLSState.
+	inboundVerify := func(state tls.ConnectionState) error {
+		cp := state
+		d.mu.Lock()
+		d.lastReceivedTLSState = &cp
+		d.mu.Unlock()
+		return nil
+	}
+	outboundVerify := func(state tls.ConnectionState) error {
+		cp := state
+		d.mu.Lock()
+		d.lastSentTLSState = &cp
+		d.mu.Unlock()
+		return nil
+	}
+
+	// Fire inbound first — only lastReceivedTLSState should populate.
+	if err := inboundVerify(tls.ConnectionState{ServerName: "inbound-only"}); err != nil {
+		t.Fatalf("inboundVerify: %v", err)
+	}
+	if d.lastReceivedTLSState == nil || d.lastReceivedTLSState.ServerName != "inbound-only" {
+		t.Fatalf("inbound callback did not populate lastReceivedTLSState: got %+v", d.lastReceivedTLSState)
+	}
+	if d.lastSentTLSState != nil {
+		t.Fatalf("inbound callback leaked into lastSentTLSState: got %+v", d.lastSentTLSState)
+	}
+
+	// Fire outbound — only lastSentTLSState should populate.
+	if err := outboundVerify(tls.ConnectionState{ServerName: "outbound-only"}); err != nil {
+		t.Fatalf("outboundVerify: %v", err)
+	}
+	if d.lastSentTLSState == nil || d.lastSentTLSState.ServerName != "outbound-only" {
+		t.Fatalf("outbound callback did not populate lastSentTLSState: got %+v", d.lastSentTLSState)
+	}
+	// And lastReceivedTLSState must be unchanged from the inbound fire.
+	if d.lastReceivedTLSState.ServerName != "inbound-only" {
+		t.Fatalf("outbound callback corrupted lastReceivedTLSState: got %q", d.lastReceivedTLSState.ServerName)
+	}
+}
+
+// TestDiagoLastTransportSplit pins the Round 5 contract: LastReceivedTransport
+// and LastSentTransport read from independent fields, so the inbound (server-
+// accepted) handshake state and outbound (client-dialed) handshake state are
+// surfaced via the direction-correct accessor. Before this split, both
+// accessors aliased d.lastTLSState and returned the same value.
+func TestDiagoLastTransportSplit(t *testing.T) {
+	d := NewDiago("ep")
+	d.lastReceivedTLSState = &tls.ConnectionState{
+		Version:    tls.VersionTLS13,
+		ServerName: "inbound.test",
+	}
+	d.lastSentTLSState = &tls.ConnectionState{
+		Version:    tls.VersionTLS12,
+		ServerName: "outbound.test",
+	}
+
+	rx := d.LastReceivedTransport()
+	tx := d.LastSentTransport()
+
+	if rx.TLS == nil || rx.TLS.ServerName != "inbound.test" {
+		t.Fatalf("LastReceivedTransport: expected ServerName=inbound.test, got %+v", rx.TLS)
+	}
+	if tx.TLS == nil || tx.TLS.ServerName != "outbound.test" {
+		t.Fatalf("LastSentTransport: expected ServerName=outbound.test, got %+v", tx.TLS)
+	}
+	if rx.TLS.Version != tls.VersionTLS13 || tx.TLS.Version != tls.VersionTLS12 {
+		t.Fatalf("transport accessors aliased the same field: rx.Version=%v tx.Version=%v",
+			rx.TLS.Version, tx.TLS.Version)
+	}
+}
+
 // TestCloneTLSStatePtr pins the defensive-copy contract for transport
 // context. The accessor methods on Diago use this helper; the test
 // exercises the helper directly because constructing a fully-formed

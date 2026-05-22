@@ -46,9 +46,13 @@ type incomingMsg struct {
 // Diago is a real SIP endpoint backed by the sipgo library.
 // It can send and receive SIP requests and responses.
 type Diago struct {
-	name      string
-	cfg       types.Participant
-	tlsConfig *tls.Config
+	name string
+	cfg  types.Participant
+
+	// Inbound TLS config used by the SIP server (UAS-role handshakes).
+	// Separate from the outbound config so each direction captures its own
+	// ConnectionState into lastReceivedTLSState / lastSentTLSState.
+	inboundTLSConfig *tls.Config
 
 	ua     *sipgo.UserAgent
 	client *sipgo.Client
@@ -91,8 +95,11 @@ type Diago struct {
 	// observer is notified for every RTP packet read/written, if set.
 	observer RTPObserver
 
-	// lastTLSState captures the TLS connection state after the last handshake.
-	lastTLSState *tls.ConnectionState
+	// TLS connection state per direction. Separately tracked so callers
+	// inspecting the outbound (client) leg do not observe the inbound
+	// (server) leg's state or vice versa.
+	lastReceivedTLSState *tls.ConnectionState // server-side handshake (this endpoint accepted)
+	lastSentTLSState     *tls.ConnectionState // client-side handshake (this endpoint dialed)
 
 	// Recording state — set by RecordAudio, cleared by StopRecording.
 	recordCancel func()
@@ -178,30 +185,50 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// Create UserAgent
 	uaOpts := []sipgo.UserAgentOption{sipgo.WithUserAgentHostname(host)}
 	if transport == "tls" {
-		tlsCfg := &tls.Config{}
+		// Outbound config — used by the SIP client when this endpoint dials
+		// a remote TLS peer. Its VerifyConnection writes to lastSentTLSState
+		// because, semantically, this is the handshake "we sent" the
+		// connection toward.
+		//
+		// Mutual TLS (client presenting a cert to the server) is not in
+		// scope for current sipmaid scenarios — outboundCfg.Certificates is
+		// intentionally empty. Add it here if a future scenario needs mTLS.
+		outboundCfg := &tls.Config{}
 		if cfg.TLSInsecure {
-			tlsCfg.InsecureSkipVerify = true
+			outboundCfg.InsecureSkipVerify = true
 		}
 		if cfg.TLSServerName != "" {
-			tlsCfg.ServerName = cfg.TLSServerName
+			outboundCfg.ServerName = cfg.TLSServerName
 		}
-		// UAS TLS needs a server certificate for inbound connections.
+		outboundCfg.VerifyConnection = func(state tls.ConnectionState) error {
+			cp := state
+			d.mu.Lock()
+			d.lastSentTLSState = &cp
+			d.mu.Unlock()
+			return nil
+		}
+
+		// Inbound config — used by the SIP server when this endpoint accepts
+		// an incoming TLS connection. Its VerifyConnection writes to
+		// lastReceivedTLSState. UAS-named endpoints need a server cert here.
+		inboundCfg := &tls.Config{}
 		if !strings.Contains(strings.ToUpper(d.name), "UAC") {
 			cert, err := generateSelfSignedCert(host)
 			if err != nil {
 				return fmt.Errorf("diago %q: generate self-signed cert: %w", d.name, err)
 			}
-			tlsCfg.Certificates = []tls.Certificate{cert}
+			inboundCfg.Certificates = []tls.Certificate{cert}
 		}
-		tlsCfg.VerifyConnection = func(state tls.ConnectionState) error {
+		inboundCfg.VerifyConnection = func(state tls.ConnectionState) error {
 			cp := state
 			d.mu.Lock()
-			d.lastTLSState = &cp
+			d.lastReceivedTLSState = &cp
 			d.mu.Unlock()
 			return nil
 		}
-		uaOpts = append(uaOpts, sipgo.WithUserAgenTLSConfig(tlsCfg))
-		d.tlsConfig = tlsCfg
+
+		uaOpts = append(uaOpts, sipgo.WithUserAgenTLSConfig(outboundCfg))
+		d.inboundTLSConfig = inboundCfg
 	}
 	d.ua, err = sipgo.NewUA(uaOpts...)
 	if err != nil {
@@ -295,7 +322,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	} else if transport == "tls" {
 		// UAS TLS: start a TLS listener with the self-signed cert.
 		go func() {
-			if err := d.server.ListenAndServeTLS(srvCtx, "tcp", cfg.Bind, d.tlsConfig); err != nil {
+			if err := d.server.ListenAndServeTLS(srvCtx, "tcp", cfg.Bind, d.inboundTLSConfig); err != nil {
 				if srvCtx.Err() == nil {
 					log.Printf("diago %q: TLS ListenAndServeTLS error: %v", d.name, err)
 				}
@@ -1087,25 +1114,26 @@ func (d *Diago) NegotiatedSDP() []byte {
 }
 
 // LastReceivedTransport returns a defensive copy of the transport-layer
-// context for the last received connection. The returned TransportContext
-// holds a fresh *tls.ConnectionState (shallow copy), so the caller cannot
-// race the next handshake on outer-struct fields. Inner slices like
-// PeerCertificates remain shared — adequate for assertion reads
-// (Version, CipherSuite, ServerName) but not for code that mutates the
-// cert lists.
+// context captured when this endpoint accepted an inbound TLS connection
+// (UAS-role handshake). The returned TransportContext holds a fresh
+// *tls.ConnectionState (shallow copy), so the caller cannot race the next
+// handshake on outer-struct fields. Inner slices like PeerCertificates
+// remain shared — adequate for assertion reads (Version, CipherSuite,
+// ServerName) but not for code that mutates the cert lists.
 func (d *Diago) LastReceivedTransport() TransportContext {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return TransportContext{TLS: cloneTLSStatePtr(d.lastTLSState)}
+	return TransportContext{TLS: cloneTLSStatePtr(d.lastReceivedTLSState)}
 }
 
 // LastSentTransport returns a defensive copy of the transport-layer context
-// for the last sent connection. See LastReceivedTransport for the shallow-copy
+// captured when this endpoint dialed an outbound TLS connection
+// (UAC-role handshake). See LastReceivedTransport for the shallow-copy
 // caveat on inner slices.
 func (d *Diago) LastSentTransport() TransportContext {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return TransportContext{TLS: cloneTLSStatePtr(d.lastTLSState)}
+	return TransportContext{TLS: cloneTLSStatePtr(d.lastSentTLSState)}
 }
 
 // cloneTLSStatePtr returns a pointer to a shallow copy of the TLS state, or
