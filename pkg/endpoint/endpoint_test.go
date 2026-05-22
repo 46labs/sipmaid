@@ -3,10 +3,13 @@ package endpoint
 import (
 	"context"
 	"crypto/tls"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/emiago/sipgo/sip"
 
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -405,6 +408,156 @@ func TestMockNegotiatedSDPDefensiveCopy(t *testing.T) {
 	again := m.NegotiatedSDP()
 	if again[0] != 'v' {
 		t.Fatalf("NegotiatedSDP is not a defensive copy: got first byte %q, want 'v'", again[0])
+	}
+}
+
+// TestBuildCancelRequest pins the RFC 3261 §9.1 contract: a CANCEL built
+// from an INVITE mirrors the INVITE's Recipient, top-Via branch (critical
+// for transaction matching), From (with tag), To (without tag), Call-ID,
+// and CSeq number — but with method=CANCEL.
+func TestBuildCancelRequest(t *testing.T) {
+	// Build a representative INVITE via sipgo's own constructors.
+	rUri := sip.Uri{Scheme: "sip", User: "+18005551234", Host: "127.0.0.1", Port: 5060}
+	invite := sip.NewRequest(sip.INVITE, rUri)
+
+	fromParams := sip.NewParams()
+	fromParams.Add("tag", "uac-from-tag-123")
+	invite.AppendHeader(&sip.FromHeader{
+		DisplayName: "UAC",
+		Address:     sip.Uri{Scheme: "sip", User: "+15551234567", Host: "127.0.0.1", Port: 15060},
+		Params:      fromParams,
+	})
+	invite.AppendHeader(&sip.ToHeader{
+		DisplayName: "UAS",
+		Address:     sip.Uri{Scheme: "sip", User: "+18005551234", Host: "127.0.0.1", Port: 5060},
+		Params:      sip.NewParams(), // no To-tag pre-answer
+	})
+	cid := sip.CallIDHeader("call-id-for-cancel-test")
+	invite.AppendHeader(&cid)
+	invite.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.INVITE})
+
+	viaParams := sip.NewParams()
+	viaParams.Add("branch", "z9hG4bK.OriginalInviteBranch")
+	invite.AppendHeader(&sip.ViaHeader{
+		ProtocolName: "SIP", ProtocolVersion: "2.0", Transport: "UDP",
+		Host: "127.0.0.1", Port: 15060, Params: viaParams,
+	})
+
+	cancel := buildCancelRequest(invite)
+
+	if cancel.Method != sip.CANCEL {
+		t.Fatalf("Method: got %q, want CANCEL", cancel.Method)
+	}
+	if cancel.Recipient.String() != invite.Recipient.String() {
+		t.Fatalf("Recipient: got %s, want %s", cancel.Recipient.String(), invite.Recipient.String())
+	}
+
+	// Top Via MUST mirror the INVITE's branch (RFC 3261 §17.1.1.3).
+	cancelVia := cancel.Via()
+	if cancelVia == nil {
+		t.Fatalf("CANCEL missing Via header")
+	}
+	branch, _ := cancelVia.Params.Get("branch")
+	if branch != "z9hG4bK.OriginalInviteBranch" {
+		t.Fatalf("Via branch: got %q, want INVITE's branch", branch)
+	}
+
+	// From with tag preserved.
+	cancelFrom := cancel.From()
+	if cancelFrom == nil {
+		t.Fatalf("CANCEL missing From header")
+	}
+	fromTag, _ := cancelFrom.Params.Get("tag")
+	if fromTag != "uac-from-tag-123" {
+		t.Fatalf("From-tag: got %q, want %q (must equal INVITE's)", fromTag, "uac-from-tag-123")
+	}
+
+	// To without tag preserved (CANCEL is pre-answer, never has To-tag).
+	cancelTo := cancel.To()
+	if cancelTo == nil {
+		t.Fatalf("CANCEL missing To header")
+	}
+	if _, has := cancelTo.Params.Get("tag"); has {
+		t.Fatalf("To-tag must be absent on pre-answer CANCEL")
+	}
+
+	// Call-ID preserved.
+	cancelCID := cancel.CallID()
+	if cancelCID == nil || cancelCID.Value() != "call-id-for-cancel-test" {
+		t.Fatalf("Call-ID: got %v, want INVITE's", cancelCID)
+	}
+
+	// CSeq SeqNo preserved, MethodName changed to CANCEL.
+	cancelCSeq := cancel.CSeq()
+	if cancelCSeq == nil {
+		t.Fatalf("CANCEL missing CSeq header")
+	}
+	if cancelCSeq.SeqNo != 1 {
+		t.Fatalf("CSeq SeqNo: got %d, want 1 (must equal INVITE's)", cancelCSeq.SeqNo)
+	}
+	if cancelCSeq.MethodName != sip.CANCEL {
+		t.Fatalf("CSeq method: got %q, want CANCEL", cancelCSeq.MethodName)
+	}
+
+	// SipVersion mirrors INVITE (relevant if a future scenario uses a non-2.0 version).
+	if cancel.SipVersion != invite.SipVersion {
+		t.Fatalf("SipVersion: got %q, want %q", cancel.SipVersion, invite.SipVersion)
+	}
+}
+
+func TestBuildCancelRequest_PreservesRouteHeaders(t *testing.T) {
+	rUri := sip.Uri{Scheme: "sip", User: "+18005551234", Host: "proxy.test", Port: 5060}
+	invite := sip.NewRequest(sip.INVITE, rUri)
+
+	// Two Route entries — the second-hop proxy chain.
+	invite.AppendHeader(&sip.RouteHeader{
+		Address: sip.Uri{Scheme: "sip", Host: "proxy1.test", Port: 5060},
+	})
+	invite.AppendHeader(&sip.RouteHeader{
+		Address: sip.Uri{Scheme: "sip", Host: "proxy2.test", Port: 5060},
+	})
+	// Minimal other headers so cancel can be built.
+	invite.AppendHeader(&sip.ViaHeader{
+		ProtocolName: "SIP", ProtocolVersion: "2.0", Transport: "UDP",
+		Host: "127.0.0.1", Port: 15060, Params: sip.NewParams(),
+	})
+	invite.AppendHeader(&sip.FromHeader{Params: sip.NewParams()})
+	invite.AppendHeader(&sip.ToHeader{Params: sip.NewParams()})
+	cid := sip.CallIDHeader("test-route-preservation")
+	invite.AppendHeader(&cid)
+	invite.AppendHeader(&sip.CSeqHeader{SeqNo: 5, MethodName: sip.INVITE})
+
+	cancel := buildCancelRequest(invite)
+
+	routeHeaders := cancel.GetHeaders("Route")
+	if len(routeHeaders) != 2 {
+		t.Fatalf("Route headers: got %d, want 2 (both must be preserved per RFC 3261 §9.1)", len(routeHeaders))
+	}
+}
+
+func TestBuildCancelRequest_PreservesLaddr(t *testing.T) {
+	rUri := sip.Uri{Scheme: "sip", User: "callee", Host: "127.0.0.1", Port: 5060}
+	invite := sip.NewRequest(sip.INVITE, rUri)
+	// Minimal headers.
+	invite.AppendHeader(&sip.ViaHeader{
+		ProtocolName: "SIP", ProtocolVersion: "2.0", Transport: "UDP",
+		Host: "127.0.0.1", Port: 15060, Params: sip.NewParams(),
+	})
+	invite.AppendHeader(&sip.FromHeader{Params: sip.NewParams()})
+	invite.AppendHeader(&sip.ToHeader{Params: sip.NewParams()})
+	cid := sip.CallIDHeader("test-laddr-preservation")
+	invite.AppendHeader(&cid)
+	invite.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.INVITE})
+
+	// Stamp a distinctive Laddr — must propagate to CANCEL so the transport
+	// layer reuses the INVITE's connection (matters on TCP/TLS).
+	invite.Laddr = sip.Addr{IP: net.ParseIP("10.20.30.40"), Port: 54321}
+
+	cancel := buildCancelRequest(invite)
+
+	if !cancel.Laddr.IP.Equal(invite.Laddr.IP) || cancel.Laddr.Port != invite.Laddr.Port {
+		t.Fatalf("Laddr: got %+v, want %+v (must mirror INVITE for connection reuse)",
+			cancel.Laddr, invite.Laddr)
 	}
 }
 

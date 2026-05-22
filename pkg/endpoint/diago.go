@@ -67,6 +67,13 @@ type Diago struct {
 	mu        sync.Mutex
 	pendingTx map[string]pendingTransaction
 
+	// Pending INVITE requests indexed by the dialog that originated them.
+	// Used to construct RFC 3261 §9.1-compliant CANCEL requests that
+	// mirror the INVITE's Via branch, From-tag, Call-ID, and CSeq number.
+	// Keyed by *dialog.State (pointer-identity) so SetDialog between
+	// INVITE and CANCEL still routes correctly to the originating dialog.
+	pendingInvites map[*dialog.State]*sip.Request
+
 	// Message log — every inbound and outbound message for post-test audit.
 	msgLog []LoggedMessage
 
@@ -149,6 +156,7 @@ func (d *Diago) Name() string {
 func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.cfg = cfg
 	d.pendingTx = make(map[string]pendingTransaction)
+	d.pendingInvites = make(map[*dialog.State]*sip.Request)
 	d.dialogs = dialog.NewManager()
 	d.dialogs.Set("default") // Call-ID and CSeq=1 set by dialog.NewState.
 
@@ -392,6 +400,17 @@ func (d *Diago) Send(ctx context.Context, step types.Step) error {
 func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	method := sip.RequestMethod(step.Method)
 
+	// CANCEL takes a dedicated path: per RFC 3261 §9.1 it MUST mirror the
+	// INVITE's Recipient, top Via (same branch), From (with tag), To
+	// (without tag), Call-ID, and CSeq number. Constructing it via the
+	// generic request path generates a new From-tag and branch, which
+	// causes the proxy's transaction layer to fail t_check_trans() and
+	// silently drop the CANCEL. Intercept here and build from the saved
+	// INVITE *sip.Request indexed by the originating dialog.
+	if method == sip.CANCEL {
+		return d.sendCancel(ctx)
+	}
+
 	// Our local address.
 	localHost, localPortStr, _ := net.SplitHostPort(d.cfg.Bind)
 	localPort, _ := strconv.Atoi(localPortStr)
@@ -602,8 +621,22 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// dialog and corrupt result.DialogTransitions in multi-dialog flows.
 	originDialog := ds
 
+	// Save the INVITE request so a subsequent CANCEL can mirror its
+	// Via branch, From-tag, Call-ID, and CSeq number per RFC 3261 §9.1.
+	if method == sip.INVITE {
+		d.mu.Lock()
+		d.pendingInvites[originDialog] = req
+		d.mu.Unlock()
+	}
+
 	tx, err := d.client.TransactionRequest(ctx, req)
 	if err != nil {
+		// Clean up the saved INVITE — there is no transaction to cancel.
+		if method == sip.INVITE {
+			d.mu.Lock()
+			delete(d.pendingInvites, originDialog)
+			d.mu.Unlock()
+		}
 		transitionOn(originDialog, dialog.EventTransportFailure)
 		return fmt.Errorf("diago %q: TransactionRequest %s: %w", d.name, method, err)
 	}
@@ -622,6 +655,13 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 			if method == sip.INVITE && res.StatusCode >= 200 && res.StatusCode < 300 {
 				captureDialogState(originDialog, req, res)
 			}
+			// Clean up saved INVITE on any final response (2xx-6xx) — the
+			// transaction is complete and no further CANCEL is meaningful.
+			if method == sip.INVITE && res.StatusCode >= 200 {
+				d.mu.Lock()
+				delete(d.pendingInvites, originDialog)
+				d.mu.Unlock()
+			}
 			fireOnReceived(originDialog, method, res, inDialog)
 			d.incoming <- incomingMsg{
 				response: res,
@@ -630,6 +670,102 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	}()
 
 	return nil
+}
+
+// sendCancel constructs and transmits a CANCEL for the active dialog's
+// pending INVITE, per RFC 3261 §9.1. The CANCEL mirrors the INVITE's
+// Recipient, top Via (same branch — critical for transaction matching),
+// From (with tag), To (without tag, since CANCEL is pre-answer), Call-ID,
+// and CSeq number. Without these mirrored identifiers the proxy's
+// transaction layer cannot match the CANCEL to the INVITE and drops it.
+func (d *Diago) sendCancel(ctx context.Context) error {
+	d.mu.Lock()
+	originDialog := d.dialogs.Active()
+	var invite *sip.Request
+	if originDialog != nil {
+		invite = d.pendingInvites[originDialog]
+	}
+	d.mu.Unlock()
+
+	if invite == nil {
+		return fmt.Errorf("diago %q: CANCEL with no pending INVITE on active dialog", d.name)
+	}
+
+	cancel := buildCancelRequest(invite)
+
+	d.mu.Lock()
+	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: "CANCEL"})
+	d.mu.Unlock()
+
+	d.captureLastSent(cancel, nil)
+	d.applyHostOverride(cancel)
+
+	tx, err := d.client.TransactionRequest(ctx, cancel)
+	if err != nil {
+		transitionOn(originDialog, dialog.EventTransportFailure)
+		return fmt.Errorf("diago %q: TransactionRequest CANCEL: %w", d.name, err)
+	}
+
+	// Fire EventCancelled on the originating dialog (sender-side event).
+	transitionOn(originDialog, dialog.EventCancelled)
+
+	// Pump CANCEL responses (typically 200 OK) into the inbound queue so
+	// Expect() can see them, matching the pattern in sendRequest.
+	go func() {
+		for res := range tx.Responses() {
+			d.mu.Lock()
+			d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
+			d.mu.Unlock()
+			d.incoming <- incomingMsg{response: res}
+		}
+	}()
+
+	return nil
+}
+
+// buildCancelRequest constructs a CANCEL request per RFC 3261 §9.1 that
+// mirrors the INVITE it cancels. Equivalent to sipgo's internal
+// newCancelRequest, copied here because that function is unexported.
+func buildCancelRequest(invite *sip.Request) *sip.Request {
+	cancel := sip.NewRequest(sip.CANCEL, invite.Recipient)
+	cancel.SipVersion = invite.SipVersion
+
+	// Top Via — SAME branch as INVITE so the proxy's transaction layer
+	// matches per RFC 3261 §17.1.1.3.
+	if via := invite.Via(); via != nil {
+		cancel.AppendHeader(sip.HeaderClone(via))
+	}
+	sip.CopyHeaders("Route", invite, cancel)
+
+	maxFwd := sip.MaxForwardsHeader(70)
+	cancel.AppendHeader(&maxFwd)
+
+	if h := invite.From(); h != nil {
+		cancel.AppendHeader(sip.HeaderClone(h))
+	}
+	if h := invite.To(); h != nil {
+		cancel.AppendHeader(sip.HeaderClone(h))
+	}
+	if h := invite.CallID(); h != nil {
+		cancel.AppendHeader(sip.HeaderClone(h))
+	}
+	if h := invite.CSeq(); h != nil {
+		cloned, ok := sip.HeaderClone(h).(*sip.CSeqHeader)
+		if ok {
+			cloned.MethodName = sip.CANCEL
+			cancel.AppendHeader(cloned)
+		}
+	}
+
+	cancel.SetTransport(invite.Transport())
+	cancel.SetSource(invite.Source())
+	cancel.SetDestination(invite.Destination())
+	// Preserve local-bind address so the transport layer picks the same
+	// connection/socket for CANCEL as was used for the INVITE. Critical
+	// on reliable transports (TCP/TLS) where connection identity matters.
+	cancel.Laddr = invite.Laddr
+
+	return cancel
 }
 
 // FSM event wiring is UAC-side only — events are defined from the
