@@ -578,7 +578,7 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 		t.Fatalf("UAS expect INVITE: %v", err)
 	}
 
-	// UAS responds 200 OK; UAC should transition to PhaseAnswered.
+	// UAS responds 200 OK; UAC transitions to PhaseAnswering (pre-ACK).
 	if err := uas.Send(ctx, types.Step{
 		From: "UAS-fsm", To: "UAC-fsm", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
 	}); err != nil {
@@ -589,23 +589,28 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	}
 	// Tiny settle for the response goroutine to fire the FSM event.
 	time.Sleep(50 * time.Millisecond)
-	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswered {
-		t.Fatalf("post-200 phase: got %q, want %q", got, dialog.PhaseAnswered)
+	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswering {
+		t.Fatalf("post-200 phase: got %q, want %q (cluster 1 FSM expansion: 2xx receipt lands in Answering until ACK is sent)", got, dialog.PhaseAnswering)
 	}
 
-	// Quick BYE flow: UAC sends BYE → PhaseTerminating; UAS 200 OK → PhaseTerminated.
+	// UAC sends ACK → Answering → PhaseAnswered.
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC-fsm", To: "UAS-fsm", Method: "ACK", Type: types.StepTypeSend,
 	}); err != nil {
 		t.Fatalf("UAC send ACK: %v", err)
 	}
+	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswered {
+		t.Fatalf("post-ACK phase: got %q, want %q (ACK send completes Answering → Answered)", got, dialog.PhaseAnswered)
+	}
+
+	// Quick BYE flow: UAC sends BYE → PhaseEnding; UAS 200 OK → PhaseTerminated.
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC-fsm", To: "UAS-fsm", Method: "BYE", Type: types.StepTypeSend,
 	}); err != nil {
 		t.Fatalf("UAC send BYE: %v", err)
 	}
-	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseTerminating {
-		t.Fatalf("post-BYE-sent phase: got %q, want %q", got, dialog.PhaseTerminating)
+	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseEnding {
+		t.Fatalf("post-BYE-sent phase: got %q, want %q (renamed from Terminating to Ending in cluster 1)", got, dialog.PhaseEnding)
 	}
 	if _, err := uas.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 3*time.Second); err != nil {
 		t.Fatalf("UAS expect BYE: %v", err)
@@ -625,7 +630,7 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 
 	// Verify PhaseHistory captures the progression.
 	got := uac.DialogManager().Active().History()
-	want := []dialog.Phase{dialog.PhaseInit, dialog.PhaseDialing, dialog.PhaseAnswered, dialog.PhaseTerminating, dialog.PhaseTerminated}
+	want := []dialog.Phase{dialog.PhaseInit, dialog.PhaseDialing, dialog.PhaseAnswering, dialog.PhaseAnswered, dialog.PhaseEnding, dialog.PhaseTerminated}
 	if len(got) != len(want) {
 		t.Fatalf("PhaseHistory length: got %d (%v), want %d (%v)", len(got), got, len(want), want)
 	}
@@ -697,9 +702,9 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS send 200: %v", err)
 	}
-	// After sending 200: UAS should be Answered.
-	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswered {
-		t.Fatalf("UAS post-200 phase: got %q, want %q", got, dialog.PhaseAnswered)
+	// After sending 200: UAS in Answering until ACK arrives (cluster 1 FSM expansion).
+	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswering {
+		t.Fatalf("UAS post-200 phase: got %q, want %q (Answering until ACK)", got, dialog.PhaseAnswering)
 	}
 
 	if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 3*time.Second); err != nil {
@@ -710,8 +715,13 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC send ACK: %v", err)
 	}
+	// Settle for the ACK to land at UAS and fire EventAckReceived.
+	time.Sleep(100 * time.Millisecond)
+	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswered {
+		t.Fatalf("UAS post-ACK phase: got %q, want %q (ACK receipt completes Answering → Answered)", got, dialog.PhaseAnswered)
+	}
 
-	// UAC initiates the BYE; UAS should observe and advance to Terminating.
+	// UAC initiates the BYE; UAS should observe and advance to Ending.
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC-uasfsm", To: "UAS-uasfsm", Method: "BYE", Type: types.StepTypeSend,
 	}); err != nil {
@@ -720,8 +730,8 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	if _, err := uas.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 3*time.Second); err != nil {
 		t.Fatalf("UAS expect BYE: %v", err)
 	}
-	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseTerminating {
-		t.Fatalf("UAS post-BYE phase: got %q, want %q", got, dialog.PhaseTerminating)
+	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseEnding {
+		t.Fatalf("UAS post-BYE phase: got %q, want %q (renamed from Terminating to Ending)", got, dialog.PhaseEnding)
 	}
 
 	if err := uas.Send(ctx, types.Step{
@@ -735,7 +745,7 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 
 	// PhaseHistory captures the full UAS progression.
 	got := uas.DialogManager().Active().History()
-	want := []dialog.Phase{dialog.PhaseInit, dialog.PhaseRinging, dialog.PhaseAnswered, dialog.PhaseTerminating, dialog.PhaseTerminated}
+	want := []dialog.Phase{dialog.PhaseInit, dialog.PhaseRinging, dialog.PhaseAnswering, dialog.PhaseAnswered, dialog.PhaseEnding, dialog.PhaseTerminated}
 	if len(got) != len(want) {
 		t.Fatalf("UAS PhaseHistory length: got %d (%v), want %d (%v)", len(got), got, len(want), want)
 	}
@@ -816,10 +826,12 @@ func TestDiagoUASFSMEventsRouteToOriginatingDialog(t *testing.T) {
 		t.Fatalf("UAS send 200: %v", err)
 	}
 
-	// default dialog (the originating one) must have advanced to Answered.
-	if got := uas.DialogManager().Get("default").CurrentPhase(); got != dialog.PhaseAnswered {
+	// default dialog (the originating one) must have advanced to
+	// Answering (cluster 1 FSM expansion — 2xx sent goes to
+	// Answering until ACK arrives).
+	if got := uas.DialogManager().Get("default").CurrentPhase(); got != dialog.PhaseAnswering {
 		t.Fatalf("UAS default post-200 phase: got %q, want %q (EventAnswerSent misrouted?)",
-			got, dialog.PhaseAnswered)
+			got, dialog.PhaseAnswering)
 	}
 	// transfer dialog must remain at Init — event must NOT have been misrouted.
 	if got := uas.DialogManager().Get("transfer").CurrentPhase(); got != dialog.PhaseInit {
@@ -902,9 +914,12 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	if defaultDS == nil {
 		t.Fatalf("default dialog missing")
 	}
-	if got := defaultDS.CurrentPhase(); got != dialog.PhaseAnswered {
+	// Cluster 1 FSM expansion: 2xx received goes to Answering until
+	// ACK is sent. This test exercises the response-side routing
+	// (UAC observes the 200 OK), not the ACK round-trip.
+	if got := defaultDS.CurrentPhase(); got != dialog.PhaseAnswering {
 		t.Fatalf("originating dialog phase: got %q, want %q (event routed to wrong dialog?)",
-			got, dialog.PhaseAnswered)
+			got, dialog.PhaseAnswering)
 	}
 	if !defaultDS.Established {
 		t.Fatalf("originating dialog Established: got false, want true (captureDialogState misrouted?)")

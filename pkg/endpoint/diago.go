@@ -125,6 +125,16 @@ type Diago struct {
 	// Last incoming Identity header verification result.
 	lastReceivedSTIR *types.STIRResult
 
+	// inviteAckRouting maps (Call-ID, INVITE CSeq number) to the
+	// originDialog captured at the moment the UAS sent the 2xx for
+	// that INVITE. The OnAck handler looks the dialog up here so
+	// the EventAckReceived transition fires on the originating
+	// dialog rather than `dialogs.Active()` (which Round 8 fix
+	// already handled for send-side events; this is the matching
+	// fix for the receive-side ACK on UAS — see cluster 1 FSM
+	// plan v6 HIGH #2).
+	inviteAckRouting map[inviteAckKey]*dialog.State
+
 	// Recording state — set by RecordAudio, cleared by StopRecording.
 	recordCancel func()
 	recordFile   string
@@ -140,6 +150,15 @@ type Diago struct {
 	cseqStash []incomingMsg
 
 	cancel context.CancelFunc
+}
+
+// inviteAckKey scopes the inviteAckRouting map. Pre-forking scope
+// is Call-ID + CSeq number (cluster 1 FSM plan v6 resolved Q3).
+// Once forking lands (cluster 6), the key must also include the
+// response To-tag to distinguish forked branches.
+type inviteAckKey struct {
+	callID string
+	cseq   uint32
 }
 
 // cseqStashLimit caps the rejected-but-valid response buffer so a
@@ -532,6 +551,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.cfg = cfg
 	d.pendingTx = make(map[string]pendingTransaction)
 	d.pendingInvites = make(map[*dialog.State]*sip.Request)
+	d.inviteAckRouting = make(map[inviteAckKey]*dialog.State)
 	d.dialogs = dialog.NewManager()
 	d.dialogs.Set("default") // Call-ID and CSeq=1 set by dialog.NewState.
 
@@ -661,17 +681,21 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// sendRequest's fireOnSent.
 		switch req.Method {
 		case sip.INVITE:
-			// Initial INVITE on a fresh dialog (PhaseInit → PhaseRinging).
-			// Re-INVITE-received tracking is intentionally out of scope
-			// here: on PhaseAnswered (re-INVITE arriving in an established
-			// dialog), EventInviteReceived has no matching transition and
-			// is silently swallowed by transitionOn. A future round can
-			// add a distinct EventReInviteReceived event with a
-			// PhaseAnswered → PhaseUpdating path, mirroring the UAC-side
-			// EventReInviteSent. For now the UAS dialog stays at
-			// PhaseAnswered through a re-INVITE, which under-reports the
-			// transient updating state but does not corrupt the dialog.
-			transitionOn(originDialog, dialog.EventInviteReceived)
+			// Distinguish initial INVITE from re-INVITE by the dialog
+			// phase at receipt time (cluster 1 FSM expansion):
+			//   - PhaseInit       → initial INVITE → EventInviteReceived → Ringing
+			//   - PhaseAnswered   → re-INVITE in established dialog → EventReInviteReceived → Updating
+			//   - PhaseHeld       → re-INVITE on a held dialog       → EventReInviteReceived → Updating
+			//   - other phases    → swallowed (transitionOn no-op)
+			// The Updating side also sets updatingDirection=UAS so
+			// the response handler can pick the right reject path
+			// vs. crossing-re-INVITE 491 (RFC 3261 §14.2 glare).
+			switch originDialog.CurrentPhase() {
+			case dialog.PhaseAnswered, dialog.PhaseHeld:
+				transitionOn(originDialog, dialog.EventReInviteReceived)
+			default:
+				transitionOn(originDialog, dialog.EventInviteReceived)
+			}
 
 			// STIR/SHAKEN: if verification is configured, decode and
 			// verify the Identity header. Verification result is stored
@@ -710,14 +734,14 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
 				d.mu.Unlock()
 				d.captureLastReceived(cancelReq, nil)
-				// Fire UAS-side EventCancelled at CANCEL receipt — Round 12
-				// added the PhaseRinging + EventCancelled → PhaseTerminated
-				// transition. Without this fire, the UAS dialog would
-				// remain in PhaseRinging until the 487 was sent (then
-				// terminate via EventErrorResponse). Firing here makes
-				// the phase reflect reality between CANCEL receipt and
-				// 487 send.
-				transitionOn(originDialog, dialog.EventCancelled)
+				// Fire UAS-side EventCancelReceived at CANCEL receipt
+				// — cluster 1 FSM expansion. Previously this fired
+				// EventCancelled which sent the dialog directly to
+				// terminal; the new transient PhaseCancelling lets
+				// the FSM correctly resolve the CANCEL/200 race
+				// (RFC 3261 §15.1.2) where a late 2xx may beat the
+				// CANCEL.
+				transitionOn(originDialog, dialog.EventCancelReceived)
 				// d.incoming is buffered (100). Non-blocking send is the
 				// safe choice — blocking here would wedge sipgo's
 				// transaction goroutine, breaking subsequent message
@@ -795,7 +819,30 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.server.OnAck(func(req *sip.Request, tx sip.ServerTransaction) {
 		d.mu.Lock()
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
+		// Look up the originDialog for this ACK by (Call-ID, CSeq)
+		// — populated at sendResponse 2xx-INVITE time. Pop it out
+		// of the map so the same key can't satisfy a future ACK.
+		var ackDialog *dialog.State
+		if callID := req.CallID(); callID != nil {
+			if cseq := req.CSeq(); cseq != nil {
+				key := inviteAckKey{callID: callID.Value(), cseq: cseq.SeqNo}
+				ackDialog = d.inviteAckRouting[key]
+				delete(d.inviteAckRouting, key)
+			}
+		}
 		d.mu.Unlock()
+
+		// Fire EventAckReceived on the originDialog (cluster 1 FSM
+		// expansion). Gated on phase=Answering — the dialog enters
+		// Answering on EventAnswerSent and the ACK is what
+		// completes it to Answered. If phase is something else
+		// (e.g. dialog already moved past, or we never captured a
+		// routing because the 2xx went via a different path),
+		// transitionOn swallows the invalid transition silently.
+		if ackDialog != nil && ackDialog.CurrentPhase() == dialog.PhaseAnswering {
+			transitionOn(ackDialog, dialog.EventAckReceived)
+		}
+
 		d.initRTP()
 		d.incoming <- incomingMsg{
 			request: req,
@@ -1109,12 +1156,24 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
 		d.mu.Unlock()
 		if !ds.Established {
+			// Non-2xx ACK: sipgo's INVITE client tx already sent
+			// it automatically (RFC 3261 §17.1.1.3). No FSM
+			// transition fires here — the dialog is on the
+			// terminate-on-error path, not the answer-completion
+			// path.
 			d.initRTP()
 			return nil
 		}
 		err := d.client.WriteRequest(req)
 		if err == nil {
 			d.initRTP()
+			// EventAckSent gated on PhaseAnswering — prevents
+			// firing on edge cases like a re-ACK or an ACK after
+			// the dialog already moved past Answering. Cluster 1
+			// FSM expansion codex v1 MEDIUM.
+			if ds.CurrentPhase() == dialog.PhaseAnswering {
+				transitionOn(ds, dialog.EventAckSent)
+			}
 		}
 		return err
 	}
@@ -1330,26 +1389,33 @@ func fireOnReceived(ds *dialog.State, origMethod sip.RequestMethod, res *sip.Res
 	case sip.INVITE:
 		switch {
 		case status >= 100 && status < 200:
-			transitionOn(ds, dialog.EventProvisional)
+			// Use the specific 100/180/183 event for richer FSM
+			// observability; falls back to coarse EventEarlyMedia
+			// (PhaseEarly) for 181/182/189/unrecognized.
+			_ = dialog.FireProvisional(ds, status)
 		case status >= 200 && status < 300:
 			if wasInDialog {
-				// Re-INVITE 2xx: held vs resumed depends on the negotiated
-				// SDP direction in the response (RFC 3264 — answer wins).
-				// a=inactive/sendonly/recvonly → Held; a=sendrecv or no
-				// direction line → Resumed.
+				// Re-INVITE 2xx: held vs resumed depends on the
+				// negotiated SDP direction in the response (RFC 3264
+				// — answer wins).
 				if directionIsHeld(res.Body()) {
 					transitionOn(ds, dialog.EventHeld)
 				} else {
 					transitionOn(ds, dialog.EventResumed)
 				}
 			} else {
+				// Initial-INVITE 2xx received — phase goes to
+				// PhaseAnswering. UAC's ACK send completes the
+				// establishment via EventAckSent → PhaseAnswered.
 				transitionOn(ds, dialog.EventAnswered)
 			}
 		case status == 487:
-			// 487 Request Terminated: UAS confirming our CANCEL took effect.
-			// State has already advanced to terminated via EventCancelled on
-			// send; the FSM swallows the now-invalid event silently.
-			transitionOn(ds, dialog.EventCancelled)
+			// 487 Request Terminated: cancellation confirmed.
+			// Cluster 1 FSM expansion: was EventCancelled (which now
+			// goes Cancelling → Cancelled is the desired outcome).
+			// Fire EventCancelConfirmed to move from PhaseCancelling
+			// to terminal PhaseCancelled.
+			transitionOn(ds, dialog.EventCancelConfirmed)
 		case status == 488 || status == 491:
 			if wasInDialog {
 				transitionOn(ds, dialog.EventReInviteRejected)
@@ -1515,7 +1581,48 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Status: step.StatusCode})
 	d.mu.Unlock()
 
+	// Initial-INVITE acceptance preparation — must happen BEFORE
+	// tx.Respond so that on loopback (where the ACK can arrive
+	// before Respond returns) the OnAck handler finds BOTH the
+	// routing entry AND the FSM already in PhaseAnswering. Without
+	// this ordering, the early ACK would see PhaseRinging, the
+	// EventAckReceived gate would drop the transition, and the
+	// dialog would stick in Answering forever.
+	//
+	// Re-INVITE 2xx (PhaseUpdating + RoleUAS) is SDP-driven and
+	// doesn't use ACK routing — handled in the post-Respond block.
+	var ackRoutingKey inviteAckKey
+	var ackRoutingPublished bool
+	var firedAnswerSent bool
+	if pt.dialog != nil &&
+		string(pt.req.Method) == "INVITE" &&
+		step.StatusCode >= 200 && step.StatusCode < 300 &&
+		pt.dialog.CurrentPhase() != dialog.PhaseUpdating {
+		// Capture the routing key first.
+		if callID := pt.req.CallID(); callID != nil {
+			if cseq := pt.req.CSeq(); cseq != nil {
+				ackRoutingKey = inviteAckKey{
+					callID: callID.Value(),
+					cseq:   cseq.SeqNo,
+				}
+				d.mu.Lock()
+				d.inviteAckRouting[ackRoutingKey] = pt.dialog
+				d.mu.Unlock()
+				ackRoutingPublished = true
+			}
+		}
+		// Fire EventAnswerSent BEFORE Respond. The transition is
+		// semantically "we are about to send the 2xx", which
+		// happens before the wire call regardless of how fast the
+		// peer's ACK loops back.
+		transitionOn(pt.dialog, dialog.EventAnswerSent)
+		firedAnswerSent = true
+	}
+
 	err = pt.tx.Respond(res)
+
+	// Roll back the routing publication if Respond actually failed
+	// (after the swallow logic below decides whether err counts).
 
 	// sipgo's Respond returns tx.Err() at the end, which retains
 	// ErrTransactionCanceled after a CANCEL was received earlier. The
@@ -1532,19 +1639,80 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		err = nil
 	}
 
-	// Fire UAS-side FSM events on the dialog captured at request receipt
-	// (pt.dialog) — Round 12. Only fire when wire transmission was
-	// genuine (err == nil after the swallow logic above): a failed
-	// Respond should not advance the dialog FSM.
+	// Fire UAS-side FSM events on the dialog captured at request
+	// receipt (pt.dialog) — Round 12. Only fire when wire
+	// transmission was genuine (err == nil after the swallow logic
+	// above): a failed Respond should not advance the dialog FSM.
+	//
+	// Cluster 1 FSM expansion: events are now phase-gated.
+	//   - INVITE 2xx from PhaseRinging  → initial INVITE accept
+	//     → EventAnswerSent → Answering (ACK then completes).
+	//     Also: capture this dialog into inviteAckRouting so the
+	//     subsequent OnAck callback can route EventAckReceived
+	//     to it (codex v6 HIGH #2).
+	//   - INVITE 2xx from PhaseUpdating + updatingDirection=UAS →
+	//     re-INVITE accept → SDP-driven EventHeld or EventResumed.
+	//   - INVITE 4xx-6xx from PhaseUpdating + updatingDirection=UAS
+	//     → re-INVITE reject → EventReInviteRejected (restores
+	//     preUpdatePhase). The updatingDirection gate distinguishes
+	//     "rejecting the inbound that put me in Updating" from
+	//     "sending 491 to a crossing inbound while my own outbound
+	//     re-INVITE is in flight" (RFC 3261 §14.2 glare).
+	//   - INVITE 487 → EventCancelConfirmed (terminal Cancelled).
+	//   - INVITE 4xx-6xx otherwise → EventErrorResponse.
+	//   - BYE 2xx → EventByeOKSent.
 	if err == nil && pt.dialog != nil {
+		method := string(pt.req.Method)
+		phase := pt.dialog.CurrentPhase()
+		updateDir := pt.dialog.UpdatingDirection()
 		switch {
-		case string(pt.req.Method) == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300:
-			transitionOn(pt.dialog, dialog.EventAnswerSent)
-		case string(pt.req.Method) == "INVITE" && step.StatusCode >= 300:
-			transitionOn(pt.dialog, dialog.EventErrorResponse)
-		case string(pt.req.Method) == "BYE" && step.StatusCode >= 200 && step.StatusCode < 300:
+		case method == "INVITE" && step.StatusCode == 487:
+			transitionOn(pt.dialog, dialog.EventCancelConfirmed)
+		case method == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300 && phase == dialog.PhaseUpdating && updateDir == dialog.RoleUAS:
+			// Re-INVITE acceptance — SDP-driven completion. The OFFER
+			// is the incoming re-INVITE body (pt.req.Body()), and
+			// directionIsHeld inspects it for hold attrs.
+			if directionIsHeld(pt.req.Body()) {
+				transitionOn(pt.dialog, dialog.EventHeld)
+			} else {
+				transitionOn(pt.dialog, dialog.EventResumed)
+			}
+		case method == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300:
+			// Initial INVITE acceptance. inviteAckRouting AND
+			// EventAnswerSent were both already published BEFORE
+			// tx.Respond to avoid the loopback
+			// ACK-arrives-before-FSM-transitions race. Nothing more
+			// to do here — the firedAnswerSent flag was set above.
+			_ = firedAnswerSent
+		case method == "INVITE" && step.StatusCode >= 300 && phase == dialog.PhaseUpdating && updateDir == dialog.RoleUAS:
+			// Re-INVITE reject — restore preUpdatePhase.
+			transitionOn(pt.dialog, dialog.EventReInviteRejected)
+		case method == "INVITE" && step.StatusCode >= 300:
+			// Initial INVITE reject, or 491 to crossing re-INVITE
+			// (which is updatingDirection=UAC — gated out below).
+			// 491 in the glare case correctly produces no FSM event
+			// because the dialog's own outbound re-INVITE is still
+			// in flight; phase stays Updating until that resolves.
+			if phase != dialog.PhaseUpdating || updateDir != dialog.RoleUAC {
+				transitionOn(pt.dialog, dialog.EventErrorResponse)
+			}
+		case method == "BYE" && step.StatusCode >= 200 && step.StatusCode < 300:
 			transitionOn(pt.dialog, dialog.EventByeOKSent)
 		}
+	} else if err != nil && ackRoutingPublished {
+		// Respond failed: roll back the routing publication so we
+		// don't leak a stale entry that could later misroute an
+		// ACK from a different transaction reusing the CSeq. The
+		// FSM transition (firedAnswerSent → Answering) is NOT
+		// rolled back — Answering with no incoming ACK will time
+		// out via test/scenario deadline, surfacing the wire
+		// failure cleanly. Reversing the phase is awkward because
+		// the FSM doesn't have an Answering → Ringing edge, and
+		// adding one purely for this rollback would muddy the
+		// state machine.
+		d.mu.Lock()
+		delete(d.inviteAckRouting, ackRoutingKey)
+		d.mu.Unlock()
 	}
 
 	// Close doneCh policy on final responses:
@@ -1982,6 +2150,12 @@ func (d *Diago) Stop() error {
 	d.mu.Lock()
 	rtpS := d.rtpSess
 	mediaS := d.mediaSess
+	// Drain inviteAckRouting so the endpoint does not retain
+	// references to dialog states for ACKs that will never arrive
+	// (transport failure, test timeout, peer never sends ACK). Per
+	// codex v6 review — keeps the map bounded across endpoint
+	// lifetimes.
+	d.inviteAckRouting = nil
 	d.mu.Unlock()
 	// Close RTP session first (stops RTCP monitor goroutines).
 	if rtpS != nil {

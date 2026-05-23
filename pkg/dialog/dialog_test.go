@@ -39,17 +39,20 @@ func TestUASTransitions(t *testing.T) {
 	assert.Equal(t, PhaseRinging, s.Phase)
 
 	require.NoError(t, s.Transition(EventAnswerSent))
-	assert.Equal(t, PhaseAnswered, s.Phase)
+	assert.Equal(t, PhaseAnswering, s.Phase, "2xx sent lands in Answering until ACK arrives")
+
+	require.NoError(t, s.Transition(EventAckReceived))
+	assert.Equal(t, PhaseAnswered, s.Phase, "ACK receipt completes the establishment")
 
 	require.NoError(t, s.Transition(EventByeReceived))
-	assert.Equal(t, PhaseTerminating, s.Phase)
+	assert.Equal(t, PhaseEnding, s.Phase)
 
 	require.NoError(t, s.Transition(EventByeOKSent))
 	assert.Equal(t, PhaseTerminated, s.Phase)
 
 	// PhaseHistory captures every step.
 	assert.Equal(t,
-		[]Phase{PhaseInit, PhaseRinging, PhaseAnswered, PhaseTerminating, PhaseTerminated},
+		[]Phase{PhaseInit, PhaseRinging, PhaseAnswering, PhaseAnswered, PhaseEnding, PhaseTerminated},
 		s.PhaseHistory,
 	)
 }
@@ -88,10 +91,13 @@ func TestHappyPathTransitions(t *testing.T) {
 	assert.Equal(t, PhaseEarly, s.Phase)
 
 	require.NoError(t, s.Transition(EventAnswered))
-	assert.Equal(t, PhaseAnswered, s.Phase)
+	assert.Equal(t, PhaseAnswering, s.Phase, "2xx received lands in Answering until ACK is sent")
+
+	require.NoError(t, s.Transition(EventAckSent))
+	assert.Equal(t, PhaseAnswered, s.Phase, "ACK send completes the establishment")
 
 	require.NoError(t, s.Transition(EventBye))
-	assert.Equal(t, PhaseTerminating, s.Phase)
+	assert.Equal(t, PhaseEnding, s.Phase)
 
 	require.NoError(t, s.Transition(EventByeOK))
 	assert.Equal(t, PhaseTerminated, s.Phase)
@@ -121,6 +127,9 @@ func TestDialingDirectToAnswered(t *testing.T) {
 	assert.Equal(t, PhaseDialing, s.Phase)
 
 	require.NoError(t, s.Transition(EventAnswered))
+	assert.Equal(t, PhaseAnswering, s.Phase, "fast 2xx still goes through Answering")
+
+	require.NoError(t, s.Transition(EventAckSent))
 	assert.Equal(t, PhaseAnswered, s.Phase)
 }
 
@@ -128,8 +137,13 @@ func TestCancelTransition(t *testing.T) {
 	s := NewState("call")
 	s.Phase = PhaseDialing
 
+	// CANCEL is no longer instantly terminal — it goes to Cancelling
+	// to allow the CANCEL/200 race resolution per RFC 3261 §15.1.2.
 	require.NoError(t, s.Transition(EventCancelled))
-	assert.Equal(t, PhaseTerminated, s.Phase)
+	assert.Equal(t, PhaseCancelling, s.Phase)
+
+	require.NoError(t, s.Transition(EventCancelConfirmed))
+	assert.Equal(t, PhaseCancelled, s.Phase, "487 observed → terminal Cancelled")
 }
 
 func TestErrorResponseTransition(t *testing.T) {
@@ -334,11 +348,14 @@ func TestPhaseHistory(t *testing.T) {
 	assert.Equal(t, []Phase{PhaseInit, PhaseDialing}, s.PhaseHistory)
 
 	require.NoError(t, s.Transition(EventAnswered))
-	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswered}, s.PhaseHistory)
+	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswering}, s.PhaseHistory)
+
+	require.NoError(t, s.Transition(EventAckSent))
+	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswering, PhaseAnswered}, s.PhaseHistory)
 
 	require.NoError(t, s.Transition(EventBye))
 	require.NoError(t, s.Transition(EventByeOK))
-	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswered, PhaseTerminating, PhaseTerminated}, s.PhaseHistory)
+	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswering, PhaseAnswered, PhaseEnding, PhaseTerminated}, s.PhaseHistory)
 }
 
 func TestPhaseHistoryReInviteRejected(t *testing.T) {
@@ -362,11 +379,210 @@ func TestManagerTransitions(t *testing.T) {
 	m.Set("original")
 	require.NoError(t, m.Active().Transition(EventInviteSent))
 	require.NoError(t, m.Active().Transition(EventAnswered))
+	require.NoError(t, m.Active().Transition(EventAckSent))
 
 	m.Set("consult")
 	require.NoError(t, m.Active().Transition(EventInviteSent))
 
 	trans := m.Transitions()
-	assert.Equal(t, "init -> dialing -> answered", trans["original"])
+	assert.Equal(t, "init -> dialing -> answering -> answered", trans["original"])
 	assert.Equal(t, "init -> dialing", trans["consult"])
+}
+
+// --- Expanded FSM coverage (cluster 1 work) ---
+
+// TestRoleSetOnDialogCreation pins the Role field: set on the first
+// transition out of Init and never overwritten.
+func TestRoleSetOnDialogCreation(t *testing.T) {
+	t.Run("UAC role", func(t *testing.T) {
+		s := NewState("uac")
+		assert.Equal(t, RoleNone, s.CurrentRole())
+		require.NoError(t, s.Transition(EventInviteSent))
+		assert.Equal(t, RoleUAC, s.CurrentRole())
+	})
+	t.Run("UAS role", func(t *testing.T) {
+		s := NewState("uas")
+		require.NoError(t, s.Transition(EventInviteReceived))
+		assert.Equal(t, RoleUAS, s.CurrentRole())
+	})
+	t.Run("Role immutable after set", func(t *testing.T) {
+		s := NewState("uac")
+		require.NoError(t, s.Transition(EventInviteSent))
+		require.NoError(t, s.Transition(EventAnswered))
+		require.NoError(t, s.Transition(EventAckSent))
+		// Re-INVITE doesn't change role.
+		require.NoError(t, s.Transition(EventReInviteSent))
+		assert.Equal(t, RoleUAC, s.CurrentRole())
+	})
+}
+
+// TestProvisionalRouting covers the specific 1xx events distinct from
+// the coarse EventProvisional fallback.
+func TestProvisionalRouting(t *testing.T) {
+	t.Run("100 Trying", func(t *testing.T) {
+		s := NewState("uac")
+		require.NoError(t, s.Transition(EventInviteSent))
+		require.NoError(t, FireProvisional(s, 100))
+		assert.Equal(t, PhaseTrying, s.CurrentPhase())
+	})
+	t.Run("180 Ringing UAC view", func(t *testing.T) {
+		s := NewState("uac")
+		require.NoError(t, s.Transition(EventInviteSent))
+		require.NoError(t, FireProvisional(s, 180))
+		assert.Equal(t, PhaseRinging, s.CurrentPhase())
+		assert.Equal(t, RoleUAC, s.CurrentRole(), "Role=UAC disambiguates from UAS-side Ringing")
+	})
+	t.Run("183 Session Progress", func(t *testing.T) {
+		s := NewState("uac")
+		require.NoError(t, s.Transition(EventInviteSent))
+		require.NoError(t, FireProvisional(s, 183))
+		assert.Equal(t, PhaseEarly, s.CurrentPhase())
+	})
+	t.Run("181 forwarded falls back to Early", func(t *testing.T) {
+		s := NewState("uac")
+		require.NoError(t, s.Transition(EventInviteSent))
+		require.NoError(t, FireProvisional(s, 181))
+		assert.Equal(t, PhaseEarly, s.CurrentPhase())
+	})
+	t.Run("100→180→183→200 progression", func(t *testing.T) {
+		s := NewState("uac")
+		require.NoError(t, s.Transition(EventInviteSent))
+		require.NoError(t, FireProvisional(s, 100))
+		require.NoError(t, FireProvisional(s, 180))
+		require.NoError(t, FireProvisional(s, 183))
+		require.NoError(t, s.Transition(EventAnswered))
+		require.NoError(t, s.Transition(EventAckSent))
+		assert.Equal(t, []Phase{
+			PhaseInit, PhaseDialing, PhaseTrying, PhaseRinging,
+			PhaseEarly, PhaseAnswering, PhaseAnswered,
+		}, s.PhaseHistory)
+	})
+}
+
+// TestCancelRaceUAC covers the RFC 3261 §15.1.2 race: UAC sent CANCEL
+// but a late 200 OK beat it on the wire. The dialog is actually
+// established and proceeds through ACK to Answered.
+func TestCancelRaceUAC(t *testing.T) {
+	s := NewState("uac")
+	require.NoError(t, s.Transition(EventInviteSent))
+	require.NoError(t, FireProvisional(s, 180))
+	require.NoError(t, s.Transition(EventCancelled))
+	assert.Equal(t, PhaseCancelling, s.CurrentPhase(), "CANCEL sent goes transient")
+
+	// Late 2xx arrives — race lost; dialog actually established.
+	require.NoError(t, s.Transition(EventAnswered))
+	assert.Equal(t, PhaseAnswering, s.CurrentPhase())
+
+	require.NoError(t, s.Transition(EventAckSent))
+	assert.Equal(t, PhaseAnswered, s.CurrentPhase())
+}
+
+// TestCancelRaceUAS covers the symmetric UAS path: UAS already sent
+// 2xx, then a CANCEL arrives. Phase enters Cancelling but the 2xx
+// already committed → resolves to Answering.
+func TestCancelRaceUAS(t *testing.T) {
+	s := NewState("uas")
+	require.NoError(t, s.Transition(EventInviteReceived))
+	require.NoError(t, s.Transition(EventCancelReceived))
+	assert.Equal(t, PhaseCancelling, s.CurrentPhase())
+
+	// 2xx had already been committed — race lost.
+	require.NoError(t, s.Transition(EventAnswerSent))
+	assert.Equal(t, PhaseAnswering, s.CurrentPhase())
+}
+
+// TestCancelConfirmed covers the normal cancel-wins path.
+func TestCancelConfirmed(t *testing.T) {
+	s := NewState("uac")
+	require.NoError(t, s.Transition(EventInviteSent))
+	require.NoError(t, s.Transition(EventCancelled))
+	require.NoError(t, s.Transition(EventCancelConfirmed))
+	assert.Equal(t, PhaseCancelled, s.CurrentPhase())
+}
+
+// TestLateProvisionalInCancellingIsNoOp confirms 1xx events that
+// arrive after the dialog entered Cancelling don't change phase
+// (transitionOn-style swallow of invalid transitions).
+func TestLateProvisionalInCancellingIsNoOp(t *testing.T) {
+	s := NewState("uac")
+	require.NoError(t, s.Transition(EventInviteSent))
+	require.NoError(t, s.Transition(EventCancelled))
+	assert.Equal(t, PhaseCancelling, s.CurrentPhase())
+
+	// Late 180 — should error (no transition) but the FSM does not
+	// move. Callers can swallow this error.
+	err := s.Transition(EventRingingReceived)
+	assert.Error(t, err, "no transition defined for late 180 in Cancelling")
+	assert.Equal(t, PhaseCancelling, s.CurrentPhase(), "phase unchanged on invalid transition")
+}
+
+// TestReInviteReceivedAndAccepted covers the new UAS-side re-INVITE
+// receive path that was missing from the FSM before this work.
+func TestReInviteReceivedAndAccepted(t *testing.T) {
+	s := NewState("uas")
+	require.NoError(t, s.Transition(EventInviteReceived))
+	require.NoError(t, s.Transition(EventAnswerSent))
+	require.NoError(t, s.Transition(EventAckReceived))
+	assert.Equal(t, PhaseAnswered, s.CurrentPhase())
+
+	// Now a re-INVITE arrives.
+	require.NoError(t, s.Transition(EventReInviteReceived))
+	assert.Equal(t, PhaseUpdating, s.CurrentPhase())
+	assert.Equal(t, RoleUAS, s.UpdatingDirection(),
+		"updatingDirection should reflect inbound re-INVITE")
+
+	// SDP-driven completion: hold path.
+	require.NoError(t, s.Transition(EventHeld))
+	assert.Equal(t, PhaseHeld, s.CurrentPhase())
+	assert.Equal(t, RoleNone, s.UpdatingDirection(),
+		"updatingDirection cleared on Updating exit")
+}
+
+// TestReInviteReceivedRejectedRestoresPreUpdatePhase pins the v6 fix:
+// re-INVITE-received from Held, then rejected, must restore Held —
+// not Answered (the default reject target).
+func TestReInviteReceivedRejectedRestoresPreUpdatePhase(t *testing.T) {
+	s := NewState("uas")
+	require.NoError(t, s.Transition(EventInviteReceived))
+	require.NoError(t, s.Transition(EventAnswerSent))
+	require.NoError(t, s.Transition(EventAckReceived))
+	// Get to Held via outbound re-INVITE.
+	require.NoError(t, s.Transition(EventReInviteSent))
+	require.NoError(t, s.Transition(EventHeld))
+	assert.Equal(t, PhaseHeld, s.CurrentPhase())
+
+	// Inbound re-INVITE on a held dialog.
+	require.NoError(t, s.Transition(EventReInviteReceived))
+	assert.Equal(t, PhaseUpdating, s.CurrentPhase())
+
+	// Reject — should restore Held, not Answered.
+	require.NoError(t, s.Transition(EventReInviteRejected))
+	assert.Equal(t, PhaseHeld, s.CurrentPhase(), "reject must restore preUpdatePhase=Held")
+}
+
+// TestGlareReInvite covers the RFC 3261 §14.2 glare:
+// endpoint sends a re-INVITE (Updating from outbound, updatingDirection=UAC),
+// then receives a crossing inbound re-INVITE. The 491 Request Pending
+// it sends must NOT fire EventReInviteRejected. The reject gate in
+// the endpoint code checks updatingDirection; here at the FSM layer,
+// we verify the field is set correctly to support the gate.
+func TestGlareReInvite(t *testing.T) {
+	s := NewState("uac")
+	require.NoError(t, s.Transition(EventInviteSent))
+	require.NoError(t, s.Transition(EventAnswered))
+	require.NoError(t, s.Transition(EventAckSent))
+	assert.Equal(t, PhaseAnswered, s.CurrentPhase())
+
+	// Send outbound re-INVITE. updatingDirection becomes UAC.
+	require.NoError(t, s.Transition(EventReInviteSent))
+	assert.Equal(t, PhaseUpdating, s.CurrentPhase())
+	assert.Equal(t, RoleUAC, s.UpdatingDirection(),
+		"updatingDirection=UAC indicates own re-INVITE in flight")
+
+	// In the real call site, the endpoint sees a crossing inbound
+	// re-INVITE in this state and sends 491. The endpoint's reject
+	// gate reads UpdatingDirection() and refuses to fire
+	// EventReInviteRejected — so the FSM stays Updating until the
+	// OWN outbound re-INVITE resolves. This test verifies the data
+	// the gate relies on; the gate itself lives in pkg/endpoint.
 }

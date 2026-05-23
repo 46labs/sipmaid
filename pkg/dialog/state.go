@@ -10,15 +10,60 @@ import (
 type Phase string
 
 const (
-	PhaseInit        Phase = "init"
-	PhaseDialing     Phase = "dialing"      // UAC: INVITE sent, awaiting provisional/final
-	PhaseRinging     Phase = "ringing"      // UAS: INVITE received, awaiting local answer/reject
-	PhaseEarly       Phase = "early"
-	PhaseAnswered    Phase = "answered"
-	PhaseHeld        Phase = "held"
-	PhaseUpdating    Phase = "updating"
-	PhaseTerminating Phase = "terminating"
-	PhaseTerminated  Phase = "terminated"
+	PhaseInit    Phase = "init"
+	PhaseDialing Phase = "dialing" // UAC: INVITE sent, awaiting provisional/final
+
+	// PhaseTrying is the UAC-side state after receiving a 100 Trying.
+	// Distinct from PhaseEarly: 100 carries no SDP and no alerting
+	// signal, only "the call is being processed". Per RFC 3261 §17.2.1
+	// proxies may originate 100; we don't differentiate the origin.
+	PhaseTrying Phase = "trying"
+
+	// PhaseRinging is dual-meaning, disambiguated by State.Role:
+	//   Role=UAS — INVITE received, awaiting local answer/reject
+	//   Role=UAC — 180 Ringing received, peer is alerting
+	PhaseRinging Phase = "ringing"
+
+	// PhaseEarly is the UAC-side state after receiving 183 Session
+	// Progress (early media may flow). 181/182/189 fall back here
+	// via the coarse EventProvisional path.
+	PhaseEarly Phase = "early"
+
+	// PhaseAnswering is the in-between state after the 2xx final
+	// response was sent (UAS) or received (UAC) but the ACK has not
+	// yet completed. ACK-receipt (UAS) or ACK-send (UAC) moves the
+	// dialog to PhaseAnswered.
+	PhaseAnswering Phase = "answering"
+
+	PhaseAnswered Phase = "answered"
+	PhaseHeld     Phase = "held"
+	PhaseUpdating Phase = "updating"
+
+	// PhaseCancelling is the transient state after CANCEL was sent
+	// (UAC, via EventCancelled) or received (UAS, via
+	// EventCancelReceived). Resolves to PhaseCancelled on
+	// EventCancelConfirmed (487 observed) or to PhaseAnswering if
+	// a late 2xx beat the CANCEL (RFC 3261 §15.1.2 race).
+	PhaseCancelling Phase = "cancelling"
+
+	// PhaseCancelled is the terminal state for a dialog that was
+	// cancelled and the 487 was observed. Distinct from
+	// PhaseTerminated which is the post-BYE / error-response /
+	// transport-failure terminal. Keeps the cause distinguishable
+	// in audit reports.
+	PhaseCancelled Phase = "cancelled"
+
+	// PhaseEnding is the renamed PhaseTerminating: BYE in flight,
+	// awaiting 2xx. Renamed for clarity — the previous name
+	// conflicted semantically with PhaseTerminated.
+	PhaseEnding Phase = "ending"
+
+	PhaseTerminated Phase = "terminated"
+
+	// PhaseTerminating is retained as a deprecated alias for
+	// PhaseEnding so external callers that referenced the old name
+	// keep compiling. New code should use PhaseEnding.
+	PhaseTerminating = PhaseEnding
 )
 
 type Event string
@@ -26,7 +71,7 @@ type Event string
 const (
 	// UAC-side events (this endpoint initiated the dialog).
 	EventInviteSent       Event = "invite_sent"
-	EventProvisional      Event = "provisional"
+	EventProvisional      Event = "provisional" // coarse 1xx; lands in PhaseEarly
 	EventAnswered         Event = "answered"
 	EventBye              Event = "bye"
 	EventByeOK            Event = "bye_ok"
@@ -43,22 +88,64 @@ const (
 	EventAnswerSent     Event = "answer_sent"
 	EventByeReceived    Event = "bye_received"
 	EventByeOKSent      Event = "bye_ok_sent"
+
+	// Specific provisional events (preferred over EventProvisional
+	// for endpoint code that knows the wire status code).
+	EventTryingReceived  Event = "trying_received"  // UAC got 100
+	EventRingingReceived Event = "ringing_received" // UAC got 180
+	EventEarlyMedia      Event = "early_media"      // UAC got 183
+
+	// ACK lifecycle events (initial-INVITE only — re-INVITE
+	// completion is SDP-driven via EventResumed / EventHeld).
+	EventAckSent     Event = "ack_sent"     // UAC sent ACK for 2xx
+	EventAckReceived Event = "ack_received" // UAS got ACK for 2xx
+
+	// Re-INVITE receive path (UAS gets a re-INVITE in an established dialog).
+	EventReInviteReceived Event = "reinvite_received"
+
+	// CANCEL race events (RFC 3261 §15.1.2).
+	EventCancelReceived  Event = "cancel_received"  // UAS got CANCEL
+	EventCancelConfirmed Event = "cancel_confirmed" // 487 observed
+)
+
+// Role identifies whether this endpoint initiated the dialog (UAC)
+// or accepted it (UAS). Set once at dialog creation and immutable
+// thereafter. Disambiguates dual-meaning phases (notably Ringing).
+type Role string
+
+const (
+	RoleNone Role = ""
+	RoleUAC  Role = "uac"
+	RoleUAS  Role = "uas"
 )
 
 type State struct {
 	Name string
 
-	// phaseMu serializes Phase / PhaseHistory / preUpdatePhase access.
-	// Reads from sipgo handler goroutines race with reads from the
-	// runner and tests when Transition writes the next phase; a
-	// dedicated lock keeps the FSM consistent without dragging the
-	// rest of State's fields into the same critical section.
-	// Callers must use CurrentPhase() / History() — direct .Phase
-	// reads are not safe under concurrent transitions.
+	// phaseMu serializes Phase / PhaseHistory / preUpdatePhase /
+	// Role / updatingDirection access. Reads from sipgo handler
+	// goroutines race with reads from the runner and tests when
+	// Transition writes the next phase; a dedicated lock keeps
+	// the FSM consistent without dragging the rest of State's
+	// fields into the same critical section.
+	//
+	// Callers must use CurrentPhase() / History() / Role() /
+	// UpdatingDirection() — direct field reads are NOT safe under
+	// concurrent transitions.
 	phaseMu        sync.RWMutex
 	Phase          Phase
 	PhaseHistory   []Phase // append-only log of phases this dialog has been in
 	preUpdatePhase Phase
+	// Role is the dialog-lifetime identity (UAC = this endpoint
+	// initiated, UAS = this endpoint accepted). Set on first
+	// Transition out of Init. Exported for backwards-compatible
+	// access through Role(); direct writes bypass phaseMu and race.
+	Role Role
+	// updatingDirection tracks who initiated the CURRENT re-INVITE
+	// (cleared when leaving PhaseUpdating). Unexported to enforce
+	// write-through-Transition discipline so RFC 3261 §14.2 glare
+	// gating (UAS reject vs. UAC 491 send) reads a consistent value.
+	updatingDirection Role
 
 	CallID         string
 	LocalTag       string
@@ -76,6 +163,24 @@ func (s *State) CurrentPhase() Phase {
 	s.phaseMu.RLock()
 	defer s.phaseMu.RUnlock()
 	return s.Phase
+}
+
+// CurrentRole returns the dialog's role (UAC/UAS/None). Safe for
+// concurrent use against goroutines running Transition.
+func (s *State) CurrentRole() Role {
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	return s.Role
+}
+
+// UpdatingDirection returns the role of whoever initiated the
+// current re-INVITE transaction (RoleUAC if this endpoint sent the
+// re-INVITE, RoleUAS if it received one). Returns RoleNone when the
+// dialog is not currently in PhaseUpdating. Safe for concurrent use.
+func (s *State) UpdatingDirection() Role {
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	return s.updatingDirection
 }
 
 // History returns a snapshot of the phase history. Safe for concurrent
@@ -107,57 +212,94 @@ func NewState(name string) *State {
 
 var transitions = map[Phase]map[Event]Phase{
 	PhaseInit: {
-		EventInviteSent:     PhaseDialing,  // UAC: we initiated
-		EventInviteReceived: PhaseRinging,  // UAS: we accepted an incoming INVITE
+		EventInviteSent:     PhaseDialing, // UAC: we initiated
+		EventInviteReceived: PhaseRinging, // UAS: we accepted an incoming INVITE
 	},
 	PhaseDialing: {
-		EventProvisional:      PhaseEarly,
-		EventAnswered:         PhaseAnswered,
-		EventCancelled:        PhaseTerminated,
+		EventProvisional:      PhaseEarly, // coarse fallback (181/182/189 + tests)
+		EventTryingReceived:   PhaseTrying,
+		EventRingingReceived:  PhaseRinging,
+		EventEarlyMedia:       PhaseEarly,
+		EventAnswered:         PhaseAnswering,
+		EventCancelled:        PhaseCancelling,
+		EventErrorResponse:    PhaseTerminated,
+		EventTransportFailure: PhaseTerminated,
+	},
+	PhaseTrying: {
+		EventRingingReceived:  PhaseRinging,
+		EventEarlyMedia:       PhaseEarly,
+		EventAnswered:         PhaseAnswering,
+		EventCancelled:        PhaseCancelling,
 		EventErrorResponse:    PhaseTerminated,
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseRinging: {
-		// UAS-side: waiting to commit a final response. EventAnswerSent
-		// progresses on 2xx; EventErrorResponse covers 3xx-6xx (reusing
-		// the existing terminal event since the outcome is identical
-		// from the dialog's perspective).
-		EventAnswerSent:       PhaseAnswered,
+		// UAC-side (Role=UAC, 180 received)
+		EventEarlyMedia: PhaseEarly,
+		EventAnswered:   PhaseAnswering,
+		EventCancelled:  PhaseCancelling,
+		// UAS-side (Role=UAS, pre-answer)
+		EventAnswerSent:       PhaseAnswering,
+		EventCancelReceived:   PhaseCancelling,
 		EventErrorResponse:    PhaseTerminated,
-		EventCancelled:        PhaseTerminated,
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseEarly: {
-		EventAnswered:         PhaseAnswered,
-		EventCancelled:        PhaseTerminated,
+		EventAnswered:         PhaseAnswering,
+		EventCancelled:        PhaseCancelling,
 		EventErrorResponse:    PhaseTerminated,
+		EventTransportFailure: PhaseTerminated,
+	},
+	PhaseAnswering: {
+		EventAckSent:          PhaseAnswered, // UAC sent ACK for 2xx
+		EventAckReceived:      PhaseAnswered, // UAS got ACK for 2xx
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseAnswered: {
 		EventReInviteSent:     PhaseUpdating,
-		EventBye:              PhaseTerminating,
-		EventByeReceived:      PhaseTerminating, // UAS observed a BYE
+		EventReInviteReceived: PhaseUpdating,
+		EventBye:              PhaseEnding,
+		EventByeReceived:      PhaseEnding,
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseUpdating: {
 		EventResumed:          PhaseAnswered,
 		EventHeld:             PhaseHeld,
-		EventReInviteRejected: PhaseAnswered, // default target; Transition() uses preUpdatePhase instead
+		EventReInviteRejected: PhaseAnswered, // default target; Transition() uses preUpdatePhase
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseHeld: {
 		EventReInviteSent:     PhaseUpdating,
-		EventBye:              PhaseTerminating,
-		EventByeReceived:      PhaseTerminating,
+		EventReInviteReceived: PhaseUpdating,
+		EventBye:              PhaseEnding,
+		EventByeReceived:      PhaseEnding,
 		EventTransportFailure: PhaseTerminated,
 	},
-	PhaseTerminating: {
+	PhaseCancelling: {
+		// Resolve the CANCEL/200 race (RFC 3261 §15.1.2).
+		EventCancelConfirmed:  PhaseCancelled, // 487 observed — cancel won
+		EventAnswered:         PhaseAnswering, // UAC: late 2xx beat the CANCEL
+		EventAnswerSent:       PhaseAnswering, // UAS: 2xx already committed before CANCEL arrived
+		EventErrorResponse:    PhaseTerminated, // non-487 error
+		EventTransportFailure: PhaseTerminated,
+		// Late provisional responses (100/180/183) in Cancelling are
+		// intentionally NOT listed — transitionOn swallows the
+		// "no such transition" error so they are silent no-ops.
+	},
+	PhaseEnding: {
 		EventByeOK:            PhaseTerminated, // UAC sent BYE, got 2xx
 		EventByeOKSent:        PhaseTerminated, // UAS received BYE, sent 2xx
 		EventTransportFailure: PhaseTerminated,
 	},
+	// PhaseCancelled and PhaseTerminated are TERMINAL — no outgoing
+	// transitions. A transport failure on an already-terminal phase
+	// is a silent no-op via transitionOn (same swallow behavior as
+	// any other invalid transition).
 }
 
+// Transition advances the dialog FSM on the given event. Synchronized
+// under phaseMu — also updates Role on Init exit and updatingDirection
+// on Updating enter/exit.
 func (s *State) Transition(event Event) error {
 	s.phaseMu.Lock()
 	defer s.phaseMu.Unlock()
@@ -171,18 +313,70 @@ func (s *State) Transition(event Event) error {
 		return fmt.Errorf("dialog %q: invalid transition from %s on %s", s.Name, s.Phase, event)
 	}
 
+	// Track which side initiated the current re-INVITE so the reject
+	// gate can distinguish "rejecting the inbound that put me in
+	// Updating" from "rejecting a crossing inbound while my own
+	// outbound is in flight" (RFC 3261 §14.2 glare).
 	if event == EventReInviteSent {
 		s.preUpdatePhase = s.Phase
+		s.updatingDirection = RoleUAC
+	}
+	if event == EventReInviteReceived {
+		s.preUpdatePhase = s.Phase
+		s.updatingDirection = RoleUAS
 	}
 
 	if event == EventReInviteRejected && s.preUpdatePhase != "" {
 		s.Phase = s.preUpdatePhase
 		s.PhaseHistory = append(s.PhaseHistory, s.preUpdatePhase)
 		s.preUpdatePhase = ""
+		// Clear on the early-return path too (codex v6 note).
+		s.updatingDirection = RoleNone
 		return nil
+	}
+
+	// Role is dialog-lifetime identity. Set on first transition
+	// out of Init; never overwritten thereafter.
+	if s.Phase == PhaseInit && s.Role == RoleNone {
+		switch event {
+		case EventInviteSent:
+			s.Role = RoleUAC
+		case EventInviteReceived:
+			s.Role = RoleUAS
+		}
 	}
 
 	s.Phase = next
 	s.PhaseHistory = append(s.PhaseHistory, next)
+
+	// Clear updatingDirection whenever we leave Updating (any path
+	// other than the rejected early-return above).
+	if s.Phase != PhaseUpdating {
+		s.updatingDirection = RoleNone
+	}
 	return nil
+}
+
+// FireProvisional dispatches a wire-observed 1xx response to the
+// specific event for its status code, then calls Transition. Used by
+// endpoint code (which has the status code on hand) in preference to
+// the coarse EventProvisional. Returns whatever Transition returns;
+// callers typically swallow the error since invalid 1xx transitions
+// from terminal phases are expected and harmless.
+//
+// 181/182/189 and unrecognized 1xx fall back to EventEarlyMedia
+// (coarse PhaseEarly). This matches the v6 design and existing
+// helper conventions; certification scenarios that need finer
+// granularity can extend this dispatch later.
+func FireProvisional(s *State, statusCode int) error {
+	switch statusCode {
+	case 100:
+		return s.Transition(EventTryingReceived)
+	case 180:
+		return s.Transition(EventRingingReceived)
+	case 183:
+		return s.Transition(EventEarlyMedia)
+	default:
+		return s.Transition(EventEarlyMedia)
+	}
 }
