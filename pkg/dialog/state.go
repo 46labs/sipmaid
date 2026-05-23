@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/google/uuid"
 )
@@ -45,9 +46,20 @@ const (
 )
 
 type State struct {
-	Name           string
+	Name string
+
+	// phaseMu serializes Phase / PhaseHistory / preUpdatePhase access.
+	// Reads from sipgo handler goroutines race with reads from the
+	// runner and tests when Transition writes the next phase; a
+	// dedicated lock keeps the FSM consistent without dragging the
+	// rest of State's fields into the same critical section.
+	// Callers must use CurrentPhase() / History() — direct .Phase
+	// reads are not safe under concurrent transitions.
+	phaseMu        sync.RWMutex
 	Phase          Phase
 	PhaseHistory   []Phase // append-only log of phases this dialog has been in
+	preUpdatePhase Phase
+
 	CallID         string
 	LocalTag       string
 	RemoteTag      string
@@ -56,7 +68,24 @@ type State struct {
 	RemoteURI      string   // Remote Contact URI as string
 	Established    bool     // true after 2xx + ACK
 	LastInviteCSeq uint32   // CSeq of the last INVITE (for ACK reuse)
-	preUpdatePhase Phase
+}
+
+// CurrentPhase returns the dialog's current FSM phase. Safe for
+// concurrent use against goroutines running Transition.
+func (s *State) CurrentPhase() Phase {
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	return s.Phase
+}
+
+// History returns a snapshot of the phase history. Safe for concurrent
+// use; the returned slice is a copy.
+func (s *State) History() []Phase {
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	out := make([]Phase, len(s.PhaseHistory))
+	copy(out, s.PhaseHistory)
+	return out
 }
 
 // NewState returns a State initialized for a fresh SIP dialog. Every new
@@ -130,6 +159,9 @@ var transitions = map[Phase]map[Event]Phase{
 }
 
 func (s *State) Transition(event Event) error {
+	s.phaseMu.Lock()
+	defer s.phaseMu.Unlock()
+
 	phaseMap, ok := transitions[s.Phase]
 	if !ok {
 		return fmt.Errorf("dialog %q: invalid transition from %s on %s", s.Name, s.Phase, event)

@@ -497,6 +497,16 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			p.SRTP = v
 		case "srtp_crypto":
 			p.SRTPCrypto = v
+		case "stir_cert":
+			p.STIRCertFile = v
+		case "stir_key":
+			p.STIRKeyFile = v
+		case "stir_cert_url":
+			p.STIRCertURL = v
+		case "stir_attest":
+			p.STIRAttest = strings.ToUpper(v)
+		case "stir_trust_anchors":
+			p.STIRTrustAnchorsFile = v
 		}
 	}
 }
@@ -751,6 +761,20 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 		op, val := parseAssertOpValue(value)
 		return types.AssertRule{
 			Domain:   types.AssertICE,
+			Subject:  subject,
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
+	// assert.identity.SUBJECT — STIR/SHAKEN Identity-header assertions.
+	// Subjects: "verified" (true/false), "attestation" (A/B/C),
+	// "origid" (UUID string).
+	if strings.HasPrefix(rest, "identity.") {
+		subject := strings.TrimPrefix(rest, "identity.")
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{
+			Domain:   types.AssertIdentity,
 			Subject:  subject,
 			Operator: op,
 			Value:    val,

@@ -73,6 +73,17 @@ type Participant struct {
 	TLSServerName string
 	SRTP          string // "sdes" or "" (empty = no SRTP)
 	SRTPCrypto    string // e.g. "AES_CM_128_HMAC_SHA1_80"
+
+	// STIR/SHAKEN identity assertion (RFC 8224 / 8225 / 8226, ATIS-1000074).
+	// All fields are optional. Setting STIRCertFile + STIRKeyFile enables
+	// outbound signing of INVITE Identity headers; setting STIRTrustAnchorsFile
+	// enables inbound verification. The fields are file paths so test
+	// scenarios stay declarative — no inline PEM in the mermaid source.
+	STIRCertFile         string // path to ES256 leaf cert (PEM)
+	STIRKeyFile          string // path to ECDSA P-256 private key (PEM)
+	STIRCertURL          string // value put in the x5u / info= URL parameter
+	STIRAttest           string // SHAKEN attestation: "A", "B", or "C"
+	STIRTrustAnchorsFile string // path to trusted CA bundle (PEM) for verification
 }
 
 // IsControlled returns true if this participant is managed by sipmaid
@@ -147,13 +158,14 @@ type MediaConfig struct {
 type AssertDomain string
 
 const (
-	AssertHeader AssertDomain = "header"
-	AssertAllow  AssertDomain = "allow"
-	AssertSDP    AssertDomain = "sdp"
-	AssertMedia  AssertDomain = "media"
-	AssertTLS    AssertDomain = "tls"
-	AssertICE    AssertDomain = "ice"
-	AssertBody   AssertDomain = "body"
+	AssertHeader   AssertDomain = "header"
+	AssertAllow    AssertDomain = "allow"
+	AssertSDP      AssertDomain = "sdp"
+	AssertMedia    AssertDomain = "media"
+	AssertTLS      AssertDomain = "tls"
+	AssertICE      AssertDomain = "ice"
+	AssertBody     AssertDomain = "body"
+	AssertIdentity AssertDomain = "identity"
 )
 
 // AssertOp identifies the comparison operation for an assertion.
@@ -176,6 +188,23 @@ type AssertRule struct {
 	Subject  string
 	Operator AssertOp
 	Value    string
+}
+
+// STIRResult is the outcome of verifying an inbound STIR/SHAKEN Identity
+// header on a SIP INVITE (RFC 8224). Verified=false with Error set is
+// the rejection case; tests can assert on Verified, Attest, or Origid.
+// Lives in pkg/types so assert and endpoint can share it without
+// creating an import cycle.
+type STIRResult struct {
+	Verified bool
+	Attest   string // ATIS-1000074 attestation: "A", "B", or "C"
+	Origid   string // ATIS-1000074 origid claim (UUID)
+	OrigTN   string
+	// DestTNs is the full destination list from the PASSporT dest.tn
+	// claim. RFC 8225 §5.2.2 makes this an array; a single INVITE with
+	// one callee still yields a one-element slice.
+	DestTNs []string
+	Error   error
 }
 
 // --- SDP Config ---

@@ -560,7 +560,7 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	defer uac.Stop()
 
 	// Pre-INVITE: UAC's active dialog should be at PhaseInit.
-	if got := uac.DialogManager().Active().Phase; got != dialog.PhaseInit {
+	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseInit {
 		t.Fatalf("pre-INVITE phase: got %q, want %q", got, dialog.PhaseInit)
 	}
 
@@ -570,7 +570,7 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("send INVITE: %v", err)
 	}
-	if got := uac.DialogManager().Active().Phase; got != dialog.PhaseDialing {
+	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseDialing {
 		t.Fatalf("post-INVITE-sent phase: got %q, want %q", got, dialog.PhaseDialing)
 	}
 
@@ -589,7 +589,7 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	}
 	// Tiny settle for the response goroutine to fire the FSM event.
 	time.Sleep(50 * time.Millisecond)
-	if got := uac.DialogManager().Active().Phase; got != dialog.PhaseAnswered {
+	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswered {
 		t.Fatalf("post-200 phase: got %q, want %q", got, dialog.PhaseAnswered)
 	}
 
@@ -604,7 +604,7 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC send BYE: %v", err)
 	}
-	if got := uac.DialogManager().Active().Phase; got != dialog.PhaseTerminating {
+	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseTerminating {
 		t.Fatalf("post-BYE-sent phase: got %q, want %q", got, dialog.PhaseTerminating)
 	}
 	if _, err := uas.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 3*time.Second); err != nil {
@@ -619,12 +619,12 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 		t.Fatalf("UAC expect 200 to BYE: %v", err)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if got := uac.DialogManager().Active().Phase; got != dialog.PhaseTerminated {
+	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseTerminated {
 		t.Fatalf("post-200-to-BYE phase: got %q, want %q", got, dialog.PhaseTerminated)
 	}
 
 	// Verify PhaseHistory captures the progression.
-	got := uac.DialogManager().Active().PhaseHistory
+	got := uac.DialogManager().Active().History()
 	want := []dialog.Phase{dialog.PhaseInit, dialog.PhaseDialing, dialog.PhaseAnswered, dialog.PhaseTerminating, dialog.PhaseTerminated}
 	if len(got) != len(want) {
 		t.Fatalf("PhaseHistory length: got %d (%v), want %d (%v)", len(got), got, len(want), want)
@@ -675,7 +675,7 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	defer uac.Stop()
 
 	// UAS pre-INVITE: PhaseInit.
-	if got := uas.DialogManager().Active().Phase; got != dialog.PhaseInit {
+	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseInit {
 		t.Fatalf("UAS pre-INVITE phase: got %q, want %q", got, dialog.PhaseInit)
 	}
 
@@ -688,7 +688,7 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 		t.Fatalf("UAS expect INVITE: %v", err)
 	}
 	// After INVITE receipt: UAS should be Ringing.
-	if got := uas.DialogManager().Active().Phase; got != dialog.PhaseRinging {
+	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseRinging {
 		t.Fatalf("UAS post-INVITE phase: got %q, want %q", got, dialog.PhaseRinging)
 	}
 
@@ -698,7 +698,7 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 		t.Fatalf("UAS send 200: %v", err)
 	}
 	// After sending 200: UAS should be Answered.
-	if got := uas.DialogManager().Active().Phase; got != dialog.PhaseAnswered {
+	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswered {
 		t.Fatalf("UAS post-200 phase: got %q, want %q", got, dialog.PhaseAnswered)
 	}
 
@@ -720,7 +720,7 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	if _, err := uas.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 3*time.Second); err != nil {
 		t.Fatalf("UAS expect BYE: %v", err)
 	}
-	if got := uas.DialogManager().Active().Phase; got != dialog.PhaseTerminating {
+	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseTerminating {
 		t.Fatalf("UAS post-BYE phase: got %q, want %q", got, dialog.PhaseTerminating)
 	}
 
@@ -729,12 +729,12 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS send 200 to BYE: %v", err)
 	}
-	if got := uas.DialogManager().Active().Phase; got != dialog.PhaseTerminated {
+	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseTerminated {
 		t.Fatalf("UAS post-200-to-BYE phase: got %q, want %q", got, dialog.PhaseTerminated)
 	}
 
 	// PhaseHistory captures the full UAS progression.
-	got := uas.DialogManager().Active().PhaseHistory
+	got := uas.DialogManager().Active().History()
 	want := []dialog.Phase{dialog.PhaseInit, dialog.PhaseRinging, dialog.PhaseAnswered, dialog.PhaseTerminating, dialog.PhaseTerminated}
 	if len(got) != len(want) {
 		t.Fatalf("UAS PhaseHistory length: got %d (%v), want %d (%v)", len(got), got, len(want), want)
@@ -798,7 +798,7 @@ func TestDiagoUASFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	}
 
 	// After INVITE receipt, UAS default dialog is Ringing.
-	if got := uas.DialogManager().Get("default").Phase; got != dialog.PhaseRinging {
+	if got := uas.DialogManager().Get("default").CurrentPhase(); got != dialog.PhaseRinging {
 		t.Fatalf("UAS default post-INVITE phase: got %q, want %q", got, dialog.PhaseRinging)
 	}
 
@@ -817,12 +817,12 @@ func TestDiagoUASFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	}
 
 	// default dialog (the originating one) must have advanced to Answered.
-	if got := uas.DialogManager().Get("default").Phase; got != dialog.PhaseAnswered {
+	if got := uas.DialogManager().Get("default").CurrentPhase(); got != dialog.PhaseAnswered {
 		t.Fatalf("UAS default post-200 phase: got %q, want %q (EventAnswerSent misrouted?)",
 			got, dialog.PhaseAnswered)
 	}
 	// transfer dialog must remain at Init — event must NOT have been misrouted.
-	if got := uas.DialogManager().Get("transfer").Phase; got != dialog.PhaseInit {
+	if got := uas.DialogManager().Get("transfer").CurrentPhase(); got != dialog.PhaseInit {
 		t.Fatalf("UAS transfer post-200 phase: got %q, want %q (event misrouted)",
 			got, dialog.PhaseInit)
 	}
@@ -902,9 +902,9 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	if defaultDS == nil {
 		t.Fatalf("default dialog missing")
 	}
-	if defaultDS.Phase != dialog.PhaseAnswered {
+	if got := defaultDS.CurrentPhase(); got != dialog.PhaseAnswered {
 		t.Fatalf("originating dialog phase: got %q, want %q (event routed to wrong dialog?)",
-			defaultDS.Phase, dialog.PhaseAnswered)
+			got, dialog.PhaseAnswered)
 	}
 	if !defaultDS.Established {
 		t.Fatalf("originating dialog Established: got false, want true (captureDialogState misrouted?)")
@@ -932,9 +932,9 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	if consultDS == nil {
 		t.Fatalf("consult dialog missing")
 	}
-	if consultDS.Phase != dialog.PhaseInit {
+	if got := consultDS.CurrentPhase(); got != dialog.PhaseInit {
 		t.Fatalf("active-but-uninvolved dialog phase: got %q, want %q (event misrouted)",
-			consultDS.Phase, dialog.PhaseInit)
+			got, dialog.PhaseInit)
 	}
 	if consultDS.Established {
 		t.Fatalf("active-but-uninvolved dialog Established: got true, want false (captureDialogState misrouted)")

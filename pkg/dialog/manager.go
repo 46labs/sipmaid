@@ -52,8 +52,9 @@ func (m *Manager) Names() []string {
 func (m *Manager) Transitions() map[string]string {
 	result := make(map[string]string, len(m.dialogs))
 	for name, state := range m.dialogs {
-		phases := make([]string, len(state.PhaseHistory))
-		for i, p := range state.PhaseHistory {
+		history := state.History()
+		phases := make([]string, len(history))
+		for i, p := range history {
 			phases[i] = string(p)
 		}
 		result[name] = strings.Join(phases, " -> ")

@@ -60,12 +60,12 @@ type StepResult struct {
 
 // Runner executes a test definition against a set of endpoints.
 type Runner struct {
-	td                   *types.TestDefinition
-	endpoints            map[string]endpoint.Endpoint
-	dm                   *dialog.Manager
-	vars                 *variables.Variables
-	dialogParticipants   map[string]map[string]bool // dialog name -> set of controlled participant names
-	lastMediaCollectors  map[string]*mediapkg.Collector
+	td                  *types.TestDefinition
+	endpoints           map[string]endpoint.Endpoint
+	dm                  *dialog.Manager
+	vars                *variables.Variables
+	dialogParticipants  map[string]map[string]bool // dialog name -> set of controlled participant names
+	lastMediaCollectors map[string]*mediapkg.Collector
 }
 
 // New creates a Runner for the given test definition and endpoint map.
@@ -206,6 +206,8 @@ func (r *Runner) Run(ctx context.Context) Result {
 				case types.AssertTLS:
 					tc := r.getTransportContext(step)
 					ar = assertpkg.EvaluateTLS(rule, tc.TLS)
+				case types.AssertIdentity:
+					ar = assertpkg.EvaluateIdentity(rule, r.getSTIRResult(step))
 				default:
 					ar = assertpkg.Result{
 						Rule:   rule,
@@ -903,6 +905,76 @@ func (r *Runner) getTransportContext(step types.Step) endpoint.TransportContext 
 		return ep.LastSentTransport()
 	}
 	return endpoint.TransportContext{}
+}
+
+// getSTIRResult returns the STIR/SHAKEN verification result for the
+// endpoint that ran the inbound INVITE verification associated with
+// this step. RFC 8224 Identity headers ride only on INVITE, so the
+// only step types that can legitimately surface a STIR result are:
+//
+//   - INVITE request step (UAC->>UAS: INVITE) -> result on step.To (UAS).
+//   - Response step whose CSeq method is INVITE -> result on step.From
+//     (UAS, the responder that verified the earlier INVITE).
+//
+// For response steps we read the receiver's CSeq header per RFC 3261
+// §8.1.1.5 — CSeq is mandatory on every SIP message and contains the
+// method of the request being responded to ("1 INVITE", "2 BYE"). A
+// response whose CSeq method is BYE/OPTIONS/etc. returns nil even if
+// the endpoint still holds a STIR result from the earlier INVITE
+// (Round 13 Finding #7).
+//
+// Non-INVITE request steps (BYE/OPTIONS/etc.) also return nil — no
+// STIR context is associated with them.
+//
+// No fall-through to the other endpoint: a UAC that received an
+// unrelated INVITE earlier in the run might still carry a stale
+// LastReceivedSTIR, and falling back to it would leak the wrong
+// verification context.
+func (r *Runner) getSTIRResult(step types.Step) *types.STIRResult {
+	var target string
+	switch {
+	case step.Type == types.StepTypeResponse:
+		// Use the CSeq header to figure out which request this
+		// response is acknowledging — RFC 3261 §17.1.3 / §8.1.1.5.
+		// Prefer the controlled receiver's LastReceivedHeaders; if
+		// the receiver is a DUT (uncontrolled, not in r.endpoints),
+		// fall back to the sender's LastSentHeaders — same fallback
+		// pattern as getAssertionContext above.
+		cseqHeader := ""
+		if recv, ok := r.endpoints[step.To]; ok {
+			cseqHeader = recv.LastReceivedHeaders()["CSeq"]
+		} else if sender, ok := r.endpoints[step.From]; ok {
+			cseqHeader = sender.LastSentHeaders()["CSeq"]
+		}
+		if cseqMethod(cseqHeader) != "INVITE" {
+			return nil
+		}
+		target = step.From
+	case step.Type == types.StepTypeSend && strings.EqualFold(step.Method, "INVITE"):
+		target = step.To
+	default:
+		// Non-INVITE request or media step: no STIR context.
+		return nil
+	}
+	if ep, ok := r.endpoints[target]; ok {
+		return ep.LastReceivedSTIR()
+	}
+	return nil
+}
+
+// cseqMethod extracts the method portion of a CSeq header value per
+// RFC 3261 §20.16: "CSeq: 1 INVITE" -> "INVITE". Returns "" on a
+// malformed or missing CSeq.
+func cseqMethod(cseq string) string {
+	cseq = strings.TrimSpace(cseq)
+	if cseq == "" {
+		return ""
+	}
+	parts := strings.Fields(cseq)
+	if len(parts) < 2 {
+		return ""
+	}
+	return strings.ToUpper(parts[len(parts)-1])
 }
 
 

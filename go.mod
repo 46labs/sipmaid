@@ -6,6 +6,7 @@ require (
 	github.com/emiago/diago v0.28.0
 	github.com/emiago/sipgo v1.3.0
 	github.com/go-audio/wav v1.1.0
+	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/uuid v1.6.0
 	github.com/pion/rtcp v1.2.15
 	github.com/pion/rtp v1.8.18

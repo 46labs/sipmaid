@@ -714,6 +714,43 @@ func TestParseICEAssertAnnotation(t *testing.T) {
 	assert.Empty(t, td.Warnings, "ICE assertions should not produce warnings")
 }
 
+func TestParseIdentityAssertAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @assert.identity.verified equals true
+  %% @assert.identity.attestation equals A
+  %% @assert.identity.origid present
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps[0].Assertions, 3)
+
+	verified := td.Steps[0].Assertions[0]
+	assert.Equal(t, types.AssertIdentity, verified.Domain)
+	assert.Equal(t, "verified", verified.Subject)
+	assert.Equal(t, types.AssertEquals, verified.Operator)
+	assert.Equal(t, "true", verified.Value)
+
+	attestation := td.Steps[0].Assertions[1]
+	assert.Equal(t, types.AssertIdentity, attestation.Domain)
+	assert.Equal(t, "attestation", attestation.Subject)
+	assert.Equal(t, types.AssertEquals, attestation.Operator)
+	assert.Equal(t, "A", attestation.Value)
+
+	origid := td.Steps[0].Assertions[2]
+	assert.Equal(t, types.AssertIdentity, origid.Domain)
+	assert.Equal(t, "origid", origid.Subject)
+	assert.Equal(t, types.AssertPresent, origid.Operator)
+
+	assert.Empty(t, td.Warnings, "identity assertions should not produce warnings")
+}
+
 func TestParseUnknownAssertWarning(t *testing.T) {
 	input := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp

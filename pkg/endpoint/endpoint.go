@@ -74,6 +74,11 @@ type Endpoint interface {
 	// LastSentTransport returns the transport-layer context captured for
 	// the last sent SIP connection.
 	LastSentTransport() TransportContext
+
+	// LastReceivedSTIR returns the most recent STIR/SHAKEN Identity-header
+	// verification result, or nil if verification was not configured or
+	// no INVITE has been received yet.
+	LastReceivedSTIR() *types.STIRResult
 }
 
 // Compile-time interface satisfaction checks.
@@ -85,15 +90,16 @@ var (
 // Mock is a test double for Endpoint. It records sent messages and plays back
 // queued responses via a channel.
 type Mock struct {
-	name            string
-	sent            []types.Step
-	responses       chan types.Step
-	lastHeaders     map[string]string
-	lastBody        []byte
-	lastSentHeaders map[string]string
-	lastSentBody    []byte
-	negotiatedSDP   []byte
-	mu              sync.Mutex
+	name             string
+	sent             []types.Step
+	responses        chan types.Step
+	lastHeaders      map[string]string
+	lastBody         []byte
+	lastSentHeaders  map[string]string
+	lastSentBody     []byte
+	negotiatedSDP    []byte
+	lastReceivedSTIR *types.STIRResult
+	mu               sync.Mutex
 }
 
 // NewMock creates a new Mock endpoint with the given name.
@@ -239,6 +245,25 @@ func (m *Mock) LastReceivedTransport() TransportContext { return TransportContex
 
 // LastSentTransport returns an empty TransportContext for the mock endpoint.
 func (m *Mock) LastSentTransport() TransportContext { return TransportContext{} }
+
+// LastReceivedSTIR returns the most recent STIR/SHAKEN verification
+// result set via SetLastReceivedSTIR. Returns nil if none was set —
+// real Diago endpoints populate this on inbound INVITE; the Mock
+// requires the test to inject the value explicitly so runner-level
+// routing logic can be exercised without a full SIP stack.
+func (m *Mock) LastReceivedSTIR() *types.STIRResult {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastReceivedSTIR
+}
+
+// SetLastReceivedSTIR injects a STIR verification result on the mock
+// endpoint for use in runner tests.
+func (m *Mock) SetLastReceivedSTIR(result *types.STIRResult) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastReceivedSTIR = result
+}
 
 // QueueResponse adds a step to the response channel, to be returned by Expect.
 func (m *Mock) QueueResponse(step types.Step) {

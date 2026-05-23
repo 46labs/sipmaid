@@ -1,0 +1,271 @@
+package stirshaken
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/base64"
+	"encoding/json"
+	"math/big"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// makeTestSTICA generates a tiny in-process STI-CA: a self-signed root
+// + a leaf cert signed by that root, both ECDSA P-256 per RFC 8226. The
+// leaf is the "SP" cert that signs PASSporTs.
+func makeTestSTICA(t *testing.T) (root *x509.Certificate, leaf *x509.Certificate, leafKey *ecdsa.PrivateKey) {
+	t.Helper()
+
+	// Root CA.
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	rootTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test STI-CA Root"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	require.NoError(t, err)
+	root, err = x509.ParseCertificate(rootDER)
+	require.NoError(t, err)
+
+	// Leaf signed by root.
+	leafKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leafTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "Test SP Leaf"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		// RFC 8226 §10.1 mandates the id-kp-stirShaken EKU on STI
+		// leaf certs; the verifier in this package enforces it.
+		UnknownExtKeyUsage: []asn1.ObjectIdentifier{STIRShakenEKU},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, root, &leafKey.PublicKey, rootKey)
+	require.NoError(t, err)
+	leaf, err = x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+
+	return root, leaf, leafKey
+}
+
+func TestPASSporTRoundtrip(t *testing.T) {
+	root, leaf, leafKey := makeTestSTICA(t)
+	trust := x509.NewCertPool()
+	trust.AddCert(root)
+
+	claims := PASSporT{
+		Orig: OrigIdentity{TN: "+15551234567"},
+		Dest: DestIdentity{TN: []string{"+18005551234"}},
+	}
+	tok, err := Sign(claims, leafKey, "https://test.example/cert.pem")
+	require.NoError(t, err)
+	assert.NotEmpty(t, tok)
+
+	fetcher := FileFetchCert(func(url string) (*x509.Certificate, bool) {
+		if url == "https://test.example/cert.pem" {
+			return leaf, true
+		}
+		return nil, false
+	})
+
+	got, err := Verify(tok, trust, fetcher)
+	require.NoError(t, err)
+	assert.Equal(t, "+15551234567", got.Orig.TN)
+	assert.Equal(t, []string{"+18005551234"}, got.Dest.TN)
+	assert.NotZero(t, got.Iat) // Sign auto-populates iat
+}
+
+func TestPASSporTShakenAttest(t *testing.T) {
+	root, leaf, leafKey := makeTestSTICA(t)
+	trust := x509.NewCertPool()
+	trust.AddCert(root)
+
+	claims := PASSporT{
+		Orig:   OrigIdentity{TN: "+15551234567"},
+		Dest:   DestIdentity{TN: []string{"+18005551234"}},
+		Attest: "A",
+		Origid: "ba9e2cdf-7d62-4a3a-9d5b-3d8b3f6c4a12",
+	}
+	tok, err := Sign(claims, leafKey, "https://test.example/cert.pem")
+	require.NoError(t, err)
+
+	fetcher := FileFetchCert(func(url string) (*x509.Certificate, bool) {
+		return leaf, true
+	})
+	got, err := Verify(tok, trust, fetcher)
+	require.NoError(t, err)
+	assert.Equal(t, "A", got.Attest)
+	assert.Equal(t, "ba9e2cdf-7d62-4a3a-9d5b-3d8b3f6c4a12", got.Origid)
+}
+
+func TestPASSporTWrongCAFails(t *testing.T) {
+	// Sign with one CA; verify against a DIFFERENT trust root.
+	_, leaf, leafKey := makeTestSTICA(t)
+	otherRoot, _, _ := makeTestSTICA(t)
+	wrongTrust := x509.NewCertPool()
+	wrongTrust.AddCert(otherRoot)
+
+	tok, err := Sign(PASSporT{
+		Orig: OrigIdentity{TN: "+15551234567"},
+		Dest: DestIdentity{TN: []string{"+18005551234"}},
+	}, leafKey, "https://test.example/cert.pem")
+	require.NoError(t, err)
+
+	fetcher := FileFetchCert(func(url string) (*x509.Certificate, bool) {
+		return leaf, true
+	})
+	_, err = Verify(tok, wrongTrust, fetcher)
+	assert.Error(t, err, "Verify must reject a cert not chained to the supplied trust roots")
+}
+
+// TestPASSporTMissingEKURejected enforces RFC 8226 §10.1: a leaf cert
+// that chains to a trusted STI root but lacks the id-kp-stirShaken
+// EKU MUST be rejected. Without this guard, a private-key compromise
+// of any non-STI leaf chained to the same root could be used to
+// impersonate a STIR signer.
+func TestPASSporTMissingEKURejected(t *testing.T) {
+	// Generate a root + a leaf WITHOUT the STIR EKU.
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	rootTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Missing-EKU root"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	rootDER, _ := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	rootCert, _ := x509.ParseCertificate(rootDER)
+
+	leafKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "Non-STI leaf"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		// Intentionally NO id-kp-stirShaken EKU.
+	}
+	leafDER, _ := x509.CreateCertificate(rand.Reader, leafTmpl, rootCert, &leafKey.PublicKey, rootKey)
+	leaf, _ := x509.ParseCertificate(leafDER)
+
+	trust := x509.NewCertPool()
+	trust.AddCert(rootCert)
+
+	tok, err := Sign(PASSporT{
+		Orig: OrigIdentity{TN: "+15551234567"},
+		Dest: DestIdentity{TN: []string{"+18005551234"}},
+	}, leafKey, "https://test.example/cert.pem")
+	require.NoError(t, err)
+
+	fetcher := FileFetchCert(func(url string) (*x509.Certificate, bool) { return leaf, true })
+	_, err = Verify(tok, trust, fetcher)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "id-kp-stirShaken", "verify must reject leaf missing the STIR EKU")
+}
+
+func TestPASSporTTamperedSignatureFails(t *testing.T) {
+	root, leaf, leafKey := makeTestSTICA(t)
+	trust := x509.NewCertPool()
+	trust.AddCert(root)
+
+	tok, err := Sign(PASSporT{
+		Orig: OrigIdentity{TN: "+15551234567"},
+		Dest: DestIdentity{TN: []string{"+18005551234"}},
+	}, leafKey, "https://test.example/cert.pem")
+	require.NoError(t, err)
+	// Flip a byte in the signature segment (last segment after the second dot).
+	tampered := tok[:len(tok)-2] + "AA"
+
+	fetcher := FileFetchCert(func(url string) (*x509.Certificate, bool) { return leaf, true })
+	_, err = Verify(tampered, trust, fetcher)
+	assert.Error(t, err, "Verify must reject a tampered signature")
+}
+
+func TestIdentityHeaderRoundtrip(t *testing.T) {
+	h := IdentityHeader{
+		Token: "eyJhbGciOiJFUzI1NiJ9.eyJpYXQiOjE3MzAwMDAwMDB9.sig",
+		Info:  "https://example.test/cert.pem",
+		Alg:   "ES256",
+		Ppt:   "shaken",
+	}
+	encoded, err := EncodeIdentityHeader(h)
+	require.NoError(t, err)
+	assert.Equal(t,
+		"eyJhbGciOiJFUzI1NiJ9.eyJpYXQiOjE3MzAwMDAwMDB9.sig;info=<https://example.test/cert.pem>;alg=ES256;ppt=shaken",
+		encoded,
+	)
+
+	decoded, err := DecodeIdentityHeader(encoded)
+	require.NoError(t, err)
+	assert.Equal(t, h, decoded)
+}
+
+// TestPASSporTWireShapeRFC8225 pins the asymmetric orig/dest shape on
+// the wire: orig.tn MUST be a JSON string and dest.tn MUST be a JSON
+// array (RFC 8225 §5.2.1 vs §5.2.2). Verifies the JWT payload directly
+// rather than the parsed Go struct, since the Go struct types could
+// drift back and still serialize correctly until something else broke.
+func TestPASSporTWireShapeRFC8225(t *testing.T) {
+	_, _, leafKey := makeTestSTICA(t)
+	tok, err := Sign(PASSporT{
+		Orig: OrigIdentity{TN: "+15551234567"},
+		Dest: DestIdentity{TN: []string{"+18005551234", "+18005552222"}},
+	}, leafKey, "https://test.example/cert.pem")
+	require.NoError(t, err)
+
+	parts := strings.Split(tok, ".")
+	require.Len(t, parts, 3, "compact JWT must have header.payload.signature")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err)
+
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(payload, &raw))
+
+	var orig map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw["orig"], &orig))
+	// orig.tn is a JSON string. Quoted "..." starts with '"' (0x22).
+	require.NotEmpty(t, orig["tn"])
+	assert.Equal(t, byte('"'), orig["tn"][0], "RFC 8225 §5.2.1: orig.tn must be a JSON string")
+
+	var dest map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw["dest"], &dest))
+	// dest.tn is a JSON array. Arrays start with '[' (0x5B).
+	require.NotEmpty(t, dest["tn"])
+	assert.Equal(t, byte('['), dest["tn"][0], "RFC 8225 §5.2.2: dest.tn must be a JSON array")
+
+	var destTNs []string
+	require.NoError(t, json.Unmarshal(dest["tn"], &destTNs))
+	assert.Equal(t, []string{"+18005551234", "+18005552222"}, destTNs)
+}
+
+func TestValidateFreshness(t *testing.T) {
+	now := time.Now().Unix()
+	t.Run("fresh", func(t *testing.T) {
+		require.NoError(t, ValidateFreshness(&PASSporT{Iat: now}, 60*time.Second))
+	})
+	t.Run("expired", func(t *testing.T) {
+		require.Error(t, ValidateFreshness(&PASSporT{Iat: now - 120}, 60*time.Second))
+	})
+	t.Run("future", func(t *testing.T) {
+		require.Error(t, ValidateFreshness(&PASSporT{Iat: now + 120}, 60*time.Second))
+	})
+}
