@@ -168,29 +168,23 @@ func TestDiagoTryingRingingEarly(t *testing.T) {
 }
 
 // TestDiagoUASReinviteReceived confirms the UAS-side re-INVITE
-// receive path now correctly enters PhaseUpdating (was a Round 12
-// known gap; closed in cluster 1).
+// receive path enters PhaseUpdating (closes Round 12 known gap).
 //
-// Race-safe: the FSM transition fires in the sipgo OnInvite handler
-// inside `blockingHandler` — that is what we are testing here. The
-// Expect path that triggers `matchMsg` and calls into
-// `mediaSess.RemoteSDP` is intentionally NOT exercised on the
-// re-INVITE leg, because upstream diago/media has a benign race
-// between `MediaSession.SetRemoteAddr` and
-// `RTPSession.MonitorBackground` (the monitor reads the remote-addr
-// pointer for a log line while RemoteSDP rewrites it during
-// renegotiation). That race is in the log path and does not affect
-// FSM correctness, but the race detector still flags it.
+// Coverage scope: we exercise the FSM transition that fires in the
+// sipgo OnInvite handler (blockingHandler), which is the cluster-1
+// surface this test is here to pin. We deliberately DO NOT call
+// uas.Expect on the re-INVITE — that path would route through
+// matchMsg → mediaSess.RemoteSDP, which has a known upstream data
+// race in github.com/emiago/diago/media on the runtime
+// MediaSession fields (Raddr/rtcpRaddr/mode/SRTP contexts) when the
+// background RTCP monitor is running on the initial-INVITE's
+// RTPSession. The fix is a sync.RWMutex on those fields; it lives
+// on a local fork and is the basis for an upstream PR. Once
+// upstream merges and releases, restore uas.Expect here for full
+// wire-receive coverage of the re-INVITE leg.
 //
-// We verify the FSM transition by polling the dialog phase after
-// sending the re-INVITE. blockingHandler observes the request,
-// fires `EventReInviteReceived`, and that transition is what this
-// test pins. We do NOT call uas.Expect on the re-INVITE so the
-// SDP-renegotiation path is never reached.
-//
-// TODO: contribute a fix upstream so MonitorBackground takes a
-// read lock (or atomically snapshots the addr) — then this test
-// can switch back to uas.Expect for a more thorough check.
+// Synchronization: State.WaitForPhase (channel-based, no polling)
+// observes the transition deterministically.
 func TestDiagoUASReinviteReceived(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -244,25 +238,18 @@ func TestDiagoUASReinviteReceived(t *testing.T) {
 		t.Fatalf("UAS post-ACK phase: got %q, want %q", got, dialog.PhaseAnswered)
 	}
 
-	// UAC sends a re-INVITE — UAS must now enter PhaseUpdating.
-	// We intentionally do NOT call uas.Expect on the re-INVITE; see
-	// the doc comment above. The FSM event fires inside the sipgo
-	// OnInvite handler when the request arrives at the UAS, before
-	// matchMsg ever runs. Poll for the phase transition with a
-	// bounded deadline so the test is deterministic in CI.
+	// UAC sends re-INVITE; OnInvite fires EventReInviteReceived on
+	// the UAS originDialog. WaitForPhase observes the FSM transition
+	// deterministically (no sleeps). uas.Expect on the re-INVITE is
+	// intentionally skipped — see the doc comment above for the
+	// upstream race scope.
 	if err := uac.Send(ctx, types.Step{From: "UAC-reinv", To: "UAS-reinv", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("re-INVITE: %v", err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		phase := uas.DialogManager().Active().CurrentPhase()
-		if phase == dialog.PhaseUpdating {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("UAS post-re-INVITE phase: got %q, want %q (closes Round 12 known gap)", phase, dialog.PhaseUpdating)
-		}
-		time.Sleep(10 * time.Millisecond)
+	waitCtx, waitCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer waitCancel()
+	if err := uas.DialogManager().Active().WaitForPhase(waitCtx, dialog.PhaseUpdating); err != nil {
+		t.Fatalf("WaitForPhase Updating: %v (closes Round 12 known gap)", err)
 	}
 	if got := uas.DialogManager().Active().UpdatingDirection(); got != dialog.RoleUAS {
 		t.Errorf("UpdatingDirection: got %q, want %q (UAS-received re-INVITE)", got, dialog.RoleUAS)

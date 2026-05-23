@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
@@ -147,6 +148,13 @@ type State struct {
 	// gating (UAS reject vs. UAC 491 send) reads a consistent value.
 	updatingDirection Role
 
+	// phaseChanged is closed by Transition() after a successful
+	// phase update and replaced with a fresh channel. WaitForPhase
+	// uses it as the "something changed, re-read Phase" signal so
+	// tests and internal code can synchronize on phase transitions
+	// without polling. nil-checked at construction in NewState.
+	phaseChanged chan struct{}
+
 	CallID         string
 	LocalTag       string
 	RemoteTag      string
@@ -207,6 +215,35 @@ func NewState(name string) *State {
 		PhaseHistory: []Phase{PhaseInit},
 		CallID:       uuid.New().String(),
 		CSeq:         1,
+		phaseChanged: make(chan struct{}),
+	}
+}
+
+// WaitForPhase blocks until the dialog reaches `want` or the context
+// is cancelled. Returns nil on success, ctx.Err() on cancellation.
+// Safe to call concurrently against goroutines running Transition.
+//
+// Implementation: snapshot the current phase + a closed-on-change
+// channel under the read lock, return immediately on match,
+// otherwise wait for the channel signal and retry. The channel is
+// recreated by Transition under the write lock, so every transition
+// wakes all waiters atomically with the phase update.
+func (s *State) WaitForPhase(ctx context.Context, want Phase) error {
+	for {
+		s.phaseMu.RLock()
+		if s.Phase == want {
+			s.phaseMu.RUnlock()
+			return nil
+		}
+		ch := s.phaseChanged
+		s.phaseMu.RUnlock()
+
+		select {
+		case <-ch:
+			// Phase changed; loop to re-check.
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
@@ -332,6 +369,7 @@ func (s *State) Transition(event Event) error {
 		s.preUpdatePhase = ""
 		// Clear on the early-return path too (codex v6 note).
 		s.updatingDirection = RoleNone
+		s.signalPhaseChange()
 		return nil
 	}
 
@@ -354,7 +392,23 @@ func (s *State) Transition(event Event) error {
 	if s.Phase != PhaseUpdating {
 		s.updatingDirection = RoleNone
 	}
+
+	// Signal any WaitForPhase callers and re-arm the channel for
+	// the next transition. Done under the write lock so callers
+	// observe a consistent (channel, phase) pair.
+	s.signalPhaseChange()
 	return nil
+}
+
+// signalPhaseChange must be called with phaseMu held in write mode.
+// Closes the current phaseChanged channel (waking all WaitForPhase
+// callers) and replaces it with a fresh channel for subsequent
+// transitions.
+func (s *State) signalPhaseChange() {
+	if s.phaseChanged != nil {
+		close(s.phaseChanged)
+	}
+	s.phaseChanged = make(chan struct{})
 }
 
 // FireProvisional dispatches a wire-observed 1xx response to the

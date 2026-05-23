@@ -1,7 +1,9 @@
 package dialog
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -558,6 +560,74 @@ func TestReInviteReceivedRejectedRestoresPreUpdatePhase(t *testing.T) {
 	// Reject — should restore Held, not Answered.
 	require.NoError(t, s.Transition(EventReInviteRejected))
 	assert.Equal(t, PhaseHeld, s.CurrentPhase(), "reject must restore preUpdatePhase=Held")
+}
+
+// TestWaitForPhase covers the channel-based phase-change signal:
+// callers block until the FSM reaches the requested phase, OR until
+// the context is cancelled. No polling, no sleep loops.
+func TestWaitForPhase(t *testing.T) {
+	t.Run("immediate match returns nil without blocking", func(t *testing.T) {
+		s := NewState("call")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := s.WaitForPhase(ctx, PhaseInit); err != nil {
+			t.Fatalf("WaitForPhase already-at-PhaseInit: %v", err)
+		}
+	})
+
+	t.Run("waits until a concurrent Transition signals", func(t *testing.T) {
+		// Sleep-free: WaitForPhase is correct whether the goroutine
+		// subscribes before OR after Transition fires. If before,
+		// close(phaseChanged) wakes it. If after, the snapshot at
+		// the top of the WaitForPhase loop sees Phase==want and
+		// returns immediately. The test doesn't need a sleep to
+		// "let the waiter subscribe."
+		s := NewState("call")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		done := make(chan error, 1)
+		go func() {
+			done <- s.WaitForPhase(ctx, PhaseDialing)
+		}()
+		require.NoError(t, s.Transition(EventInviteSent))
+		if err := <-done; err != nil {
+			t.Fatalf("WaitForPhase: %v", err)
+		}
+	})
+
+	t.Run("context cancellation propagates", func(t *testing.T) {
+		s := NewState("call")
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		err := s.WaitForPhase(ctx, PhaseDialing) // never going to happen
+		if err == nil {
+			t.Fatalf("expected context error, got nil")
+		}
+	})
+
+	t.Run("multiple waiters all wake on one transition", func(t *testing.T) {
+		// Sleep-free for the same reason as above: any waiter that
+		// subscribed before Transition wakes via close(channel);
+		// any waiter that subscribes after sees the new phase on
+		// its first snapshot. Both paths converge on a successful
+		// return.
+		s := NewState("call")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		const n = 5
+		done := make(chan error, n)
+		for i := 0; i < n; i++ {
+			go func() { done <- s.WaitForPhase(ctx, PhaseDialing) }()
+		}
+		require.NoError(t, s.Transition(EventInviteSent))
+		for i := 0; i < n; i++ {
+			if err := <-done; err != nil {
+				t.Fatalf("waiter %d: %v", i, err)
+			}
+		}
+	})
 }
 
 // TestGlareReInvite covers the RFC 3261 §14.2 glare:
