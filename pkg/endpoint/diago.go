@@ -129,8 +129,24 @@ type Diago struct {
 	recordCancel func()
 	recordFile   string
 
+	// cseqStash holds responses whose status code matched the
+	// current expectation but whose CSeq method did not. Preserving
+	// them lets a later step claim the message (e.g. a 200 OK to
+	// BYE arrives before the 200 OK to INVITE the current step
+	// expects). Capped at cseqStashLimit; oldest is dropped on
+	// overflow with a log line so a runaway test cannot accumulate
+	// memory. Guarded by d.mu like the rest of Diago's incoming
+	// state.
+	cseqStash []incomingMsg
+
 	cancel context.CancelFunc
 }
+
+// cseqStashLimit caps the rejected-but-valid response buffer so a
+// degenerate scenario cannot grow it without bound. 100 messages is
+// well beyond any realistic call-flow depth; overflow drops the
+// oldest entry with a log line.
+const cseqStashLimit = 100
 
 // pendingTransaction stores a server transaction and its original request
 // so that a subsequent Send(response) can build and send the response.
@@ -1612,11 +1628,24 @@ func (d *Diago) waitForPendingTx(ctx context.Context, step types.Step) (pendingT
 func (d *Diago) Expect(ctx context.Context, step types.Step, timeout time.Duration) (types.Step, error) {
 	deadline := time.After(timeout)
 
+	// Check the CSeq stash first — a prior step may have rejected a
+	// status-matching response whose CSeq did not align with that
+	// step's expectation. If THIS step is the one that fits, claim
+	// it without waiting on the channel.
+	if claimed, result, ok := d.claimFromStash(step); ok {
+		_ = claimed
+		return result, nil
+	}
+
 	for {
 		select {
 		case msg := <-d.incoming:
-			if matched, result := d.matchMsg(msg, step); matched {
+			matched, stash, result := d.matchMsg(msg, step)
+			if matched {
 				return result, nil
+			}
+			if stash {
+				d.stashMessage(msg)
 			}
 			// Message didn't match; keep waiting.
 
@@ -1637,30 +1666,81 @@ func (d *Diago) Expect(ctx context.Context, step types.Step, timeout time.Durati
 // matchMsg checks if an incoming message matches the expected step.
 // It also processes SDP bodies from INVITE requests and 200 OK responses,
 // and initializes RTP after receiving ACK.
-func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
+//
+// Return values:
+//   - matched: the message satisfies the step; caller treats as success.
+//   - stash:   the message did NOT match THIS step but is otherwise a
+//     well-formed response (status code matched, CSeq did not). Caller
+//     preserves it for a later step rather than discarding.
+//   - result:  populated when matched; zero value otherwise.
+func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash bool, result types.Step) {
 	if step.StatusCode > 0 && msg.response != nil {
 		// Expecting a response by status code.
-		if msg.response.StatusCode == step.StatusCode {
-			// Parse remote SDP from 200 OK response.
-			if msg.response.StatusCode == 200 && d.mediaSess != nil {
-				if body := msg.response.Body(); len(body) > 0 {
-					if err := d.mediaSess.RemoteSDP(body); err != nil {
-						log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
-					} else {
-						d.mu.Lock()
-						d.negotiatedSDP = body
-						d.mu.Unlock()
-					}
-				}
-			}
-			d.captureLastReceived(nil, msg.response)
-			return true, types.Step{
-				StatusCode: msg.response.StatusCode,
-				Method:     msg.response.Reason,
-				Type:       types.StepTypeResponse,
+		if msg.response.StatusCode != step.StatusCode {
+			return false, false, types.Step{}
+		}
+		// CSeq validation — MUST run before any state-mutating
+		// side effects so a rejected wrong-CSeq response is fully
+		// side-effect-free. Precedence:
+		//   1. CSeqOverride == "skip"  → no validation
+		//   2. CSeqOverride != ""       → expect = CSeqOverride
+		//   3. ExpectedCSeqMethod set   → expect = ExpectedCSeqMethod
+		//   4. otherwise                → no validation
+		expected := step.ExpectedCSeqMethod
+		switch strings.ToLower(strings.TrimSpace(step.CSeqOverride)) {
+		case "":
+			// no override; fall through to inferred
+		case "skip":
+			expected = "" // validation disabled
+		default:
+			expected = step.CSeqOverride
+		}
+		if expected != "" {
+			actual := cseqMethodFromResponse(msg.response)
+			if !strings.EqualFold(actual, expected) {
+				// Status code matched but CSeq did not. Preserve
+				// the message so a later step (which may expect
+				// this CSeq value) can claim it.
+				return false, true, types.Step{}
 			}
 		}
-		return false, types.Step{}
+		// Dialog-scoped matching: when the step carries a Dialog
+		// name (either an explicit @dialog annotation in Mermaid,
+		// or stamped by the runner on inherited-dialog steps and
+		// on resolved response steps), require the response's
+		// Call-ID to match that named dialog's Call-ID. This
+		// distinguishes concurrent @dialog flows on the same
+		// endpoint whose responses share status code and CSeq.
+		//
+		// Steps with no Dialog (direct-Diago integration tests or
+		// pure single-dialog flows) skip this check — Round 8's
+		// originating-dialog routing intentionally switches the
+		// endpoint's active dialog between request send and
+		// response receipt, so the active dialog cannot be used as
+		// the scoping key. The runner stamps step.Dialog on
+		// response steps when it has a meaningful dialog name to
+		// use, which is the correct scoping signal.
+		if !callIDMatchesStepDialog(d, msg.response, step.Dialog) {
+			return false, true, types.Step{}
+		}
+		// Parse remote SDP from 200 OK response.
+		if msg.response.StatusCode == 200 && d.mediaSess != nil {
+			if body := msg.response.Body(); len(body) > 0 {
+				if err := d.mediaSess.RemoteSDP(body); err != nil {
+					log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
+				} else {
+					d.mu.Lock()
+					d.negotiatedSDP = body
+					d.mu.Unlock()
+				}
+			}
+		}
+		d.captureLastReceived(nil, msg.response)
+		return true, false, types.Step{
+			StatusCode: msg.response.StatusCode,
+			Method:     msg.response.Reason,
+			Type:       types.StepTypeResponse,
+		}
 	}
 
 	if msg.request != nil {
@@ -1686,7 +1766,7 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 
 		if step.Type == types.StepTypeSend && method == step.Method {
 			d.captureLastReceived(msg.request, nil)
-			return true, types.Step{
+			return true, false, types.Step{
 				Method: method,
 				Type:   types.StepTypeSend,
 			}
@@ -1695,14 +1775,97 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (bool, types.Step) {
 		// Also match requests when step.Method is set and no status code.
 		if step.Method != "" && step.StatusCode == 0 && method == step.Method {
 			d.captureLastReceived(msg.request, nil)
-			return true, types.Step{
+			return true, false, types.Step{
 				Method: method,
 				Type:   types.StepTypeSend,
 			}
 		}
 	}
 
-	return false, types.Step{}
+	return false, false, types.Step{}
+}
+
+// cseqMethodFromResponse extracts the method portion of the CSeq
+// header per RFC 3261 §20.16. Returns "" if absent or malformed.
+func cseqMethodFromResponse(resp *sip.Response) string {
+	if resp == nil {
+		return ""
+	}
+	hdr := resp.CSeq()
+	if hdr == nil {
+		return ""
+	}
+	return strings.ToUpper(strings.TrimSpace(hdr.MethodName.String()))
+}
+
+// callIDMatchesStepDialog returns true when the step does not carry
+// an explicit dialog annotation (no scoping requested) OR the
+// response's Call-ID matches that dialog's Call-ID. Returns false
+// only when the step is explicitly scoped to a named dialog with a
+// known Call-ID, and the response's Call-ID differs.
+//
+// Defensive defaults — if the response has no Call-ID header, if the
+// dialog manager is uninitialized, or if the named dialog is unknown
+// to this endpoint — the function returns true (let matchMsg fall
+// through). The intent is to scope ONLY when the scenario explicitly
+// asks for it.
+func callIDMatchesStepDialog(d *Diago, resp *sip.Response, dialogName string) bool {
+	if dialogName == "" || resp == nil || d.dialogs == nil {
+		return true
+	}
+	ds := d.dialogs.Get(dialogName)
+	if ds == nil || ds.CallID == "" {
+		return true
+	}
+	hdr := resp.CallID()
+	if hdr == nil {
+		return true
+	}
+	return hdr.Value() == ds.CallID
+}
+
+// stashMessage preserves a status-code-matching response whose CSeq
+// did not match the current step. A later step may claim it. Bounded
+// by cseqStashLimit; oldest entry is dropped on overflow.
+func (d *Diago) stashMessage(msg incomingMsg) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.cseqStash) >= cseqStashLimit {
+		log.Printf("diago %q: cseq stash full (cap %d); dropping oldest entry", d.name, cseqStashLimit)
+		d.cseqStash = d.cseqStash[1:]
+	}
+	d.cseqStash = append(d.cseqStash, msg)
+}
+
+// claimFromStash walks the stash for a message satisfying step.
+// Returns the matched message + the result step plus ok=true on hit.
+// On hit, the stashed entry is removed.
+func (d *Diago) claimFromStash(step types.Step) (incomingMsg, types.Step, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i, msg := range d.cseqStash {
+		matched, _, result := d.matchMsgLocked(msg, step)
+		if matched {
+			d.cseqStash = append(d.cseqStash[:i], d.cseqStash[i+1:]...)
+			return msg, result, true
+		}
+	}
+	return incomingMsg{}, types.Step{}, false
+}
+
+// matchMsgLocked invokes matchMsg from within a d.mu-held context.
+// matchMsg itself acquires d.mu internally on a successful match
+// (SDP / negotiated-SDP updates), so we MUST release the lock around
+// the call and re-acquire afterward. Between unlock and re-lock, the
+// stash slice could be mutated concurrently — this is acceptable
+// under sipmaid's current usage (Expect is serialized per endpoint),
+// but the implementation is NOT safe for concurrent Expect calls.
+// If concurrent Expect is added later, this method needs a different
+// design (e.g. a copy-snapshot of the stash + post-walk reconcile).
+func (d *Diago) matchMsgLocked(msg incomingMsg, step types.Step) (bool, bool, types.Step) {
+	d.mu.Unlock()
+	defer d.mu.Lock()
+	return d.matchMsg(msg, step)
 }
 
 // initRTP creates the RTPSession, reader, and writer after SDP exchange

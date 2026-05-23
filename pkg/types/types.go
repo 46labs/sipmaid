@@ -123,6 +123,26 @@ type Step struct {
 	Assertions     []AssertRule
 	SDP            *SDPConfig
 	StructuredBody *BodyConfig
+
+	// ExpectedCSeqMethod is the SIP method the CSeq header on the
+	// matched wire message should carry. Stamped by the runner via
+	// request/response pairing (LIFO stack keyed on active dialog +
+	// From/To). Empty on request steps and on response steps the
+	// runner could not pair (orphan response). Validation order in
+	// the Diago receiver:
+	//   1. CSeqOverride == "skip" → no validation
+	//   2. CSeqOverride != ""     → expect = CSeqOverride
+	//   3. ExpectedCSeqMethod set → expect = ExpectedCSeqMethod
+	//   4. otherwise              → no validation
+	ExpectedCSeqMethod string
+
+	// CSeqOverride is the scenario's optional `@cseq <method>`
+	// annotation. Empty for the default transparent path. Special
+	// value "skip" disables CSeq validation entirely for the step.
+	// Receive-side only in this release; an override on an outbound
+	// request step generates a parser warning and is otherwise a
+	// no-op.
+	CSeqOverride string
 }
 
 // IsProvisional returns true if this step is a provisional SIP response (1xx).

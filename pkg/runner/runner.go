@@ -66,6 +66,21 @@ type Runner struct {
 	vars                *variables.Variables
 	dialogParticipants  map[string]map[string]bool // dialog name -> set of controlled participant names
 	lastMediaCollectors map[string]*mediapkg.Collector
+
+	// cseqPending tracks unfinalized request methods per
+	// (active dialog, sender → receiver) so each response step can
+	// infer the CSeq method of the request it acknowledges. Plain
+	// LIFO stack of method strings; top is the most recent
+	// unfinalized request. See ExpectedCSeqMethod doc on types.Step.
+	cseqPending map[cseqKey][]string
+}
+
+// cseqKey scopes the per-direction request stack by dialog name. The
+// dialog comes from r.dm.ActiveName() at step execution time (NOT
+// step.Dialog) so steps that INHERIT a named dialog via @dialog
+// annotation pair correctly under the same scope.
+type cseqKey struct {
+	dialog, from, to string
 }
 
 // New creates a Runner for the given test definition and endpoint map.
@@ -76,6 +91,7 @@ func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, vars 
 		dm:                 dialog.NewManager(),
 		vars:               vars,
 		dialogParticipants: make(map[string]map[string]bool),
+		cseqPending:        make(map[cseqKey][]string),
 	}
 }
 
@@ -117,6 +133,12 @@ func (r *Runner) Run(ctx context.Context) Result {
 
 		// Resolve variables in step headers
 		resolvedStep := r.resolveStep(step)
+
+		// CSeq pairing: stamp ExpectedCSeqMethod onto response
+		// steps based on the LIFO request stack for this dialog.
+		// MUST run after the dialog-set block above so the active
+		// dialog is current (handles inherited-dialog scenarios).
+		r.applyCSeqPairing(&resolvedStep)
 
 		// Set up media collectors BEFORE executing media steps with check assertions.
 		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
@@ -905,6 +927,78 @@ func (r *Runner) getTransportContext(step types.Step) endpoint.TransportContext 
 		return ep.LastSentTransport()
 	}
 	return endpoint.TransportContext{}
+}
+
+// applyCSeqPairing maintains the per-dialog request stack and stamps
+// ExpectedCSeqMethod on response steps. Called during Run before
+// executeStep so the stamped value travels with the resolved step
+// into Expect/matchMsg. Behavior:
+//
+//   - INVITE/BYE/OPTIONS/etc. (StepTypeSend, non-ACK): push onto the
+//     stack keyed on (active dialog, From, To).
+//   - ACK (StepTypeSend): pop from the same stack — ACK retires the
+//     INVITE it acknowledges. No stamping needed on the ACK step.
+//   - Response (StepTypeResponse): peek the REVERSE-direction stack
+//     (active dialog, To, From). If non-empty, stamp the top method.
+//     Final responses (≥200) pop after stamping; provisionals (1xx)
+//     leave the request in place so the subsequent final pairs too.
+//
+// Scenarios that produce an orphan response (no prior request on the
+// stack) leave step.ExpectedCSeqMethod = "" — validation is skipped
+// for that step rather than failing loudly. This is the explicit v1
+// limitation called out in the plan; the next iteration can promote
+// it to a warning if scenarios benefit.
+func (r *Runner) applyCSeqPairing(step *types.Step) {
+	dlg := r.dm.ActiveName()
+	switch step.Type {
+	case types.StepTypeSend:
+		if strings.EqualFold(step.Method, "ACK") {
+			// ACK retires its corresponding INVITE. Only pop if
+			// the top of the stack actually IS an INVITE — a stray
+			// or test-malformed ACK must not poison the pairing
+			// of an unrelated pending request (e.g. a BYE that
+			// hasn't been answered yet).
+			key := cseqKey{dialog: dlg, from: step.From, to: step.To}
+			r.cseqPopIfInvite(key)
+			return
+		}
+		key := cseqKey{dialog: dlg, from: step.From, to: step.To}
+		r.cseqPending[key] = append(r.cseqPending[key], step.Method)
+	case types.StepTypeResponse:
+		key := cseqKey{dialog: dlg, from: step.To, to: step.From} // reverse
+		stack := r.cseqPending[key]
+		if len(stack) == 0 {
+			return
+		}
+		step.ExpectedCSeqMethod = stack[len(stack)-1]
+		if step.StatusCode >= 200 {
+			r.cseqPending[key] = stack[:len(stack)-1]
+		}
+		// Stamp the dialog onto the resolved step so the wire-side
+		// Call-ID scoping in Diago.matchMsg kicks in even for
+		// manually-constructed TestDefinition values whose response
+		// steps don't carry Dialog explicitly. The parser already
+		// stamps step.Dialog on inherited Mermaid steps; this
+		// closes the manual-construction parity gap.
+		if step.Dialog == "" && dlg != "" {
+			step.Dialog = dlg
+		}
+	}
+}
+
+// cseqPopIfInvite pops the top of the stack only when it is "INVITE".
+// Used for ACK steps: ACK retires its corresponding INVITE, but a
+// stray ACK must not retire an unrelated pending request such as a
+// BYE awaiting its response. Safe on empty stacks.
+func (r *Runner) cseqPopIfInvite(key cseqKey) {
+	stack := r.cseqPending[key]
+	if len(stack) == 0 {
+		return
+	}
+	if !strings.EqualFold(stack[len(stack)-1], "INVITE") {
+		return
+	}
+	r.cseqPending[key] = stack[:len(stack)-1]
 }
 
 // getSTIRResult returns the STIR/SHAKEN verification result for the

@@ -751,6 +751,138 @@ func TestParseIdentityAssertAnnotation(t *testing.T) {
 	assert.Empty(t, td.Warnings, "identity assertions should not produce warnings")
 }
 
+func TestParseCSeqOverride(t *testing.T) {
+	t.Run("plain method override", func(t *testing.T) {
+		input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  %% @cseq BYE
+`
+		td, err := Parse(input)
+		require.NoError(t, err)
+		require.Len(t, td.Steps, 2)
+		assert.Empty(t, td.Steps[0].CSeqOverride, "INVITE step should not be tagged")
+		assert.Equal(t, "BYE", td.Steps[1].CSeqOverride, "200 OK should carry the override")
+		assert.Empty(t, td.Warnings, "valid override should not warn")
+	})
+
+	t.Run("skip sentinel normalized", func(t *testing.T) {
+		input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  %% @cseq SKIP
+`
+		td, err := Parse(input)
+		require.NoError(t, err)
+		assert.Equal(t, "skip", td.Steps[1].CSeqOverride, "SKIP should be normalized to lowercase skip")
+		assert.Empty(t, td.Warnings)
+	})
+
+	t.Run("bare @cseq with no value warns", func(t *testing.T) {
+		input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  %% @cseq
+`
+		td, err := Parse(input)
+		require.NoError(t, err)
+		assert.Empty(t, td.Steps[1].CSeqOverride)
+		require.NotEmpty(t, td.Warnings)
+		assert.Contains(t, td.Warnings[0], "@cseq with no value")
+	})
+
+	t.Run("duplicate @cseq emits warning, last value wins", func(t *testing.T) {
+		input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  %% @cseq BYE
+  %% @cseq CANCEL
+`
+		td, err := Parse(input)
+		require.NoError(t, err)
+		assert.Equal(t, "CANCEL", td.Steps[1].CSeqOverride, "last value wins")
+		require.NotEmpty(t, td.Warnings)
+		assert.Contains(t, td.Warnings[0], "duplicate @cseq")
+	})
+
+	t.Run("unknown SIP method stored as literal", func(t *testing.T) {
+		input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  %% @cseq TRANSFER
+`
+		td, err := Parse(input)
+		require.NoError(t, err)
+		assert.Equal(t, "TRANSFER", td.Steps[1].CSeqOverride, "literal value preserved for forward compat")
+	})
+
+	t.Run("@cseq on outbound request step warns (no v1 effect)", func(t *testing.T) {
+		input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @cseq BYE
+`
+		td, err := Parse(input)
+		require.NoError(t, err)
+		assert.Equal(t, "BYE", td.Steps[0].CSeqOverride, "field still populated for forward compat")
+		require.NotEmpty(t, td.Warnings)
+		assert.Contains(t, td.Warnings[0], "request step")
+		assert.Contains(t, td.Warnings[0], "has no effect")
+	})
+
+	t.Run("@cseq skip on outbound request step also warns", func(t *testing.T) {
+		input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @cseq skip
+`
+		td, err := Parse(input)
+		require.NoError(t, err)
+		assert.Equal(t, "skip", td.Steps[0].CSeqOverride)
+		require.NotEmpty(t, td.Warnings, "skip on request step should still warn (validation runs on responses only)")
+	})
+}
+
 func TestParseUnknownAssertWarning(t *testing.T) {
 	input := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp

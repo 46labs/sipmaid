@@ -117,6 +117,18 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 				currentDialog = attr.value
 				continue
 			}
+			// CSeq override (post-message): attach to the most
+			// recent step. @cseq is a receive-side validation
+			// override only — it does not alter what the test
+			// sends, it only changes what the validator accepts.
+			if attr.key == "cseq" {
+				if lastStepIndex < 0 {
+					td.Warnings = append(td.Warnings, fmt.Sprintf("@cseq %q before any step; ignored", attr.value))
+					continue
+				}
+				applyCSeqOverride(&td.Steps[lastStepIndex], attr.value, &td.Warnings)
+				continue
+			}
 			pending = append(pending, attr)
 			continue
 		}
@@ -508,6 +520,34 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 		case "stir_trust_anchors":
 			p.STIRTrustAnchorsFile = v
 		}
+	}
+}
+
+// applyCSeqOverride handles the `@cseq <method>` / `@cseq skip`
+// annotation. Trims whitespace, normalizes "skip" case-insensitively,
+// warns on malformed input (bare/whitespace value), warns on a
+// duplicate annotation (last-write-wins), and warns when applied to
+// a request step (sender-side override is not supported in this
+// release).
+func applyCSeqOverride(step *types.Step, raw string, warnings *[]string) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		*warnings = append(*warnings, "@cseq with no value; ignored")
+		return
+	}
+	if strings.EqualFold(v, "skip") {
+		v = "skip"
+	}
+	if step.CSeqOverride != "" {
+		*warnings = append(*warnings, fmt.Sprintf("duplicate @cseq annotation on step %d; using the last value %q", step.Index, v))
+	}
+	step.CSeqOverride = v
+	if step.Type == types.StepTypeSend {
+		// CSeq validation only runs on response steps. An @cseq
+		// annotation on an outbound request step is recorded for
+		// forward compatibility but has no v1 effect — warn so the
+		// scenario author knows their intent is not honored.
+		*warnings = append(*warnings, fmt.Sprintf("@cseq %q on request step %d: CSeq validation only runs on response steps; this override has no effect in this release", v, step.Index))
 	}
 }
 
