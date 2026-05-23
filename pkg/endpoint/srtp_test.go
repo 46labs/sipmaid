@@ -19,17 +19,20 @@ func TestDiagoSDESSRTPBothSides(t *testing.T) {
 
 	recFile := "/tmp/sipmaid-test-srtp-both-rec.wav"
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	// Both sides use SDES-SRTP.
 	uas := NewDiago("UAS")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC" {
-			return "127.0.0.1:15070"
+			return uacAddr
 		}
 		return ""
 	})
 	err := uas.Start(ctx, types.Participant{
 		Name:       "UAS",
-		Bind:       "127.0.0.1:15072",
+		Bind:       uasAddr,
 		Transport:  "udp",
 		SRTP:       "sdes",
 		SRTPCrypto: "AES_CM_128_HMAC_SHA1_80",
@@ -42,13 +45,13 @@ func TestDiagoSDESSRTPBothSides(t *testing.T) {
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
-			return "127.0.0.1:15072"
+			return uasAddr
 		}
 		return ""
 	})
 	err = uac.Start(ctx, types.Participant{
 		Name:       "UAC",
-		Bind:       "127.0.0.1:15070",
+		Bind:       uacAddr,
 		Transport:  "udp",
 		SRTP:       "sdes",
 		SRTPCrypto: "AES_CM_128_HMAC_SHA1_80",
@@ -145,17 +148,20 @@ func TestDiagoSDESSRTP(t *testing.T) {
 
 	recFile := "/tmp/sipmaid-test-srtp-rec.wav"
 
-	// 1. Start UAS on 127.0.0.1:15086 — plain RTP (no SRTP).
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
+	// UAS — plain RTP (no SRTP).
 	uas := NewDiago("UAS")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC" {
-			return "127.0.0.1:15084"
+			return uacAddr
 		}
 		return ""
 	})
 	err := uas.Start(ctx, types.Participant{
 		Name:      "UAS",
-		Bind:      "127.0.0.1:15086",
+		Bind:      uasAddr,
 		Transport: "udp",
 	})
 	if err != nil {
@@ -163,17 +169,17 @@ func TestDiagoSDESSRTP(t *testing.T) {
 	}
 	defer uas.Stop()
 
-	// 2. Start UAC on 127.0.0.1:15084 — SDES-SRTP.
+	// UAC — SDES-SRTP.
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
-			return "127.0.0.1:15086"
+			return uasAddr
 		}
 		return ""
 	})
 	err = uac.Start(ctx, types.Participant{
 		Name:       "UAC",
-		Bind:       "127.0.0.1:15084",
+		Bind:       uacAddr,
 		Transport:  "udp",
 		SRTP:       "sdes",
 		SRTPCrypto: "AES_CM_128_HMAC_SHA1_80",

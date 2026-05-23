@@ -794,22 +794,16 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 	}
 }
 
-// cleanupDialogs gates the post-test cleanup-BYE attempt on dialog state.
+// cleanupDialogs sends a best-effort BYE on dialogs in an
+// established, BYE-able phase (Answered/Held/Updating). See
+// cleanupEligible for the exact set and why Answering / Ending /
+// terminal / pre-establishment phases are excluded.
 //
-// Scope of this function: iteration honesty + skipping the unconditional
-// 500ms sleep on tests that have nothing to clean up. It does NOT make the
-// cleanup-BYE actually transmit — `sendRequest` still bails on the empty
-// `step.To` (returns an error which is discarded here). A future change is
-// needed to either expose a `CleanupDialog()` on the Endpoint interface or
-// to let `sendRequest` derive the target from `dialog.RemoteURI` when
-// `step.To` is empty. Tracking: see open issues / outstanding-observations list.
-//
-// On the predicate: gating on `ds.Established` alone is loose because phase
-// can advance to PhaseTerminating/Terminated while Established stays sticky
-// (pkg/dialog/state.go:45). But the FSM is currently dormant — Phase stays
-// at PhaseInit for every dialog because nothing calls state.Transition().
-// Once the FSM is wired (separate outstanding observation), tighten this
-// predicate to `Established && Phase in {Answered, Held, Updating}`.
+// The cleanup BYE itself still bails inside Diago.sendRequest because
+// the synthetic step has empty step.To/From — closing that path so
+// the BYE actually transmits is queued as a follow-up (track on the
+// cluster roadmap). Today this function exists primarily to skip the
+// 500ms sleep on tests with nothing to clean up.
 func (r *Runner) cleanupDialogs(ctx context.Context) {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -821,21 +815,41 @@ func (r *Runner) cleanupDialogs(ctx context.Context) {
 			continue
 		}
 		ds := dm.Active()
-		if ds == nil || !ds.Established {
+		if ds == nil || !cleanupEligible(ds) {
 			continue
 		}
 		byeStep := types.Step{
 			Method: "BYE",
 			Type:   types.StepTypeSend,
 		}
-		// Send errors are discarded — cleanup is post-test best-effort.
-		// In current code, this errors on empty step.To; see scope note above.
 		_ = ep.Send(cleanupCtx, byeStep)
 		attempted = true
 	}
 	if attempted {
-		// Brief wait so any BYE responses can land before the audit runs.
+		// Brief wait so any BYE responses can land before audit.
 		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// cleanupEligible reports whether a dialog needs a cleanup BYE.
+//
+// PhaseAnswering is intentionally excluded: the ACK hasn't completed
+// yet (RFC 3261 §13.2.2.4 — UAC must ACK before sending in-dialog
+// requests; UAS must observe ACK before considering the dialog
+// confirmed). A cleanup BYE before ACK is not the right recovery
+// path; the cleanup pass would need to be role-aware to first ACK
+// then BYE.
+//
+// PhaseEnding is also excluded: a BYE is already in flight there;
+// sending another from cleanup is a protocol error.
+func cleanupEligible(ds *dialog.State) bool {
+	switch ds.CurrentPhase() {
+	case dialog.PhaseAnswered,
+		dialog.PhaseHeld,
+		dialog.PhaseUpdating:
+		return true
+	default:
+		return false
 	}
 }
 

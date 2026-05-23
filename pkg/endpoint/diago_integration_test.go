@@ -17,17 +17,19 @@ func TestDiagoUACInviteUAS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// 1. Start UAS on 127.0.0.1:15062
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC" {
-			return "127.0.0.1:15060"
+			return uacAddr
 		}
 		return ""
 	})
 	err := uas.Start(ctx, types.Participant{
 		Name:      "UAS",
-		Bind:      "127.0.0.1:15062",
+		Bind:      uasAddr,
 		Transport: "udp",
 	})
 	if err != nil {
@@ -35,17 +37,16 @@ func TestDiagoUACInviteUAS(t *testing.T) {
 	}
 	defer uas.Stop()
 
-	// 2. Start UAC on 127.0.0.1:15060
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
-			return "127.0.0.1:15062"
+			return uasAddr
 		}
 		return ""
 	})
 	err = uac.Start(ctx, types.Participant{
 		Name:      "UAC",
-		Bind:      "127.0.0.1:15060",
+		Bind:      uacAddr,
 		Transport: "udp",
 	})
 	if err != nil {
@@ -181,17 +182,19 @@ func TestDiagoSDPExchange(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// 1. Start UAS on 127.0.0.1:15092
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC" {
-			return "127.0.0.1:15090"
+			return uacAddr
 		}
 		return ""
 	})
 	err := uas.Start(ctx, types.Participant{
 		Name:      "UAS",
-		Bind:      "127.0.0.1:15092",
+		Bind:      uasAddr,
 		Transport: "udp",
 	})
 	if err != nil {
@@ -205,17 +208,16 @@ func TestDiagoSDPExchange(t *testing.T) {
 	}
 	t.Logf("UAS media session created, local RTP addr: %s", uas.mediaSess.Laddr.String())
 
-	// 2. Start UAC on 127.0.0.1:15090
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
-			return "127.0.0.1:15092"
+			return uasAddr
 		}
 		return ""
 	})
 	err = uac.Start(ctx, types.Participant{
 		Name:      "UAC",
-		Bind:      "127.0.0.1:15090",
+		Bind:      uacAddr,
 		Transport: "udp",
 	})
 	if err != nil {
@@ -374,17 +376,19 @@ func TestDiagoMediaPlayback(t *testing.T) {
 
 	recFile := "/tmp/sipmaid-test-rec.wav"
 
-	// 1. Start UAS on 127.0.0.1:15096
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC" {
-			return "127.0.0.1:15094"
+			return uacAddr
 		}
 		return ""
 	})
 	err := uas.Start(ctx, types.Participant{
 		Name:      "UAS",
-		Bind:      "127.0.0.1:15096",
+		Bind:      uasAddr,
 		Transport: "udp",
 	})
 	if err != nil {
@@ -392,17 +396,16 @@ func TestDiagoMediaPlayback(t *testing.T) {
 	}
 	defer uas.Stop()
 
-	// 2. Start UAC on 127.0.0.1:15094
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
-			return "127.0.0.1:15096"
+			return uasAddr
 		}
 		return ""
 	})
 	err = uac.Start(ctx, types.Participant{
 		Name:      "UAC",
-		Bind:      "127.0.0.1:15094",
+		Bind:      uacAddr,
 		Transport: "udp",
 	})
 	if err != nil {
@@ -531,15 +534,18 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS-fsm")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC-fsm" {
-			return "127.0.0.1:15080"
+			return uacAddr
 		}
 		return ""
 	})
 	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS-fsm", Bind: "127.0.0.1:15081", Transport: "udp",
+		Name: "UAS-fsm", Bind: uasAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
@@ -548,12 +554,12 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	uac := NewDiago("UAC-fsm")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS-fsm" {
-			return "127.0.0.1:15081"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
-		Name: "UAC-fsm", Bind: "127.0.0.1:15080", Transport: "udp",
+		Name: "UAC-fsm", Bind: uacAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
@@ -651,15 +657,18 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS-uasfsm")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC-uasfsm" {
-			return "127.0.0.1:15082"
+			return uacAddr
 		}
 		return ""
 	})
 	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS-uasfsm", Bind: "127.0.0.1:15083", Transport: "udp",
+		Name: "UAS-uasfsm", Bind: uasAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
@@ -668,12 +677,12 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	uac := NewDiago("UAC-uasfsm")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS-uasfsm" {
-			return "127.0.0.1:15083"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
-		Name: "UAC-uasfsm", Bind: "127.0.0.1:15082", Transport: "udp",
+		Name: "UAC-uasfsm", Bind: uacAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
@@ -769,15 +778,18 @@ func TestDiagoUASFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS-route2")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC-route2" {
-			return "127.0.0.1:15092"
+			return uacAddr
 		}
 		return ""
 	})
 	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS-route2", Bind: "127.0.0.1:15093", Transport: "udp",
+		Name: "UAS-route2", Bind: uasAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
@@ -786,12 +798,12 @@ func TestDiagoUASFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	uac := NewDiago("UAC-route2")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS-route2" {
-			return "127.0.0.1:15093"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
-		Name: "UAC-route2", Bind: "127.0.0.1:15092", Transport: "udp",
+		Name: "UAC-route2", Bind: uacAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
@@ -850,15 +862,18 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS-route")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC-route" {
-			return "127.0.0.1:15090"
+			return uacAddr
 		}
 		return ""
 	})
 	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS-route", Bind: "127.0.0.1:15091", Transport: "udp",
+		Name: "UAS-route", Bind: uasAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
@@ -867,12 +882,12 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	uac := NewDiago("UAC-route")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS-route" {
-			return "127.0.0.1:15091"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
-		Name: "UAC-route", Bind: "127.0.0.1:15090", Transport: "udp",
+		Name: "UAC-route", Bind: uacAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
@@ -978,20 +993,19 @@ func TestDiagoTLSEndpointAcceptsInbound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	addr := freeTCPPort(t)
+
 	// "UAC"-named endpoint over TLS — pre-Round-6, this would NOT bind a
 	// TLS listener. Post-Round-6, the listener is always bound.
 	d := NewDiago("UAC")
 	if err := d.Start(ctx, types.Participant{
-		Name: "UAC", Bind: "127.0.0.1:15071", Transport: "tls",
+		Name: "UAC", Bind: addr, Transport: "tls",
 	}); err != nil {
 		t.Fatalf("Start UAC over TLS: %v", err)
 	}
 	defer d.Stop()
 
-	// Brief settle: ListenAndServeTLS runs in a goroutine; the Start path
-	// waits on listenReady before returning for the TLS case, so dialing
-	// immediately should succeed. Add a tiny retry only if needed.
-	conn, err := tls.Dial("tcp", "127.0.0.1:15071", &tls.Config{InsecureSkipVerify: true})
+	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatalf("inbound TLS dial to UAC endpoint failed (listener not bound?): %v", err)
 	}
@@ -1018,15 +1032,18 @@ func TestDiagoNamedDialogCallIDAndCSeq(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC" {
-			return "127.0.0.1:15060"
+			return uacAddr
 		}
 		return ""
 	})
 	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS", Bind: "127.0.0.1:15062", Transport: "udp",
+		Name: "UAS", Bind: uasAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
@@ -1035,12 +1052,12 @@ func TestDiagoNamedDialogCallIDAndCSeq(t *testing.T) {
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
-			return "127.0.0.1:15062"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
-		Name: "UAC", Bind: "127.0.0.1:15060", Transport: "udp",
+		Name: "UAC", Bind: uacAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}

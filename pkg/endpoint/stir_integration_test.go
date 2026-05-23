@@ -95,16 +95,19 @@ func TestDiagoSTIRSignVerify(t *testing.T) {
 
 	certFile, keyFile, caFile := makeSTIRMaterial(t, t.TempDir())
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC" {
-			return "127.0.0.1:15170"
+			return uacAddr
 		}
 		return ""
 	})
 	if err := uas.Start(ctx, types.Participant{
 		Name:                 "UAS",
-		Bind:                 "127.0.0.1:15172",
+		Bind:                 uasAddr,
 		Transport:            "udp",
 		STIRTrustAnchorsFile: caFile,
 	}); err != nil {
@@ -115,13 +118,13 @@ func TestDiagoSTIRSignVerify(t *testing.T) {
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
-			return "127.0.0.1:15172"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
 		Name:         "UAC",
-		Bind:         "127.0.0.1:15170",
+		Bind:         uacAddr,
 		Transport:    "udp",
 		STIRCertFile: certFile,
 		STIRKeyFile:  keyFile,
@@ -186,10 +189,13 @@ func TestDiagoSTIRWrongTrustAnchorRejects(t *testing.T) {
 	// Different CA — does not chain to signerCert.
 	_, _, wrongCA := makeSTIRMaterial(t, t.TempDir())
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string { return "127.0.0.1:15180" })
+	uas.SetTargetResolver(func(name string) string { return uacAddr })
 	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS", Bind: "127.0.0.1:15182", Transport: "udp",
+		Name: "UAS", Bind: uasAddr, Transport: "udp",
 		STIRTrustAnchorsFile: wrongCA,
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
@@ -199,12 +205,12 @@ func TestDiagoSTIRWrongTrustAnchorRejects(t *testing.T) {
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
-			return "127.0.0.1:15182"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
-		Name: "UAC", Bind: "127.0.0.1:15180", Transport: "udp",
+		Name: "UAC", Bind: uacAddr, Transport: "udp",
 		STIRCertFile: signerCert, STIRKeyFile: signerKey,
 		STIRCertURL: "https://test.example/leaf.pem", STIRAttest: "B",
 	}); err != nil {

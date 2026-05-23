@@ -25,15 +25,18 @@ func TestDiagoUASAckRoutingRace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS-ackroute")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC-ackroute" {
-			return "127.0.0.1:15340"
+			return uacAddr
 		}
 		return ""
 	})
 	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS-ackroute", Bind: "127.0.0.1:15341", Transport: "udp",
+		Name: "UAS-ackroute", Bind: uasAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
@@ -42,12 +45,12 @@ func TestDiagoUASAckRoutingRace(t *testing.T) {
 	uac := NewDiago("UAC-ackroute")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS-ackroute" {
-			return "127.0.0.1:15341"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
-		Name: "UAC-ackroute", Bind: "127.0.0.1:15340", Transport: "udp",
+		Name: "UAC-ackroute", Bind: uacAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
@@ -87,14 +90,12 @@ func TestDiagoUASAckRoutingRace(t *testing.T) {
 		t.Fatalf("UAC ACK: %v", err)
 	}
 
-	// Settle for the ACK to land at UAS.
-	time.Sleep(150 * time.Millisecond)
-
-	// The originating "default" dialog must have advanced to Answered
-	// (EventAckReceived routed correctly).
-	if got := uas.DialogManager().Get("default").CurrentPhase(); got != dialog.PhaseAnswered {
-		t.Errorf("default dialog post-ACK phase: got %q, want %q (ACK misrouted to active dialog?)",
-			got, dialog.PhaseAnswered)
+	// Wait for ACK to land at UAS and fire EventAckReceived. Use
+	// WaitForPhase for determinism — no sleep loops.
+	waitCtx, waitCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer waitCancel()
+	if err := uas.DialogManager().Get("default").WaitForPhase(waitCtx, dialog.PhaseAnswered); err != nil {
+		t.Errorf("default dialog WaitForPhase(Answered): %v (ACK misrouted to active dialog?)", err)
 	}
 	// "transfer" must remain pristine.
 	if got := uas.DialogManager().Get("transfer").CurrentPhase(); got != dialog.PhaseInit {

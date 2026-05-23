@@ -17,15 +17,18 @@ func TestDiagoUACRoleSetOnInviteSend(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS-role")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC-role" {
-			return "127.0.0.1:15310"
+			return uacAddr
 		}
 		return ""
 	})
 	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS-role", Bind: "127.0.0.1:15311", Transport: "udp",
+		Name: "UAS-role", Bind: uasAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
@@ -34,12 +37,12 @@ func TestDiagoUACRoleSetOnInviteSend(t *testing.T) {
 	uac := NewDiago("UAC-role")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS-role" {
-			return "127.0.0.1:15311"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
-		Name: "UAC-role", Bind: "127.0.0.1:15310", Transport: "udp",
+		Name: "UAC-role", Bind: uacAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
@@ -69,15 +72,18 @@ func TestDiagoTryingRingingEarly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS-prov")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC-prov" {
-			return "127.0.0.1:15320"
+			return uacAddr
 		}
 		return ""
 	})
 	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS-prov", Bind: "127.0.0.1:15321", Transport: "udp",
+		Name: "UAS-prov", Bind: uasAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
@@ -86,12 +92,12 @@ func TestDiagoTryingRingingEarly(t *testing.T) {
 	uac := NewDiago("UAC-prov")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS-prov" {
-			return "127.0.0.1:15321"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
-		Name: "UAC-prov", Bind: "127.0.0.1:15320", Transport: "udp",
+		Name: "UAC-prov", Bind: uacAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
@@ -189,15 +195,18 @@ func TestDiagoUASReinviteReceived(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
 	uas := NewDiago("UAS-reinv")
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC-reinv" {
-			return "127.0.0.1:15330"
+			return uacAddr
 		}
 		return ""
 	})
 	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS-reinv", Bind: "127.0.0.1:15331", Transport: "udp",
+		Name: "UAS-reinv", Bind: uasAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
@@ -206,12 +215,12 @@ func TestDiagoUASReinviteReceived(t *testing.T) {
 	uac := NewDiago("UAC-reinv")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS-reinv" {
-			return "127.0.0.1:15331"
+			return uasAddr
 		}
 		return ""
 	})
 	if err := uac.Start(ctx, types.Participant{
-		Name: "UAC-reinv", Bind: "127.0.0.1:15330", Transport: "udp",
+		Name: "UAC-reinv", Bind: uacAddr, Transport: "udp",
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}

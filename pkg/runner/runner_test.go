@@ -1391,23 +1391,97 @@ func TestCleanupDialogsGating(t *testing.T) {
 			wantSends: 0,
 		},
 		{
-			name: "active dialog but not Established — skipped",
+			name: "PhaseInit dialog — skipped (pre-establishment)",
 			setup: func() endpoint.Endpoint {
-				ep := newMockWithDialog("not-established")
+				ep := newMockWithDialog("init")
 				ep.dm.Set("default")
 				return ep
 			},
 			wantSends: 0,
 		},
 		{
-			name: "Established dialog — BYE attempted",
+			name: "PhaseAnswered dialog — BYE attempted",
 			setup: func() endpoint.Endpoint {
-				ep := newMockWithDialog("established")
+				ep := newMockWithDialog("answered")
 				ep.dm.Set("default")
-				ep.dm.Active().Established = true
+				ds := ep.dm.Active()
+				_ = ds.Transition(dialog.EventInviteSent)
+				_ = ds.Transition(dialog.EventAnswered)
+				_ = ds.Transition(dialog.EventAckSent)
 				return ep
 			},
 			wantSends: 1,
+		},
+		{
+			name: "PhaseHeld dialog — BYE attempted",
+			setup: func() endpoint.Endpoint {
+				ep := newMockWithDialog("held")
+				ep.dm.Set("default")
+				ds := ep.dm.Active()
+				_ = ds.Transition(dialog.EventInviteSent)
+				_ = ds.Transition(dialog.EventAnswered)
+				_ = ds.Transition(dialog.EventAckSent)
+				_ = ds.Transition(dialog.EventReInviteSent)
+				_ = ds.Transition(dialog.EventHeld)
+				return ep
+			},
+			wantSends: 1,
+		},
+		{
+			name: "PhaseAnswering dialog — skipped (mid-establishment, ACK pending)",
+			setup: func() endpoint.Endpoint {
+				ep := newMockWithDialog("answering")
+				ep.dm.Set("default")
+				ds := ep.dm.Active()
+				_ = ds.Transition(dialog.EventInviteSent)
+				_ = ds.Transition(dialog.EventAnswered)
+				// Intentionally NOT firing EventAckSent — stays in Answering.
+				return ep
+			},
+			wantSends: 0,
+		},
+		{
+			name: "PhaseEnding dialog — skipped (BYE already in flight)",
+			setup: func() endpoint.Endpoint {
+				ep := newMockWithDialog("ending")
+				ep.dm.Set("default")
+				ds := ep.dm.Active()
+				_ = ds.Transition(dialog.EventInviteSent)
+				_ = ds.Transition(dialog.EventAnswered)
+				_ = ds.Transition(dialog.EventAckSent)
+				_ = ds.Transition(dialog.EventBye)
+				// Intentionally NOT firing EventByeOK — stays in Ending.
+				return ep
+			},
+			wantSends: 0,
+		},
+		{
+			name: "PhaseTerminated dialog — skipped (already torn down)",
+			setup: func() endpoint.Endpoint {
+				ep := newMockWithDialog("terminated")
+				ep.dm.Set("default")
+				ds := ep.dm.Active()
+				_ = ds.Transition(dialog.EventInviteSent)
+				_ = ds.Transition(dialog.EventAnswered)
+				_ = ds.Transition(dialog.EventAckSent)
+				_ = ds.Transition(dialog.EventBye)
+				_ = ds.Transition(dialog.EventByeOK)
+				return ep
+			},
+			wantSends: 0,
+		},
+		{
+			name: "PhaseCancelled dialog — skipped (cancel-aborted)",
+			setup: func() endpoint.Endpoint {
+				ep := newMockWithDialog("cancelled")
+				ep.dm.Set("default")
+				ds := ep.dm.Active()
+				_ = ds.Transition(dialog.EventInviteSent)
+				_ = ds.Transition(dialog.EventCancelled)
+				_ = ds.Transition(dialog.EventCancelConfirmed)
+				return ep
+			},
+			wantSends: 0,
 		},
 	}
 
