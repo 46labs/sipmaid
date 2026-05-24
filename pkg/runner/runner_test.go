@@ -1405,6 +1405,7 @@ func TestCleanupDialogsGating(t *testing.T) {
 				ep := newMockWithDialog("answered")
 				ep.dm.Set("default")
 				ds := ep.dm.Active()
+				ds.PeerName = "peer"
 				_ = ds.Transition(dialog.EventInviteSent)
 				_ = ds.Transition(dialog.EventAnswered)
 				_ = ds.Transition(dialog.EventAckSent)
@@ -1418,6 +1419,7 @@ func TestCleanupDialogsGating(t *testing.T) {
 				ep := newMockWithDialog("held")
 				ep.dm.Set("default")
 				ds := ep.dm.Active()
+				ds.PeerName = "peer"
 				_ = ds.Transition(dialog.EventInviteSent)
 				_ = ds.Transition(dialog.EventAnswered)
 				_ = ds.Transition(dialog.EventAckSent)
@@ -1426,6 +1428,19 @@ func TestCleanupDialogsGating(t *testing.T) {
 				return ep
 			},
 			wantSends: 1,
+		},
+		{
+			name: "PeerName empty — skipped (cannot route BYE)",
+			setup: func() endpoint.Endpoint {
+				ep := newMockWithDialog("orphan")
+				ep.dm.Set("default")
+				ds := ep.dm.Active()
+				_ = ds.Transition(dialog.EventInviteSent)
+				_ = ds.Transition(dialog.EventAnswered)
+				_ = ds.Transition(dialog.EventAckSent)
+				return ep
+			},
+			wantSends: 0,
 		},
 		{
 			name: "PhaseAnswering dialog — skipped (mid-establishment, ACK pending)",

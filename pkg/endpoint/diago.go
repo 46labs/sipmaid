@@ -983,6 +983,13 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	ds := d.dialogs.Active()
 	inDialog := ds.Established
 
+	// Capture the peer participant name on the first INVITE so the
+	// runner cleanup can construct a routable BYE without re-parsing
+	// dialog identity from headers.
+	if method == sip.INVITE && !inDialog && ds.PeerName == "" && step.To != "" {
+		ds.PeerName = step.To
+	}
+
 	// Resolve the target address.
 	targetAddr := d.resolveTarget(step.To)
 	if targetAddr == "" {

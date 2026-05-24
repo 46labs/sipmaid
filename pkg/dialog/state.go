@@ -163,6 +163,11 @@ type State struct {
 	RemoteURI      string   // Remote Contact URI as string
 	Established    bool     // true after 2xx + ACK
 	LastInviteCSeq uint32   // CSeq of the last INVITE (for ACK reuse)
+	// PeerName is the participant name of the dialog peer (resolved
+	// through the endpoint's target resolver). Captured at INVITE
+	// send time on the UAC side. Used by runner cleanup to construct
+	// a syntactically valid BYE that resolveTarget can actually route.
+	PeerName string
 }
 
 // CurrentPhase returns the dialog's current FSM phase. Safe for

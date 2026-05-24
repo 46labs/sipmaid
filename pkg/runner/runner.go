@@ -799,17 +799,16 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 // cleanupEligible for the exact set and why Answering / Ending /
 // terminal / pre-establishment phases are excluded.
 //
-// The cleanup BYE itself still bails inside Diago.sendRequest because
-// the synthetic step has empty step.To/From — closing that path so
-// the BYE actually transmits is queued as a follow-up (track on the
-// cluster roadmap). Today this function exists primarily to skip the
-// 500ms sleep on tests with nothing to clean up.
+// The BYE is built with step.From = sender endpoint name and
+// step.To = ds.PeerName (captured at the originating INVITE).
+// Endpoints without a captured peer (UAS-only legs) are skipped —
+// BYE from one side is sufficient to terminate the dialog.
 func (r *Runner) cleanupDialogs(ctx context.Context) {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	attempted := false
-	for _, ep := range r.endpoints {
+	for name, ep := range r.endpoints {
 		dm := ep.DialogManager()
 		if dm == nil {
 			continue
@@ -818,9 +817,14 @@ func (r *Runner) cleanupDialogs(ctx context.Context) {
 		if ds == nil || !cleanupEligible(ds) {
 			continue
 		}
+		if ds.PeerName == "" {
+			continue
+		}
 		byeStep := types.Step{
 			Method: "BYE",
 			Type:   types.StepTypeSend,
+			From:   name,
+			To:     ds.PeerName,
 		}
 		_ = ep.Send(cleanupCtx, byeStep)
 		attempted = true
