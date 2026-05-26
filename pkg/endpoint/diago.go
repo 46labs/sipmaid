@@ -1134,6 +1134,10 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	if err := applyStepPayload(step,
 		func(b []byte) { req.SetBody(b) },
 		func(name, val string) { req.AppendHeader(sip.NewHeader(name, val)) },
+		func(name, val string) {
+			req.RemoveHeader(name)
+			req.AppendHeader(sip.NewHeader(name, val))
+		},
 	); err != nil {
 		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
 	}
@@ -1577,6 +1581,10 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	if err := applyStepPayload(step,
 		func(b []byte) { res.SetBody(b) },
 		func(name, val string) { res.AppendHeader(sip.NewHeader(name, val)) },
+		func(name, val string) {
+			res.RemoveHeader(name)
+			res.AppendHeader(sip.NewHeader(name, val))
+		},
 	); err != nil {
 		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
 	}
@@ -2409,7 +2417,11 @@ func resolveBodyContent(sb *types.BodyConfig) (string, error) {
 // the SDP generation site in sendRequest/sendResponse, where we KNOW the body
 // is SDP because we just generated it. This avoids content-sniffing bugs where
 // any body starting with "v=" would be incorrectly rewritten.
-func applyStepPayload(step types.Step, setBody func([]byte), appendHeader func(string, string)) error {
+//
+// Content-Type uses replaceHeader (upsert) because diago has already attached
+// a default Content-Type for INVITE bodies; appending again produces a
+// duplicate header that strict parsers (FreeSWITCH) reject as 400.
+func applyStepPayload(step types.Step, setBody func([]byte), appendHeader, replaceHeader func(string, string)) error {
 	// Apply custom headers (skip pseudo-headers).
 	for name, value := range step.Headers {
 		if name == "From-User" || name == "To-User" {
@@ -2432,7 +2444,7 @@ func applyStepPayload(step types.Step, setBody func([]byte), appendHeader func(s
 		if content != "" {
 			setBody([]byte(content))
 			if step.StructuredBody.ContentType != "" {
-				appendHeader("Content-Type", step.StructuredBody.ContentType)
+				replaceHeader("Content-Type", step.StructuredBody.ContentType)
 			}
 		}
 	}

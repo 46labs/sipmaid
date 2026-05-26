@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,6 +207,7 @@ func TestApplyStepPayloadDoesNotTouchBody(t *testing.T) {
 	err := applyStepPayload(step,
 		func(b []byte) { resultBody = b },
 		func(name, val string) {},
+		func(name, val string) {},
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -228,6 +230,7 @@ func TestApplyStepPayloadNonSDPBodyNotRewritten(t *testing.T) {
 	err := applyStepPayload(step,
 		func(b []byte) { resultBody = b },
 		func(name, val string) {},
+		func(name, val string) {},
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -239,6 +242,8 @@ func TestApplyStepPayloadNonSDPBodyNotRewritten(t *testing.T) {
 
 func TestApplyStepPayloadStructuredBody(t *testing.T) {
 	// Structured body is applied correctly and SDP field is ignored.
+	// Content-Type goes through replaceHeader, NOT appendHeader, so it
+	// upserts (no duplicate when caller already added a default one).
 	step := types.Step{
 		StructuredBody: &types.BodyConfig{
 			Content:     "custom payload",
@@ -248,10 +253,11 @@ func TestApplyStepPayloadStructuredBody(t *testing.T) {
 	}
 
 	var resultBody []byte
-	var headers []string
+	var appended, replaced []string
 	err := applyStepPayload(step,
 		func(b []byte) { resultBody = b },
-		func(name, val string) { headers = append(headers, name+": "+val) },
+		func(name, val string) { appended = append(appended, name+": "+val) },
+		func(name, val string) { replaced = append(replaced, name+": "+val) },
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -259,14 +265,19 @@ func TestApplyStepPayloadStructuredBody(t *testing.T) {
 	if string(resultBody) != "custom payload" {
 		t.Errorf("expected 'custom payload', got: %q", resultBody)
 	}
-	found := false
-	for _, h := range headers {
+	foundReplaced := false
+	for _, h := range replaced {
 		if h == "Content-Type: text/plain" {
-			found = true
+			foundReplaced = true
 		}
 	}
-	if !found {
-		t.Errorf("expected Content-Type: text/plain header, got: %v", headers)
+	if !foundReplaced {
+		t.Errorf("expected Content-Type: text/plain via replaceHeader, got appended=%v replaced=%v", appended, replaced)
+	}
+	for _, h := range appended {
+		if strings.HasPrefix(h, "Content-Type:") {
+			t.Errorf("Content-Type must not be appended (duplicate risk), got appended=%v", appended)
+		}
 	}
 }
 
