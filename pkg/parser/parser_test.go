@@ -203,6 +203,7 @@ func TestParseMediaStep(t *testing.T) {
   %% @media sendrecv 5s
   %% @media.play audio/reference.wav
   %% @media.verify both
+  %% @media.echoMode true
   %% @media.threshold 0.85
   Note over UAC,UAS: RTP Media
 
@@ -240,6 +241,9 @@ func TestParseMediaStep(t *testing.T) {
 	}
 	if mediaStep.Media.Threshold != 0.85 {
 		t.Errorf("media threshold: got %f", mediaStep.Media.Threshold)
+	}
+	if !mediaStep.Media.EchoMode {
+		t.Errorf("media EchoMode: got %v", mediaStep.Media.EchoMode)
 	}
 }
 

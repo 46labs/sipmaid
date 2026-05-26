@@ -11,10 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/emiago/diago/media"
-
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/emiago/diago/media"
 )
 
 // TransportContext holds transport-layer metadata captured during a SIP connection.
@@ -29,8 +28,10 @@ type Endpoint interface {
 	Start(ctx context.Context, cfg types.Participant) error
 	Send(ctx context.Context, step types.Step) error
 	Expect(ctx context.Context, step types.Step, timeout time.Duration) (types.Step, error)
-	PlayAudio(ctx context.Context, file string) error
+	PlayAudio(ctx context.Context, file string, echoMode bool) error
 	RecordAudio(ctx context.Context, file string) error
+	RtpReader() *media.RTPPacketReader
+	RtpWriter() *media.RTPPacketWriter
 	StopRecording() (string, error)
 	Stop() error
 
@@ -142,7 +143,7 @@ func (m *Mock) Expect(ctx context.Context, _ types.Step, timeout time.Duration) 
 }
 
 // PlayAudio is a no-op for the mock endpoint.
-func (m *Mock) PlayAudio(_ context.Context, _ string) error {
+func (m *Mock) PlayAudio(_ context.Context, _ string, _ bool) error {
 	return nil
 }
 
@@ -158,6 +159,16 @@ func (m *Mock) StopRecording() (string, error) {
 
 // Stop is a no-op for the mock endpoint.
 func (m *Mock) Stop() error {
+	return nil
+}
+
+func (m *Mock) RtpReader() *media.RTPPacketReader {
+	return nil
+}
+func (m *Mock) RtpWriter() *media.RTPPacketWriter {
+	return nil
+}
+func (m *Mock) RtpSession() *media.RTPSession {
 	return nil
 }
 
