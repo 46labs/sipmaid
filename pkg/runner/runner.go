@@ -5,8 +5,10 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/variables"
 	"github.com/emiago/diago/media"
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
 )
 
 const defaultStepTimeout = 5 * time.Second
@@ -499,6 +502,44 @@ func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout tim
 	}
 }
 
+func processUasPackets(e endpoint.Endpoint) {
+	for {
+		buf := make([]byte, media.RTPBufSize)
+		pkt := &rtp.Packet{}
+
+		_, err := e.RtpReader().Reader().ReadRTP(buf, pkt)
+
+		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				println("UAS RTP", "read error", err.Error())
+			}
+			continue
+		}
+
+		if err := e.RtpWriter().Writer().WriteRTP(pkt); err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				println("UAS RTP", "echo write error", err.Error())
+			}
+		}
+	}
+}
+
+func processUacPackets(e endpoint.Endpoint) {
+	for {
+		buf := make([]byte, media.RTPBufSize)
+		pkt := &rtp.Packet{}
+
+		_, err := e.RtpReader().Reader().ReadRTP(buf, pkt)
+
+		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				println("UAC RTP", "read error", err.Error())
+			}
+			continue
+		}
+	}
+}
+
 // executeMedia triggers playback and/or recording on the appropriate
 // endpoints, then optionally compares the recorded audio against the
 // reference file using normalized cross-correlation.
@@ -519,6 +560,16 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// computed separately below into a `recordings` slice to support
 	// verify=both bidirectional recording.
 	var playEP endpoint.Endpoint
+
+	if mc.EchoMode {
+		if ep, ok := r.endpoints[step.From]; ok {
+			go processUacPackets(ep)
+		}
+
+		if ep, ok := r.endpoints[step.To]; ok {
+			go processUasPackets(ep)
+		}
+	}
 
 	if mc.PlayFile != "" {
 		if ep, ok := r.endpoints[step.From]; ok {
@@ -630,7 +681,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			wg.Add(1)
 			go func(p playJob) {
 				defer wg.Done()
-				if err := p.ep.PlayAudio(playCtx, p.file); err != nil && playCtx.Err() == nil {
+				if err := p.ep.PlayAudio(playCtx, p.file, mc.EchoMode); err != nil && playCtx.Err() == nil {
 					errCh <- fmt.Errorf("playback on %q: %w", p.name, err)
 					cancelPlays()
 				}
@@ -1088,7 +1139,6 @@ func cseqMethod(cseq string) string {
 	}
 	return strings.ToUpper(parts[len(parts)-1])
 }
-
 
 // stepTimeout returns the step's configured timeout, or the default of 5s.
 func stepTimeout(step types.Step) time.Duration {

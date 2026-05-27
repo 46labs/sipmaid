@@ -170,6 +170,7 @@ type MediaConfig struct {
 	Verify     MediaVerify
 	Threshold  float64
 	Assertions []MediaAssertRule
+	EchoMode   bool
 }
 
 // --- Assertions ---

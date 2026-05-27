@@ -32,6 +32,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
+const uacParticipant = "UAC"
 
 // LoggedMessage records a SIP message seen by an endpoint (inbound or outbound).
 type LoggedMessage struct {
@@ -117,11 +118,11 @@ type Diago struct {
 	// STIR/SHAKEN identity signing / verification state, populated by
 	// the loader at Start time when the corresponding Participant fields
 	// are set. nil means signing/verification is disabled for this endpoint.
-	stirSignKey       *ecdsa.PrivateKey
-	stirCertURL       string
-	stirAttest        string // SHAKEN attestation "A"/"B"/"C", empty = plain RFC 8224
-	stirTrustAnchors  *x509.CertPool
-	stirCert          *x509.Certificate // local leaf cert, served via the cert URL for verifiers
+	stirSignKey      *ecdsa.PrivateKey
+	stirCertURL      string
+	stirAttest       string // SHAKEN attestation "A"/"B"/"C", empty = plain RFC 8224
+	stirTrustAnchors *x509.CertPool
+	stirCert         *x509.Certificate // local leaf cert, served via the cert URL for verifiers
 	// Last incoming Identity header verification result.
 	lastReceivedSTIR *types.STIRResult
 
@@ -538,6 +539,18 @@ func (d *Diago) SetTargetResolver(resolver func(string) string) {
 // (ACK, BYE, etc.) bypass DNS resolution for known hosts.
 func (d *Diago) SetHostOverrides(overrides map[string]string) {
 	d.hostOverrides = overrides
+}
+
+func (d *Diago) RtpReader() *media.RTPPacketReader {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.rtpReader
+}
+
+func (d *Diago) RtpWriter() *media.RTPPacketWriter {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.rtpWriter
 }
 
 // Name returns the endpoint name.
@@ -2051,6 +2064,42 @@ func (d *Diago) matchMsgLocked(msg incomingMsg, step types.Step) (bool, bool, ty
 	return d.matchMsg(msg, step)
 }
 
+const allowedLoss = 5
+
+func checkSentAndReceived(readStats *media.RTPReadStats, writeStats *media.RTPWriteStats) bool {
+	return readStats.PacketsCount+allowedLoss >= writeStats.PacketsCount
+}
+
+func (d *Diago) waitUasEchoResponse(ctx context.Context) error {
+	for {
+		readStats := d.rtpSess.ReadStats()
+		writeStats := d.rtpSess.WriteStats()
+
+		equals := checkSentAndReceived(&readStats, &writeStats)
+
+		if ctx.Err() != nil {
+			if !equals {
+				return fmt.Errorf(
+					"[echo-test] Packets mismatch. Sent: %d, received: %d",
+					writeStats.PacketsCount,
+					readStats.PacketsCount,
+				)
+			}
+			break
+		}
+
+		if equals {
+			println("[echo-test] UAC packets sent: ", writeStats.PacketsCount)
+			println("[echo-test] UAC packets received: ", readStats.PacketsCount)
+			break
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	return nil
+}
+
 // initRTP creates the RTPSession, reader, and writer after SDP exchange
 // is complete (i.e., after ACK). It is safe to call multiple times; only
 // the first call with a valid remote address has effect.
@@ -2121,14 +2170,30 @@ func (d *Diago) RTPReady() bool {
 
 // PlayAudio reads a WAV file and sends it as RTP packets using G.711 ulaw
 // encoding. It blocks until the file is fully played or the context is cancelled.
-func (d *Diago) PlayAudio(ctx context.Context, file string) error {
+func (d *Diago) PlayAudio(ctx context.Context, file string, echoMode bool) error {
 	d.mu.Lock()
 	w := d.rtpWriter
 	d.mu.Unlock()
 	if w == nil {
 		return fmt.Errorf("diago %q: RTP not initialized", d.name)
 	}
-	return playWAVToRTP(ctx, file, w)
+
+	err := playWAVToRTP(ctx, file, w)
+
+	if err != nil {
+		return err
+	}
+
+	if d.cfg.Name == uacParticipant && echoMode {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		if err := d.waitUasEchoResponse(ctx); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // RecordAudio starts recording incoming RTP to a WAV file. The recording runs
@@ -2669,8 +2734,8 @@ func srtpAlgFromString(alg string) uint16 {
 // inbound TLS handshakes will start failing. Restart the process if this
 // matters; runtime refresh is out of scope here.
 var (
-	certCache       sync.Map // host -> tls.Certificate
-	certCacheGroup  singleflight.Group
+	certCache      sync.Map // host -> tls.Certificate
+	certCacheGroup singleflight.Group
 )
 
 // generateSelfSignedCert returns an in-memory self-signed TLS certificate

@@ -627,6 +627,13 @@ func applyStepAttrs(step *types.Step, attrs []attribute) {
 		case "media.verify":
 			ensureMedia(step)
 			step.Media.Verify = types.MediaVerify(a.value)
+		case "media.echoMode":
+			ensureMedia(step)
+			enabled := false
+			if res, err := strconv.ParseBool(a.value); err == nil {
+				enabled = res
+			}
+			step.Media.EchoMode = enabled
 		case "media.threshold":
 			ensureMedia(step)
 			step.Media.Threshold = atof(a.value)

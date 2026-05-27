@@ -43,6 +43,8 @@ func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWr
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 
+	bytes := 0
+	packets := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -51,12 +53,15 @@ func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWr
 		}
 
 		n, readErr := wavReader.Read(buf)
+		bytes += n
 		if n > 0 {
 			if _, err := encoder.Write(buf[:n]); err != nil {
 				return fmt.Errorf("encode/write RTP: %w", err)
 			}
+			packets++
 		}
 		if readErr == io.EOF {
+			fmt.Printf("RTP WAV file (bytes: %d, packets: %d) has been sent\n", bytes, packets)
 			return nil
 		}
 		if readErr != nil {
