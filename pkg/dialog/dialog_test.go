@@ -656,3 +656,112 @@ func TestGlareReInvite(t *testing.T) {
 	// OWN outbound re-INVITE resolves. This test verifies the data
 	// the gate relies on; the gate itself lives in pkg/endpoint.
 }
+
+func TestEnsureBranchParentAdoptFirstTag(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	parent := m.Get("call")
+
+	// Untagged message routes to the parent.
+	assert.Same(t, parent, m.EnsureBranch("call", ""), "untagged -> parent")
+
+	// First distinct tag is adopted by the parent (branch-zero).
+	assert.Same(t, parent, m.EnsureBranch("call", "tagA"), "first tag adopts parent")
+	// Same tag again -> still parent.
+	assert.Same(t, parent, m.EnsureBranch("call", "tagA"))
+
+	// A second distinct tag forks a branch State.
+	b := m.EnsureBranch("call", "tagB")
+	assert.NotSame(t, parent, b, "distinct tag -> branch")
+	assert.Equal(t, "call", b.ForkParent)
+	assert.Equal(t, "tagB", b.BranchTag)
+	assert.Equal(t, parent.CallID, b.CallID, "branch inherits Call-ID")
+
+	// EnsureBranch is idempotent per tag.
+	assert.Same(t, b, m.EnsureBranch("call", "tagB"))
+}
+
+func TestEnsureBranchUnknownParent(t *testing.T) {
+	m := NewManager()
+	assert.Nil(t, m.EnsureBranch("nope", "tag"))
+}
+
+func TestBranchLabelBinding(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	_, ok := m.BranchTagForLabel("call", "A")
+	assert.False(t, ok, "unbound label")
+
+	m.BindBranchLabel("call", "A", "tagA")
+	tag, ok := m.BranchTagForLabel("call", "A")
+	assert.True(t, ok)
+	assert.Equal(t, "tagA", tag)
+}
+
+func TestBranchesCreationOrder(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.EnsureBranch("call", "p") // parent-adopted, not a sibling branch
+	m.EnsureBranch("call", "b1")
+	m.EnsureBranch("call", "b2")
+
+	branches := m.Branches("call")
+	require.Len(t, branches, 2, "parent-adopted tag is not a sibling branch")
+	assert.Equal(t, "b1", branches[0].BranchTag)
+	assert.Equal(t, "b2", branches[1].BranchTag)
+}
+
+func TestPromoteRebindsParentNameSurvivesSet(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.EnsureBranch("call", "p")  // parent adopts "p"
+	b := m.EnsureBranch("call", "answered")
+	b.RemoteTag = "answered"
+
+	m.Promote("call", "answered")
+	assert.Same(t, b, m.Get("call"), "parent name now resolves to the answered branch")
+
+	// The runner re-Sets the dialog before each step; promotion must survive.
+	m.Set("call")
+	assert.Same(t, b, m.Active(), "Set(parent) after Promote returns the answered branch")
+}
+
+func TestResetForkGroupClearsState(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.EnsureBranch("call", "p")
+	m.EnsureBranch("call", "b1")
+	m.BindBranchLabel("call", "A", "b1")
+	require.Len(t, m.Branches("call"), 1)
+
+	m.ResetForkGroup("call")
+	assert.Empty(t, m.Branches("call"), "siblings dropped")
+	_, ok := m.BranchTagForLabel("call", "A")
+	assert.False(t, ok, "label binding cleared")
+	// primaryTag cleared: the next first-tag adopts the parent again.
+	assert.Same(t, m.Get("call"), m.EnsureBranch("call", "freshTag"))
+}
+
+func TestForkBranchesExcludedFromNamesAndTransitions(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.EnsureBranch("call", "p")
+	m.EnsureBranch("call", "b1")
+
+	assert.Equal(t, []string{"call"}, m.Names(), "branch States not listed")
+	_, hasBranch := m.Transitions()["call#b1"]
+	assert.False(t, hasBranch, "branch States not in Transitions")
+	_, hasParent := m.Transitions()["call"]
+	assert.True(t, hasParent, "parent still present")
+}
+
+func TestNonForkedManagerUnchanged(t *testing.T) {
+	// A dialog that never forks behaves exactly as before: one tag
+	// adopted by the parent, no sibling branches, visible in Names.
+	m := NewManager()
+	m.Set("call")
+	parent := m.Get("call")
+	assert.Same(t, parent, m.EnsureBranch("call", "onlytag"))
+	assert.Empty(t, m.Branches("call"))
+	assert.Equal(t, []string{"call"}, m.Names())
+}

@@ -154,8 +154,9 @@ type Diago struct {
 
 // inviteAckKey scopes the inviteAckRouting map. Pre-forking scope
 // is Call-ID + CSeq number (cluster 1 FSM plan v6 resolved Q3).
-// Once forking lands (cluster 6), the key must also include the
-// response To-tag to distinguish forked branches.
+// Forking (cluster 6, Phase B6) adds a localTag field to distinguish
+// forked branches; it is introduced WITH its publish+lookup wiring in
+// B6 (not as a dead field — golangci-lint `unused` forbids that).
 type inviteAckKey struct {
 	callID string
 	cseq   uint32

@@ -405,6 +405,54 @@ func TestParseAssertAnnotation(t *testing.T) {
 	assert.Equal(t, "REFER, NOTIFY", step.Assertions[1].Value)
 }
 
+func TestParseBranchAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 180 Ringing
+  %% @branch A
+  UAS->>UAC: 180 Ringing
+  %% @branch B
+  UAS->>UAC: 200 OK
+  %% @branch B
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 4)
+	// @branch attaches POST-step to the preceding step.
+	assert.Equal(t, "", td.Steps[0].Branch, "INVITE has no branch")
+	assert.Equal(t, "A", td.Steps[1].Branch, "first 180 -> A")
+	assert.Equal(t, "B", td.Steps[2].Branch, "second 180 -> B")
+	assert.Equal(t, "B", td.Steps[3].Branch, "200 -> B")
+}
+
+func TestParseBranchNotInherited(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 180 Ringing
+  %% @branch A
+  UAS->>UAC: 200 OK
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 3)
+	// @branch is post-step, NOT carry-forward: the 200 (no own @branch)
+	// must not inherit A from the prior step.
+	assert.Equal(t, "A", td.Steps[1].Branch)
+	assert.Equal(t, "", td.Steps[2].Branch, "@branch must not inherit to the next step")
+}
+
 func TestParseSDPAnnotation(t *testing.T) {
 	input := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp

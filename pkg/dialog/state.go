@@ -168,6 +168,16 @@ type State struct {
 	// send time on the UAC side. Used by runner cleanup to construct
 	// a syntactically valid BYE that resolveTarget can actually route.
 	PeerName string
+
+	// ForkParent is the parent dialog name when this State is a forked
+	// branch within an INVITE fork group; empty for the parent State and
+	// for non-forked dialogs. Set at branch creation, not mutated after.
+	ForkParent string
+	// BranchTag is the SIP tag that keys this branch within its fork
+	// group (minted local-tag on the emit side, observed peer To-tag on
+	// the receive side). Empty for the parent State. Set once before the
+	// branch's first wire message.
+	BranchTag string
 }
 
 // CurrentPhase returns the dialog's current FSM phase. Safe for
