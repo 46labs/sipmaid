@@ -140,33 +140,100 @@ type Diago struct {
 	recordCancel func()
 	recordFile   string
 
-	// cseqStash holds responses whose status code matched the
-	// current expectation but whose CSeq method did not. Preserving
-	// them lets a later step claim the message (e.g. a 200 OK to
-	// BYE arrives before the 200 OK to INVITE the current step
-	// expects). Capped at cseqStashLimit; oldest is dropped on
-	// overflow with a log line so a runaway test cannot accumulate
-	// memory. Guarded by d.mu like the rest of Diago's incoming
-	// state.
-	cseqStash []incomingMsg
+	// pendingMsgs holds inbound messages that matched the current
+	// expectation in shape (status code or method) but were rejected
+	// by matchMsg for a finer reason — CSeq method mismatch, Call-ID
+	// scoping, or branch-tag mismatch in a fork group. Preserving them
+	// lets a later step claim the message (e.g. a 200 OK to BYE that
+	// arrives before the 200 OK to INVITE the current step expects, or
+	// an out-of-order branch final). Capped at pendingMsgsLimit; oldest
+	// is dropped on overflow with a log line so a runaway test cannot
+	// accumulate memory. Guarded by d.mu like the rest of Diago's
+	// incoming state.
+	pendingMsgs []incomingMsg
+
+	// txObservers buffers INVITE responses keyed by the request's Via
+	// branch ID. Set up by sendRequest before TransactionRequest fires,
+	// torn down when the outer ctx cancels. Bypasses sipgo's client TX
+	// FSM (which silently drops 1xx after the FSM transitions to
+	// Accepted on the first 2xx — RFC 6026 §7.2, see fork test gap).
+	txObservers   map[string]chan *sip.Response
+	txObserversMu sync.Mutex
 
 	cancel context.CancelFunc
 }
 
-// inviteAckKey scopes the inviteAckRouting map. Pre-forking scope
-// is Call-ID + CSeq number (cluster 1 FSM plan v6 resolved Q3).
-// Once forking lands (cluster 6), the key must also include the
-// response To-tag to distinguish forked branches.
-type inviteAckKey struct {
-	callID string
-	cseq   uint32
+// observeMessage is registered on the TransportLayer; it sees every
+// inbound message synchronously in the UDP read goroutine, before
+// sipgo's TransactionLayer spawns its per-response goroutine. We use
+// this to receive INVITE responses in strict wire order regardless of
+// the client-TX FSM state (which would otherwise drop 1xx after 2xx).
+//
+// Keyed by the request's Via branch ID (which sendRequest stamped
+// before calling TransactionRequest). Sends are non-blocking — the
+// per-tx channel is buffered, but if a runaway scenario fills it we
+// log and drop. Sends to an unregistered branch are ignored: any
+// response not from a tx we created is irrelevant.
+func (d *Diago) observeMessage(msg sip.Message) {
+	res, ok := msg.(*sip.Response)
+	if !ok {
+		return
+	}
+	via := res.Via()
+	if via == nil {
+		return
+	}
+	branchID, _ := via.Params.Get("branch")
+	if branchID == "" {
+		return
+	}
+	d.txObserversMu.Lock()
+	ch := d.txObservers[branchID]
+	d.txObserversMu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- res:
+	default:
+		log.Printf("diago %q: response observer channel full for branch %s; dropping status %d", d.name, branchID, res.StatusCode)
+	}
 }
 
-// cseqStashLimit caps the rejected-but-valid response buffer so a
+// forkParentName returns the fork-group parent dialog name for ds.
+// For a branch State (ForkParent set), returns ForkParent — that is
+// the visible parent name (the branch's own Name is "parent#tag"). For
+// a non-branched State, returns ds.Name. Empty when ds is nil. Used by
+// sendResponse/matchMsg to scope @branch operations to the originating
+// dialog rather than a possibly-switched d.dialogs.ActiveName().
+func forkParentName(ds *dialog.State) string {
+	if ds == nil {
+		return ""
+	}
+	if ds.ForkParent != "" {
+		return ds.ForkParent
+	}
+	return ds.Name
+}
+
+// inviteAckKey scopes the inviteAckRouting map by Call-ID + CSeq number
+// + the 2xx's To-tag (localTag). The To-tag distinguishes forked
+// branches: each branch's 2xx carries a distinct To-tag, and the ACK
+// echoes it, so the ACK routes to the answered branch's State. For a
+// non-forked call localTag is sipgo's per-call uuid To-tag — published
+// and looked up identically, so behavior is unchanged.
+type inviteAckKey struct {
+	callID   string
+	cseq     uint32
+	localTag string
+}
+
+// pendingMsgsLimit caps the rejected-but-valid retention buffer so a
 // degenerate scenario cannot grow it without bound. 100 messages is
-// well beyond any realistic call-flow depth; overflow drops the
-// oldest entry with a log line.
-const cseqStashLimit = 100
+// well beyond any realistic call-flow depth (a forked call with N
+// branches × a few messages each is still well under); overflow drops
+// the oldest entry with a log line.
+const pendingMsgsLimit = 100
 
 // pendingTransaction stores a server transaction and its original request
 // so that a subsequent Send(response) can build and send the response.
@@ -524,8 +591,9 @@ func (d *Diago) LastReceivedSTIR() *types.STIRResult {
 // NewDiago creates a new Diago endpoint with the given name.
 func NewDiago(name string) *Diago {
 	return &Diago{
-		name:     name,
-		incoming: make(chan incomingMsg, 100),
+		name:        name,
+		incoming:    make(chan incomingMsg, 100),
+		txObservers: make(map[string]chan *sip.Response),
 	}
 }
 
@@ -659,6 +727,14 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	if err != nil {
 		return fmt.Errorf("diago %q: create UA: %w", d.name, err)
 	}
+	// Pre-FSM response observer (BLOCKER fix): sipgo's client TX FSM
+	// silently drops 1xx that arrive after a 2xx has transitioned the
+	// state machine to Accepted (transaction_client_tx_fsm.go:84-113
+	// default arm). Forking peers emit multiple early-dialog responses
+	// in rapid succession; this observer captures them at the transport
+	// layer (before TX matching) and routes them via per-branch channels
+	// consumed by sendRequest's response goroutine.
+	d.ua.TransportLayer().OnMessage(d.observeMessage)
 
 	// Create Server before Client. ListenAndServe (below) binds the UDP socket
 	// and registers it in the transport connection pool. When the Client is
@@ -707,6 +783,15 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			case dialog.PhaseAnswered, dialog.PhaseHeld:
 				transitionOn(originDialog, dialog.EventReInviteReceived)
 			default:
+				// Initial INVITE: clear any prior fork-group routing
+				// state on this parent ALIAS before a new fork group
+				// forms (idempotent no-op when none exists). Use
+				// ActiveName() — the map alias — NOT originDialog.Name,
+				// because Promote rebinds dialogs[alias] = sibling
+				// branch whose Name is "alias#tag"; resetting by the
+				// branch's Name leaves the alias's stale primaryTag /
+				// labelToTag / branchOrder in place.
+				d.dialogs.ResetForkGroup(d.dialogs.ActiveName())
 				transitionOn(originDialog, dialog.EventInviteReceived)
 			}
 
@@ -838,7 +923,14 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		var ackDialog *dialog.State
 		if callID := req.CallID(); callID != nil {
 			if cseq := req.CSeq(); cseq != nil {
-				key := inviteAckKey{callID: callID.Value(), cseq: cseq.SeqNo}
+				// The ACK echoes the 2xx's To-tag; include it in the
+				// key so a forked ACK routes to the answered branch
+				// (B6). Non-forked: this is sipgo's per-call uuid tag.
+				ackToTag := ""
+				if to := req.To(); to != nil {
+					ackToTag, _ = to.Params.Get("tag")
+				}
+				key := inviteAckKey{callID: callID.Value(), cseq: cseq.SeqNo, localTag: ackToTag}
 				ackDialog = d.inviteAckRouting[key]
 				delete(d.inviteAckRouting, key)
 			}
@@ -993,14 +1085,26 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// dialog state: same Call-ID, From-tag, To-tag, Route set. A second
 	// INVITE on an established dialog is a re-INVITE — RFC 3261 §14 — and
 	// must carry the dialog's To-tag, RouteSet, and remote-target R-URI.
+	//
+	// Snapshot the dialog's identity once under State.identityMu so the
+	// request build sees a coherent set of fields even if the response
+	// goroutine writes through CaptureFromResponse concurrently.
 	ds := d.dialogs.Active()
-	inDialog := ds.Established
+	id := ds.Identity()
+	inDialog := id.Established
 
 	// Capture the peer participant name on the first INVITE so the
 	// runner cleanup can construct a routable BYE without re-parsing
 	// dialog identity from headers.
-	if method == sip.INVITE && !inDialog && ds.PeerName == "" && step.To != "" {
-		ds.PeerName = step.To
+	if method == sip.INVITE && !inDialog && id.PeerName == "" && step.To != "" {
+		ds.SetPeerName(step.To)
+	}
+
+	// Out-of-dialog INVITE: clear any prior fork-group routing state on
+	// this dialog name before a new fork group forms (receive side binds
+	// branches as forked responses arrive). Idempotent no-op when none.
+	if method == sip.INVITE && !inDialog {
+		d.dialogs.ResetForkGroup(d.dialogs.ActiveName())
 	}
 
 	// Resolve the target address.
@@ -1024,9 +1128,9 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		Host:   targetHost,
 		Port:   targetPort,
 	}
-	if inDialog && ds.RemoteURI != "" {
+	if inDialog && id.RemoteURI != "" {
 		var parsed sip.Uri
-		if err := sip.ParseUri(ds.RemoteURI, &parsed); err == nil {
+		if err := sip.ParseUri(id.RemoteURI, &parsed); err == nil {
 			recipientURI = parsed
 		}
 	}
@@ -1035,12 +1139,12 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// From header — reuse tag for in-dialog.
 	fromParams := sip.NewParams()
-	if inDialog && ds.LocalTag != "" {
-		fromParams.Add("tag", ds.LocalTag)
+	if inDialog && id.LocalTag != "" {
+		fromParams.Add("tag", id.LocalTag)
 	} else {
 		tag := sip.GenerateTagN(16)
 		fromParams.Add("tag", tag)
-		ds.LocalTag = tag
+		ds.SetLocalTag(tag)
 	}
 	req.AppendHeader(&sip.FromHeader{
 		DisplayName: d.name,
@@ -1055,8 +1159,8 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// To header — include To-tag for in-dialog.
 	toParams := sip.NewParams()
-	if inDialog && ds.RemoteTag != "" {
-		toParams.Add("tag", ds.RemoteTag)
+	if inDialog && id.RemoteTag != "" {
+		toParams.Add("tag", id.RemoteTag)
 	}
 	req.AppendHeader(&sip.ToHeader{
 		DisplayName: step.To,
@@ -1071,7 +1175,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// Route headers from Record-Route (in-dialog only).
 	if inDialog {
-		for _, rs := range ds.RouteSet {
+		for _, rs := range id.RouteSet {
 			var parsed sip.Uri
 			if err := sip.ParseUri(rs, &parsed); err == nil {
 				req.AppendHeader(&sip.RouteHeader{Address: parsed})
@@ -1090,17 +1194,17 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	})
 
 	// Call-ID
-	callID := sip.CallIDHeader(ds.CallID)
+	callID := sip.CallIDHeader(id.CallID)
 	req.AppendHeader(&callID)
 
 	// CSeq — ACK reuses the CSeq of the INVITE it acknowledges (RFC 3261 17.1.1.3).
 	var cseqVal uint32
 	if method == sip.ACK {
-		cseqVal = ds.LastInviteCSeq
+		cseqVal = id.LastInviteCSeq
 	} else {
 		cseqVal = d.nextCSeq()
 		if method == sip.INVITE {
-			ds.LastInviteCSeq = cseqVal
+			ds.SetLastInviteCSeq(cseqVal)
 		}
 	}
 	req.AppendHeader(&sip.CSeqHeader{
@@ -1179,7 +1283,10 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		d.mu.Lock()
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
 		d.mu.Unlock()
-		if !ds.Established {
+		// Re-snapshot Established — captureDialogState may have run
+		// since the top-of-function snapshot if a 2xx arrived during
+		// the build phase. Cheap RLock; the read is single-field.
+		if !ds.Identity().Established {
 			// Non-2xx ACK: sipgo's INVITE client tx already sent
 			// it automatically (RFC 3261 §17.1.1.3). No FSM
 			// transition fires here — the dialog is on the
@@ -1223,6 +1330,22 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		d.mu.Unlock()
 	}
 
+	// Register the per-branch response channel BEFORE TransactionRequest
+	// so the observer can route any response that arrives between
+	// transmit and our goroutine starting to read. Buffered to handle
+	// burst arrivals from a forking peer (multiple early-dialog finals
+	// in rapid succession).
+	var branchID string
+	if v := req.Via(); v != nil {
+		branchID, _ = v.Params.Get("branch")
+	}
+	respChan := make(chan *sip.Response, 32)
+	if branchID != "" {
+		d.txObserversMu.Lock()
+		d.txObservers[branchID] = respChan
+		d.txObserversMu.Unlock()
+	}
+
 	tx, err := d.client.TransactionRequest(ctx, req)
 	if err != nil {
 		// Clean up the saved INVITE — there is no transaction to cancel.
@@ -1231,6 +1354,11 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 			delete(d.pendingInvites, originDialog)
 			d.mu.Unlock()
 		}
+		if branchID != "" {
+			d.txObserversMu.Lock()
+			delete(d.txObservers, branchID)
+			d.txObserversMu.Unlock()
+		}
 		transitionOn(originDialog, dialog.EventTransportFailure)
 		return fmt.Errorf("diago %q: TransactionRequest %s: %w", d.name, method, err)
 	}
@@ -1238,27 +1366,146 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// Fire send-side FSM events on the originating dialog.
 	fireOnSent(originDialog, method, inDialog)
 
-	// Read responses from the transaction and queue them for Expect().
+	// Drain sipgo's tx.Responses() in a side goroutine. ClientTx.responses
+	// is unbuffered and the FSM pass-up is synchronous (transaction_client_tx_fsm.go
+	// fsmPassUp: select { case <-tx.done; case tx.responses <- lastResp }) —
+	// failing to drain wedges the FSM goroutine + holds fsmMu, blocking
+	// subsequent response delivery. Discarded here; the observer is
+	// authoritative for delivery up to our receive path.
+	//
+	// Terminates on tx.Done(); sipgo's delete() closes tx.done but does NOT
+	// close tx.responses (transaction_client_tx.go:223-256), so iterating
+	// `for range tx.Responses()` would leak a goroutine per request.
+	go func() {
+		txResponses := tx.Responses()
+		txDone := tx.Done()
+		for {
+			select {
+			case <-txResponses:
+			case <-txDone:
+				return
+			}
+		}
+	}()
+
+	// Drain observer-fed responses (BLOCKER fix: see observeMessage).
 	// For 2xx responses to INVITE, capture dialog state (To-tag,
 	// Record-Route, Contact) for subsequent in-dialog requests.
+	//
+	// Forking receive side (B4): each response is routed by its To-tag
+	// to a branch State via EnsureBranch(parent, toTag), so FSM events
+	// and dialog-state capture land on the right branch even for
+	// out-of-order finals. Non-forked: EnsureBranch returns the parent
+	// for the first/only tag (primaryTag parent-adopt), so the path is
+	// byte-identical to the pre-forking behavior.
+	//
+	// Termination: tx.Done() fires when sipgo's FSM reaches Terminated
+	// (after Timer M / Timer B / Timer K depending on flow). We start a
+	// short grace on tx.Done() to drain any in-flight observer sends,
+	// then exit and deregister. Outer ctx.Done() is a backstop for
+	// long-lived transactions whose owning test ends early. Bounding to
+	// tx.Done() keeps the observer map from accumulating per-request.
+	// Resolve the fork-group parent ALIAS from originDialog. After a
+	// prior Promote, originDialog.Name can be the promoted branch's
+	// key ("alias#tag") rather than the alias itself; using that as
+	// the parent would scope the new fork group under the branch key
+	// and silently leave the alias's routing state stale. Same bug
+	// class as the inbound ResetForkGroup site.
+	parentName := forkParentName(originDialog)
 	go func() {
-		for res := range tx.Responses() {
+		defer func() {
+			if branchID != "" {
+				d.txObserversMu.Lock()
+				delete(d.txObservers, branchID)
+				d.txObserversMu.Unlock()
+			}
+		}()
+		handle := func(res *sip.Response) {
 			d.mu.Lock()
 			d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 			d.mu.Unlock()
+
+			// Resolve which branch State this response belongs to.
+			// Tagless responses (e.g. 100 Trying) route to the parent.
+			respDialog := originDialog
+			var toTag string
+			if method == sip.INVITE {
+				if to := res.To(); to != nil {
+					toTag, _ = to.Params.Get("tag")
+				}
+				if toTag != "" {
+					d.mu.Lock()
+					if b := d.dialogs.EnsureBranch(parentName, toTag); b != nil {
+						respDialog = b
+					}
+					d.mu.Unlock()
+				}
+			}
+
 			if method == sip.INVITE && res.StatusCode >= 200 && res.StatusCode < 300 {
-				captureDialogState(originDialog, req, res)
+				captureDialogState(respDialog, req, res)
+				// Promote the answered branch so the parent name now
+				// resolves to it; subsequent in-dialog ACK/BYE build
+				// from its tags/RouteSet/RemoteURI. No-op for non-
+				// forked / branch-zero.
+				if toTag != "" {
+					d.mu.Lock()
+					d.dialogs.Promote(parentName, toTag)
+					d.mu.Unlock()
+				}
 			}
 			// Clean up saved INVITE on any final response (2xx-6xx) — the
 			// transaction is complete and no further CANCEL is meaningful.
+			// Keyed by the parent pointer captured at send time; multiple
+			// branch finals make this a (safe) repeated no-op delete.
 			if method == sip.INVITE && res.StatusCode >= 200 {
 				d.mu.Lock()
 				delete(d.pendingInvites, originDialog)
 				d.mu.Unlock()
 			}
-			fireOnReceived(originDialog, method, res, inDialog)
-			d.incoming <- incomingMsg{
-				response: res,
+			fireOnReceived(respDialog, method, res, inDialog)
+			d.incoming <- incomingMsg{response: res}
+		}
+		// finalDrain reads everything still buffered in respChan with no
+		// blocking. Used on the grace-elapsed exit path so a response that
+		// landed in the buffer during the grace window is not dropped just
+		// because the runtime's select picked <-grace over <-respChan.
+		finalDrain := func() {
+			for {
+				select {
+				case res := <-respChan:
+					handle(res)
+				default:
+					return
+				}
+			}
+		}
+		var grace <-chan time.Time
+		txDone := tx.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				// Explicitly terminate the sipgo client TX so its tx.done
+				// closes; otherwise the drainer goroutine above stays
+				// parked on the unbuffered tx.responses channel until a
+				// natural Timer (B / D / M) fires, leaking one goroutine
+				// per cancelled request. ctx cancellation alone does NOT
+				// propagate into the TX lifetime — sipgo only uses ctx
+				// during TransactionRequest setup (client.go:147-175,
+				// transaction_layer.go:257-305).
+				tx.Terminate()
+				finalDrain()
+				return
+			case <-txDone:
+				if grace == nil {
+					grace = time.After(100 * time.Millisecond)
+				}
+				txDone = nil
+			case <-grace:
+				finalDrain()
+				return
+			case res := <-respChan:
+				handle(res)
 			}
 		}
 	}()
@@ -1303,14 +1550,27 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 	// Fire EventCancelled on the originating dialog (sender-side event).
 	transitionOn(originDialog, dialog.EventCancelled)
 
-	// Pump CANCEL responses (typically 200 OK) into the inbound queue so
-	// Expect() can see them, matching the pattern in sendRequest.
+	// Pump CANCEL responses (typically 200 OK) into the inbound queue
+	// so Expect() can see them. sipgo's ClientTx.delete() closes tx.done
+	// but NOT tx.responses, so `for res := range tx.Responses()` would
+	// park forever — terminate explicitly on tx.Done() (and tx.Terminate
+	// the underlying TX on outer ctx cancel so tx.done fires).
 	go func() {
-		for res := range tx.Responses() {
-			d.mu.Lock()
-			d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
-			d.mu.Unlock()
-			d.incoming <- incomingMsg{response: res}
+		txResponses := tx.Responses()
+		txDone := tx.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				tx.Terminate()
+				return
+			case <-txDone:
+				return
+			case res := <-txResponses:
+				d.mu.Lock()
+				d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
+				d.mu.Unlock()
+				d.incoming <- incomingMsg{response: res}
+			}
 		}
 	}()
 
@@ -1521,21 +1781,10 @@ func captureDialogState(ds *dialog.State, req *sip.Request, res *sip.Response) {
 		routeSet[i], routeSet[j] = routeSet[j], routeSet[i]
 	}
 
-	// Write directly to the captured state, mirroring Manager.Track's
-	// "empty values are skipped" semantics so existing CallID survives.
-	if localTag != "" {
-		ds.LocalTag = localTag
-	}
-	if remoteTag != "" {
-		ds.RemoteTag = remoteTag
-	}
-	if remoteURI != "" {
-		ds.RemoteURI = remoteURI
-	}
-	if len(routeSet) > 0 {
-		ds.RouteSet = routeSet
-	}
-	ds.Established = true
+	// Atomic write through State.identityMu — the response goroutine
+	// otherwise races with sendRequest reading these fields to build
+	// in-dialog requests on the same State.
+	ds.CaptureFromResponse(localTag, remoteTag, remoteURI, routeSet)
 }
 
 // sendResponse builds and sends a SIP response to the last received request
@@ -1573,6 +1822,49 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, sdpBody)
 	if len(sdpBody) > 0 {
 		res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+	}
+
+	// Stabilize the To-tag across all responses to this transaction
+	// (RFC 3261 §8.2.6.2). NewResponseFromRequest adds a FRESH uuid per
+	// call, so without this a UAS sending 180 then 183 (or 200) would
+	// emit DIFFERENT To-tags — RFC-non-compliant and indistinguishable
+	// from a fork to a receive-side matcher.
+	//
+	// Non-branched: cache+reuse `pt.dialog.LocalTag` (mint on first use).
+	// Branched (B5): resolve or mint a per-branch tag via the parent's
+	// labelToTag alias; reuse for every @branch L step. respDialog is
+	// the branch State (parent for branch-zero); FSM events + ACK
+	// routing below target it (P2), and a 2xx promotes the parent name
+	// to it.
+	respDialog := pt.dialog
+	var sentToTag string
+	if step.Branch != "" {
+		// Resolve the fork parent from the TRANSACTION'S originating
+		// dialog (pt.dialog), NOT d.dialogs.ActiveName() — the active
+		// dialog could have been switched by a concurrent step between
+		// request receipt and this response build, which would route
+		// the branch label/tag under the wrong parent (codex post-fix
+		// review HIGH).
+		parent := forkParentName(pt.dialog)
+		bs, tag := d.dialogs.ResolveOrCreateBranch(parent, step.Branch, func() string {
+			return sip.GenerateTagN(16)
+		})
+		if bs != nil {
+			respDialog = bs
+		}
+		sentToTag = tag
+		if respDialog != nil {
+			respDialog.SetLocalTag(tag)
+		}
+	} else if pt.dialog != nil {
+		sentToTag = pt.dialog.EnsureLocalTag(func() string {
+			return sip.GenerateTagN(16)
+		})
+	}
+	if sentToTag != "" {
+		if to := res.To(); to != nil {
+			to.Params.Add("tag", sentToTag)
+		}
 	}
 
 	// Add Contact header on 2xx responses so the remote side knows where to
@@ -1622,28 +1914,46 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	var ackRoutingKey inviteAckKey
 	var ackRoutingPublished bool
 	var firedAnswerSent bool
-	if pt.dialog != nil &&
+	if respDialog != nil &&
 		string(pt.req.Method) == "INVITE" &&
 		step.StatusCode >= 200 && step.StatusCode < 300 &&
-		pt.dialog.CurrentPhase() != dialog.PhaseUpdating {
-		// Capture the routing key first.
+		respDialog.CurrentPhase() != dialog.PhaseUpdating {
+		// Capture the routing key first. The key includes the To-tag
+		// actually sent on this 2xx (B6) — the branch tag when forking,
+		// or sipgo's per-call uuid otherwise — so the matching ACK
+		// (which echoes that To-tag) routes to the right branch. The
+		// peer echoes this exact tag in the ACK's To header.
+		sentToTag := ""
+		if to := res.To(); to != nil {
+			sentToTag, _ = to.Params.Get("tag")
+		}
 		if callID := pt.req.CallID(); callID != nil {
 			if cseq := pt.req.CSeq(); cseq != nil {
 				ackRoutingKey = inviteAckKey{
-					callID: callID.Value(),
-					cseq:   cseq.SeqNo,
+					callID:   callID.Value(),
+					cseq:     cseq.SeqNo,
+					localTag: sentToTag,
 				}
 				d.mu.Lock()
-				d.inviteAckRouting[ackRoutingKey] = pt.dialog
+				d.inviteAckRouting[ackRoutingKey] = respDialog
 				d.mu.Unlock()
 				ackRoutingPublished = true
 			}
+		}
+		// Promote the answered branch: rebind the parent name to this
+		// branch State so subsequent in-dialog requests build from it.
+		// Use the transaction's originating dialog (pt.dialog), not
+		// d.dialogs.ActiveName() — see the parent-resolution comment
+		// in the @branch block above. No-op for non-forked /
+		// branch-zero.
+		if step.Branch != "" {
+			d.dialogs.Promote(forkParentName(pt.dialog), respDialog.BranchTag)
 		}
 		// Fire EventAnswerSent BEFORE Respond. The transition is
 		// semantically "we are about to send the 2xx", which
 		// happens before the wire call regardless of how fast the
 		// peer's ACK loops back.
-		transitionOn(pt.dialog, dialog.EventAnswerSent)
+		transitionOn(respDialog, dialog.EventAnswerSent)
 		firedAnswerSent = true
 	}
 
@@ -1689,21 +1999,21 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	//   - INVITE 487 → EventCancelConfirmed (terminal Cancelled).
 	//   - INVITE 4xx-6xx otherwise → EventErrorResponse.
 	//   - BYE 2xx → EventByeOKSent.
-	if err == nil && pt.dialog != nil {
+	if err == nil && respDialog != nil {
 		method := string(pt.req.Method)
-		phase := pt.dialog.CurrentPhase()
-		updateDir := pt.dialog.UpdatingDirection()
+		phase := respDialog.CurrentPhase()
+		updateDir := respDialog.UpdatingDirection()
 		switch {
 		case method == "INVITE" && step.StatusCode == 487:
-			transitionOn(pt.dialog, dialog.EventCancelConfirmed)
+			transitionOn(respDialog, dialog.EventCancelConfirmed)
 		case method == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300 && phase == dialog.PhaseUpdating && updateDir == dialog.RoleUAS:
 			// Re-INVITE acceptance — SDP-driven completion. The OFFER
 			// is the incoming re-INVITE body (pt.req.Body()), and
 			// directionIsHeld inspects it for hold attrs.
 			if directionIsHeld(pt.req.Body()) {
-				transitionOn(pt.dialog, dialog.EventHeld)
+				transitionOn(respDialog, dialog.EventHeld)
 			} else {
-				transitionOn(pt.dialog, dialog.EventResumed)
+				transitionOn(respDialog, dialog.EventResumed)
 			}
 		case method == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300:
 			// Initial INVITE acceptance. inviteAckRouting AND
@@ -1714,7 +2024,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 			_ = firedAnswerSent
 		case method == "INVITE" && step.StatusCode >= 300 && phase == dialog.PhaseUpdating && updateDir == dialog.RoleUAS:
 			// Re-INVITE reject — restore preUpdatePhase.
-			transitionOn(pt.dialog, dialog.EventReInviteRejected)
+			transitionOn(respDialog, dialog.EventReInviteRejected)
 		case method == "INVITE" && step.StatusCode >= 300:
 			// Initial INVITE reject, or 491 to crossing re-INVITE
 			// (which is updatingDirection=UAC — gated out below).
@@ -1722,10 +2032,10 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 			// because the dialog's own outbound re-INVITE is still
 			// in flight; phase stays Updating until that resolves.
 			if phase != dialog.PhaseUpdating || updateDir != dialog.RoleUAC {
-				transitionOn(pt.dialog, dialog.EventErrorResponse)
+				transitionOn(respDialog, dialog.EventErrorResponse)
 			}
 		case method == "BYE" && step.StatusCode >= 200 && step.StatusCode < 300:
-			transitionOn(pt.dialog, dialog.EventByeOKSent)
+			transitionOn(respDialog, dialog.EventByeOKSent)
 		}
 	} else if err != nil && ackRoutingPublished {
 		// Respond failed: roll back the routing publication so we
@@ -1873,7 +2183,16 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 	if step.StatusCode > 0 && msg.response != nil {
 		// Expecting a response by status code.
 		if msg.response.StatusCode != step.StatusCode {
-			return false, false, types.Step{}
+			// Retain instead of drop. Forking proxies (and any
+			// peer that fires multiple early-dialog finals back
+			// to back) can deliver responses in an order that
+			// differs from the script's Expect order; a 180
+			// arriving while the current step waits for 200
+			// belongs to a later step, not the trash. The
+			// retention buffer is bounded by pendingMsgsLimit;
+			// matchMsg is re-run from the buffer when a later
+			// step is set, claiming the right one then.
+			return false, true, types.Step{}
 		}
 		// CSeq validation — MUST run before any state-mutating
 		// side effects so a rejected wrong-CSeq response is fully
@@ -1919,6 +2238,30 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 		if !callIDMatchesStepDialog(d, msg.response, step.Dialog) {
 			return false, true, types.Step{}
 		}
+		// Branch-tag discrimination (B2). When the step carries a
+		// @branch label, the response must belong to that branch's
+		// early dialog. The discriminator is the response's To-tag
+		// (the peer's tag, distinct per fork). Tagless responses
+		// (e.g. 100 Trying) cannot be a specific branch; retain.
+		if step.Branch != "" {
+			toTag := ""
+			if to := msg.response.To(); to != nil {
+				toTag, _ = to.Params.Get("tag")
+			}
+			if toTag == "" {
+				return false, true, types.Step{}
+			}
+			// Prefer step.Dialog when the runner stamped it (the
+			// authoritative scoping name for response steps); fall
+			// back to ActiveName for direct integration-test use.
+			parent := step.Dialog
+			if parent == "" {
+				parent = d.dialogs.ActiveName()
+			}
+			if !d.dialogs.MatchOrBindBranch(parent, step.Branch, toTag) {
+				return false, true, types.Step{}
+			}
+		}
 		// Parse remote SDP from 200 OK response.
 		if msg.response.StatusCode == 200 && d.mediaSess != nil {
 			if body := msg.response.Body(); len(body) > 0 {
@@ -1958,6 +2301,44 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 		// Initialize RTP after receiving ACK.
 		if method == "ACK" {
 			d.initRTP()
+		}
+
+		// Branch-tag discrimination for requests (B3). The
+		// discriminator depends on dialog role:
+		//   - UAS-receive (we sent 2xx with our LocalTag): the peer
+		//     echoes that tag in the request's To header. Branches
+		//     differ by To-tag (each branch has a distinct LocalTag).
+		//   - UAC-receive (we sent INVITE, peer is the callee): the
+		//     peer's tag is in the request's From header; our LocalTag
+		//     is in To (shared across all siblings, NOT a
+		//     discriminator). Branches differ by From-tag.
+		// Default to UAS-side (To-tag) when role is unknown — the cert
+		// primary use case is sipmaid-as-forking-proxy receiving ACK.
+		methodMatches := (step.Type == types.StepTypeSend && method == step.Method) ||
+			(step.Method != "" && step.StatusCode == 0 && method == step.Method)
+		if methodMatches && step.Branch != "" {
+			parent := step.Dialog
+			if parent == "" {
+				parent = d.dialogs.ActiveName()
+			}
+			parentState := d.dialogs.Get(parent)
+			useFromTag := parentState != nil && parentState.CurrentRole() == dialog.RoleUAC
+			var msgTag string
+			if useFromTag {
+				if from := msg.request.From(); from != nil {
+					msgTag, _ = from.Params.Get("tag")
+				}
+			} else {
+				if to := msg.request.To(); to != nil {
+					msgTag, _ = to.Params.Get("tag")
+				}
+			}
+			if msgTag == "" {
+				return false, true, types.Step{}
+			}
+			if !d.dialogs.MatchOrBindBranch(parent, step.Branch, msgTag) {
+				return false, true, types.Step{}
+			}
 		}
 
 		if step.Type == types.StepTypeSend && method == step.Method {
@@ -2010,39 +2391,44 @@ func callIDMatchesStepDialog(d *Diago, resp *sip.Response, dialogName string) bo
 		return true
 	}
 	ds := d.dialogs.Get(dialogName)
-	if ds == nil || ds.CallID == "" {
+	if ds == nil {
+		return true
+	}
+	callID := ds.Identity().CallID
+	if callID == "" {
 		return true
 	}
 	hdr := resp.CallID()
 	if hdr == nil {
 		return true
 	}
-	return hdr.Value() == ds.CallID
+	return hdr.Value() == callID
 }
 
-// stashMessage preserves a status-code-matching response whose CSeq
-// did not match the current step. A later step may claim it. Bounded
-// by cseqStashLimit; oldest entry is dropped on overflow.
+// stashMessage retains an inbound message that matched in shape but was
+// rejected by matchMsg (CSeq, dialog, or branch mismatch). A later step
+// re-runs matchMsg over the buffer and may claim it. Bounded by
+// pendingMsgsLimit; oldest entry is dropped on overflow.
 func (d *Diago) stashMessage(msg incomingMsg) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(d.cseqStash) >= cseqStashLimit {
-		log.Printf("diago %q: cseq stash full (cap %d); dropping oldest entry", d.name, cseqStashLimit)
-		d.cseqStash = d.cseqStash[1:]
+	if len(d.pendingMsgs) >= pendingMsgsLimit {
+		log.Printf("diago %q: pending-msgs buffer full (cap %d); dropping oldest entry", d.name, pendingMsgsLimit)
+		d.pendingMsgs = d.pendingMsgs[1:]
 	}
-	d.cseqStash = append(d.cseqStash, msg)
+	d.pendingMsgs = append(d.pendingMsgs, msg)
 }
 
-// claimFromStash walks the stash for a message satisfying step.
-// Returns the matched message + the result step plus ok=true on hit.
-// On hit, the stashed entry is removed.
+// claimFromStash walks the retention buffer for a message satisfying
+// step. Returns the matched message + the result step plus ok=true on
+// hit. On hit, the entry is removed.
 func (d *Diago) claimFromStash(step types.Step) (incomingMsg, types.Step, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for i, msg := range d.cseqStash {
+	for i, msg := range d.pendingMsgs {
 		matched, _, result := d.matchMsgLocked(msg, step)
 		if matched {
-			d.cseqStash = append(d.cseqStash[:i], d.cseqStash[i+1:]...)
+			d.pendingMsgs = append(d.pendingMsgs[:i], d.pendingMsgs[i+1:]...)
 			return msg, result, true
 		}
 	}
@@ -2445,14 +2831,13 @@ func (d *Diago) resolveTarget(name string) string {
 	return d.cfg.Target
 }
 
-// nextCSeq returns the next CSeq value and increments the counter.
+// nextCSeq returns the next CSeq value and increments the counter on
+// the active dialog. CSeq read+write goes through State.identityMu;
+// d.mu is no longer used here because the counter belongs to State,
+// not to the endpoint struct.
 func (d *Diago) nextCSeq() uint32 {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	ds := d.dialogs.Active()
-	val := ds.CSeq
-	ds.CSeq++
-	return val
+	return ds.NextCSeq()
 }
 
 // resolveBodyContent returns the body content from a BodyConfig, loading from

@@ -155,6 +155,21 @@ type State struct {
 	// without polling. nil-checked at construction in NewState.
 	phaseChanged chan struct{}
 
+	// identityMu serializes the SIP-identity fields below
+	// (CallID through PeerName). Reads from the response goroutine
+	// (captureDialogState), the runner sending in-dialog requests,
+	// the response builder (sendResponse stable-To-tag), and the
+	// fork-group manager (ensureBranchLocked seeding a sibling) all
+	// race without it. Lock ordering relative to other mutexes in
+	// the system: d.mu (endpoint) → Manager.mu → State.identityMu →
+	// State.phaseMu. All identity fields are still EXPORTED for
+	// backwards-compatible direct reads in tests and in code paths
+	// that hold an exclusive lock by construction (NewState + the
+	// branch-creation site in ensureBranchLocked while the State is
+	// unshared); production code paths use the accessor methods
+	// (Identity, Capture, NextCSeq, EnsureLocalTag, etc.) so the
+	// lock discipline is enforced where it matters.
+	identityMu     sync.RWMutex
 	CallID         string
 	LocalTag       string
 	RemoteTag      string
@@ -168,6 +183,16 @@ type State struct {
 	// send time on the UAC side. Used by runner cleanup to construct
 	// a syntactically valid BYE that resolveTarget can actually route.
 	PeerName string
+
+	// ForkParent is the parent dialog name when this State is a forked
+	// branch within an INVITE fork group; empty for the parent State and
+	// for non-forked dialogs. Set at branch creation, not mutated after.
+	ForkParent string
+	// BranchTag is the SIP tag that keys this branch within its fork
+	// group (minted local-tag on the emit side, observed peer To-tag on
+	// the receive side). Empty for the parent State. Set once before the
+	// branch's first wire message.
+	BranchTag string
 }
 
 // CurrentPhase returns the dialog's current FSM phase. Safe for
@@ -204,6 +229,132 @@ func (s *State) History() []Phase {
 	out := make([]Phase, len(s.PhaseHistory))
 	copy(out, s.PhaseHistory)
 	return out
+}
+
+// IdentitySnapshot is a read-only atomic copy of a State's identity
+// fields. Returned by Identity(). RouteSet is a fresh slice so callers
+// can mutate it without affecting the State.
+type IdentitySnapshot struct {
+	CallID         string
+	LocalTag       string
+	RemoteTag      string
+	CSeq           uint32
+	RouteSet       []string
+	RemoteURI      string
+	Established    bool
+	LastInviteCSeq uint32
+	PeerName       string
+}
+
+// Identity returns an atomic snapshot of the dialog's identity fields.
+// Use this when reading multiple identity fields together; the snapshot
+// guarantees the fields all reflect the same instant of State.
+func (s *State) Identity() IdentitySnapshot {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	var rs []string
+	if len(s.RouteSet) > 0 {
+		rs = append(rs, s.RouteSet...)
+	}
+	return IdentitySnapshot{
+		CallID:         s.CallID,
+		LocalTag:       s.LocalTag,
+		RemoteTag:      s.RemoteTag,
+		CSeq:           s.CSeq,
+		RouteSet:       rs,
+		RemoteURI:      s.RemoteURI,
+		Established:    s.Established,
+		LastInviteCSeq: s.LastInviteCSeq,
+		PeerName:       s.PeerName,
+	}
+}
+
+// CaptureFromResponse atomically updates the dialog's identity fields
+// from a 2xx response. Empty/zero values are skipped (existing CallID
+// or other prior values survive); Established is unconditionally set
+// to true since this is called only on a 2xx-to-INVITE.
+func (s *State) CaptureFromResponse(localTag, remoteTag, remoteURI string, routeSet []string) {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	if localTag != "" {
+		s.LocalTag = localTag
+	}
+	if remoteTag != "" {
+		s.RemoteTag = remoteTag
+	}
+	if remoteURI != "" {
+		s.RemoteURI = remoteURI
+	}
+	if len(routeSet) > 0 {
+		s.RouteSet = routeSet
+	}
+	s.Established = true
+}
+
+// EnsureLocalTag returns the dialog's LocalTag, minting a fresh value
+// via gen() if it is currently empty. Atomic against concurrent calls.
+// Used by the UAS response builder so all responses to one INVITE
+// share a single To-tag (RFC 3261 §8.2.6.2).
+func (s *State) EnsureLocalTag(gen func() string) string {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	if s.LocalTag == "" {
+		s.LocalTag = gen()
+	}
+	return s.LocalTag
+}
+
+// SetLocalTag atomically overrides LocalTag (used by the fork emit path
+// to stamp the per-branch tag minted via ResolveOrCreateBranch).
+func (s *State) SetLocalTag(tag string) {
+	s.identityMu.Lock()
+	s.LocalTag = tag
+	s.identityMu.Unlock()
+}
+
+// SetPeerName atomically records the dialog peer's participant name.
+// No-op if currently set (callers preserve the first observation,
+// matching the existing INVITE-time capture).
+func (s *State) SetPeerName(name string) {
+	s.identityMu.Lock()
+	if s.PeerName == "" {
+		s.PeerName = name
+	}
+	s.identityMu.Unlock()
+}
+
+// NextCSeq returns the current CSeq value and atomically increments
+// the counter. Replaces the d.mu-guarded read-modify-write so the
+// CSeq field is consistently protected by identityMu.
+func (s *State) NextCSeq() uint32 {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	v := s.CSeq
+	s.CSeq++
+	return v
+}
+
+// SetLastInviteCSeq atomically stores the CSeq number of the most
+// recent INVITE so a later ACK can mirror it.
+func (s *State) SetLastInviteCSeq(v uint32) {
+	s.identityMu.Lock()
+	s.LastInviteCSeq = v
+	s.identityMu.Unlock()
+}
+
+// SetCallID atomically sets the dialog's Call-ID. Used by the runner
+// when binding a Call-ID overlay; existing CallID is overwritten.
+func (s *State) SetCallID(callID string) {
+	s.identityMu.Lock()
+	s.CallID = callID
+	s.identityMu.Unlock()
+}
+
+// SetRemoteTag atomically sets the dialog's RemoteTag.
+func (s *State) SetRemoteTag(tag string) {
+	s.identityMu.Lock()
+	s.RemoteTag = tag
+	s.identityMu.Unlock()
 }
 
 // NewState returns a State initialized for a fresh SIP dialog. Every new

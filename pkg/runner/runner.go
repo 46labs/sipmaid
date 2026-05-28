@@ -868,14 +868,15 @@ func (r *Runner) cleanupDialogs(ctx context.Context) {
 		if ds == nil || !cleanupEligible(ds) {
 			continue
 		}
-		if ds.PeerName == "" {
+		peerName := ds.Identity().PeerName
+		if peerName == "" {
 			continue
 		}
 		byeStep := types.Step{
 			Method: "BYE",
 			Type:   types.StepTypeSend,
 			From:   name,
-			To:     ds.PeerName,
+			To:     peerName,
 		}
 		_ = ep.Send(cleanupCtx, byeStep)
 		attempted = true

@@ -129,6 +129,16 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 				applyCSeqOverride(&td.Steps[lastStepIndex], attr.value, &td.Warnings)
 				continue
 			}
+			// Branch label (post-message): scopes the step to one early
+			// dialog in an INVITE fork group. Post-step, not carry-forward.
+			if attr.key == "branch" {
+				if lastStepIndex < 0 {
+					td.Warnings = append(td.Warnings, fmt.Sprintf("@branch %q before any step; ignored", attr.value))
+					continue
+				}
+				td.Steps[lastStepIndex].Branch = strings.TrimSpace(attr.value)
+				continue
+			}
 			pending = append(pending, attr)
 			continue
 		}

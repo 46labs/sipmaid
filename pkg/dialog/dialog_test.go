@@ -2,6 +2,8 @@ package dialog
 
 import (
 	"context"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -655,4 +657,567 @@ func TestGlareReInvite(t *testing.T) {
 	// EventReInviteRejected — so the FSM stays Updating until the
 	// OWN outbound re-INVITE resolves. This test verifies the data
 	// the gate relies on; the gate itself lives in pkg/endpoint.
+}
+
+func TestEnsureBranchParentAdoptFirstTag(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	parent := m.Get("call")
+
+	// Untagged message routes to the parent.
+	assert.Same(t, parent, m.EnsureBranch("call", ""), "untagged -> parent")
+
+	// First distinct tag is adopted by the parent (branch-zero).
+	assert.Same(t, parent, m.EnsureBranch("call", "tagA"), "first tag adopts parent")
+	// Same tag again -> still parent.
+	assert.Same(t, parent, m.EnsureBranch("call", "tagA"))
+
+	// A second distinct tag forks a branch State.
+	b := m.EnsureBranch("call", "tagB")
+	assert.NotSame(t, parent, b, "distinct tag -> branch")
+	assert.Equal(t, "call", b.ForkParent)
+	assert.Equal(t, "tagB", b.BranchTag)
+	assert.Equal(t, parent.CallID, b.CallID, "branch inherits Call-ID")
+
+	// EnsureBranch is idempotent per tag.
+	assert.Same(t, b, m.EnsureBranch("call", "tagB"))
+}
+
+func TestEnsureBranchUnknownParent(t *testing.T) {
+	m := NewManager()
+	assert.Nil(t, m.EnsureBranch("nope", "tag"))
+}
+
+func TestBranchLabelBinding(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	_, ok := m.BranchTagForLabel("call", "A")
+	assert.False(t, ok, "unbound label")
+
+	m.BindBranchLabel("call", "A", "tagA")
+	tag, ok := m.BranchTagForLabel("call", "A")
+	assert.True(t, ok)
+	assert.Equal(t, "tagA", tag)
+}
+
+func TestBranchesCreationOrder(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.EnsureBranch("call", "p") // parent-adopted, not a sibling branch
+	m.EnsureBranch("call", "b1")
+	m.EnsureBranch("call", "b2")
+
+	branches := m.Branches("call")
+	require.Len(t, branches, 2, "parent-adopted tag is not a sibling branch")
+	assert.Equal(t, "b1", branches[0].BranchTag)
+	assert.Equal(t, "b2", branches[1].BranchTag)
+}
+
+func TestPromoteRebindsParentNameSurvivesSet(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.EnsureBranch("call", "p")  // parent adopts "p"
+	b := m.EnsureBranch("call", "answered")
+	b.RemoteTag = "answered"
+
+	m.Promote("call", "answered")
+	assert.Same(t, b, m.Get("call"), "parent name now resolves to the answered branch")
+
+	// The runner re-Sets the dialog before each step; promotion must survive.
+	m.Set("call")
+	assert.Same(t, b, m.Active(), "Set(parent) after Promote returns the answered branch")
+}
+
+func TestResetForkGroupClearsState(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.EnsureBranch("call", "p")
+	m.EnsureBranch("call", "b1")
+	m.BindBranchLabel("call", "A", "b1")
+	require.Len(t, m.Branches("call"), 1)
+
+	m.ResetForkGroup("call")
+	assert.Empty(t, m.Branches("call"), "siblings dropped")
+	_, ok := m.BranchTagForLabel("call", "A")
+	assert.False(t, ok, "label binding cleared")
+	// primaryTag cleared: the next first-tag adopts the parent again.
+	assert.Same(t, m.Get("call"), m.EnsureBranch("call", "freshTag"))
+}
+
+func TestForkBranchesExcludedFromNamesAndTransitions(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.EnsureBranch("call", "p")
+	m.EnsureBranch("call", "b1")
+
+	assert.Equal(t, []string{"call"}, m.Names(), "branch States not listed")
+	_, hasBranch := m.Transitions()["call#b1"]
+	assert.False(t, hasBranch, "branch States not in Transitions")
+	_, hasParent := m.Transitions()["call"]
+	assert.True(t, hasParent, "parent still present")
+}
+
+func TestNonForkedManagerUnchanged(t *testing.T) {
+	// A dialog that never forks behaves exactly as before: one tag
+	// adopted by the parent, no sibling branches, visible in Names.
+	m := NewManager()
+	m.Set("call")
+	parent := m.Get("call")
+	assert.Same(t, parent, m.EnsureBranch("call", "onlytag"))
+	assert.Empty(t, m.Branches("call"))
+	assert.Equal(t, []string{"call"}, m.Names())
+}
+
+// TestStateIdentityFieldsConcurrentReadWrite proves identityMu actually
+// protects the State's SIP-identity fields end to end. The test
+// concurrently runs Identity() readers + CaptureFromResponse writers
+// + SetLocalTag/SetPeerName/NextCSeq writers on the same State. With
+// the lock in place, -race passes; without it, it trips.
+func TestStateIdentityFieldsConcurrentReadWrite(t *testing.T) {
+	s := NewState("default")
+
+	const iters = 500
+	var wg sync.WaitGroup
+
+	// Reader: snapshots Identity (RLock) repeatedly.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters; i++ {
+			_ = s.Identity()
+		}
+	}()
+
+	// Capture writer (response-goroutine pattern).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters; i++ {
+			s.CaptureFromResponse("local-"+strconv.Itoa(i), "remote-"+strconv.Itoa(i), "sip:peer", []string{"sip:proxy"})
+		}
+	}()
+
+	// SetLocalTag + SetPeerName (sendResponse / sendRequest patterns).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters; i++ {
+			s.SetLocalTag("tag-" + strconv.Itoa(i))
+			s.SetPeerName("peer-name")
+		}
+	}()
+
+	// NextCSeq (nextCSeq pattern).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters; i++ {
+			_ = s.NextCSeq()
+		}
+	}()
+
+	wg.Wait()
+}
+
+// TestManagerConcurrentAccess deliberately exercises the
+// SetDialog-vs-response-goroutine race shape that codex flagged on the
+// Phase B implementation: lock-free callers (Set, Get, Active) racing
+// with the new fork-group writers (EnsureBranch, Promote,
+// ResetForkGroup, BindBranchLabel). Without the Manager's internal
+// mutex this test trips the race detector. With it, all operations
+// serialize cleanly.
+func TestManagerConcurrentAccess(t *testing.T) {
+	m := NewManager()
+	m.Set("default")
+
+	const goroutines = 9
+	const iters = 200
+
+	done := make(chan struct{}, goroutines)
+
+	// Writer 1: simulate the runner's per-step SetDialog reset on
+	// arbitrary names.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			m.Set("default")
+			m.Set("consult")
+			m.Set("default")
+		}
+	}()
+
+	// Writer 2: simulate the response goroutine arrival routing —
+	// EnsureBranch with shifting tags creates and discovers siblings.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			tag := "t" + strconv.Itoa(i%5)
+			m.EnsureBranch("default", tag)
+		}
+	}()
+
+	// Writer 3: simulate matchMsg branch-tag binding under the same
+	// parent. Each MatchOrBindBranch is atomic; concurrent callers
+	// must not corrupt the labelToTag map.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			m.MatchOrBindBranch("default", "A", "t1")
+			m.MatchOrBindBranch("default", "B", "t2")
+		}
+	}()
+
+	// Writer 4: simulate the 2xx-arrival Promote rebinding the parent
+	// name to a branch State.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			m.Promote("default", "t1")
+			m.Promote("default", "t2")
+		}
+	}()
+
+	// Writer 5: simulate the initial-INVITE ResetForkGroup hook
+	// running concurrently with the others on the same parent.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			if i%10 == 0 {
+				m.ResetForkGroup("default")
+			}
+		}
+	}()
+
+	// Writer 6: the compound ResolveOrCreateBranch helper. This is the
+	// path sendResponse takes on emit-side forks (codex post-fix LOW —
+	// the original race test missed it).
+	go func() {
+		defer func() { done <- struct{}{} }()
+		var seq uint32
+		for i := 0; i < iters; i++ {
+			label := "L" + strconv.Itoa(i%3)
+			m.ResolveOrCreateBranch("default", label, func() string {
+				seq++
+				return "mint-" + strconv.FormatUint(uint64(seq), 10)
+			})
+		}
+	}()
+
+	// Reader 1: simulate callIDMatchesStepDialog reading dialogs[name].
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			_ = m.Get("default")
+			_ = m.Get("consult")
+		}
+	}()
+
+	// Reader 2: simulate sendRequest reading the active dialog.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			_ = m.Active()
+			_ = m.ActiveName()
+		}
+	}()
+
+	// Reader 3: simulate the runner / report walking Names+Transitions.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			_ = m.Names()
+			_ = m.Transitions()
+		}
+	}()
+
+	for i := 0; i < goroutines; i++ {
+		<-done
+	}
+
+	// Final state sanity check: the parent State is still reachable.
+	assert.NotNil(t, m.Get("default"))
+}
+
+func TestResolveOrCreateBranchAtomic(t *testing.T) {
+	m := NewManager()
+	m.Set("default")
+	parent := m.Get("default")
+
+	mintCalls := 0
+	mint := func() string {
+		mintCalls++
+		return "minted-" + strconv.Itoa(mintCalls)
+	}
+
+	// First call mints + binds + ensures.
+	s1, tag1 := m.ResolveOrCreateBranch("default", "A", mint)
+	assert.Equal(t, "minted-1", tag1)
+	assert.Equal(t, 1, mintCalls)
+	assert.Same(t, parent, s1, "first tag adopts parent (branch-zero)")
+
+	bound, ok := m.BranchTagForLabel("default", "A")
+	require.True(t, ok)
+	assert.Equal(t, "minted-1", bound)
+
+	// Second call on the SAME label MUST NOT re-mint; returns the same
+	// State and tag.
+	s2, tag2 := m.ResolveOrCreateBranch("default", "A", mint)
+	assert.Equal(t, "minted-1", tag2)
+	assert.Equal(t, 1, mintCalls, "mintFn not called again for bound label")
+	assert.Same(t, s1, s2)
+
+	// A different label mints again and forks a sibling.
+	s3, tag3 := m.ResolveOrCreateBranch("default", "B", mint)
+	assert.Equal(t, "minted-2", tag3)
+	assert.Equal(t, 2, mintCalls)
+	assert.NotSame(t, parent, s3, "second distinct label forks a sibling")
+	assert.Equal(t, "default", s3.ForkParent)
+	assert.Equal(t, "minted-2", s3.BranchTag)
+}
+
+func TestResolveOrCreateBranchUnknownParent(t *testing.T) {
+	m := NewManager()
+	s, tag := m.ResolveOrCreateBranch("nope", "A", func() string { return "x" })
+	assert.Nil(t, s, "unknown parent returns nil State")
+	// The mint+bind still happen because the lookup is per-parent; tag
+	// is returned for symmetry. This is intentional: the caller (the
+	// endpoint code path) is gated by step.Branch != "" AND pt.dialog
+	// non-nil before reaching here in practice.
+	assert.Equal(t, "x", tag)
+}
+
+func TestMatchOrBindBranchSemantics(t *testing.T) {
+	m := NewManager()
+	m.Set("default")
+
+	// First observation binds and returns true.
+	assert.True(t, m.MatchOrBindBranch("default", "A", "tag1"))
+	bound, ok := m.BranchTagForLabel("default", "A")
+	require.True(t, ok)
+	assert.Equal(t, "tag1", bound)
+
+	// Subsequent matching observation returns true and does not
+	// change the binding.
+	assert.True(t, m.MatchOrBindBranch("default", "A", "tag1"))
+	bound, _ = m.BranchTagForLabel("default", "A")
+	assert.Equal(t, "tag1", bound)
+
+	// Mismatched observation returns false and leaves the binding.
+	assert.False(t, m.MatchOrBindBranch("default", "A", "tag2"))
+	bound, _ = m.BranchTagForLabel("default", "A")
+	assert.Equal(t, "tag1", bound, "mismatch must not overwrite the binding")
+
+	// A different label is independent.
+	assert.True(t, m.MatchOrBindBranch("default", "B", "tag2"))
+}
+
+func TestEnsureBranchSiblingInheritsParentIdentity(t *testing.T) {
+	// The sibling-state inheritance is load-bearing for emit-side
+	// forking: without copying Phase/PhaseHistory/Role/PeerName/
+	// LastInviteCSeq from the parent, the answered sibling cannot
+	// reach Answered (EventAnswerSent needs Ringing) or build a
+	// routable ACK (LastInviteCSeq must match the published key) or
+	// be torn down via cleanup BYE (PeerName must be set).
+	m := NewManager()
+	m.Set("default")
+	parent := m.Get("default")
+
+	// Drive parent into a state that exercises every inherited field.
+	require.NoError(t, parent.Transition(EventInviteReceived))
+	parent.PeerName = "peer-x"
+	parent.LastInviteCSeq = 42
+	parent.CallID = "call-id-1"
+	parent.CSeq = 7
+
+	// First tag adopts parent (branch-zero); siblings come from a
+	// second distinct tag.
+	_ = m.EnsureBranch("default", "primaryTagOnParent")
+	sib := m.EnsureBranch("default", "siblingTag")
+	require.NotSame(t, parent, sib)
+
+	assert.Equal(t, "default", sib.ForkParent)
+	assert.Equal(t, "siblingTag", sib.BranchTag)
+	assert.Equal(t, parent.CallID, sib.CallID, "Call-ID inherited")
+	assert.Equal(t, parent.CSeq, sib.CSeq, "CSeq counter inherited")
+	assert.Equal(t, parent.LastInviteCSeq, sib.LastInviteCSeq, "LastInviteCSeq inherited (load-bearing for ACK)")
+	assert.Equal(t, parent.PeerName, sib.PeerName, "PeerName inherited (load-bearing for cleanup BYE)")
+	assert.Equal(t, parent.CurrentPhase(), sib.CurrentPhase(), "phase inherited (so EventAnswerSent works)")
+	assert.Equal(t, parent.CurrentRole(), sib.CurrentRole(), "role inherited")
+	assert.Equal(t, parent.History(), sib.PhaseHistory, "history inherited")
+}
+
+func TestResetForkGroupClearsAllMaps(t *testing.T) {
+	// Verify the contract: ResetForkGroup clears primaryTag,
+	// labelToTag, branchOrder, AND drops sibling dialogs entries.
+	m := NewManager()
+	m.Set("default")
+
+	m.EnsureBranch("default", "p")
+	m.EnsureBranch("default", "b1")
+	m.EnsureBranch("default", "b2")
+	m.BindBranchLabel("default", "L", "p")
+	require.Len(t, m.Branches("default"), 2)
+
+	// Cross-check internal map state via re-resolution before reset.
+	if _, ok := m.BranchTagForLabel("default", "L"); !ok {
+		t.Fatal("precondition: label L bound")
+	}
+
+	m.ResetForkGroup("default")
+
+	assert.Empty(t, m.Branches("default"), "siblings dropped from dialogs map")
+	if _, ok := m.BranchTagForLabel("default", "L"); ok {
+		t.Error("labelToTag NOT cleared")
+	}
+	// primaryTag cleared: the next first-tag adopts the parent again.
+	parent := m.Get("default")
+	assert.Same(t, parent, m.EnsureBranch("default", "freshTag"),
+		"primaryTag cleared (next tag adopts parent)")
+}
+
+func TestResetForkGroupKeyingPostPromote(t *testing.T) {
+	// Regression for the alias-vs-State.Name confusion: ResetForkGroup
+	// must be called with the parent ALIAS ("default"), NOT with
+	// dialogs["default"].Name. After Promote, the alias still points
+	// at a sibling whose Name is "default#tagB"; calling
+	// ResetForkGroup("default#tagB") leaves the alias's primaryTag /
+	// labelToTag / branchOrder stale, so the NEXT initial INVITE
+	// inherits old fork-group routing state.
+	m := NewManager()
+	m.Set("default")
+
+	// Build a fork group: tagA primary, tagB sibling, label A bound.
+	_ = m.EnsureBranch("default", "tagA")
+	_ = m.EnsureBranch("default", "tagB")
+	m.BindBranchLabel("default", "A", "tagA")
+	require.Len(t, m.Branches("default"), 1) // tagA is primary-adopted, tagB is sibling
+
+	// Promote tagB. Now dialogs["default"] = branch B (Name "default#tagB"),
+	// but the alias is still "default".
+	m.Promote("default", "tagB")
+	promoted := m.Get("default")
+	require.NotNil(t, promoted)
+	assert.Equal(t, "default#tagB", promoted.Name,
+		"promoted state's Name is its branch key, not the alias")
+
+	// BUG case: passing the promoted State's Name resets the wrong
+	// fork group ("default#tagB" has no routing state of its own),
+	// leaving the real "default" group's state stale.
+	m.ResetForkGroup(promoted.Name)
+	if _, ok := m.BranchTagForLabel("default", "A"); !ok {
+		t.Fatal("test setup: pre-condition lost; reset-by-Name should NOT have touched alias state")
+	}
+
+	// FIX case: passing the alias resets the actual fork group.
+	m.ResetForkGroup("default")
+	if _, ok := m.BranchTagForLabel("default", "A"); ok {
+		t.Error("ResetForkGroup(alias) failed to clear labelToTag under the alias")
+	}
+}
+
+func TestPromoteDoesNotOrphanPrimaryBranch(t *testing.T) {
+	// Regression test for the Promote-orphans-branch-zero bug:
+	// without forkRoot pinning, after Promote(parent, tagB) a late
+	// EnsureBranch(parent, primaryTag=tagA) would return dialogs[parent]
+	// (now branch B) due to the primary-tag adoption rule. A subsequent
+	// captureDialogState on that "branch A" lookup would overwrite
+	// branch B's RemoteTag/RemoteURI/RouteSet with branch A's values.
+	m := NewManager()
+	m.Set("default")
+	parent := m.Get("default")
+
+	// Branch A binds as primary (parent-adopt).
+	branchA := m.EnsureBranch("default", "tagA")
+	assert.Same(t, parent, branchA, "primary tag adopts parent")
+
+	// Branch B forks as a sibling.
+	branchB := m.EnsureBranch("default", "tagB")
+	assert.NotSame(t, parent, branchB, "second tag forks a sibling")
+	assert.Equal(t, "default", branchB.ForkParent)
+	assert.Equal(t, "tagB", branchB.BranchTag)
+
+	// Promote branch B — rebinds dialogs["default"] to branch B.
+	m.Promote("default", "tagB")
+	assert.Same(t, branchB, m.Get("default"), "Promote rebinds default to branch B")
+
+	// Now a late EnsureBranch for branchA's tag MUST return branch A,
+	// NOT the (now-promoted) parent alias (= branch B).
+	lateA := m.EnsureBranch("default", "tagA")
+	assert.Same(t, branchA, lateA, "late primary-tag lookup must return original branch A, not promoted branch B")
+	assert.NotSame(t, branchB, lateA, "primary-tag lookup must NOT route to promoted branch B")
+
+	// And EnsureBranch for branchB's tag must still return branch B.
+	lateB := m.EnsureBranch("default", "tagB")
+	assert.Same(t, branchB, lateB, "branch B tag still resolves to branch B")
+}
+
+func TestEnsureBranchSeedIsImmutableUnderBranchZeroMutation(t *testing.T) {
+	// Regression for the "forkRoot is a live pointer" hole codex
+	// flagged: if branch-zero itself answers (e.g., primary tag is
+	// the answered branch), captureDialogState + EventAnswered mutate
+	// it to Answering/Answered. A late new sibling that inherits from
+	// a live forkRoot would start in that post-early-dialog phase and
+	// its own FSM events would be invalid. The seed must be a snapshot
+	// frozen at first-tag binding.
+	m := NewManager()
+	m.Set("default")
+	parent := m.Get("default")
+
+	require.NoError(t, parent.Transition(EventInviteSent))
+	require.NoError(t, parent.Transition(EventRingingReceived))
+	earlyPhase := parent.CurrentPhase() // "ringing"
+	earlyHistoryLen := len(parent.History())
+
+	// Bind branch-zero (primary).
+	_ = m.EnsureBranch("default", "tagA")
+
+	// Branch-zero itself "answers" — primary tag is the answered branch
+	// (the answered-branch promotion is a no-op since primary adopts
+	// the parent, so dialogs[parent] is still branch-zero).
+	require.NoError(t, parent.Transition(EventAnswered))
+	assert.Equal(t, PhaseAnswering, parent.CurrentPhase(),
+		"branch-zero advanced past Ringing on its own answer")
+
+	// Late new sibling arrives (e.g., retransmitted 1xx with a fresh
+	// tag, or a misbehaving proxy forking after answer).
+	branchC := m.EnsureBranch("default", "tagC")
+	assert.Equal(t, earlyPhase, branchC.CurrentPhase(),
+		"sibling inherits from FROZEN seed (early-dialog phase), not live branch-zero (Answering)")
+	assert.Len(t, branchC.History(), earlyHistoryLen,
+		"sibling phase history matches the seed, not the post-answer branch-zero")
+}
+
+func TestEnsureBranchPostPromoteSiblingInheritsFromForkRoot(t *testing.T) {
+	// When a new branch tag arrives AFTER Promote, its identity
+	// inheritance must come from the original fork root (branch-zero
+	// at its early-dialog phase), NOT from the (post-Answered) promoted
+	// branch. Otherwise the new branch starts in Answered phase and
+	// its FSM is invalid.
+	m := NewManager()
+	m.Set("default")
+	parent := m.Get("default")
+
+	// Drive the parent through pre-fork events that the runner would
+	// fire on the active dialog: INVITE sent, then 180 received.
+	require.NoError(t, parent.Transition(EventInviteSent))
+	require.NoError(t, parent.Transition(EventRingingReceived))
+	wantPhase := parent.CurrentPhase()
+	wantHistoryLen := len(parent.History())
+
+	_ = m.EnsureBranch("default", "tagA") // primary-adopt
+	branchB := m.EnsureBranch("default", "tagB")
+
+	// Simulate branch B being answered: advance its phase past Ringing.
+	require.NoError(t, branchB.Transition(EventAnswered))
+	assert.Equal(t, PhaseAnswering, branchB.CurrentPhase(), "branch B advanced past Ringing")
+
+	m.Promote("default", "tagB")
+
+	// New branch C arrives AFTER Promote.
+	branchC := m.EnsureBranch("default", "tagC")
+	assert.NotSame(t, branchB, branchC, "new branch is distinct from promoted branch")
+	assert.Equal(t, wantPhase, branchC.CurrentPhase(),
+		"new branch inherits the FORK ROOT phase (early-dialog), not the promoted branch's Answered phase")
+	assert.Len(t, branchC.History(), wantHistoryLen,
+		"new branch inherits the FORK ROOT phase history, not the promoted branch's")
 }

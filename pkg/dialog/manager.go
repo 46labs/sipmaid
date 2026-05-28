@@ -3,20 +3,94 @@ package dialog
 import (
 	"sort"
 	"strings"
+	"sync"
 )
 
+// Manager owns the per-endpoint dialog set and fork-group routing state.
+// All public methods are internally synchronized via mu so concurrent
+// callers (the test/runner goroutine running SetDialog/Set, the response
+// goroutine routing arrivals through EnsureBranch/Promote, and matcher
+// paths reading the dialogs map) cannot data-race on the maps.
+//
+// Locking rules:
+//   - Public methods lock mu (write or read; mu is a Mutex so reads also
+//     take exclusive — the maps are small and read sites are not hot
+//     enough to justify RWMutex).
+//   - Public methods that need to call another method on the same Manager
+//     delegate to *Locked helpers that assume mu is held; they NEVER
+//     call back into public methods (would recurse and deadlock).
+//   - No Manager method calls back into other packages while holding mu,
+//     so there is no lock-ordering risk with the endpoint's own d.mu.
+//     Outer callers may hold d.mu before calling Manager methods; the
+//     order is always d.mu (outer) → Manager.mu (inner).
 type Manager struct {
+	mu      sync.Mutex
 	active  string
 	dialogs map[string]*State
+
+	// Fork-group routing state, keyed by parent dialog name. Scoped to
+	// one fork group per parent name at a time (cleared by
+	// ResetForkGroup on a fresh initial INVITE).
+	//
+	// primaryTag holds the first To-tag observed for a parent; that tag
+	// is adopted by the parent State itself (branch-zero). Additional
+	// distinct tags fork into parent#tag branch States.
+	primaryTag map[string]string
+	// labelToTag binds a scenario @branch label to an actual SIP tag,
+	// per parent. Bound on first author reference, resolved thereafter.
+	labelToTag map[string]map[string]string
+	// branchOrder records branch keys (parent#tag) in creation order so
+	// Branches() is deterministic.
+	branchOrder map[string][]string
+	// forkRootState pins the original parent State (live pointer) at the
+	// moment its first tag was bound (primaryTag set). EnsureBranch
+	// returns this for primary-tag adoption INSTEAD of dialogs[parent],
+	// so a Promote that rebinds dialogs[parent] to a sibling cannot
+	// misroute a late EnsureBranch(parent, primaryTag) to the wrong
+	// State (Promote-orphan bug).
+	forkRootState map[string]*State
+	// forkRootSeed is an IMMUTABLE snapshot of the parent's identity
+	// fields at first-tag binding. New sibling branches inherit from
+	// this seed, NOT from the live forkRootState (which may have
+	// progressed to Answering/Answered if branch-zero itself answered).
+	// Inheriting from the live State would let a late new branch start
+	// in a post-early-dialog phase and break its FSM.
+	forkRootSeed map[string]forkRootSeed
+}
+
+// forkRootSeed snapshots a fork group's parent State at first-tag
+// binding so late-arriving sibling branches inherit a stable
+// early-dialog seed regardless of subsequent mutations on
+// branch-zero (events, captureDialogState, Promote).
+type forkRootSeed struct {
+	callID         string
+	cseq           uint32
+	lastInviteCSeq uint32
+	phase          Phase
+	phaseHistory   []Phase
+	role           Role
+	peerName       string
 }
 
 func NewManager() *Manager {
 	return &Manager{
-		dialogs: make(map[string]*State),
+		dialogs:       make(map[string]*State),
+		primaryTag:    make(map[string]string),
+		labelToTag:    make(map[string]map[string]string),
+		branchOrder:   make(map[string][]string),
+		forkRootState: make(map[string]*State),
+		forkRootSeed:  make(map[string]forkRootSeed),
 	}
 }
 
+// branchKey composes the dialogs-map key for a forked branch State.
+func branchKey(parent, tag string) string {
+	return parent + "#" + tag
+}
+
 func (m *Manager) Set(name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if _, ok := m.dialogs[name]; !ok {
 		m.dialogs[name] = NewState(name)
 	}
@@ -24,6 +98,13 @@ func (m *Manager) Set(name string) {
 }
 
 func (m *Manager) Active() *State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeLocked()
+}
+
+// activeLocked returns the active dialog State assuming m.mu is held.
+func (m *Manager) activeLocked() *State {
 	if m.active == "" {
 		return nil
 	}
@@ -31,16 +112,28 @@ func (m *Manager) Active() *State {
 }
 
 func (m *Manager) ActiveName() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.active
 }
 
 func (m *Manager) Get(name string) *State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.dialogs[name]
 }
 
+// Names returns the visible dialog names. Forked branch States
+// (ForkParent != "") are excluded so a fork group surfaces as ONE
+// dialog name; the answered branch is visible via the promoted parent.
 func (m *Manager) Names() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	names := make([]string, 0, len(m.dialogs))
-	for name := range m.dialogs {
+	for name, state := range m.dialogs {
+		if state.ForkParent != "" {
+			continue
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)
@@ -48,10 +141,16 @@ func (m *Manager) Names() []string {
 }
 
 // Transitions returns a map of dialog name to a human-readable transition
-// string (e.g., "init -> dialing -> answered -> terminated").
+// string (e.g., "init -> dialing -> answered -> terminated"). Forked
+// branch States are excluded (see Names).
 func (m *Manager) Transitions() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	result := make(map[string]string, len(m.dialogs))
 	for name, state := range m.dialogs {
+		if state.ForkParent != "" {
+			continue
+		}
 		history := state.History()
 		phases := make([]string, len(history))
 		for i, p := range history {
@@ -62,13 +161,249 @@ func (m *Manager) Transitions() map[string]string {
 	return result
 }
 
+// EnsureBranch returns the dialog State that owns the given SIP tag
+// within parent's fork group. The first distinct tag (and any untagged
+// message) is adopted by the parent State itself (branch-zero); each
+// additional distinct tag forks a parent#tag branch State inheriting the
+// parent's Call-ID and CSeq. Returns nil if the parent is unknown.
+//
+// Keying on a primaryTag set at first tagged response (rather than the
+// parent's RemoteTag, which is only set on 2xx) is what prevents early
+// 18x branches from collapsing onto the parent before any answer.
+func (m *Manager) EnsureBranch(parent, tag string) *State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ensureBranchLocked(parent, tag)
+}
+
+func (m *Manager) ensureBranchLocked(parent, tag string) *State {
+	p := m.dialogs[parent]
+	if p == nil {
+		return nil
+	}
+	if tag == "" {
+		return p
+	}
+	if m.primaryTag[parent] == "" {
+		m.primaryTag[parent] = tag
+		// Pin the fork-root live pointer + immutable seed snapshot.
+		// The live pointer is used for primary-tag adoption lookups so
+		// they keep routing to branch-zero post-Promote. The seed is
+		// used for sibling inheritance so a late new branch inherits
+		// the EARLY-DIALOG phase regardless of how branch-zero has
+		// since progressed.
+		//
+		// Identity() takes p.identityMu (read) — race-safe against a
+		// concurrent CaptureFromResponse on the same parent. Lock
+		// order is Manager.mu (held) → State.identityMu.
+		idp := p.Identity()
+		m.forkRootState[parent] = p
+		m.forkRootSeed[parent] = forkRootSeed{
+			callID:         idp.CallID,
+			cseq:           idp.CSeq,
+			lastInviteCSeq: idp.LastInviteCSeq,
+			phase:          p.CurrentPhase(),
+			phaseHistory:   p.History(),
+			role:           p.CurrentRole(),
+			peerName:       idp.PeerName,
+		}
+		return p
+	}
+	if tag == m.primaryTag[parent] {
+		// Primary-tag adoption: route to the live branch-zero pointer.
+		// Pre-Promote this equals dialogs[parent]; post-Promote it stays
+		// anchored on branch-zero while dialogs[parent] points at the
+		// answered sibling.
+		if root := m.forkRootState[parent]; root != nil {
+			return root
+		}
+		return p
+	}
+	key := branchKey(parent, tag)
+	if b, ok := m.dialogs[key]; ok {
+		return b
+	}
+	// Inheritance from the immutable seed, NOT the live forkRootState
+	// (which may have progressed to Answering/Answered if branch-zero
+	// itself answered and got captureDialogState). Falls back to a
+	// live snapshot if no seed exists (shouldn't happen given primary
+	// binding always sets it, but defensive).
+	seed, ok := m.forkRootSeed[parent]
+	if !ok {
+		idp := p.Identity()
+		seed = forkRootSeed{
+			callID:         idp.CallID,
+			cseq:           idp.CSeq,
+			lastInviteCSeq: idp.LastInviteCSeq,
+			phase:          p.CurrentPhase(),
+			phaseHistory:   p.History(),
+			role:           p.CurrentRole(),
+			peerName:       idp.PeerName,
+		}
+	}
+	b := NewState(key)
+	b.ForkParent = parent
+	b.BranchTag = tag
+	b.CallID = seed.callID
+	b.CSeq = seed.cseq
+	// LastInviteCSeq is what ACK construction reuses to mirror the
+	// INVITE's CSeq number — must inherit so a forked ACK keys
+	// correctly against the published ack-routing entry.
+	b.LastInviteCSeq = seed.lastInviteCSeq
+	// Seed the branch from the FORK ROOT'S early-dialog phase (frozen
+	// at first-tag binding), NOT from a live State. Without this, a
+	// freshly-created sibling could start in Answering/Answered if
+	// branch-zero itself answered, and its own FSM events would be
+	// swallowed (e.g. EventAnswerSent is invalid from Answered).
+	b.Phase = seed.phase
+	// Deep-copy the seed's phase history so multiple late siblings
+	// (and the seed itself) do not share an underlying array. With
+	// History() returning a len==cap slice the first append on any
+	// holder would naturally reallocate, but copying defensively keeps
+	// the invariant explicit and robust against future History()
+	// implementation changes.
+	b.PhaseHistory = append([]Phase(nil), seed.phaseHistory...)
+	b.Role = seed.role
+	// Carry forward parent identity that downstream code (e.g. runner
+	// cleanup BYE) reads off the active dialog after a Promote.
+	b.PeerName = seed.peerName
+	m.dialogs[key] = b
+	m.branchOrder[parent] = append(m.branchOrder[parent], key)
+	return b
+}
+
+// BindBranchLabel binds a scenario @branch label to a SIP tag within
+// parent's fork group. Idempotent; a later bind to a different tag
+// overwrites (callers enforce equality where required).
+func (m *Manager) BindBranchLabel(parent, label, tag string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.bindBranchLabelLocked(parent, label, tag)
+}
+
+func (m *Manager) bindBranchLabelLocked(parent, label, tag string) {
+	if m.labelToTag[parent] == nil {
+		m.labelToTag[parent] = make(map[string]string)
+	}
+	m.labelToTag[parent][label] = tag
+}
+
+// BranchTagForLabel resolves a label to its bound tag within parent's
+// fork group. ok is false when the label is unbound.
+func (m *Manager) BranchTagForLabel(parent, label string) (tag string, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.branchTagForLabelLocked(parent, label)
+}
+
+func (m *Manager) branchTagForLabelLocked(parent, label string) (tag string, ok bool) {
+	byLabel := m.labelToTag[parent]
+	if byLabel == nil {
+		return "", false
+	}
+	tag, ok = byLabel[label]
+	return tag, ok
+}
+
+// Branches returns the forked branch States under parent in creation
+// order. The parent-adopted branch-zero is NOT included (it is the
+// parent State itself). Empty for non-forked or unknown parents.
+// Returned *State pointers reference live objects shared with other
+// goroutines (response goroutine, runner, FSM transitions). Callers
+// MUST use accessor methods — Identity(), CurrentPhase(), History(),
+// CurrentRole(), CaptureFromResponse, NextCSeq, Set* — and NEVER read
+// or write identity / phase fields directly. See State doc for the
+// lock-discipline contract.
+func (m *Manager) Branches(parent string) []*State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	keys := m.branchOrder[parent]
+	out := make([]*State, 0, len(keys))
+	for _, k := range keys {
+		if s, ok := m.dialogs[k]; ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Promote rebinds the parent name to the branch State owning tag, so
+// Get/Set/Active on the parent name resolve to the answered branch for
+// subsequent in-dialog requests. No-op when tag is the parent-adopted
+// branch-zero (the parent already IS that State) or unknown.
+func (m *Manager) Promote(parent, tag string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if b, ok := m.dialogs[branchKey(parent, tag)]; ok {
+		m.dialogs[parent] = b
+	}
+}
+
+// ResetForkGroup clears all fork-group routing state for parent and
+// drops its sibling branch States. Called on a fresh initial INVITE on
+// the parent name (see the cluster plan lifecycle). Idempotent; a no-op
+// when no fork group exists.
+func (m *Manager) ResetForkGroup(parent string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, k := range m.branchOrder[parent] {
+		delete(m.dialogs, k)
+	}
+	delete(m.branchOrder, parent)
+	delete(m.primaryTag, parent)
+	delete(m.labelToTag, parent)
+	delete(m.forkRootState, parent)
+	delete(m.forkRootSeed, parent)
+}
+
+// ResolveOrCreateBranch atomically resolves parent's @branch label to a
+// dialog State, minting + binding a fresh tag via mintFn on first
+// reference. Returns (branchState, tag) — the tag for caller use (e.g.
+// overriding the response To-tag) and the State to drive FSM events on.
+// nil State on unknown parent.
+//
+// Wraps BranchTagForLabel + (optional) BindBranchLabel + EnsureBranch
+// under a single lock so concurrent callers cannot observe partial
+// state or mint two different tags for the same label.
+func (m *Manager) ResolveOrCreateBranch(parent, label string, mintFn func() string) (*State, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tag, ok := m.branchTagForLabelLocked(parent, label)
+	if !ok {
+		tag = mintFn()
+		m.bindBranchLabelLocked(parent, label, tag)
+	}
+	return m.ensureBranchLocked(parent, tag), tag
+}
+
+// MatchOrBindBranch checks whether observed equals the bound tag for
+// parent's label. Binds observed on first reference (returns true). If
+// already bound to a different tag, returns false. Atomic.
+func (m *Manager) MatchOrBindBranch(parent, label, observed string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bound, ok := m.branchTagForLabelLocked(parent, label)
+	if !ok {
+		m.bindBranchLabelLocked(parent, label, observed)
+		return true
+	}
+	return bound == observed
+}
+
 // Track updates dialog state fields on the active dialog. Empty/nil values
 // are skipped so callers can update only the fields they have.
 func (m *Manager) Track(callID, localTag, remoteTag, remoteURI string, routeSet []string) {
-	s := m.Active()
+	m.mu.Lock()
+	s := m.activeLocked()
+	m.mu.Unlock()
 	if s == nil {
 		return
 	}
+	// Identity field writes go through State.identityMu, NOT Manager.mu.
+	// Manager.mu protects the dialogs map shape (lookups, set/forget,
+	// fork-group routing); identityMu protects per-State SIP-identity
+	// fields against the response goroutine racing with the runner.
+	s.identityMu.Lock()
 	if callID != "" {
 		s.CallID = callID
 	}
@@ -84,6 +419,7 @@ func (m *Manager) Track(callID, localTag, remoteTag, remoteURI string, routeSet 
 	if len(routeSet) > 0 {
 		s.RouteSet = routeSet
 	}
+	s.identityMu.Unlock()
 }
 
 func (m *Manager) Resolve(ref string) string {
@@ -95,22 +431,30 @@ func (m *Manager) Resolve(ref string) string {
 	name := parts[1]
 	field := parts[2]
 
+	m.mu.Lock()
 	s, ok := m.dialogs[name]
+	m.mu.Unlock()
 	if !ok {
 		return ""
 	}
 
+	// Read identity fields through Identity() so {dialog.*} substitution
+	// is race-safe against CaptureFromResponse / Track / setters running
+	// on the same State. Lock ordering preserved: Manager.mu was held
+	// only for the dialog-map lookup; the field read takes identityMu
+	// after Manager.mu is released.
+	id := s.Identity()
 	switch field {
 	case "call_id":
-		return s.CallID
+		return id.CallID
 	case "local_tag":
-		return s.LocalTag
+		return id.LocalTag
 	case "remote_tag":
-		return s.RemoteTag
+		return id.RemoteTag
 	case "remote_uri":
-		return s.RemoteURI
+		return id.RemoteURI
 	case "established":
-		if s.Established {
+		if id.Established {
 			return "true"
 		}
 		return "false"

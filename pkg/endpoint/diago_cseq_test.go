@@ -87,7 +87,7 @@ func TestDiagoCSeqValidation(t *testing.T) {
 
 	// Stash should now contain the wrong-CSeq response.
 	d.mu.Lock()
-	stashLen := len(d.cseqStash)
+	stashLen := len(d.pendingMsgs)
 	d.mu.Unlock()
 	if stashLen != 1 {
 		t.Errorf("after match, stash has %d entries, want 1 (the wrong-CSeq message)", stashLen)
@@ -138,7 +138,7 @@ func TestDiagoCSeqStash(t *testing.T) {
 	}
 
 	d.mu.Lock()
-	stashLen := len(d.cseqStash)
+	stashLen := len(d.pendingMsgs)
 	d.mu.Unlock()
 	if stashLen != 0 {
 		t.Errorf("stash not drained: %d entries remain", stashLen)
@@ -268,7 +268,7 @@ func TestDiagoCSeqParallelDialogsByCallID(t *testing.T) {
 	// must claim it — exercising the stash claim path with Call-ID
 	// matching.
 	d.mu.Lock()
-	stashLen := len(d.cseqStash)
+	stashLen := len(d.pendingMsgs)
 	d.mu.Unlock()
 	if stashLen != 1 {
 		t.Fatalf("after callA match, stash has %d entries, want 1 (callB's response)", stashLen)
@@ -323,7 +323,7 @@ func TestDiagoCSeqRejectIsSideEffectFree(t *testing.T) {
 
 	// The rejected message should be in the stash though.
 	d.mu.Lock()
-	stashLen := len(d.cseqStash)
+	stashLen := len(d.pendingMsgs)
 	d.mu.Unlock()
 	if stashLen != 1 {
 		t.Errorf("stash length = %d, want 1 (rejected message preserved)", stashLen)

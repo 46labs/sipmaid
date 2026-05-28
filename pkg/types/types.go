@@ -143,6 +143,12 @@ type Step struct {
 	// request step generates a parser warning and is otherwise a
 	// no-op.
 	CSeqOverride string
+
+	// Branch is the scenario's optional `@branch <label>` annotation,
+	// scoping the step to one early dialog within an INVITE fork group.
+	// Empty for non-forked steps. Post-step (not carry-forward): each
+	// branch-scoped step carries its own `@branch` line.
+	Branch string
 }
 
 // IsProvisional returns true if this step is a provisional SIP response (1xx).

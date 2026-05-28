@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -407,6 +408,147 @@ func TestParseAssertAnnotation(t *testing.T) {
 	assert.Equal(t, types.AssertAllow, step.Assertions[1].Domain)
 	assert.Equal(t, types.AssertContains, step.Assertions[1].Operator)
 	assert.Equal(t, "REFER, NOTIFY", step.Assertions[1].Value)
+}
+
+func TestParseBranchAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 180 Ringing
+  %% @branch A
+  UAS->>UAC: 180 Ringing
+  %% @branch B
+  UAS->>UAC: 200 OK
+  %% @branch B
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 4)
+	// @branch attaches POST-step to the preceding step.
+	assert.Equal(t, "", td.Steps[0].Branch, "INVITE has no branch")
+	assert.Equal(t, "A", td.Steps[1].Branch, "first 180 -> A")
+	assert.Equal(t, "B", td.Steps[2].Branch, "second 180 -> B")
+	assert.Equal(t, "B", td.Steps[3].Branch, "200 -> B")
+}
+
+func TestParseBranchEmptyValueRecordsEmpty(t *testing.T) {
+	// `%% @branch` with no value parses to an empty Branch (no warning
+	// is generated; the empty value is stored). The matcher treats
+	// step.Branch == "" as "no branch scoping", so this is effectively
+	// a no-op — but the parser must not crash or drop the step.
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @branch
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 1)
+	assert.Equal(t, "", td.Steps[0].Branch)
+}
+
+func TestParseBranchMultipleOnSameStepLastWins(t *testing.T) {
+	// Two @branch annotations on one step. The parser processes them in
+	// order; the second overwrites the first. Documenting the actual
+	// behavior so future readers know last-wins is the contract.
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAS->>UAC: 180 Ringing
+  %% @branch A
+  %% @branch B
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 1)
+	assert.Equal(t, "B", td.Steps[0].Branch, "second @branch overrides the first")
+}
+
+func TestParseBranchOnRequestAndResponseSteps(t *testing.T) {
+	// @branch is post-step and applies regardless of message kind.
+	// Verify both a request step (ACK) and a response step (180) can
+	// carry @branch.
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAS->>UAC: 180 Ringing
+  %% @branch B
+  UAC->>UAS: ACK
+  %% @branch B
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 2)
+	assert.Equal(t, "B", td.Steps[0].Branch, "@branch attaches to response step")
+	assert.Equal(t, "B", td.Steps[1].Branch, "@branch attaches to request step")
+}
+
+func TestParseBranchBeforeAnyStepWarns(t *testing.T) {
+	// A `%% @branch X` placed before any wire step (lastStepIndex == -1)
+	// must produce a parser warning and not crash. Mirrors the @cseq
+	// warning behavior since both share the same post-step attach path.
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  %% @branch A
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 1)
+	assert.Equal(t, "", td.Steps[0].Branch, "@branch before any step does not bleed into the next step")
+	found := false
+	for _, w := range td.Warnings {
+		if strings.Contains(w, "@branch") {
+			found = true
+			break
+		}
+	}
+	assert.True(t, found, "expected a parser warning when @branch precedes any step; got warnings=%v", td.Warnings)
+}
+
+func TestParseBranchNotInherited(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 180 Ringing
+  %% @branch A
+  UAS->>UAC: 200 OK
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 3)
+	// @branch is post-step, NOT carry-forward: the 200 (no own @branch)
+	// must not inherit A from the prior step.
+	assert.Equal(t, "A", td.Steps[1].Branch)
+	assert.Equal(t, "", td.Steps[2].Branch, "@branch must not inherit to the next step")
 }
 
 func TestParseSDPAnnotation(t *testing.T) {
