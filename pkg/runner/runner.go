@@ -540,6 +540,43 @@ func processUacPackets(e endpoint.Endpoint) {
 	}
 }
 
+const allowedLoss = 5
+
+func checkSentAndReceived(readStats *media.RTPReadStats, writeStats *media.RTPWriteStats) bool {
+	return readStats.PacketsCount+allowedLoss >= writeStats.PacketsCount
+}
+
+func waitUasEchoResponse(ctx context.Context, e endpoint.Endpoint) error {
+	for {
+		readStats := e.RTPSession().ReadStats()
+		writeStats := e.RTPSession().WriteStats()
+
+		equals := checkSentAndReceived(&readStats, &writeStats)
+
+		if ctx.Err() != nil {
+			if !equals {
+				return fmt.Errorf(
+					"[echo-test] Packets mismatch. Sent: %d, received: %d",
+					writeStats.PacketsCount,
+					readStats.PacketsCount,
+				)
+			}
+
+			return fmt.Errorf("[echo-test]: parent context was canceled")
+		}
+
+		if equals {
+			println("[echo-test] UAC packets sent: ", writeStats.PacketsCount)
+			println("[echo-test] UAC packets received: ", readStats.PacketsCount)
+			break
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	return nil
+}
+
 // executeMedia triggers playback and/or recording on the appropriate
 // endpoints, then optionally compares the recorded audio against the
 // reference file using normalized cross-correlation.
@@ -560,9 +597,11 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// computed separately below into a `recordings` slice to support
 	// verify=both bidirectional recording.
 	var playEP endpoint.Endpoint
+	var echoModeEP endpoint.Endpoint
 
 	if mc.EchoMode {
 		if ep, ok := r.endpoints[step.From]; ok {
+			echoModeEP = ep
 			go processUacPackets(ep)
 		}
 
@@ -681,9 +720,15 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			wg.Add(1)
 			go func(p playJob) {
 				defer wg.Done()
-				if err := p.ep.PlayAudio(playCtx, p.file, mc.EchoMode); err != nil && playCtx.Err() == nil {
+				if err := p.ep.PlayAudio(playCtx, p.file); err != nil && playCtx.Err() == nil {
 					errCh <- fmt.Errorf("playback on %q: %w", p.name, err)
 					cancelPlays()
+				}
+
+				if echoModeEP != nil && mc.EchoMode {
+					if err := waitUasEchoResponse(playCtx, echoModeEP); err != nil {
+						errCh <- fmt.Errorf("[echo-test] error %q: %w", p.name, err)
+					}
 				}
 			}(p)
 		}

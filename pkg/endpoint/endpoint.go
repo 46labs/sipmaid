@@ -28,7 +28,7 @@ type Endpoint interface {
 	Start(ctx context.Context, cfg types.Participant) error
 	Send(ctx context.Context, step types.Step) error
 	Expect(ctx context.Context, step types.Step, timeout time.Duration) (types.Step, error)
-	PlayAudio(ctx context.Context, file string, echoMode bool) error
+	PlayAudio(ctx context.Context, file string) error
 	RecordAudio(ctx context.Context, file string) error
 	RtpReader() *media.RTPPacketReader
 	RtpWriter() *media.RTPPacketWriter
@@ -143,7 +143,7 @@ func (m *Mock) Expect(ctx context.Context, _ types.Step, timeout time.Duration) 
 }
 
 // PlayAudio is a no-op for the mock endpoint.
-func (m *Mock) PlayAudio(_ context.Context, _ string, _ bool) error {
+func (m *Mock) PlayAudio(_ context.Context, _ string) error {
 	return nil
 }
 
