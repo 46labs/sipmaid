@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -764,4 +765,123 @@ func TestNonForkedManagerUnchanged(t *testing.T) {
 	assert.Same(t, parent, m.EnsureBranch("call", "onlytag"))
 	assert.Empty(t, m.Branches("call"))
 	assert.Equal(t, []string{"call"}, m.Names())
+}
+
+// TestManagerConcurrentAccess deliberately exercises the
+// SetDialog-vs-response-goroutine race shape that codex flagged on the
+// Phase B implementation: lock-free callers (Set, Get, Active) racing
+// with the new fork-group writers (EnsureBranch, Promote,
+// ResetForkGroup, BindBranchLabel). Without the Manager's internal
+// mutex this test trips the race detector. With it, all operations
+// serialize cleanly.
+func TestManagerConcurrentAccess(t *testing.T) {
+	m := NewManager()
+	m.Set("default")
+
+	const goroutines = 9
+	const iters = 200
+
+	done := make(chan struct{}, goroutines)
+
+	// Writer 1: simulate the runner's per-step SetDialog reset on
+	// arbitrary names.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			m.Set("default")
+			m.Set("consult")
+			m.Set("default")
+		}
+	}()
+
+	// Writer 2: simulate the response goroutine arrival routing —
+	// EnsureBranch with shifting tags creates and discovers siblings.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			tag := "t" + strconv.Itoa(i%5)
+			m.EnsureBranch("default", tag)
+		}
+	}()
+
+	// Writer 3: simulate matchMsg branch-tag binding under the same
+	// parent. Each MatchOrBindBranch is atomic; concurrent callers
+	// must not corrupt the labelToTag map.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			m.MatchOrBindBranch("default", "A", "t1")
+			m.MatchOrBindBranch("default", "B", "t2")
+		}
+	}()
+
+	// Writer 4: simulate the 2xx-arrival Promote rebinding the parent
+	// name to a branch State.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			m.Promote("default", "t1")
+			m.Promote("default", "t2")
+		}
+	}()
+
+	// Writer 5: simulate the initial-INVITE ResetForkGroup hook
+	// running concurrently with the others on the same parent.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			if i%10 == 0 {
+				m.ResetForkGroup("default")
+			}
+		}
+	}()
+
+	// Writer 6: the compound ResolveOrCreateBranch helper. This is the
+	// path sendResponse takes on emit-side forks (codex post-fix LOW —
+	// the original race test missed it).
+	go func() {
+		defer func() { done <- struct{}{} }()
+		var seq uint32
+		for i := 0; i < iters; i++ {
+			label := "L" + strconv.Itoa(i%3)
+			m.ResolveOrCreateBranch("default", label, func() string {
+				seq++
+				return "mint-" + strconv.FormatUint(uint64(seq), 10)
+			})
+		}
+	}()
+
+	// Reader 1: simulate callIDMatchesStepDialog reading dialogs[name].
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			_ = m.Get("default")
+			_ = m.Get("consult")
+		}
+	}()
+
+	// Reader 2: simulate sendRequest reading the active dialog.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			_ = m.Active()
+			_ = m.ActiveName()
+		}
+	}()
+
+	// Reader 3: simulate the runner / report walking Names+Transitions.
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for i := 0; i < iters; i++ {
+			_ = m.Names()
+			_ = m.Transitions()
+		}
+	}()
+
+	for i := 0; i < goroutines; i++ {
+		<-done
+	}
+
+	// Final state sanity check: the parent State is still reachable.
+	assert.NotNil(t, m.Get("default"))
 }

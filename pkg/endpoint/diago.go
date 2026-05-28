@@ -139,34 +139,55 @@ type Diago struct {
 	recordCancel func()
 	recordFile   string
 
-	// cseqStash holds responses whose status code matched the
-	// current expectation but whose CSeq method did not. Preserving
-	// them lets a later step claim the message (e.g. a 200 OK to
-	// BYE arrives before the 200 OK to INVITE the current step
-	// expects). Capped at cseqStashLimit; oldest is dropped on
-	// overflow with a log line so a runaway test cannot accumulate
-	// memory. Guarded by d.mu like the rest of Diago's incoming
-	// state.
-	cseqStash []incomingMsg
+	// pendingMsgs holds inbound messages that matched the current
+	// expectation in shape (status code or method) but were rejected
+	// by matchMsg for a finer reason — CSeq method mismatch, Call-ID
+	// scoping, or branch-tag mismatch in a fork group. Preserving them
+	// lets a later step claim the message (e.g. a 200 OK to BYE that
+	// arrives before the 200 OK to INVITE the current step expects, or
+	// an out-of-order branch final). Capped at pendingMsgsLimit; oldest
+	// is dropped on overflow with a log line so a runaway test cannot
+	// accumulate memory. Guarded by d.mu like the rest of Diago's
+	// incoming state.
+	pendingMsgs []incomingMsg
 
 	cancel context.CancelFunc
 }
 
-// inviteAckKey scopes the inviteAckRouting map. Pre-forking scope
-// is Call-ID + CSeq number (cluster 1 FSM plan v6 resolved Q3).
-// Forking (cluster 6, Phase B6) adds a localTag field to distinguish
-// forked branches; it is introduced WITH its publish+lookup wiring in
-// B6 (not as a dead field — golangci-lint `unused` forbids that).
-type inviteAckKey struct {
-	callID string
-	cseq   uint32
+// forkParentName returns the fork-group parent dialog name for ds.
+// For a branch State (ForkParent set), returns ForkParent — that is
+// the visible parent name (the branch's own Name is "parent#tag"). For
+// a non-branched State, returns ds.Name. Empty when ds is nil. Used by
+// sendResponse/matchMsg to scope @branch operations to the originating
+// dialog rather than a possibly-switched d.dialogs.ActiveName().
+func forkParentName(ds *dialog.State) string {
+	if ds == nil {
+		return ""
+	}
+	if ds.ForkParent != "" {
+		return ds.ForkParent
+	}
+	return ds.Name
 }
 
-// cseqStashLimit caps the rejected-but-valid response buffer so a
+// inviteAckKey scopes the inviteAckRouting map by Call-ID + CSeq number
+// + the 2xx's To-tag (localTag). The To-tag distinguishes forked
+// branches: each branch's 2xx carries a distinct To-tag, and the ACK
+// echoes it, so the ACK routes to the answered branch's State. For a
+// non-forked call localTag is sipgo's per-call uuid To-tag — published
+// and looked up identically, so behavior is unchanged.
+type inviteAckKey struct {
+	callID   string
+	cseq     uint32
+	localTag string
+}
+
+// pendingMsgsLimit caps the rejected-but-valid retention buffer so a
 // degenerate scenario cannot grow it without bound. 100 messages is
-// well beyond any realistic call-flow depth; overflow drops the
-// oldest entry with a log line.
-const cseqStashLimit = 100
+// well beyond any realistic call-flow depth (a forked call with N
+// branches × a few messages each is still well under); overflow drops
+// the oldest entry with a log line.
+const pendingMsgsLimit = 100
 
 // pendingTransaction stores a server transaction and its original request
 // so that a subsequent Send(response) can build and send the response.
@@ -695,6 +716,12 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			case dialog.PhaseAnswered, dialog.PhaseHeld:
 				transitionOn(originDialog, dialog.EventReInviteReceived)
 			default:
+				// Initial INVITE: clear any prior fork-group routing
+				// state on this parent name before a new fork group
+				// forms (idempotent no-op when none exists).
+				if originDialog != nil {
+					d.dialogs.ResetForkGroup(originDialog.Name)
+				}
 				transitionOn(originDialog, dialog.EventInviteReceived)
 			}
 
@@ -826,7 +853,14 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		var ackDialog *dialog.State
 		if callID := req.CallID(); callID != nil {
 			if cseq := req.CSeq(); cseq != nil {
-				key := inviteAckKey{callID: callID.Value(), cseq: cseq.SeqNo}
+				// The ACK echoes the 2xx's To-tag; include it in the
+				// key so a forked ACK routes to the answered branch
+				// (B6). Non-forked: this is sipgo's per-call uuid tag.
+				ackToTag := ""
+				if to := req.To(); to != nil {
+					ackToTag, _ = to.Params.Get("tag")
+				}
+				key := inviteAckKey{callID: callID.Value(), cseq: cseq.SeqNo, localTag: ackToTag}
 				ackDialog = d.inviteAckRouting[key]
 				delete(d.inviteAckRouting, key)
 			}
@@ -989,6 +1023,13 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// dialog identity from headers.
 	if method == sip.INVITE && !inDialog && ds.PeerName == "" && step.To != "" {
 		ds.PeerName = step.To
+	}
+
+	// Out-of-dialog INVITE: clear any prior fork-group routing state on
+	// this dialog name before a new fork group forms (receive side binds
+	// branches as forked responses arrive). Idempotent no-op when none.
+	if method == sip.INVITE && !inDialog {
+		d.dialogs.ResetForkGroup(d.dialogs.ActiveName())
 	}
 
 	// Resolve the target address.
@@ -1229,22 +1270,59 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// Read responses from the transaction and queue them for Expect().
 	// For 2xx responses to INVITE, capture dialog state (To-tag,
 	// Record-Route, Contact) for subsequent in-dialog requests.
+	//
+	// Forking receive side (B4): each response is routed by its To-tag
+	// to a branch State via EnsureBranch(parent, toTag), so FSM events
+	// and dialog-state capture land on the right branch even for
+	// out-of-order finals. Non-forked: EnsureBranch returns the parent
+	// for the first/only tag (primaryTag parent-adopt), so the path is
+	// byte-identical to the pre-forking behavior.
+	parentName := originDialog.Name
 	go func() {
 		for res := range tx.Responses() {
 			d.mu.Lock()
 			d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 			d.mu.Unlock()
+
+			// Resolve which branch State this response belongs to.
+			// Tagless responses (e.g. 100 Trying) route to the parent.
+			respDialog := originDialog
+			var toTag string
+			if method == sip.INVITE {
+				if to := res.To(); to != nil {
+					toTag, _ = to.Params.Get("tag")
+				}
+				if toTag != "" {
+					d.mu.Lock()
+					if b := d.dialogs.EnsureBranch(parentName, toTag); b != nil {
+						respDialog = b
+					}
+					d.mu.Unlock()
+				}
+			}
+
 			if method == sip.INVITE && res.StatusCode >= 200 && res.StatusCode < 300 {
-				captureDialogState(originDialog, req, res)
+				captureDialogState(respDialog, req, res)
+				// Promote the answered branch so the parent name now
+				// resolves to it; subsequent in-dialog ACK/BYE build
+				// from its tags/RouteSet/RemoteURI. No-op for non-
+				// forked / branch-zero.
+				if toTag != "" {
+					d.mu.Lock()
+					d.dialogs.Promote(parentName, toTag)
+					d.mu.Unlock()
+				}
 			}
 			// Clean up saved INVITE on any final response (2xx-6xx) — the
 			// transaction is complete and no further CANCEL is meaningful.
+			// Keyed by the parent pointer captured at send time; multiple
+			// branch finals make this a (safe) repeated no-op delete.
 			if method == sip.INVITE && res.StatusCode >= 200 {
 				d.mu.Lock()
 				delete(d.pendingInvites, originDialog)
 				d.mu.Unlock()
 			}
-			fireOnReceived(originDialog, method, res, inDialog)
+			fireOnReceived(respDialog, method, res, inDialog)
 			d.incoming <- incomingMsg{
 				response: res,
 			}
@@ -1563,6 +1641,50 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
 
+	// Stabilize the To-tag across all responses to this transaction
+	// (RFC 3261 §8.2.6.2). NewResponseFromRequest adds a FRESH uuid per
+	// call, so without this a UAS sending 180 then 183 (or 200) would
+	// emit DIFFERENT To-tags — RFC-non-compliant and indistinguishable
+	// from a fork to a receive-side matcher.
+	//
+	// Non-branched: cache+reuse `pt.dialog.LocalTag` (mint on first use).
+	// Branched (B5): resolve or mint a per-branch tag via the parent's
+	// labelToTag alias; reuse for every @branch L step. respDialog is
+	// the branch State (parent for branch-zero); FSM events + ACK
+	// routing below target it (P2), and a 2xx promotes the parent name
+	// to it.
+	respDialog := pt.dialog
+	var sentToTag string
+	if step.Branch != "" {
+		// Resolve the fork parent from the TRANSACTION'S originating
+		// dialog (pt.dialog), NOT d.dialogs.ActiveName() — the active
+		// dialog could have been switched by a concurrent step between
+		// request receipt and this response build, which would route
+		// the branch label/tag under the wrong parent (codex post-fix
+		// review HIGH).
+		parent := forkParentName(pt.dialog)
+		bs, tag := d.dialogs.ResolveOrCreateBranch(parent, step.Branch, func() string {
+			return sip.GenerateTagN(16)
+		})
+		if bs != nil {
+			respDialog = bs
+		}
+		sentToTag = tag
+		if respDialog != nil {
+			respDialog.LocalTag = tag
+		}
+	} else if pt.dialog != nil {
+		if pt.dialog.LocalTag == "" {
+			pt.dialog.LocalTag = sip.GenerateTagN(16)
+		}
+		sentToTag = pt.dialog.LocalTag
+	}
+	if sentToTag != "" {
+		if to := res.To(); to != nil {
+			to.Params.Add("tag", sentToTag)
+		}
+	}
+
 	// Add Contact header on 2xx responses so the remote side knows where to
 	// send in-dialog requests (BYE). Required by RFC 3261 13.3.1.4.
 	if step.StatusCode >= 200 && step.StatusCode < 300 {
@@ -1610,28 +1732,46 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	var ackRoutingKey inviteAckKey
 	var ackRoutingPublished bool
 	var firedAnswerSent bool
-	if pt.dialog != nil &&
+	if respDialog != nil &&
 		string(pt.req.Method) == "INVITE" &&
 		step.StatusCode >= 200 && step.StatusCode < 300 &&
-		pt.dialog.CurrentPhase() != dialog.PhaseUpdating {
-		// Capture the routing key first.
+		respDialog.CurrentPhase() != dialog.PhaseUpdating {
+		// Capture the routing key first. The key includes the To-tag
+		// actually sent on this 2xx (B6) — the branch tag when forking,
+		// or sipgo's per-call uuid otherwise — so the matching ACK
+		// (which echoes that To-tag) routes to the right branch. The
+		// peer echoes this exact tag in the ACK's To header.
+		sentToTag := ""
+		if to := res.To(); to != nil {
+			sentToTag, _ = to.Params.Get("tag")
+		}
 		if callID := pt.req.CallID(); callID != nil {
 			if cseq := pt.req.CSeq(); cseq != nil {
 				ackRoutingKey = inviteAckKey{
-					callID: callID.Value(),
-					cseq:   cseq.SeqNo,
+					callID:   callID.Value(),
+					cseq:     cseq.SeqNo,
+					localTag: sentToTag,
 				}
 				d.mu.Lock()
-				d.inviteAckRouting[ackRoutingKey] = pt.dialog
+				d.inviteAckRouting[ackRoutingKey] = respDialog
 				d.mu.Unlock()
 				ackRoutingPublished = true
 			}
+		}
+		// Promote the answered branch: rebind the parent name to this
+		// branch State so subsequent in-dialog requests build from it.
+		// Use the transaction's originating dialog (pt.dialog), not
+		// d.dialogs.ActiveName() — see the parent-resolution comment
+		// in the @branch block above. No-op for non-forked /
+		// branch-zero.
+		if step.Branch != "" {
+			d.dialogs.Promote(forkParentName(pt.dialog), respDialog.BranchTag)
 		}
 		// Fire EventAnswerSent BEFORE Respond. The transition is
 		// semantically "we are about to send the 2xx", which
 		// happens before the wire call regardless of how fast the
 		// peer's ACK loops back.
-		transitionOn(pt.dialog, dialog.EventAnswerSent)
+		transitionOn(respDialog, dialog.EventAnswerSent)
 		firedAnswerSent = true
 	}
 
@@ -1677,21 +1817,21 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	//   - INVITE 487 → EventCancelConfirmed (terminal Cancelled).
 	//   - INVITE 4xx-6xx otherwise → EventErrorResponse.
 	//   - BYE 2xx → EventByeOKSent.
-	if err == nil && pt.dialog != nil {
+	if err == nil && respDialog != nil {
 		method := string(pt.req.Method)
-		phase := pt.dialog.CurrentPhase()
-		updateDir := pt.dialog.UpdatingDirection()
+		phase := respDialog.CurrentPhase()
+		updateDir := respDialog.UpdatingDirection()
 		switch {
 		case method == "INVITE" && step.StatusCode == 487:
-			transitionOn(pt.dialog, dialog.EventCancelConfirmed)
+			transitionOn(respDialog, dialog.EventCancelConfirmed)
 		case method == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300 && phase == dialog.PhaseUpdating && updateDir == dialog.RoleUAS:
 			// Re-INVITE acceptance — SDP-driven completion. The OFFER
 			// is the incoming re-INVITE body (pt.req.Body()), and
 			// directionIsHeld inspects it for hold attrs.
 			if directionIsHeld(pt.req.Body()) {
-				transitionOn(pt.dialog, dialog.EventHeld)
+				transitionOn(respDialog, dialog.EventHeld)
 			} else {
-				transitionOn(pt.dialog, dialog.EventResumed)
+				transitionOn(respDialog, dialog.EventResumed)
 			}
 		case method == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300:
 			// Initial INVITE acceptance. inviteAckRouting AND
@@ -1702,7 +1842,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 			_ = firedAnswerSent
 		case method == "INVITE" && step.StatusCode >= 300 && phase == dialog.PhaseUpdating && updateDir == dialog.RoleUAS:
 			// Re-INVITE reject — restore preUpdatePhase.
-			transitionOn(pt.dialog, dialog.EventReInviteRejected)
+			transitionOn(respDialog, dialog.EventReInviteRejected)
 		case method == "INVITE" && step.StatusCode >= 300:
 			// Initial INVITE reject, or 491 to crossing re-INVITE
 			// (which is updatingDirection=UAC — gated out below).
@@ -1710,10 +1850,10 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 			// because the dialog's own outbound re-INVITE is still
 			// in flight; phase stays Updating until that resolves.
 			if phase != dialog.PhaseUpdating || updateDir != dialog.RoleUAC {
-				transitionOn(pt.dialog, dialog.EventErrorResponse)
+				transitionOn(respDialog, dialog.EventErrorResponse)
 			}
 		case method == "BYE" && step.StatusCode >= 200 && step.StatusCode < 300:
-			transitionOn(pt.dialog, dialog.EventByeOKSent)
+			transitionOn(respDialog, dialog.EventByeOKSent)
 		}
 	} else if err != nil && ackRoutingPublished {
 		// Respond failed: roll back the routing publication so we
@@ -1907,6 +2047,30 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 		if !callIDMatchesStepDialog(d, msg.response, step.Dialog) {
 			return false, true, types.Step{}
 		}
+		// Branch-tag discrimination (B2). When the step carries a
+		// @branch label, the response must belong to that branch's
+		// early dialog. The discriminator is the response's To-tag
+		// (the peer's tag, distinct per fork). Tagless responses
+		// (e.g. 100 Trying) cannot be a specific branch; retain.
+		if step.Branch != "" {
+			toTag := ""
+			if to := msg.response.To(); to != nil {
+				toTag, _ = to.Params.Get("tag")
+			}
+			if toTag == "" {
+				return false, true, types.Step{}
+			}
+			// Prefer step.Dialog when the runner stamped it (the
+			// authoritative scoping name for response steps); fall
+			// back to ActiveName for direct integration-test use.
+			parent := step.Dialog
+			if parent == "" {
+				parent = d.dialogs.ActiveName()
+			}
+			if !d.dialogs.MatchOrBindBranch(parent, step.Branch, toTag) {
+				return false, true, types.Step{}
+			}
+		}
 		// Parse remote SDP from 200 OK response.
 		if msg.response.StatusCode == 200 && d.mediaSess != nil {
 			if body := msg.response.Body(); len(body) > 0 {
@@ -1946,6 +2110,44 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 		// Initialize RTP after receiving ACK.
 		if method == "ACK" {
 			d.initRTP()
+		}
+
+		// Branch-tag discrimination for requests (B3). The
+		// discriminator depends on dialog role:
+		//   - UAS-receive (we sent 2xx with our LocalTag): the peer
+		//     echoes that tag in the request's To header. Branches
+		//     differ by To-tag (each branch has a distinct LocalTag).
+		//   - UAC-receive (we sent INVITE, peer is the callee): the
+		//     peer's tag is in the request's From header; our LocalTag
+		//     is in To (shared across all siblings, NOT a
+		//     discriminator). Branches differ by From-tag.
+		// Default to UAS-side (To-tag) when role is unknown — the cert
+		// primary use case is sipmaid-as-forking-proxy receiving ACK.
+		methodMatches := (step.Type == types.StepTypeSend && method == step.Method) ||
+			(step.Method != "" && step.StatusCode == 0 && method == step.Method)
+		if methodMatches && step.Branch != "" {
+			parent := step.Dialog
+			if parent == "" {
+				parent = d.dialogs.ActiveName()
+			}
+			parentState := d.dialogs.Get(parent)
+			useFromTag := parentState != nil && parentState.CurrentRole() == dialog.RoleUAC
+			var msgTag string
+			if useFromTag {
+				if from := msg.request.From(); from != nil {
+					msgTag, _ = from.Params.Get("tag")
+				}
+			} else {
+				if to := msg.request.To(); to != nil {
+					msgTag, _ = to.Params.Get("tag")
+				}
+			}
+			if msgTag == "" {
+				return false, true, types.Step{}
+			}
+			if !d.dialogs.MatchOrBindBranch(parent, step.Branch, msgTag) {
+				return false, true, types.Step{}
+			}
 		}
 
 		if step.Type == types.StepTypeSend && method == step.Method {
@@ -2008,29 +2210,30 @@ func callIDMatchesStepDialog(d *Diago, resp *sip.Response, dialogName string) bo
 	return hdr.Value() == ds.CallID
 }
 
-// stashMessage preserves a status-code-matching response whose CSeq
-// did not match the current step. A later step may claim it. Bounded
-// by cseqStashLimit; oldest entry is dropped on overflow.
+// stashMessage retains an inbound message that matched in shape but was
+// rejected by matchMsg (CSeq, dialog, or branch mismatch). A later step
+// re-runs matchMsg over the buffer and may claim it. Bounded by
+// pendingMsgsLimit; oldest entry is dropped on overflow.
 func (d *Diago) stashMessage(msg incomingMsg) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(d.cseqStash) >= cseqStashLimit {
-		log.Printf("diago %q: cseq stash full (cap %d); dropping oldest entry", d.name, cseqStashLimit)
-		d.cseqStash = d.cseqStash[1:]
+	if len(d.pendingMsgs) >= pendingMsgsLimit {
+		log.Printf("diago %q: pending-msgs buffer full (cap %d); dropping oldest entry", d.name, pendingMsgsLimit)
+		d.pendingMsgs = d.pendingMsgs[1:]
 	}
-	d.cseqStash = append(d.cseqStash, msg)
+	d.pendingMsgs = append(d.pendingMsgs, msg)
 }
 
-// claimFromStash walks the stash for a message satisfying step.
-// Returns the matched message + the result step plus ok=true on hit.
-// On hit, the stashed entry is removed.
+// claimFromStash walks the retention buffer for a message satisfying
+// step. Returns the matched message + the result step plus ok=true on
+// hit. On hit, the entry is removed.
 func (d *Diago) claimFromStash(step types.Step) (incomingMsg, types.Step, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for i, msg := range d.cseqStash {
+	for i, msg := range d.pendingMsgs {
 		matched, _, result := d.matchMsgLocked(msg, step)
 		if matched {
-			d.cseqStash = append(d.cseqStash[:i], d.cseqStash[i+1:]...)
+			d.pendingMsgs = append(d.pendingMsgs[:i], d.pendingMsgs[i+1:]...)
 			return msg, result, true
 		}
 	}
