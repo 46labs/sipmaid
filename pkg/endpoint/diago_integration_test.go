@@ -469,7 +469,7 @@ func TestDiagoMediaPlayback(t *testing.T) {
 
 	// 5. Play audio from UAC
 	t.Log("UAC playing reference.wav")
-	err = uac.PlayAudio(ctx, "../../audio/reference.wav", false)
+	err = uac.PlayAudio(ctx, "../../audio/reference.wav")
 	if err != nil {
 		t.Fatalf("UAC PlayAudio: %v", err)
 	}
