@@ -184,6 +184,14 @@ type State struct {
 	// on first provisional event).
 	firstProvisional bool
 
+	// offer tracks the outstanding SDP offer/answer state on this
+	// dialog per RFC 3264. Cluster 2 F3: read by SDPRoleFor in
+	// pkg/endpoint to decide whether a message in flight should
+	// carry an offer, an answer, or no SDP body. Mutated atomically
+	// under identityMu by sendRequest/sendResponse/matchMsg as
+	// offer/answer cycles complete.
+	offer OfferState
+
 	// Role is the dialog-lifetime identity (UAC = this endpoint
 	// initiated, UAS = this endpoint accepted). Set on first
 	// Transition out of Init. Exported for backwards-compatible
@@ -535,6 +543,24 @@ func (s *State) HasFirstProvisional() bool {
 	s.phaseMu.RLock()
 	defer s.phaseMu.RUnlock()
 	return s.firstProvisional
+}
+
+// OfferState returns the dialog's current SDP offer state per
+// RFC 3264. Cluster 2 F3.
+func (s *State) OfferState() OfferState {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	return s.offer
+}
+
+// SetOfferState atomically updates the SDP offer state. Cluster 2 F3.
+// Called by sendRequest / sendResponse / matchMsg as offer/answer
+// cycles open and close (typically: outbound Offer → OfferLocal,
+// inbound Offer → OfferRemote, either Answer → OfferNone).
+func (s *State) SetOfferState(next OfferState) {
+	s.identityMu.Lock()
+	s.offer = next
+	s.identityMu.Unlock()
 }
 
 // EnsureLocalTag returns the dialog's LocalTag, minting a fresh value
