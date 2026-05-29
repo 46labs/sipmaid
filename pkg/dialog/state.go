@@ -124,6 +124,22 @@ const (
 	EventReferSucceeded         Event = "refer_succeeded" // sipfrag 2xx
 	EventReferFailed            Event = "refer_failed"    // sipfrag 3xx-6xx
 	EventSubscriptionTerminated Event = "subscription_terminated"
+
+	// PRACK + UPDATE lifecycle events (cluster 2). None drive phase
+	// transitions — they live in the dialog event log alongside
+	// SDP-role events. PRACK observability per RFC 3262, UPDATE
+	// per RFC 3311.
+	EventReliableProvisional Event = "reliable_provisional" // UAC observed reliable 1xx with RSeq
+	EventPrackSent           Event = "prack_sent"           // UAC sent PRACK
+	EventPrackReceived       Event = "prack_received"       // UAS got PRACK
+	EventPrackAcked          Event = "prack_acked"          // 200 OK to PRACK
+	EventUpdateSent          Event = "update_sent"
+	EventUpdateReceived      Event = "update_received"
+	EventUpdateAccepted      Event = "update_accepted" // 2xx to UPDATE
+	EventUpdateRejected      Event = "update_rejected" // 4xx-6xx to UPDATE
+
+	// SDP role enforcement event (peer-misbehavior observability).
+	EventSdpRoleViolation Event = "sdp_role_violation" // inbound Invalid + body
 )
 
 // Role identifies whether this endpoint initiated the dialog (UAC)
@@ -191,6 +207,20 @@ type State struct {
 	// under identityMu by sendRequest/sendResponse/matchMsg as
 	// offer/answer cycles complete.
 	offer OfferState
+
+	// RSeq counters for 100rel (RFC 3262 §7.1). Cluster 2 M1.
+	// outboundRSeq: per-dialog monotonic 31-bit value the UAS stamps
+	//   on each reliable 1xx it sends. Initialized to a random
+	//   31-bit number on first reliable send.
+	// lastReceivedRSeq + lastReceivedRSeqCSeq + lastReceivedRSeqMethod:
+	//   captured on the UAC side from inbound reliable 1xx so the
+	//   PRACK builder can render RAck per RFC 3262 §7.2:
+	//     RAck: <rseq> <cseq> <method>
+	// All guarded by identityMu.
+	outboundRSeq           uint32
+	lastReceivedRSeq       uint32
+	lastReceivedRSeqCSeq   uint32
+	lastReceivedRSeqMethod string
 
 	// Role is the dialog-lifetime identity (UAC = this endpoint
 	// initiated, UAS = this endpoint accepted). Set on first
@@ -561,6 +591,51 @@ func (s *State) SetOfferState(next OfferState) {
 	s.identityMu.Lock()
 	s.offer = next
 	s.identityMu.Unlock()
+}
+
+// NextOutboundRSeq returns the next RSeq value for an outbound
+// reliable 1xx on this dialog per RFC 3262 §7.1. On first call the
+// counter is seeded from a fresh 31-bit random number passed via
+// seed; subsequent calls increment by 1. Atomic; safe for concurrent
+// reliable 1xx generation on the same dialog (rare but legal —
+// 180/183/199).
+func (s *State) NextOutboundRSeq(seed func() uint32) uint32 {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	if s.outboundRSeq == 0 {
+		s.outboundRSeq = seed()
+	} else {
+		s.outboundRSeq++
+	}
+	return s.outboundRSeq
+}
+
+// LastSentRSeq returns the most recent outbound RSeq (0 if none).
+// Used by inbound PRACK validation to check the RAck value.
+func (s *State) LastSentRSeq() uint32 {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	return s.outboundRSeq
+}
+
+// SetLastReceivedRSeq captures the RSeq, request CSeq, and request
+// method observed on an inbound reliable 1xx (UAC side). Used by the
+// PRACK builder per RFC 3262 §7.2 (RAck: <rseq> <cseq> <method>).
+func (s *State) SetLastReceivedRSeq(rseq, cseq uint32, method string) {
+	s.identityMu.Lock()
+	s.lastReceivedRSeq = rseq
+	s.lastReceivedRSeqCSeq = cseq
+	s.lastReceivedRSeqMethod = method
+	s.identityMu.Unlock()
+}
+
+// LastReceivedRSeq returns the captured RSeq, request CSeq, and
+// request method from the most recent inbound reliable 1xx. Zero
+// values indicate no reliable 1xx has been observed.
+func (s *State) LastReceivedRSeq() (rseq, cseq uint32, method string) {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	return s.lastReceivedRSeq, s.lastReceivedRSeqCSeq, s.lastReceivedRSeqMethod
 }
 
 // EnsureLocalTag returns the dialog's LocalTag, minting a fresh value

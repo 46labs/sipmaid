@@ -1252,3 +1252,88 @@ func TestParseBodySipfragInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestParseReliableAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 180 Ringing
+  %% @reliable
+  UAC->>UAS: PRACK
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(td.Steps) != 3 {
+		t.Fatalf("steps: got %d, want 3", len(td.Steps))
+	}
+	if td.Steps[0].Reliable {
+		t.Error("INVITE should not be marked reliable")
+	}
+	if !td.Steps[1].Reliable {
+		t.Error("180 Ringing should be marked reliable (post-step @reliable)")
+	}
+	if td.Steps[2].Reliable {
+		t.Error("PRACK should not be marked reliable (only 1xx responses qualify)")
+	}
+}
+
+func TestParseReliableOnNonProvisionalIgnored(t *testing.T) {
+	// @reliable on a 2xx is meaningless; parser warns + ignores.
+	input := `sequenceDiagram
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  %% @reliable
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if td.Steps[1].Reliable {
+		t.Error("@reliable on 200 OK must NOT set Reliable=true")
+	}
+	if len(td.Warnings) == 0 {
+		t.Error("expected a warning for @reliable on non-1xx")
+	}
+}
+
+func TestParseParticipantReliable100rel(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=0.0.0.0:5060 transport=udp reliable100rel=true
+  %% @participant.UAS bind=0.0.0.0:5061 transport=udp carrier_profile=teams
+
+  participant UAC
+  participant UAS
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(td.Participants) != 2 {
+		t.Fatalf("participants: got %d, want 2", len(td.Participants))
+	}
+	var uac, uas *types.Participant
+	for i := range td.Participants {
+		switch td.Participants[i].Name {
+		case "UAC":
+			uac = &td.Participants[i]
+		case "UAS":
+			uas = &td.Participants[i]
+		}
+	}
+	if uac == nil || uas == nil {
+		t.Fatal("UAC or UAS participant missing")
+	}
+	if !uac.Reliable100rel {
+		t.Errorf("UAC Reliable100rel: got %v, want true", uac.Reliable100rel)
+	}
+	if uas.CarrierProfile != "teams" {
+		t.Errorf("UAS CarrierProfile: got %q, want %q", uas.CarrierProfile, "teams")
+	}
+}

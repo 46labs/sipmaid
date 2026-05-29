@@ -864,6 +864,21 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			// author's job to script (we don't auto-respond — the
 			// runner is wire-driven by the scenario).
 			routeInboundNotifyToSubscription(originDialog, req)
+		case sip.PRACK:
+			// Cluster 2 M2: PRACK received on this dialog (RFC 3262).
+			// RAck validation against outstanding RSeq is observable
+			// via the event log; the test author scripts the 200 OK
+			// or 481 response explicitly. Note: a PRACK whose RAck
+			// doesn't match the outstanding RSeq would canonically
+			// get 481; sipmaid does not auto-respond — the scenario
+			// dictates.
+			originDialog.LogEvent(dialog.EventPrackReceived)
+		case sip.UPDATE:
+			// Cluster 2 M3: UPDATE received (RFC 3311). Legal in
+			// early-dialog after firstProvisional, or in established
+			// dialog. The test author scripts the response — sipmaid
+			// does not auto-reject.
+			originDialog.LogEvent(dialog.EventUpdateReceived)
 		}
 
 		// For INVITE, register an OnCancel callback so sipmaid can observe
@@ -1017,6 +1032,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.server.OnRefer(blockingHandler)
 	d.server.OnSubscribe(blockingHandler)
 	d.server.OnUpdate(blockingHandler)
+	d.server.OnPrack(blockingHandler) // cluster 2 M2: PRACK request handler
 
 	// Start listening in a goroutine. Use a ready channel to know when the
 	// listener is up before returning.
@@ -1344,6 +1360,20 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
 
+	// Cluster 2 M1: PRACK outbound. RAck header per RFC 3262 §7.2
+	// — "RAck: <rseq> <cseq> <method>" — built from the most recent
+	// inbound reliable 1xx captured into State. If no reliable
+	// provisional has been observed, skip RAck attach; sipgo will
+	// emit the PRACK without it and the peer will reject with 481
+	// (which the scenario can assert if testing the error path).
+	if method == sip.PRACK && ds != nil {
+		rseq, cseq, prevMethod := ds.LastReceivedRSeq()
+		if rseq != 0 && prevMethod != "" {
+			rack := fmt.Sprintf("%d %d %s", rseq, cseq, strings.ToUpper(prevMethod))
+			req.AppendHeader(sip.NewHeader("RAck", rack))
+		}
+	}
+
 	// Cluster 3 F4-r: advertise method + option-tag capabilities on
 	// outbound INVITE. Allow announces methods this UA accepts (RFC
 	// 3261 §20.5); Supported announces option tags (RFC 3261 §20.37,
@@ -1596,6 +1626,13 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 			if method == sip.INVITE && res.StatusCode >= 100 && res.StatusCode < 200 && toTag != "" {
 				captureEarlyDialogFromResponse(respDialog, res)
 			}
+			// Cluster 2 M1: reliable 1xx capture. When inbound 1xx
+			// carries Require:100rel + RSeq, stash for the PRACK
+			// builder (RFC 3262 §7.2: RAck = rseq cseq method) and
+			// log EventReliableProvisional for assertion visibility.
+			if method == sip.INVITE && res.StatusCode >= 100 && res.StatusCode < 200 {
+				captureInboundReliableProvisional(respDialog, req, res)
+			}
 			// Clean up saved INVITE on any final response (2xx-6xx) — the
 			// transaction is complete and no further CANCEL is meaningful.
 			// Keyed by the parent pointer captured at send time; multiple
@@ -1802,6 +1839,17 @@ func fireOnSent(ds *dialog.State, method sip.RequestMethod, wasInDialog bool) {
 		transitionOn(ds, dialog.EventBye)
 	case sip.CANCEL:
 		transitionOn(ds, dialog.EventCancelled)
+	case sip.PRACK:
+		// Cluster 2 M2: outbound PRACK observability — no phase
+		// transition (PRACK lives inside whatever phase the dialog
+		// is in, typically PhaseEarly).
+		ds.LogEvent(dialog.EventPrackSent)
+	case sip.UPDATE:
+		// Cluster 2 M3: outbound UPDATE observability — no phase
+		// transition. UPDATE in established dialog could be modeled
+		// as PhaseUpdating-like glare gate (reusing re-INVITE
+		// machinery) but cluster 2 v8 opted not to add a new phase.
+		ds.LogEvent(dialog.EventUpdateSent)
 	}
 }
 
@@ -1872,6 +1920,20 @@ func fireOnReceived(ds *dialog.State, origMethod sip.RequestMethod, res *sip.Res
 		// subscription target rejected the NOTIFY.
 		if status >= 300 {
 			ds.LogEvent(dialog.EventNotifyFailed)
+		}
+	case sip.PRACK:
+		// Cluster 2 M2: 200 to PRACK is the standard acknowledgement.
+		// Non-2xx is unusual (typically 481 if RAck mismatched).
+		if status >= 200 && status < 300 {
+			ds.LogEvent(dialog.EventPrackAcked)
+		}
+	case sip.UPDATE:
+		// Cluster 2 M3: UPDATE response observability.
+		switch {
+		case status >= 200 && status < 300:
+			ds.LogEvent(dialog.EventUpdateAccepted)
+		case status >= 300:
+			ds.LogEvent(dialog.EventUpdateRejected)
 		}
 	}
 }
@@ -2083,6 +2145,31 @@ func subscriptionStateFromToken(token string) dialog.SubscriptionState {
 	}
 }
 
+// initialRSeq returns a fresh random 31-bit positive RSeq value per
+// RFC 3262 §7.1 (1 ≤ value ≤ 2^31 - 1). Uses crypto/rand so seeding
+// is independent of math/rand's global state in test runs.
+func initialRSeq() uint32 {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// Fallback to a fixed-but-nonzero value if crypto rand
+		// somehow fails; an RSeq of 1 still increments cleanly.
+		return 1
+	}
+	v := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	v &= 0x7FFFFFFF
+	if v == 0 {
+		v = 1
+	}
+	return v
+}
+
+// uint32ToDecStr renders a uint32 as decimal without dragging in
+// strconv at every call site. Avoids the test-file uint32ToDec
+// duplicate (which was previously private to the refer_test file).
+func uint32ToDecStr(v uint32) string {
+	return strconv.FormatUint(uint64(v), 10)
+}
+
 // sipfragStatus parses a message/sipfrag body's first status line and
 // returns the numeric status code. Body shape per RFC 3420 §2 is a
 // SIP message fragment; for refer-event NOTIFYs (RFC 5589 §7) the
@@ -2188,6 +2275,39 @@ func containsString(haystack []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+// captureInboundReliableProvisional reads RSeq + Require:100rel from
+// an inbound 1xx response and stashes them on the dialog so the PRACK
+// builder can render RAck per RFC 3262 §7.2. Fires
+// EventReliableProvisional if the response is actually reliable;
+// non-reliable 1xx (no Require:100rel) is ignored. Cluster 2 M1.
+func captureInboundReliableProvisional(ds *dialog.State, req *sip.Request, res *sip.Response) {
+	if ds == nil || res == nil || req == nil {
+		return
+	}
+	// Require:100rel test — only act on responses that opted into
+	// reliability. A reliable response without the option tag is
+	// non-compliant; ignore (the test scenario can also explicitly
+	// assert on RSeq's absence if desired).
+	require := res.GetHeader("Require")
+	if require == nil || !strings.Contains(strings.ToLower(require.Value()), "100rel") {
+		return
+	}
+	rseqHdr := res.GetHeader("RSeq")
+	if rseqHdr == nil {
+		return
+	}
+	rseqVal, err := strconv.ParseUint(strings.TrimSpace(rseqHdr.Value()), 10, 32)
+	if err != nil {
+		return
+	}
+	var reqCSeq uint32
+	if cseq := req.CSeq(); cseq != nil {
+		reqCSeq = cseq.SeqNo
+	}
+	ds.SetLastReceivedRSeq(uint32(rseqVal), reqCSeq, string(req.Method))
+	ds.LogEvent(dialog.EventReliableProvisional)
 }
 
 // captureEarlyDialogFromResponse captures the early-dialog identifiers
@@ -2375,6 +2495,16 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 				Port:   localPort,
 			},
 		})
+	}
+
+	// Cluster 2 M1: reliable 1xx (RFC 3262). When the test marks a
+	// 1xx response step `@reliable` (or step.Reliable=true), add the
+	// RSeq header + Require: 100rel. Counter is per-dialog, seeded
+	// random 31-bit on first use, monotonic thereafter.
+	if step.Reliable && step.StatusCode >= 100 && step.StatusCode < 200 && pt.dialog != nil {
+		rseq := pt.dialog.NextOutboundRSeq(initialRSeq)
+		res.AppendHeader(sip.NewHeader("RSeq", uint32ToDecStr(rseq)))
+		res.AppendHeader(sip.NewHeader("Require", "100rel"))
 	}
 
 	// Cluster 3 F4-r: advertise method + option-tag capabilities on
@@ -2616,7 +2746,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 // up to 5 seconds (or until the context is cancelled) for a request to arrive
 // that creates the pending transaction.
 func (d *Diago) waitForPendingTx(ctx context.Context, step types.Step) (pendingTransaction, string, error) {
-	candidates := []string{step.Method, "INVITE", "BYE", "CANCEL", "OPTIONS", "REGISTER"}
+	candidates := []string{step.Method, "INVITE", "BYE", "CANCEL", "OPTIONS", "REGISTER", "PRACK", "UPDATE", "REFER", "NOTIFY", "INFO", "MESSAGE"}
 
 	// Poll with a short interval; most of the time the transaction will
 	// already be present or arrive within a few milliseconds.
