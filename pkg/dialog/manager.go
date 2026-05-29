@@ -70,6 +70,15 @@ type forkRootSeed struct {
 	phaseHistory   []Phase
 	role           Role
 	peerName       string
+	// Request-derived identity carried into sibling branches so a UAS
+	// BYE/REFER originated from a promoted branch builds with the
+	// correct dialog context. UAC-side forking leaves these empty
+	// (parent has not yet captured anything on the response path);
+	// each UAC branch gets its own identity from its own 2xx.
+	remoteTag   string
+	remoteURI   string
+	routeSet    []string
+	established bool
 }
 
 func NewManager() *Manager {
@@ -206,6 +215,10 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 			phaseHistory:   p.History(),
 			role:           p.CurrentRole(),
 			peerName:       idp.PeerName,
+			remoteTag:      idp.RemoteTag,
+			remoteURI:      idp.RemoteURI,
+			routeSet:       idp.RouteSet,
+			established:    idp.Established,
 		}
 		return p
 	}
@@ -239,6 +252,10 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 			phaseHistory:   p.History(),
 			role:           p.CurrentRole(),
 			peerName:       idp.PeerName,
+			remoteTag:      idp.RemoteTag,
+			remoteURI:      idp.RemoteURI,
+			routeSet:       idp.RouteSet,
+			established:    idp.Established,
 		}
 	}
 	b := NewState(key)
@@ -267,6 +284,17 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 	// Carry forward parent identity that downstream code (e.g. runner
 	// cleanup BYE) reads off the active dialog after a Promote.
 	b.PeerName = seed.peerName
+	// Carry forward request-derived identity captured by the parent at
+	// inbound INVITE receipt (UAS side); empty on UAC-side forking
+	// where each branch gets its own identity from its 2xx. A UAS BYE/
+	// REFER originated from a promoted branch needs these to build the
+	// in-dialog request correctly.
+	b.RemoteTag = seed.remoteTag
+	b.RemoteURI = seed.remoteURI
+	if len(seed.routeSet) > 0 {
+		b.RouteSet = append([]string(nil), seed.routeSet...)
+	}
+	b.Established = seed.established
 	m.dialogs[key] = b
 	m.branchOrder[parent] = append(m.branchOrder[parent], key)
 	return b

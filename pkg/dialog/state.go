@@ -291,6 +291,35 @@ func (s *State) CaptureFromResponse(localTag, remoteTag, remoteURI string, route
 	s.Established = true
 }
 
+// CaptureFromRequest atomically updates the dialog's request-derived
+// identity fields on the UAS side at inbound INVITE receipt. Mirrors
+// CaptureFromResponse but does NOT set Established — that flips only
+// on successful 2xx send (see SetEstablished). Empty/nil values are
+// skipped so a later capture cannot regress a prior write.
+func (s *State) CaptureFromRequest(callID, remoteTag, remoteURI string, routeSet []string) {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	if callID != "" {
+		s.CallID = callID
+	}
+	if remoteTag != "" {
+		s.RemoteTag = remoteTag
+	}
+	if remoteURI != "" {
+		s.RemoteURI = remoteURI
+	}
+	if len(routeSet) > 0 {
+		s.RouteSet = routeSet
+	}
+}
+
+// SetEstablished atomically sets the dialog's Established flag.
+func (s *State) SetEstablished(established bool) {
+	s.identityMu.Lock()
+	s.Established = established
+	s.identityMu.Unlock()
+}
+
 // EnsureLocalTag returns the dialog's LocalTag, minting a fresh value
 // via gen() if it is currently empty. Atomic against concurrent calls.
 // Used by the UAS response builder so all responses to one INVITE

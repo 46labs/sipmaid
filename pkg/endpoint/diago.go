@@ -803,6 +803,12 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				// branch's Name leaves the alias's stale primaryTag /
 				// labelToTag / branchOrder in place.
 				d.dialogs.ResetForkGroup(d.dialogs.ActiveName())
+				// Capture request-derived identity (Call-ID, peer
+				// From-tag, peer Contact, Record-Route) so a later
+				// UAS-originated in-dialog request (BYE/REFER/re-INVITE)
+				// can build with correct dialog context. Established
+				// flips at 2xx send.
+				captureDialogStateFromRequest(originDialog, req)
 				transitionOn(originDialog, dialog.EventInviteReceived)
 			}
 
@@ -1118,8 +1124,30 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		d.dialogs.ResetForkGroup(d.dialogs.ActiveName())
 	}
 
-	// Resolve the target address.
-	targetAddr := d.resolveTarget(step.To)
+	// Resolve the target address. For in-dialog requests with a captured
+	// remote Contact (RemoteURI), prefer that as the wire target — the
+	// peer's Contact is the authoritative dialog target per RFC 3261
+	// §12.2.1. Participant-name resolution can legitimately be empty on
+	// the UAS side where the test harness only configured the inbound
+	// route (e.g., UAS has no resolver entry for the UAC name), so a
+	// hard-fail on resolveTarget would block correct UAS-initiated
+	// in-dialog requests.
+	var recipientURI sip.Uri
+	var targetAddr string
+	if inDialog && id.RemoteURI != "" {
+		var parsed sip.Uri
+		if err := sip.ParseUri(id.RemoteURI, &parsed); err == nil {
+			recipientURI = parsed
+			port := parsed.Port
+			if port == 0 {
+				port = 5060
+			}
+			targetAddr = net.JoinHostPort(parsed.Host, strconv.Itoa(port))
+		}
+	}
+	if targetAddr == "" {
+		targetAddr = d.resolveTarget(step.To)
+	}
 	if targetAddr == "" {
 		return fmt.Errorf("diago %q: cannot resolve target %q", d.name, step.To)
 	}
@@ -1131,18 +1159,14 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	}
 	targetPort, _ := strconv.Atoi(targetPortStr)
 
-	// R-URI: for in-dialog requests with a route set, the R-URI is the
-	// remote Contact. Otherwise it's the resolved target.
-	recipientURI := sip.Uri{
-		Scheme: "sip",
-		User:   toUser,
-		Host:   targetHost,
-		Port:   targetPort,
-	}
-	if inDialog && id.RemoteURI != "" {
-		var parsed sip.Uri
-		if err := sip.ParseUri(id.RemoteURI, &parsed); err == nil {
-			recipientURI = parsed
+	// R-URI: out-of-dialog uses toUser + resolved target; in-dialog
+	// recipientURI is already set from RemoteURI above.
+	if recipientURI.Host == "" {
+		recipientURI = sip.Uri{
+			Scheme: "sip",
+			User:   toUser,
+			Host:   targetHost,
+			Port:   targetPort,
 		}
 	}
 
@@ -1798,6 +1822,46 @@ func captureDialogState(ds *dialog.State, req *sip.Request, res *sip.Response) {
 	ds.CaptureFromResponse(localTag, remoteTag, remoteURI, routeSet)
 }
 
+// captureDialogStateFromRequest mirrors captureDialogState for the
+// UAS side, pulling request-derived identity fields off an inbound
+// INVITE so a later in-dialog request from this endpoint (UAS-side
+// BYE, REFER, re-INVITE) can build with the correct dialog context.
+// Established is NOT flipped here — that happens at 2xx send (see
+// sendResponse INVITE-2xx block). Routes are stored in arrival order
+// per RFC 3261 §12.1.1 (UAS direction); compare captureDialogState
+// which reverses for UAC per §12.1.2.
+func captureDialogStateFromRequest(ds *dialog.State, req *sip.Request) {
+	if ds == nil || req == nil {
+		return
+	}
+	var callID, remoteTag, remoteURI string
+
+	if cid := req.CallID(); cid != nil {
+		callID = cid.Value()
+	}
+	// UAC's From-tag is the UAS's RemoteTag.
+	if from := req.From(); from != nil {
+		if tag, ok := from.Params.Get("tag"); ok {
+			remoteTag = tag
+		}
+	}
+	// UAC's Contact is the URI UAS targets for in-dialog requests.
+	if contact := req.Contact(); contact != nil {
+		remoteURI = contact.Address.String()
+	}
+	// Record-Route → Route set, IN ORDER for UAS (RFC 3261 §12.1.1).
+	var routeSet []string
+	for _, h := range req.GetHeaders("Record-Route") {
+		rr, ok := h.(*sip.RecordRouteHeader)
+		if !ok {
+			continue
+		}
+		routeSet = append(routeSet, rr.Address.String())
+	}
+
+	ds.CaptureFromRequest(callID, remoteTag, remoteURI, routeSet)
+}
+
 // sendResponse builds and sends a SIP response to the last received request
 // for the relevant method. It waits for a pending server transaction to
 // become available (e.g. from an incoming INVITE) before sending.
@@ -1966,6 +2030,13 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		// peer's ACK loops back.
 		transitionOn(respDialog, dialog.EventAnswerSent)
 		firedAnswerSent = true
+
+		// UAS side mirror of UAC's captureDialogState on 2xx
+		// receipt: flip Established so subsequent UAS-originated
+		// in-dialog requests build via the in-dialog code path
+		// (Call-ID/RemoteTag/RemoteURI/RouteSet were captured at
+		// INVITE receipt; LocalTag was minted above).
+		respDialog.SetEstablished(true)
 	}
 
 	err = pt.tx.Respond(res)
