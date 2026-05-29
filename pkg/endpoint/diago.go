@@ -32,8 +32,6 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-const uacParticipant = "UAC"
-
 // LoggedMessage records a SIP message seen by an endpoint (inbound or outbound).
 type LoggedMessage struct {
 	Direction string // "inbound" or "outbound"
@@ -2463,42 +2461,6 @@ func (d *Diago) matchMsgLocked(msg incomingMsg, step types.Step) (bool, bool, ty
 	return d.matchMsg(msg, step)
 }
 
-const allowedLoss = 5
-
-func checkSentAndReceived(readStats *media.RTPReadStats, writeStats *media.RTPWriteStats) bool {
-	return readStats.PacketsCount+allowedLoss >= writeStats.PacketsCount
-}
-
-func (d *Diago) waitUasEchoResponse(ctx context.Context) error {
-	for {
-		readStats := d.rtpSess.ReadStats()
-		writeStats := d.rtpSess.WriteStats()
-
-		equals := checkSentAndReceived(&readStats, &writeStats)
-
-		if ctx.Err() != nil {
-			if !equals {
-				return fmt.Errorf(
-					"[echo-test] Packets mismatch. Sent: %d, received: %d",
-					writeStats.PacketsCount,
-					readStats.PacketsCount,
-				)
-			}
-			break
-		}
-
-		if equals {
-			println("[echo-test] UAC packets sent: ", writeStats.PacketsCount)
-			println("[echo-test] UAC packets received: ", readStats.PacketsCount)
-			break
-		}
-
-		time.Sleep(100 * time.Millisecond)
-	}
-
-	return nil
-}
-
 // initRTP creates the RTPSession, reader, and writer after SDP exchange
 // is complete (i.e., after ACK). It is safe to call multiple times; only
 // the first call with a valid remote address has effect.
@@ -2569,7 +2531,7 @@ func (d *Diago) RTPReady() bool {
 
 // PlayAudio reads a WAV file and sends it as RTP packets using G.711 ulaw
 // encoding. It blocks until the file is fully played or the context is cancelled.
-func (d *Diago) PlayAudio(ctx context.Context, file string, echoMode bool) error {
+func (d *Diago) PlayAudio(ctx context.Context, file string) error {
 	d.mu.Lock()
 	w := d.rtpWriter
 	d.mu.Unlock()
@@ -2577,22 +2539,7 @@ func (d *Diago) PlayAudio(ctx context.Context, file string, echoMode bool) error
 		return fmt.Errorf("diago %q: RTP not initialized", d.name)
 	}
 
-	err := playWAVToRTP(ctx, file, w)
-
-	if err != nil {
-		return err
-	}
-
-	if d.cfg.Name == uacParticipant && echoMode {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-
-		if err := d.waitUasEchoResponse(ctx); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return playWAVToRTP(ctx, file, w)
 }
 
 // RecordAudio starts recording incoming RTP to a WAV file. The recording runs
