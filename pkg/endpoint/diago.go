@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -159,6 +160,13 @@ type Diago struct {
 	txObserversMu sync.Mutex
 
 	cancel context.CancelFunc
+	// listenDone is closed by the ListenAndServe goroutine when it
+	// returns (i.e., after the underlying UDP/TCP/TLS socket is fully
+	// closed). Stop() waits on it so callers (especially integration
+	// tests recycling bind ports back-to-back) can synchronize on
+	// "this endpoint has truly released its port" rather than just
+	// "Stop has been called."
+	listenDone chan struct{}
 }
 
 // observeMessage is registered on the TransportLayer; it sees every
@@ -828,6 +836,30 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			}
 		case sip.BYE:
 			transitionOn(originDialog, dialog.EventByeReceived)
+		case sip.REFER:
+			// Cluster 3 M2: REFER received on this dialog. Subscription
+			// is created on the UAS-side at 2xx send (sendResponse), not
+			// here — matches v4 M8 "REFER receive + 2xx send" model so
+			// rejected REFERs do not leave dangling subscriptions.
+			originDialog.LogEvent(dialog.EventReferReceived)
+		case sip.NOTIFY:
+			// Cluster 3 M3: NOTIFY received. Log the event and the
+			// sipfrag-derived helper.
+			originDialog.LogEvent(dialog.EventNotifyReceived)
+			if ev := sipfragEventFromBody(req.Body()); ev != "" {
+				originDialog.LogEvent(ev)
+			}
+			// Cluster 3 M7: route to a Subscription via the Event
+			// header (RFC 3515 §2.4.6 — Event: refer;id=<refer-cseq>)
+			// per RFC 6665 §4.1.3 in-dialog matching. Update state
+			// from Subscription-State; update LastNotifyStatus from
+			// sipfrag body (NOT transport 2xx — codex v3 HIGH).
+			//
+			// Mismatched NOTIFYs are LOGGED via EventNotifyReceived
+			// above; the canonical 481 response is the test
+			// author's job to script (we don't auto-respond — the
+			// runner is wire-driven by the scenario).
+			routeInboundNotifyToSubscription(originDialog, req)
 		}
 
 		// For INVITE, register an OnCancel callback so sipmaid can observe
@@ -986,6 +1018,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// listener is up before returning.
 	srvCtx, cancel := context.WithCancel(ctx)
 	d.cancel = cancel
+	d.listenDone = make(chan struct{})
 
 	listenReady := make(chan struct{})
 	srvCtx = context.WithValue(srvCtx, sipgo.ListenReadyCtxKey, //nolint:staticcheck // sipgo defines key as string
@@ -1005,6 +1038,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// and is required because in SIP a "UAC" can still receive in-dialog
 		// requests (BYE, re-INVITE) on its bind port.
 		go func() {
+			defer close(d.listenDone)
 			if err := d.server.ListenAndServeTLS(srvCtx, "tcp", cfg.Bind, d.inboundTLSConfig); err != nil {
 				if srvCtx.Err() == nil {
 					log.Printf("diago %q: TLS ListenAndServeTLS error: %v", d.name, err)
@@ -1013,6 +1047,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}()
 	} else {
 		go func() {
+			defer close(d.listenDone)
 			if err := d.server.ListenAndServe(srvCtx, transport, cfg.Bind); err != nil {
 				if srvCtx.Err() == nil {
 					log.Printf("diago %q: ListenAndServe error: %v", d.name, err)
@@ -1030,6 +1065,29 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	case <-ctx.Done():
 		cancel()
 		return ctx.Err()
+	}
+
+	// sipgo race: listenReadyCtx fires AFTER net.ListenUDP succeeds
+	// but BEFORE srv.tp.ServeUDP() calls pool.Add() (sipgo
+	// server.go:129 + transport_udp.go:61). If the client (created
+	// below) opens TransactionRequest before pool.Add() runs,
+	// sipgo's createConnection misses the pool and ListenPackets on
+	// the same laddr → kernel EADDRINUSE. Wait deterministically by
+	// polling TransportLayer().GetConnection until the listener
+	// appears in the pool; yield the scheduler between attempts so
+	// the ServeUDP goroutine gets to run.
+	if transport != "tls" {
+		waitDeadline := time.Now().Add(2 * time.Second)
+		for {
+			if _, gerr := d.server.TransportLayer().GetConnection(transport, cfg.Bind); gerr == nil {
+				break
+			}
+			if time.Now().After(waitDeadline) {
+				cancel()
+				return fmt.Errorf("diago %q: timeout waiting for transport pool to register listener", d.name)
+			}
+			runtime.Gosched()
+		}
 	}
 
 	// Create Client bound to the correct source IP.
@@ -1282,6 +1340,20 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
 
+	// Cluster 3 F4-r: advertise method + option-tag capabilities on
+	// outbound INVITE. Allow announces methods this UA accepts (RFC
+	// 3261 §20.5); Supported announces option tags (RFC 3261 §20.37,
+	// e.g. "replaces" for attended-transfer scenarios). Both are
+	// per-participant via cfg.AdvertiseMethods / cfg.SupportedOptionTags.
+	if method == sip.INVITE {
+		if hv := allowHeaderValue(d.cfg.AdvertiseMethods); hv != "" {
+			req.AppendHeader(sip.NewHeader("Allow", hv))
+		}
+		if hv := supportedHeaderValue(d.cfg.SupportedOptionTags); hv != "" {
+			req.AppendHeader(sip.NewHeader("Supported", hv))
+		}
+	}
+
 	// Apply custom headers and structured body.
 	if err := applyStepPayload(step,
 		func(b []byte) { req.SetBody(b) },
@@ -1400,6 +1472,28 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// Fire send-side FSM events on the originating dialog.
 	fireOnSent(originDialog, method, inDialog)
+
+	// Cluster 3 REFER/NOTIFY send-side observability. These do not
+	// change dialog phase; they append to the event log via LogEvent
+	// (RFC 3515 + RFC 6665). Subscription is created on REFER send
+	// (UAC side); UAS-side creation happens at 2xx send in
+	// sendResponse to match cluster-3 v4 M8.
+	switch method {
+	case sip.REFER:
+		// REFER's CSeq is the local subscription identifier per
+		// RFC 3515 §2.4.6 (Event: refer;id=<cseq>).
+		var cseqNum uint32
+		if cseq := req.CSeq(); cseq != nil {
+			cseqNum = cseq.SeqNo
+		}
+		originDialog.CreateSubscription("refer", cseqNum)
+		originDialog.LogEvent(dialog.EventReferSent)
+	case sip.NOTIFY:
+		originDialog.LogEvent(dialog.EventNotifySent)
+		if ev := sipfragEventFromBody(req.Body()); ev != "" {
+			originDialog.LogEvent(ev)
+		}
+	}
 
 	// Drain sipgo's tx.Responses() in a side goroutine. ClientTx.responses
 	// is unbuffered and the FSM pass-up is synchronous (transaction_client_tx_fsm.go
@@ -1748,6 +1842,24 @@ func fireOnReceived(ds *dialog.State, origMethod sip.RequestMethod, res *sip.Res
 		if status >= 200 && status < 300 {
 			transitionOn(ds, dialog.EventByeOK)
 		}
+	case sip.REFER:
+		// Cluster 3 M8: observability only. 2xx-to-REFER does NOT
+		// transition the Subscription's RFC state (codex v1 BLOCKER —
+		// RFC 6665 §4.1.3 derives state from the Subscription-State
+		// header in NOTIFY). Just log.
+		switch {
+		case status >= 200 && status < 300:
+			ds.LogEvent(dialog.EventReferAccepted)
+		case status >= 300:
+			ds.LogEvent(dialog.EventReferRejected)
+		}
+	case sip.NOTIFY:
+		// 2xx-to-NOTIFY is transport acknowledgement only. Failure
+		// (4xx-6xx) is observability — the notifier learns its
+		// subscription target rejected the NOTIFY.
+		if status >= 300 {
+			ds.LogEvent(dialog.EventNotifyFailed)
+		}
 	}
 }
 
@@ -1820,6 +1932,218 @@ func captureDialogState(ds *dialog.State, req *sip.Request, res *sip.Response) {
 	// otherwise races with sendRequest reading these fields to build
 	// in-dialog requests on the same State.
 	ds.CaptureFromResponse(localTag, remoteTag, remoteURI, routeSet)
+}
+
+// routeInboundNotifyToSubscription dispatches an inbound NOTIFY to a
+// Subscription on the dialog and updates its state per the request's
+// headers. Cluster 3 M7: matching is RFC 6665 §4.1.3 in-dialog
+// (same Call-ID/From-tag/To-tag + matching Event header); the Event
+// header's id parameter (RFC 3515 §2.4.6) disambiguates multiple
+// REFERs on one dialog. When id is absent, the dialog must have
+// exactly one open subscription of the named event to match.
+//
+// Mismatch is silently observed (no state change); the test author's
+// scenario decides whether to script a 481.
+func routeInboundNotifyToSubscription(ds *dialog.State, req *sip.Request) {
+	if ds == nil || req == nil {
+		return
+	}
+	eventHdr := req.GetHeader("Event")
+	if eventHdr == nil {
+		return
+	}
+	event, id, ok := parseEventHeader(eventHdr.Value())
+	if !ok {
+		return
+	}
+	var sub *dialog.Subscription
+	if id != 0 {
+		sub = ds.FindSubscription(event, id)
+	} else {
+		// id absent: match if exactly one open subscription of this
+		// event exists. RFC 3515 says id is only mandatory on the
+		// second-and-later REFERs in a dialog; for the first/only
+		// REFER an unlabeled NOTIFY is RFC-legal.
+		var open []*dialog.Subscription
+		for _, s := range ds.Subscriptions() {
+			if s.Event == event && s.IsOpen() {
+				open = append(open, s)
+			}
+		}
+		if len(open) == 1 {
+			sub = open[0]
+		}
+	}
+	if sub == nil {
+		return
+	}
+	// Update LastNotifyStatus from sipfrag body (NOT transport 2xx).
+	if status := sipfragStatus(req.Body()); status > 0 {
+		ds.SetSubscriptionLastNotifyStatus(sub.Event, sub.ReferCSeq, status)
+	}
+	// Update RFC state from Subscription-State header.
+	stateHdr := req.GetHeader("Subscription-State")
+	if stateHdr == nil {
+		return
+	}
+	token, reason, ok := parseSubscriptionStateHeader(stateHdr.Value())
+	if !ok {
+		return
+	}
+	next := subscriptionStateFromToken(token)
+	// Refer-event has no reopen path (codex v3 MEDIUM): once a
+	// subscription is terminated, ignore subsequent NOTIFYs that
+	// claim a non-terminated state.
+	if sub.State == dialog.SubscriptionTerminated && next != dialog.SubscriptionTerminated {
+		return
+	}
+	ds.SetSubscriptionState(sub.Event, sub.ReferCSeq, next, reason)
+	if next == dialog.SubscriptionTerminated {
+		ds.LogEvent(dialog.EventSubscriptionTerminated)
+	}
+}
+
+// parseEventHeader extracts the event package name and optional id
+// parameter from an Event header value per RFC 3265 / RFC 6665. The
+// id parameter is RFC 3515 §2.4.6 — mandatory on the second and
+// later REFERs in a dialog, carrying the originating REFER's CSeq
+// number. Returns (event, id, ok). `event` is the package name
+// (e.g. "refer"); `id` is the parsed CSeq, 0 if absent.
+func parseEventHeader(value string) (event string, id uint32, ok bool) {
+	if value == "" {
+		return "", 0, false
+	}
+	parts := strings.Split(value, ";")
+	event = strings.TrimSpace(parts[0])
+	if event == "" {
+		return "", 0, false
+	}
+	for _, p := range parts[1:] {
+		p = strings.TrimSpace(p)
+		const prefix = "id="
+		if strings.HasPrefix(p, prefix) {
+			n, err := strconv.ParseUint(p[len(prefix):], 10, 32)
+			if err == nil {
+				id = uint32(n)
+			}
+		}
+	}
+	return event, id, true
+}
+
+// parseSubscriptionStateHeader extracts state token + reason param
+// from a Subscription-State header value per RFC 6665 §4.1.3.
+// Examples: "active", "active;expires=600", "terminated;reason=noresource".
+// Returns (stateToken, reason, ok). reason is "" when not present.
+func parseSubscriptionStateHeader(value string) (token string, reason string, ok bool) {
+	if value == "" {
+		return "", "", false
+	}
+	parts := strings.Split(value, ";")
+	token = strings.ToLower(strings.TrimSpace(parts[0]))
+	if token == "" {
+		return "", "", false
+	}
+	for _, p := range parts[1:] {
+		p = strings.TrimSpace(p)
+		const prefix = "reason="
+		if strings.HasPrefix(p, prefix) {
+			reason = strings.TrimSpace(p[len(prefix):])
+		}
+	}
+	return token, reason, true
+}
+
+// subscriptionStateFromToken maps an RFC 6665 §4.1.3 substate token to
+// the local SubscriptionState enum. Unknown tokens map to
+// SubscriptionAwaitingFirstNotify (the safe no-op).
+func subscriptionStateFromToken(token string) dialog.SubscriptionState {
+	switch token {
+	case "pending":
+		return dialog.SubscriptionPending
+	case "active":
+		return dialog.SubscriptionActive
+	case "terminated":
+		return dialog.SubscriptionTerminated
+	default:
+		return dialog.SubscriptionAwaitingFirstNotify
+	}
+}
+
+// sipfragStatus parses a message/sipfrag body's first status line and
+// returns the numeric status code. Body shape per RFC 3420 §2 is a
+// SIP message fragment; for refer-event NOTIFYs (RFC 5589 §7) the
+// fragment is a status-line: "SIP/2.0 <code> <reason>". Returns 0
+// when the body is empty or unparseable.
+func sipfragStatus(body []byte) int {
+	if len(body) == 0 {
+		return 0
+	}
+	// First line only. Tolerate CRLF or LF.
+	line := string(body)
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = line[:i]
+	}
+	const prefix = "SIP/2.0 "
+	if !strings.HasPrefix(line, prefix) {
+		return 0
+	}
+	rest := line[len(prefix):]
+	// Code is the first space-separated token.
+	sp := strings.IndexByte(rest, ' ')
+	if sp < 0 {
+		sp = len(rest)
+	}
+	code, err := strconv.Atoi(rest[:sp])
+	if err != nil {
+		return 0
+	}
+	return code
+}
+
+// sipfragEventFromBody maps a sipfrag body's status code to the
+// corresponding REFER lifecycle event (cluster 3 M3). Returns the
+// empty Event for unparseable bodies; caller skips logging.
+func sipfragEventFromBody(body []byte) dialog.Event {
+	status := sipfragStatus(body)
+	switch {
+	case status >= 100 && status < 200:
+		return dialog.EventReferProgress
+	case status >= 200 && status < 300:
+		return dialog.EventReferSucceeded
+	case status >= 300:
+		return dialog.EventReferFailed
+	default:
+		return ""
+	}
+}
+
+// defaultAdvertiseMethods is the cluster-3 default Allow header value
+// when Participant.AdvertiseMethods is unset. Cluster 2 (PRACK/UPDATE)
+// will append additively; cluster 3 ships REFER and NOTIFY support.
+var defaultAdvertiseMethods = []string{"INVITE", "ACK", "BYE", "CANCEL", "OPTIONS", "REFER", "NOTIFY"}
+
+// allowHeaderValue renders the Allow header value (RFC 3261 §20.5)
+// from a participant's configured AdvertiseMethods. Empty config
+// falls back to defaultAdvertiseMethods so cluster-3 endpoints
+// announce REFER/NOTIFY without per-participant boilerplate.
+func allowHeaderValue(methods []string) string {
+	if len(methods) == 0 {
+		methods = defaultAdvertiseMethods
+	}
+	return strings.Join(methods, ", ")
+}
+
+// supportedHeaderValue renders the Supported header value (RFC 3261
+// §20.37) from a participant's configured SupportedOptionTags.
+// Empty config returns the empty string — the header is omitted
+// entirely (codex v3 HIGH: do NOT default-on "replaces"; non-transfer
+// scenarios should not advertise Replaces capability).
+func supportedHeaderValue(tags []string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	return strings.Join(tags, ", ")
 }
 
 // captureDialogStateFromRequest mirrors captureDialogState for the
@@ -1957,6 +2281,20 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		})
 	}
 
+	// Cluster 3 F4-r: advertise method + option-tag capabilities on
+	// 2xx-to-INVITE so the offering side knows what this UAS supports
+	// for subsequent in-dialog requests (REFER, NOTIFY, Replaces-bearing
+	// INVITE). Cluster 2 will additively extend AdvertiseMethods with
+	// PRACK/UPDATE and SupportedOptionTags with "100rel".
+	if string(pt.req.Method) == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300 {
+		if hv := allowHeaderValue(d.cfg.AdvertiseMethods); hv != "" {
+			res.AppendHeader(sip.NewHeader("Allow", hv))
+		}
+		if hv := supportedHeaderValue(d.cfg.SupportedOptionTags); hv != "" {
+			res.AppendHeader(sip.NewHeader("Supported", hv))
+		}
+	}
+
 	// Apply custom headers and structured body.
 	if err := applyStepPayload(step,
 		func(b []byte) { res.SetBody(b) },
@@ -2037,6 +2375,17 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		// (Call-ID/RemoteTag/RemoteURI/RouteSet were captured at
 		// INVITE receipt; LocalTag was minted above).
 		respDialog.SetEstablished(true)
+	}
+
+	// Cluster 3 M8: UAS-side subscription creation at 2xx-to-REFER
+	// send. Subscription stays in AwaitingFirstNotify — RFC state
+	// transitions are NOTIFY-driven (codex v1 BLOCKER).
+	if string(pt.req.Method) == "REFER" && step.StatusCode >= 200 && step.StatusCode < 300 && pt.dialog != nil {
+		var cseqNum uint32
+		if cseq := pt.req.CSeq(); cseq != nil {
+			cseqNum = cseq.SeqNo
+		}
+		pt.dialog.CreateSubscription("refer", cseqNum)
 	}
 
 	err = pt.tx.Respond(res)
@@ -2385,6 +2734,16 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 			d.initRTP()
 		}
 
+		// Cluster 3 M10: dialog-scoped matching for inbound requests.
+		// When the step carries step.Dialog (set by @dialog
+		// annotation or runner-stamped on inherited steps), the
+		// request's Call-ID must match that named dialog's Call-ID.
+		// Steps without step.Dialog skip this check — same defensive
+		// default as the response side.
+		if !requestCallIDMatchesStepDialog(d, msg.request, step.Dialog) {
+			return false, true, types.Step{}
+		}
+
 		// Branch-tag discrimination for requests (B3). The
 		// discriminator depends on dialog role:
 		//   - UAS-receive (we sent 2xx with our LocalTag): the peer
@@ -2481,6 +2840,35 @@ func callIDMatchesStepDialog(d *Diago, resp *sip.Response, dialogName string) bo
 		return true
 	}
 	hdr := resp.CallID()
+	if hdr == nil {
+		return true
+	}
+	return hdr.Value() == callID
+}
+
+// requestCallIDMatchesStepDialog is the request-side mirror of
+// callIDMatchesStepDialog. Cluster 3 M10 — without request-side
+// dialog discrimination, concurrent consultative-transfer legs on
+// one endpoint would race over which inbound REFER / NOTIFY /
+// INVITE-with-Replaces claims which pending Expect (codex v2 HIGH).
+//
+// Same defensive default as the response variant: returns true when
+// the step has no Dialog scoping, when the dialog manager is unset,
+// or when the named dialog is unknown — scope ONLY when the scenario
+// explicitly asks for it.
+func requestCallIDMatchesStepDialog(d *Diago, req *sip.Request, dialogName string) bool {
+	if dialogName == "" || req == nil || d.dialogs == nil {
+		return true
+	}
+	ds := d.dialogs.Get(dialogName)
+	if ds == nil {
+		return true
+	}
+	callID := ds.Identity().CallID
+	if callID == "" {
+		return true
+	}
+	hdr := req.CallID()
 	if hdr == nil {
 		return true
 	}
@@ -2670,6 +3058,15 @@ func (d *Diago) Stop() error {
 	}
 	if d.client != nil {
 		_ = d.client.Close()
+	}
+	// Wait for the ListenAndServe goroutine to actually return.
+	// sipgo closes the UDP socket on ctx-done, but the close + pool
+	// cleanup are async. Callers (especially integration tests that
+	// immediately rebind the same port range) must synchronize on
+	// "socket truly released" — without this, the next Diago.Start
+	// can hit EADDRINUSE.
+	if d.listenDone != nil {
+		<-d.listenDone
 	}
 	return nil
 }

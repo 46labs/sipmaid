@@ -1,7 +1,7 @@
 # Cluster 2: PRACK + UPDATE + Arbitrary-Method Path
 
-**Date:** 2026-05-23
-**Status:** Draft v8 — SDPRoleFor scoped to SDP-role only; bodyless messages always wire-legal regardless of role; EventSdpRoleWarning dropped (RFC 3311 §5.1 / dialog-state gates handle bodyless anomalies separately)
+**Date:** 2026-05-23 (updated 2026-05-29 for cluster-3 reconciliation)
+**Status:** Draft v9 — additive merge with cluster 3 capability headers; otherwise unchanged from v8
 
 ## Decision Record
 
@@ -147,7 +147,29 @@ dialog state). Runner enforcement table updated:
   anomalies (peer sending UPDATE while offer outstanding etc.)
   are handled by other gates, not by SDP-role enforcement.
 EventSdpRoleWarning dropped from the event list.
->>>>>>> v8
+||||||| 2026-05-29 cluster-3 reconciliation
+Cluster 3 (REFER + NOTIFY + REPLACES) shipped ahead of cluster 2
+per the 2026-05-29 reorder. Cluster 3 added Participant.AdvertiseMethods
+with default `[INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY]`
+and Participant.SupportedOptionTags (empty default; opt-in
+"replaces" for transfer scenarios). Cluster 2's v8 plan would
+overwrite the AdvertiseMethods default with the PRACK/UPDATE
+list — that would regress REFER/NOTIFY advertisement on every
+participant.
+=======
+v9 makes cluster 2's F4 capability-header default ADDITIVE with
+respect to cluster 3:
+- Post-cluster-2 `AdvertiseMethods` default extends to
+  `[INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY, PRACK, UPDATE]`
+  (cluster 3's REFER + NOTIFY preserved; PRACK + UPDATE appended).
+- `SupportedOptionTags` (cluster 3 schema, empty default for
+  cluster-3-only scenarios) gains `100rel` only on participants
+  with `Reliable100rel=true`, layered on top of any existing
+  cluster-3 tags (notably "replaces" on transfer participants).
+No other v8 mechanics change. Cluster 2 still ships per its v8
+design; this v9 update is exclusively about capability-header
+merge semantics with the now-shipped cluster 3.
+>>>>>>> v9
 **Parent:** `docs/plans/2026-05-22-v2-roadmap.md` (cluster 2)
 
 ## Goal
@@ -216,8 +238,16 @@ the fields it needs:
   on outbound INVITE + 200 OK. Driven by Participant fields
   (added in F0 below). Default `AdvertiseMethods` reflects
   ONLY end-to-end-implemented methods at each cluster
-  boundary (codex v2 LOW); after cluster 2 the default
-  becomes `[INVITE, ACK, BYE, CANCEL, OPTIONS, PRACK, UPDATE]`.
+  boundary (codex v2 LOW). **ADDITIVE merge with cluster 3
+  (2026-05-29):** cluster 3 ships first and defaults
+  `AdvertiseMethods` to `[INVITE, ACK, BYE, CANCEL, OPTIONS,
+  REFER, NOTIFY]`. Cluster 2 must EXTEND this list with
+  PRACK + UPDATE, NOT overwrite it. Post-cluster-2 default:
+  `[INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY, PRACK,
+  UPDATE]`. Likewise `SupportedOptionTags` (introduced by
+  cluster 3 for `replaces`) extends additively with
+  `100rel` on participants opting into reliable provisional
+  responses.
 - **F5. Event log on dialog.State** — append-only `[]Event`
   bounded to `EventLogCap = 256` (drop-oldest on overflow).
   Surfaces via `State.EventHistory()` under phaseMu. Used by

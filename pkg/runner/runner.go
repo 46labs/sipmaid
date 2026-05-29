@@ -909,26 +909,62 @@ func (r *Runner) cleanupDialogs(ctx context.Context) {
 		if dm == nil {
 			continue
 		}
-		ds := dm.Active()
-		if ds == nil || !cleanupEligible(ds) {
-			continue
+		// Cluster 3 M9: iterate ALL dialogs per endpoint (not just
+		// the active one) so consultative-transfer scenarios with
+		// multiple live dialogs are cleaned up correctly. Each
+		// dialog with an open refer-event subscription waits a
+		// bounded interval for termination before BYE so a
+		// well-behaved peer's NOTIFY-terminated lands first.
+		for _, ds := range dm.AllDialogs() {
+			if !cleanupEligible(ds) {
+				continue
+			}
+			if ds.HasOpenSubscription("refer") {
+				waitForSubscriptionTermination(cleanupCtx, ds, "refer", 500*time.Millisecond)
+			}
+			peerName := ds.Identity().PeerName
+			if peerName == "" {
+				continue
+			}
+			// step.Dialog scopes matchMsg response routing so the
+			// 200 to this BYE lands on this dialog and not a sibling.
+			ep.SetDialog(ds.Name)
+			byeStep := types.Step{
+				Method: "BYE",
+				Type:   types.StepTypeSend,
+				From:   name,
+				To:     peerName,
+				Dialog: ds.Name,
+			}
+			_ = ep.Send(cleanupCtx, byeStep)
+			attempted = true
 		}
-		peerName := ds.Identity().PeerName
-		if peerName == "" {
-			continue
-		}
-		byeStep := types.Step{
-			Method: "BYE",
-			Type:   types.StepTypeSend,
-			From:   name,
-			To:     peerName,
-		}
-		_ = ep.Send(cleanupCtx, byeStep)
-		attempted = true
 	}
 	if attempted {
 		// Brief wait so any BYE responses can land before audit.
 		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// waitForSubscriptionTermination polls the dialog for termination of
+// the named event-package subscription. Cluster 3 M9 (event-driven
+// gating, polled implementation): the global cleanup ctx (3s default)
+// caps the total wait; ceiling caps the per-dialog wait. Polls at a
+// 10ms interval — short enough that NOTIFY-terminated typically
+// observes within one tick, long enough not to thrash CPU.
+func waitForSubscriptionTermination(ctx context.Context, ds *dialog.State, event string, ceiling time.Duration) {
+	if ds == nil || !ds.HasOpenSubscription(event) {
+		return
+	}
+	deadline := time.Now().Add(ceiling)
+	for {
+		if !ds.HasOpenSubscription(event) {
+			return
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

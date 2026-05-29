@@ -1201,3 +1201,54 @@ func TestParseMediaPlayMixedForms(t *testing.T) {
 		t.Errorf("PlayFiles[UAS]: got %q, want audio/uas.wav", got)
 	}
 }
+
+func TestParseBodySipfrag(t *testing.T) {
+	input := `sequenceDiagram
+  participant UAC
+  participant UAS
+
+  %% @body.sipfrag 100 Trying
+  UAC->>UAS: NOTIFY
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(td.Steps) != 1 {
+		t.Fatalf("steps: got %d, want 1", len(td.Steps))
+	}
+	step := td.Steps[0]
+	if step.StructuredBody == nil {
+		t.Fatal("StructuredBody nil; expected sipfrag body")
+	}
+	if step.StructuredBody.ContentType != "message/sipfrag;version=2.0" {
+		t.Errorf("ContentType: got %q, want message/sipfrag;version=2.0", step.StructuredBody.ContentType)
+	}
+	if step.StructuredBody.Content != "SIP/2.0 100 Trying" {
+		t.Errorf("Content: got %q, want SIP/2.0 100 Trying", step.StructuredBody.Content)
+	}
+}
+
+func TestParseBodySipfragInvalid(t *testing.T) {
+	// Invalid sipfrag values must not produce a StructuredBody.
+	cases := []string{
+		"",
+		"not-a-status",
+		"99 too-short",     // 2-digit code rejected (must be 3)
+		"abc Trying",       // non-numeric code
+		"200",              // missing reason
+	}
+	for _, v := range cases {
+		input := "sequenceDiagram\n  participant UAC\n  participant UAS\n\n  %% @body.sipfrag " + v + "\n  UAC->>UAS: NOTIFY\n"
+		td, err := Parse(input)
+		if err != nil {
+			t.Fatalf("parse %q: %v", v, err)
+		}
+		if len(td.Steps) == 0 {
+			continue
+		}
+		if td.Steps[0].StructuredBody != nil && td.Steps[0].StructuredBody.ContentType == "message/sipfrag;version=2.0" {
+			t.Errorf("@body.sipfrag %q produced sipfrag body but should have been rejected", v)
+		}
+	}
+}

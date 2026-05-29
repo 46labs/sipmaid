@@ -1221,3 +1221,220 @@ func TestEnsureBranchPostPromoteSiblingInheritsFromForkRoot(t *testing.T) {
 	assert.Len(t, branchC.History(), wantHistoryLen,
 		"new branch inherits the FORK ROOT phase history, not the promoted branch's")
 }
+
+// --- Event log tests (cluster 3 F5) ---
+
+func TestEventHistoryEmptyOnFreshState(t *testing.T) {
+	s := NewState("x")
+	assert.Empty(t, s.EventHistory(), "fresh state has no events logged")
+}
+
+func TestTransitionAppendsToEventLog(t *testing.T) {
+	s := NewState("x")
+	require.NoError(t, s.Transition(EventInviteSent))
+	require.NoError(t, s.Transition(EventAnswered))
+	hist := s.EventHistory()
+	assert.Equal(t, []Event{EventInviteSent, EventAnswered}, hist,
+		"Transition must append the event to the log")
+}
+
+func TestLogEventAppendsNonPhaseEvent(t *testing.T) {
+	s := NewState("x")
+	// Use a string literal so this test does not depend on a specific
+	// REFER/NOTIFY event constant existing yet.
+	s.LogEvent(Event("refer_sent"))
+	s.LogEvent(Event("notify_received"))
+	hist := s.EventHistory()
+	assert.Equal(t, []Event{"refer_sent", "notify_received"}, hist)
+}
+
+func TestEventHistoryReturnsCopy(t *testing.T) {
+	s := NewState("x")
+	s.LogEvent(Event("a"))
+	hist := s.EventHistory()
+	hist[0] = Event("MUTATED")
+	assert.Equal(t, []Event{"a"}, s.EventHistory(),
+		"EventHistory must return a defensive copy")
+}
+
+func TestEventHistoryDropsOldestAtCap(t *testing.T) {
+	s := NewState("x")
+	// Fill to cap, then push one more — the first entry should drop.
+	for i := 0; i < EventLogCap; i++ {
+		s.LogEvent(Event("e" + strconv.Itoa(i)))
+	}
+	assert.Len(t, s.EventHistory(), EventLogCap)
+	s.LogEvent(Event("overflow"))
+	hist := s.EventHistory()
+	assert.Len(t, hist, EventLogCap, "log size capped at EventLogCap")
+	assert.Equal(t, Event("e1"), hist[0], "oldest entry dropped")
+	assert.Equal(t, Event("overflow"), hist[EventLogCap-1], "newest entry retained")
+}
+
+func TestEventLogRaceFreeConcurrentReadWrite(t *testing.T) {
+	// Concurrent LogEvent + EventHistory must be race-free under -race.
+	s := NewState("x")
+	var wg sync.WaitGroup
+	const n = 200
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < n; i++ {
+			s.LogEvent(Event("w" + strconv.Itoa(i)))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < n; i++ {
+			_ = s.EventHistory()
+		}
+	}()
+	wg.Wait()
+}
+
+// --- Subscription management tests (cluster 3 M1+B) ---
+
+func TestCreateSubscriptionStartsAwaitingFirstNotify(t *testing.T) {
+	s := NewState("x")
+	sub := s.CreateSubscription("refer", 42)
+	require.NotNil(t, sub)
+	assert.Equal(t, "refer", sub.Event)
+	assert.Equal(t, uint32(42), sub.ReferCSeq)
+	assert.Equal(t, SubscriptionAwaitingFirstNotify, sub.State,
+		"new subscription must start in AwaitingFirstNotify, not Pending (codex v1 BLOCKER)")
+	assert.True(t, s.HasOpenSubscription("refer"))
+}
+
+func TestCreateSubscriptionIdempotent(t *testing.T) {
+	s := NewState("x")
+	first := s.CreateSubscription("refer", 1)
+	second := s.CreateSubscription("refer", 1)
+	assert.Same(t, first, second, "duplicate create returns existing subscription")
+}
+
+func TestFindSubscriptionMisses(t *testing.T) {
+	s := NewState("x")
+	_ = s.CreateSubscription("refer", 1)
+	assert.Nil(t, s.FindSubscription("refer", 2))
+	assert.Nil(t, s.FindSubscription("dialog", 1))
+}
+
+func TestSubscriptionStateNotifyDriven(t *testing.T) {
+	s := NewState("x")
+	s.CreateSubscription("refer", 1)
+	// Simulate first NOTIFY carrying Subscription-State: pending.
+	sub := s.SetSubscriptionState("refer", 1, SubscriptionPending, "")
+	require.NotNil(t, sub)
+	assert.Equal(t, SubscriptionPending, sub.State)
+	// Second NOTIFY: active.
+	sub = s.SetSubscriptionState("refer", 1, SubscriptionActive, "")
+	require.NotNil(t, sub)
+	assert.Equal(t, SubscriptionActive, sub.State)
+	// Final NOTIFY: terminated;reason=noresource.
+	sub = s.SetSubscriptionState("refer", 1, SubscriptionTerminated, "noresource")
+	require.NotNil(t, sub)
+	assert.Equal(t, SubscriptionTerminated, sub.State)
+	assert.Equal(t, "noresource", sub.TerminatedReason)
+	assert.False(t, s.HasOpenSubscription("refer"))
+}
+
+func TestSubscriptionInitialNotifyMayTerminate(t *testing.T) {
+	// RFC 3515 §2.4.5: the initial NOTIFY MAY be a terminating one.
+	// The state machine must accept AwaitingFirstNotify → Terminated
+	// directly without going through Pending or Active.
+	s := NewState("x")
+	s.CreateSubscription("refer", 1)
+	sub := s.SetSubscriptionState("refer", 1, SubscriptionTerminated, "rejected")
+	require.NotNil(t, sub)
+	assert.Equal(t, SubscriptionTerminated, sub.State)
+	assert.Equal(t, "rejected", sub.TerminatedReason)
+}
+
+func TestSetSubscriptionLastNotifyStatus(t *testing.T) {
+	s := NewState("x")
+	s.CreateSubscription("refer", 1)
+	sub := s.SetSubscriptionLastNotifyStatus("refer", 1, 200)
+	require.NotNil(t, sub)
+	assert.Equal(t, 200, sub.LastNotifyStatus,
+		"LastNotifyStatus carries sipfrag body status, NOT transport 2xx (codex v3 HIGH)")
+}
+
+func TestHasOpenSubscriptionPerEvent(t *testing.T) {
+	s := NewState("x")
+	s.CreateSubscription("refer", 1)
+	s.CreateSubscription("refer", 2)
+	s.SetSubscriptionState("refer", 1, SubscriptionTerminated, "deactivated")
+	assert.True(t, s.HasOpenSubscription("refer"),
+		"second refer subscription still open keeps HasOpenSubscription(refer)=true")
+	s.SetSubscriptionState("refer", 2, SubscriptionTerminated, "noresource")
+	assert.False(t, s.HasOpenSubscription("refer"))
+}
+
+func TestSubscriptionsRaceFreeReadWrite(t *testing.T) {
+	s := NewState("x")
+	s.CreateSubscription("refer", 1)
+	var wg sync.WaitGroup
+	const n = 200
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < n; i++ {
+			s.SetSubscriptionLastNotifyStatus("refer", 1, 100+i)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < n; i++ {
+			_ = s.Subscriptions()
+			_ = s.HasOpenSubscription("refer")
+		}
+	}()
+	wg.Wait()
+}
+
+// --- Phase D tests (cluster 3) ---
+
+func TestManagerAllDialogsExcludesForkBranches(t *testing.T) {
+	m := NewManager()
+	m.Set("d1")
+	m.Set("d2")
+	m.Set("d3")
+	// Create a fork branch under d1; AllDialogs must skip it.
+	_ = m.EnsureBranch("d1", "tagA")
+
+	all := m.AllDialogs()
+	got := make([]string, len(all))
+	for i, s := range all {
+		got[i] = s.Name
+	}
+	assert.Equal(t, []string{"d1", "d2", "d3"}, got, "fork branches excluded")
+}
+
+func TestResolveReplacesFields(t *testing.T) {
+	m := NewManager()
+	m.Set("d2")
+	s := m.Get("d2")
+	require.NotNil(t, s)
+	s.CallID = "abc-123"
+	s.LocalTag = "lt-aaa"
+	s.RemoteTag = "rt-bbb"
+	s.Established = true
+
+	assert.Equal(t, "abc-123;to-tag=rt-bbb;from-tag=lt-aaa", m.Resolve("dialog.d2.replaces"),
+		"replaces tuple uses RFC 3891 order: call-id; to-tag=<peer>; from-tag=<us>")
+
+	// URI-escaped form for embedding in Refer-To URI ?Replaces= param.
+	escaped := m.Resolve("dialog.d2.replaces_uri_escaped")
+	assert.Contains(t, escaped, "abc-123")
+	assert.Contains(t, escaped, "%3B", "; must be URI-encoded")
+	assert.Contains(t, escaped, "%3D", "= must be URI-encoded")
+}
+
+func TestResolveReplacesEmptyWhenIncomplete(t *testing.T) {
+	m := NewManager()
+	m.Set("d2")
+	// CallID auto-populated by NewState; tags empty until INVITE flow.
+	assert.Equal(t, "", m.Resolve("dialog.d2.replaces"),
+		"missing LocalTag/RemoteTag must yield empty (don't emit half-tuples)")
+	assert.Equal(t, "", m.Resolve("dialog.d2.replaces_uri_escaped"))
+}

@@ -1,0 +1,127 @@
+package endpoint
+
+import (
+	"testing"
+
+	"github.com/46labs/sipmaid/pkg/dialog"
+	"github.com/stretchr/testify/assert"
+)
+
+// --- Cluster 3 helper-parsing tests (pure functions, no wire setup) ---
+
+func TestParseEventHeader(t *testing.T) {
+	tests := []struct {
+		in       string
+		wantPkg  string
+		wantID   uint32
+		wantOK   bool
+	}{
+		{"refer", "refer", 0, true},
+		{"refer;id=42", "refer", 42, true},
+		{"refer ;id=42", "refer", 42, true},
+		{"refer;id=42;handling=optional", "refer", 42, true},
+		{"refer;id=notanumber", "refer", 0, true},
+		{"", "", 0, false},
+		{";id=1", "", 0, false}, // empty package
+	}
+	for _, tt := range tests {
+		pkg, id, ok := parseEventHeader(tt.in)
+		assert.Equal(t, tt.wantOK, ok, "in=%q", tt.in)
+		assert.Equal(t, tt.wantPkg, pkg, "in=%q", tt.in)
+		assert.Equal(t, tt.wantID, id, "in=%q", tt.in)
+	}
+}
+
+func TestParseSubscriptionStateHeader(t *testing.T) {
+	tests := []struct {
+		in         string
+		wantToken  string
+		wantReason string
+		wantOK     bool
+	}{
+		{"active", "active", "", true},
+		{"active;expires=600", "active", "", true},
+		{"pending", "pending", "", true},
+		{"terminated;reason=noresource", "terminated", "noresource", true},
+		{"terminated;reason=probation;retry-after=60", "terminated", "probation", true},
+		{"Active", "active", "", true}, // case-insensitive token
+		{"", "", "", false},
+	}
+	for _, tt := range tests {
+		token, reason, ok := parseSubscriptionStateHeader(tt.in)
+		assert.Equal(t, tt.wantOK, ok, "in=%q", tt.in)
+		assert.Equal(t, tt.wantToken, token, "in=%q", tt.in)
+		assert.Equal(t, tt.wantReason, reason, "in=%q", tt.in)
+	}
+}
+
+func TestSubscriptionStateFromToken(t *testing.T) {
+	tests := []struct {
+		token string
+		want  dialog.SubscriptionState
+	}{
+		{"pending", dialog.SubscriptionPending},
+		{"active", dialog.SubscriptionActive},
+		{"terminated", dialog.SubscriptionTerminated},
+		{"unknown", dialog.SubscriptionAwaitingFirstNotify},
+		{"", dialog.SubscriptionAwaitingFirstNotify},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, subscriptionStateFromToken(tt.token), "token=%q", tt.token)
+	}
+}
+
+func TestSipfragStatus(t *testing.T) {
+	tests := []struct {
+		body string
+		want int
+	}{
+		{"SIP/2.0 100 Trying", 100},
+		{"SIP/2.0 200 OK\r\n", 200},
+		{"SIP/2.0 503 Service Unavailable\n", 503},
+		{"SIP/2.0 200 OK\r\nVia: ...", 200}, // first line only
+		{"", 0},
+		{"not-sip", 0},
+		{"SIP/2.0", 0}, // no code
+		{"SIP/2.0 ", 0},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, sipfragStatus([]byte(tt.body)), "body=%q", tt.body)
+	}
+}
+
+func TestSipfragEventFromBody(t *testing.T) {
+	tests := []struct {
+		body string
+		want dialog.Event
+	}{
+		{"SIP/2.0 100 Trying", dialog.EventReferProgress},
+		{"SIP/2.0 180 Ringing", dialog.EventReferProgress},
+		{"SIP/2.0 200 OK", dialog.EventReferSucceeded},
+		{"SIP/2.0 503 Service Unavailable", dialog.EventReferFailed},
+		{"SIP/2.0 486 Busy Here", dialog.EventReferFailed},
+		{"", ""},
+		{"garbage", ""},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, sipfragEventFromBody([]byte(tt.body)), "body=%q", tt.body)
+	}
+}
+
+func TestAllowHeaderValueDefaults(t *testing.T) {
+	// Empty config falls back to cluster-3 method set.
+	got := allowHeaderValue(nil)
+	assert.Equal(t, "INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY", got)
+	// Explicit config overrides default.
+	got = allowHeaderValue([]string{"INVITE", "ACK", "BYE"})
+	assert.Equal(t, "INVITE, ACK, BYE", got)
+}
+
+func TestSupportedHeaderValue(t *testing.T) {
+	// Empty config → empty string (header omitted, codex v3 HIGH).
+	assert.Equal(t, "", supportedHeaderValue(nil))
+	assert.Equal(t, "", supportedHeaderValue([]string{}))
+	// Replaces opt-in.
+	assert.Equal(t, "replaces", supportedHeaderValue([]string{"replaces"}))
+	assert.Equal(t, "replaces, 100rel", supportedHeaderValue([]string{"replaces", "100rel"}))
+}

@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -130,6 +131,26 @@ func (m *Manager) Get(name string) *State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.dialogs[name]
+}
+
+// AllDialogs returns the visible dialog States, excluding forked
+// branch States (ForkParent != ""). Used by cluster 3 M9 per-dialog
+// cleanup iteration: a consultative-transfer scenario can own two
+// or more independent dialogs on a single endpoint, and cleanup
+// must gate each one separately.
+func (m *Manager) AllDialogs() []*State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*State, 0, len(m.dialogs))
+	for _, state := range m.dialogs {
+		if state.ForkParent != "" {
+			continue
+		}
+		out = append(out, state)
+	}
+	// Stable order by Name for deterministic iteration in tests.
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // Names returns the visible dialog names. Forked branch States
@@ -486,6 +507,25 @@ func (m *Manager) Resolve(ref string) string {
 			return "true"
 		}
 		return "false"
+	case "replaces":
+		// Cluster 3 M5: pre-formatted RFC 3891 §3 tuple for the
+		// Replaces header on a consultative-transfer INVITE. Empty
+		// when the dialog is not yet established (any of the
+		// referenced fields missing).
+		if id.CallID == "" || id.LocalTag == "" || id.RemoteTag == "" {
+			return ""
+		}
+		return id.CallID + ";to-tag=" + id.RemoteTag + ";from-tag=" + id.LocalTag
+	case "replaces_uri_escaped":
+		// Cluster 3 M5: URI-encoded form for the Refer-To URI's
+		// embedded ?Replaces= parameter (RFC 5589 §7). Encodes ;
+		// and = per RFC 3986 §2.4 so the parameter survives
+		// embedding in a URI.
+		if id.CallID == "" || id.LocalTag == "" || id.RemoteTag == "" {
+			return ""
+		}
+		raw := id.CallID + ";to-tag=" + id.RemoteTag + ";from-tag=" + id.LocalTag
+		return url.QueryEscape(raw)
 	default:
 		return ""
 	}

@@ -84,6 +84,21 @@ type Participant struct {
 	STIRCertURL          string // value put in the x5u / info= URL parameter
 	STIRAttest           string // SHAKEN attestation: "A", "B", or "C"
 	STIRTrustAnchorsFile string // path to trusted CA bundle (PEM) for verification
+
+	// AdvertiseMethods is the value of the Allow header on outbound
+	// INVITE / 200 OK. Default (empty) becomes the cluster-3 method
+	// set: [INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY].
+	// Cluster 2 (PRACK + UPDATE) will additively extend this list.
+	AdvertiseMethods []string
+
+	// SupportedOptionTags is the value of the Supported header on
+	// outbound INVITE / 200 OK. Empty by default — do NOT default-on
+	// "replaces"; non-transfer scenarios should not advertise Replaces
+	// capability (codex v3 HIGH). Transfer participants opt in:
+	//     SupportedOptionTags: []string{"replaces"}
+	// Cluster 2 will additively extend with "100rel" for participants
+	// opting into reliable provisional responses.
+	SupportedOptionTags []string
 }
 
 // IsControlled returns true if this participant is managed by sipmaid

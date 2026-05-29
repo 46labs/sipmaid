@@ -107,6 +107,23 @@ const (
 	// CANCEL race events (RFC 3261 §15.1.2).
 	EventCancelReceived  Event = "cancel_received"  // UAS got CANCEL
 	EventCancelConfirmed Event = "cancel_confirmed" // 487 observed
+
+	// REFER / NOTIFY lifecycle events (cluster 3). REFER creates an
+	// implicit refer-event subscription per RFC 3515 §2. None of
+	// these events drive phase transitions — they live in the
+	// dialog event log alongside Subscription state changes.
+	EventReferSent              Event = "refer_sent"
+	EventReferReceived          Event = "refer_received"
+	EventReferAccepted          Event = "refer_accepted"  // 2xx to REFER (observability — does NOT change subscription state per RFC 6665 §4.1.3)
+	EventReferRejected          Event = "refer_rejected"  // 4xx/5xx/6xx to REFER
+	EventReferTimeout           Event = "refer_timeout"   // transaction timeout
+	EventNotifySent             Event = "notify_sent"
+	EventNotifyReceived         Event = "notify_received"
+	EventNotifyFailed           Event = "notify_failed"   // 4xx/5xx/6xx response to a sent NOTIFY
+	EventReferProgress          Event = "refer_progress"  // sipfrag 1xx
+	EventReferSucceeded         Event = "refer_succeeded" // sipfrag 2xx
+	EventReferFailed            Event = "refer_failed"    // sipfrag 3xx-6xx
+	EventSubscriptionTerminated Event = "subscription_terminated"
 )
 
 // Role identifies whether this endpoint initiated the dialog (UAC)
@@ -137,6 +154,19 @@ type State struct {
 	Phase          Phase
 	PhaseHistory   []Phase // append-only log of phases this dialog has been in
 	preUpdatePhase Phase
+	// eventHistory records every dialog event — both phase transitions
+	// (via Transition) and non-phase observability events (via LogEvent
+	// — REFER/NOTIFY/subscription lifecycle for cluster 3, PRACK/UPDATE
+	// in cluster 2). Append-only with drop-oldest at EventLogCap.
+	// Guarded by phaseMu. Read via EventHistory().
+	eventHistory []Event
+
+	// subscriptions tracks open SIP subscriptions on this dialog.
+	// Cluster 3 creates refer-event subscriptions; future event
+	// packages append here too. Lookup is by (Event, ReferCSeq) to
+	// disambiguate multiple REFERs in the same dialog. Guarded by
+	// phaseMu.
+	subscriptions []*Subscription
 	// Role is the dialog-lifetime identity (UAC = this endpoint
 	// initiated, UAS = this endpoint accepted). Set on first
 	// Transition out of Init. Exported for backwards-compatible
@@ -228,6 +258,144 @@ func (s *State) History() []Phase {
 	defer s.phaseMu.RUnlock()
 	out := make([]Phase, len(s.PhaseHistory))
 	copy(out, s.PhaseHistory)
+	return out
+}
+
+// EventLogCap bounds the dialog event log. When exceeded, the oldest
+// entries are dropped (FIFO). Sized for typical cert scenarios with
+// headroom for noisy multi-NOTIFY transfer flows.
+const EventLogCap = 256
+
+// LogEvent appends a non-phase observability event to the dialog's
+// event log. Used for events that do not drive phase transitions —
+// PRACK/UPDATE lifecycle (cluster 2) and REFER/NOTIFY/subscription
+// lifecycle (cluster 3). Phase transitions are appended automatically
+// by Transition() and do not need an extra LogEvent call.
+func (s *State) LogEvent(event Event) {
+	s.phaseMu.Lock()
+	s.appendEventLocked(event)
+	s.phaseMu.Unlock()
+}
+
+// appendEventLocked appends to eventHistory with drop-oldest at cap.
+// Caller must hold phaseMu write lock.
+func (s *State) appendEventLocked(event Event) {
+	if len(s.eventHistory) >= EventLogCap {
+		// Drop oldest. Copy is cheap relative to the underlying array
+		// and keeps the slice header simple.
+		s.eventHistory = append(s.eventHistory[:0], s.eventHistory[1:]...)
+	}
+	s.eventHistory = append(s.eventHistory, event)
+}
+
+// EventHistory returns a snapshot of the event log. Safe for concurrent
+// use; the returned slice is a copy.
+func (s *State) EventHistory() []Event {
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	out := make([]Event, len(s.eventHistory))
+	copy(out, s.eventHistory)
+	return out
+}
+
+// --- Subscription management (cluster 3) ---
+
+// CreateSubscription registers a new Subscription on the dialog with
+// state SubscriptionAwaitingFirstNotify (NOT Pending — see cluster-3
+// plan v4 BLOCKER on NOTIFY-driven state transitions). Returns the
+// created Subscription. If a subscription with the same (event,
+// referCSeq) already exists, returns that one instead.
+func (s *State) CreateSubscription(event string, referCSeq uint32) *Subscription {
+	s.phaseMu.Lock()
+	defer s.phaseMu.Unlock()
+	if sub := s.findSubscriptionLocked(event, referCSeq); sub != nil {
+		return sub
+	}
+	sub := &Subscription{
+		Event:     event,
+		ReferCSeq: referCSeq,
+		State:     SubscriptionAwaitingFirstNotify,
+	}
+	s.subscriptions = append(s.subscriptions, sub)
+	return sub
+}
+
+// FindSubscription returns the subscription matching (event, referCSeq)
+// or nil if none.
+func (s *State) FindSubscription(event string, referCSeq uint32) *Subscription {
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	return s.findSubscriptionLocked(event, referCSeq)
+}
+
+// findSubscriptionLocked walks s.subscriptions without locking; caller
+// must hold phaseMu.
+func (s *State) findSubscriptionLocked(event string, referCSeq uint32) *Subscription {
+	for _, sub := range s.subscriptions {
+		if sub.Event == event && sub.ReferCSeq == referCSeq {
+			return sub
+		}
+	}
+	return nil
+}
+
+// HasOpenSubscription reports whether the dialog has any non-terminated
+// subscription of the given event package. Used by cleanup gating to
+// decide whether to wait for transfer completion before issuing BYE.
+func (s *State) HasOpenSubscription(event string) bool {
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	for _, sub := range s.subscriptions {
+		if sub.Event == event && sub.IsOpen() {
+			return true
+		}
+	}
+	return false
+}
+
+// SetSubscriptionState atomically updates a subscription's state. The
+// caller passes the new state derived from the NOTIFY's
+// Subscription-State header value ("pending" / "active" / "terminated").
+// reason is recorded on terminated transitions; ignored otherwise.
+// Returns the updated Subscription, or nil if no match.
+func (s *State) SetSubscriptionState(event string, referCSeq uint32, next SubscriptionState, reason string) *Subscription {
+	s.phaseMu.Lock()
+	defer s.phaseMu.Unlock()
+	sub := s.findSubscriptionLocked(event, referCSeq)
+	if sub == nil {
+		return nil
+	}
+	sub.State = next
+	if next == SubscriptionTerminated {
+		sub.TerminatedReason = reason
+	}
+	return sub
+}
+
+// SetSubscriptionLastNotifyStatus records the sipfrag status from the
+// most recent NOTIFY body on this subscription. Updated only from the
+// NOTIFY request body's status-line, never from the 2xx-to-NOTIFY
+// transport response (codex v3 HIGH).
+func (s *State) SetSubscriptionLastNotifyStatus(event string, referCSeq uint32, status int) *Subscription {
+	s.phaseMu.Lock()
+	defer s.phaseMu.Unlock()
+	sub := s.findSubscriptionLocked(event, referCSeq)
+	if sub == nil {
+		return nil
+	}
+	sub.LastNotifyStatus = status
+	return sub
+}
+
+// Subscriptions returns a snapshot of the dialog's subscriptions.
+// The returned slice is a defensive copy; the *Subscription pointers
+// inside are shared, so callers must not mutate them directly — use
+// SetSubscriptionState / SetSubscriptionLastNotifyStatus for updates.
+func (s *State) Subscriptions() []*Subscription {
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	out := make([]*Subscription, len(s.subscriptions))
+	copy(out, s.subscriptions)
 	return out
 }
 
@@ -534,6 +702,11 @@ func (s *State) Transition(event Event) error {
 	if !ok {
 		return fmt.Errorf("dialog %q: invalid transition from %s on %s", s.Name, s.Phase, event)
 	}
+
+	// Record the event in the dialog event log alongside the phase
+	// it triggered. The log surface (EventHistory) is what
+	// @assert.events.contains reads against.
+	s.appendEventLocked(event)
 
 	// Track which side initiated the current re-INVITE so the reject
 	// gate can distinguish "rejecting the inbound that put me in

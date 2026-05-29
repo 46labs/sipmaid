@@ -595,6 +595,22 @@ func applyStepAttrs(step *types.Step, attrs []attribute) {
 		case "body.file":
 			ensureStructuredBody(step)
 			step.StructuredBody.File = a.value
+		case "body.sipfrag":
+			// Cluster 3 M4: NOTIFY message/sipfrag body builder per
+			// RFC 3420 §2 + RFC 5589 §7. Annotation value is the
+			// SIP status line (e.g. "100 Trying", "200 OK"). Parser
+			// validates "\d{3} .+" and emits ContentType
+			// message/sipfrag;version=2.0 + body "SIP/2.0 <line>".
+			// Invalid lines are silently dropped here (matches
+			// neighboring cases); the runner-side will emit no body
+			// rather than the wrong one.
+			line, valid := parseSipfragStatusLine(a.value)
+			if !valid {
+				continue
+			}
+			ensureStructuredBody(step)
+			step.StructuredBody.ContentType = "message/sipfrag;version=2.0"
+			step.StructuredBody.Content = "SIP/2.0 " + line
 		case "sdp.direction":
 			ensureSDP(step)
 			step.SDP.Direction = a.value
@@ -1055,4 +1071,27 @@ func atoi(s string) int {
 func atof(s string) float64 {
 	f, _ := strconv.ParseFloat(s, 64)
 	return f
+}
+
+// parseSipfragStatusLine validates and trims a @body.sipfrag value.
+// Acceptable: "<code> <reason>" where code is a 3-digit SIP status
+// and reason is non-empty. Returns the trimmed line and true on
+// success, "" and false otherwise. Cluster 3 M4 (RFC 3420 / 5589).
+func parseSipfragStatusLine(v string) (string, bool) {
+	line := strings.TrimSpace(v)
+	sp := strings.IndexByte(line, ' ')
+	if sp != 3 {
+		return "", false
+	}
+	codeStr := line[:sp]
+	for _, r := range codeStr {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	reason := strings.TrimSpace(line[sp+1:])
+	if reason == "" {
+		return "", false
+	}
+	return line, true
 }
