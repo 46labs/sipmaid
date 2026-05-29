@@ -648,6 +648,10 @@ func (d *Diago) Name() string {
 // Start initializes the SIP endpoint: creates UserAgent, Client, Server,
 // registers SIP request handlers, and starts listening.
 func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
+	// Resolve carrier-profile-driven defaults onto explicit fields so
+	// downstream code reads ONE consistent source of truth and never
+	// has to re-check CarrierProfile (cluster 2 v9 M5).
+	cfg.ApplyCarrierProfile()
 	d.cfg = cfg
 	d.pendingTx = make(map[string]pendingTransaction)
 	d.pendingInvites = make(map[*dialog.State]*sip.Request)
@@ -1349,7 +1353,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		if hv := allowHeaderValue(d.cfg.AdvertiseMethods); hv != "" {
 			req.AppendHeader(sip.NewHeader("Allow", hv))
 		}
-		if hv := supportedHeaderValue(d.cfg.SupportedOptionTags); hv != "" {
+		if hv := supportedHeaderValue(&d.cfg); hv != "" {
 			req.AppendHeader(sip.NewHeader("Supported", hv))
 		}
 	}
@@ -1582,6 +1586,15 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 					d.dialogs.Promote(parentName, toTag)
 					d.mu.Unlock()
 				}
+			}
+			// Cluster 2 F1: early-dialog capture from tagged 1xx
+			// (RFC 3261 §12.2). Distinct from the 2xx capture above
+			// — early-dialog flag flips, Established stays false until
+			// 2xx + ACK. Subsequent PRACK/UPDATE in early-dialog
+			// (RFC 3262 + RFC 3311 §5.1) build via the in-dialog
+			// path using these captured fields.
+			if method == sip.INVITE && res.StatusCode >= 100 && res.StatusCode < 200 && toTag != "" {
+				captureEarlyDialogFromResponse(respDialog, res)
 			}
 			// Clean up saved INVITE on any final response (2xx-6xx) — the
 			// transaction is complete and no further CANCEL is meaningful.
@@ -2118,15 +2131,20 @@ func sipfragEventFromBody(body []byte) dialog.Event {
 	}
 }
 
-// defaultAdvertiseMethods is the cluster-3 default Allow header value
-// when Participant.AdvertiseMethods is unset. Cluster 2 (PRACK/UPDATE)
-// will append additively; cluster 3 ships REFER and NOTIFY support.
-var defaultAdvertiseMethods = []string{"INVITE", "ACK", "BYE", "CANCEL", "OPTIONS", "REFER", "NOTIFY"}
+// defaultAdvertiseMethods is the cumulative default Allow header
+// value when Participant.AdvertiseMethods is unset. Cluster 2 adds
+// PRACK + UPDATE on top of cluster 3's REFER + NOTIFY (additive merge
+// per cluster-3 v9 cross-plan reconciliation).
+var defaultAdvertiseMethods = []string{
+	"INVITE", "ACK", "BYE", "CANCEL", "OPTIONS",
+	"REFER", "NOTIFY", // cluster 3
+	"PRACK", "UPDATE", // cluster 2
+}
 
 // allowHeaderValue renders the Allow header value (RFC 3261 §20.5)
 // from a participant's configured AdvertiseMethods. Empty config
-// falls back to defaultAdvertiseMethods so cluster-3 endpoints
-// announce REFER/NOTIFY without per-participant boilerplate.
+// falls back to defaultAdvertiseMethods so endpoints announce the
+// full method set without per-participant boilerplate.
 func allowHeaderValue(methods []string) string {
 	if len(methods) == 0 {
 		methods = defaultAdvertiseMethods
@@ -2135,15 +2153,93 @@ func allowHeaderValue(methods []string) string {
 }
 
 // supportedHeaderValue renders the Supported header value (RFC 3261
-// §20.37) from a participant's configured SupportedOptionTags.
-// Empty config returns the empty string — the header is omitted
-// entirely (codex v3 HIGH: do NOT default-on "replaces"; non-transfer
-// scenarios should not advertise Replaces capability).
-func supportedHeaderValue(tags []string) string {
+// §20.37) from a participant's configured SupportedOptionTags plus
+// implicit tags driven by other Participant fields (cluster 2: the
+// 100rel tag when Reliable100rel=true). Returns "" — header omitted
+// entirely — when no tags are advertised, so non-transfer /
+// non-rel1xx scenarios remain wire-clean.
+//
+// The "webex" carrier profile suppresses 100rel even when
+// Reliable100rel=true (Cisco Local Gateway "rel1xx disable" trunk
+// policy); resolved via Participant.WebexProfileSuppresses100rel.
+func supportedHeaderValue(p *types.Participant) string {
+	if p == nil {
+		return ""
+	}
+	tags := append([]string(nil), p.SupportedOptionTags...)
+	if p.Reliable100rel && !p.WebexProfileSuppresses100rel() {
+		// Avoid double-add if the caller already listed it.
+		if !containsString(tags, "100rel") {
+			tags = append(tags, "100rel")
+		}
+	}
 	if len(tags) == 0 {
 		return ""
 	}
 	return strings.Join(tags, ", ")
+}
+
+// containsString reports whether haystack contains needle. Tiny helper
+// to avoid pulling in slices.Contains across pre-1.21 builds.
+func containsString(haystack []string, needle string) bool {
+	for _, s := range haystack {
+		if s == needle {
+			return true
+		}
+	}
+	return false
+}
+
+// captureEarlyDialogFromResponse captures the early-dialog identifiers
+// from a tagged 1xx response on the UAC side (RFC 3261 §12.2). Flips
+// earlyDialog=true so subsequent PRACK/UPDATE/re-INVITE in the
+// early-dialog state can build via the in-dialog code path with the
+// captured To-tag, RemoteURI, and RouteSet. Established stays false
+// until 2xx + ACK (set by captureDialogState on the 2xx). Cluster 2 F1.
+//
+// Skips when the dialog is already Established (a late 1xx after a
+// captured 2xx would otherwise regress identity fields).
+func captureEarlyDialogFromResponse(ds *dialog.State, res *sip.Response) {
+	if ds == nil || res == nil {
+		return
+	}
+	if ds.Identity().Established {
+		return
+	}
+	var localTag, remoteTag, remoteURI string
+	if from := res.From(); from != nil {
+		if tag, ok := from.Params.Get("tag"); ok {
+			localTag = tag
+		}
+	}
+	if to := res.To(); to != nil {
+		if tag, ok := to.Params.Get("tag"); ok {
+			remoteTag = tag
+		}
+	}
+	if contact := res.Contact(); contact != nil {
+		remoteURI = contact.Address.String()
+	}
+	var routeSet []string
+	for _, h := range res.GetHeaders("Record-Route") {
+		rr, ok := h.(*sip.RecordRouteHeader)
+		if !ok {
+			continue
+		}
+		routeSet = append(routeSet, rr.Address.String())
+	}
+	// UAC direction: Record-Route reversed per RFC 3261 §12.1.2.
+	for i, j := 0, len(routeSet)-1; i < j; i, j = i+1, j-1 {
+		routeSet[i], routeSet[j] = routeSet[j], routeSet[i]
+	}
+	// Use CaptureFromResponse but immediately undo the Established
+	// flip — we want early-dialog identity without claiming
+	// established. The atomic write under identityMu prevents partial
+	// reads; SetEstablished(false) + SetEarlyDialog(true) finishes
+	// the state.
+	ds.CaptureFromResponse(localTag, remoteTag, remoteURI, routeSet)
+	ds.SetEstablished(false)
+	ds.SetEarlyDialog(true)
 }
 
 // captureDialogStateFromRequest mirrors captureDialogState for the
@@ -2290,7 +2386,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		if hv := allowHeaderValue(d.cfg.AdvertiseMethods); hv != "" {
 			res.AppendHeader(sip.NewHeader("Allow", hv))
 		}
-		if hv := supportedHeaderValue(d.cfg.SupportedOptionTags); hv != "" {
+		if hv := supportedHeaderValue(&d.cfg); hv != "" {
 			res.AppendHeader(sip.NewHeader("Supported", hv))
 		}
 	}
@@ -2386,6 +2482,13 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 			cseqNum = cseq.SeqNo
 		}
 		pt.dialog.CreateSubscription("refer", cseqNum)
+	}
+
+	// Cluster 2 F2: UAS-side firstProvisional marker. Flips on first
+	// 1xx response we send on this dialog. UPDATE acceptance in
+	// early-dialog (RFC 3311 §5.1) is gated on this.
+	if pt.dialog != nil && step.StatusCode >= 100 && step.StatusCode < 200 && !pt.dialog.HasFirstProvisional() {
+		pt.dialog.SetFirstProvisional(true)
 	}
 
 	err = pt.tx.Respond(res)

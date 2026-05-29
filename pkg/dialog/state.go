@@ -167,6 +167,23 @@ type State struct {
 	// disambiguate multiple REFERs in the same dialog. Guarded by
 	// phaseMu.
 	subscriptions []*Subscription
+
+	// earlyDialog is true once early-dialog identifiers have been
+	// captured from a tagged provisional response (1xx with To-tag,
+	// RFC 3261 §12.2). Distinct from Established which only flips on
+	// 2xx + ACK. Cluster 2 F1: PRACK/UPDATE in early-dialog use the
+	// captured To-tag / RouteSet / RemoteURI before the dialog is
+	// fully established. Guarded by identityMu (set alongside
+	// RemoteTag/RemoteURI/RouteSet captures).
+	earlyDialog bool
+
+	// firstProvisional is set true when the FSM observes/sends the
+	// first 1xx response on this dialog. Cluster 2 F2: used to gate
+	// RFC 3311 §5.1 (UPDATE legal only AFTER first 1xx, or in
+	// established dialog). Guarded by phaseMu (set inside Transition
+	// on first provisional event).
+	firstProvisional bool
+
 	// Role is the dialog-lifetime identity (UAC = this endpoint
 	// initiated, UAS = this endpoint accepted). Set on first
 	// Transition out of Init. Exported for backwards-compatible
@@ -488,6 +505,38 @@ func (s *State) SetEstablished(established bool) {
 	s.identityMu.Unlock()
 }
 
+// SetEarlyDialog atomically sets the earlyDialog marker. Cluster 2 F1.
+func (s *State) SetEarlyDialog(early bool) {
+	s.identityMu.Lock()
+	s.earlyDialog = early
+	s.identityMu.Unlock()
+}
+
+// IsEarlyDialog reports whether early-dialog identifiers have been
+// captured from a tagged provisional. Cluster 2 F1.
+func (s *State) IsEarlyDialog() bool {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	return s.earlyDialog
+}
+
+// SetFirstProvisional atomically marks that the first 1xx has been
+// observed/sent on this dialog. Cluster 2 F2 — gates RFC 3311 §5.1
+// UPDATE legality.
+func (s *State) SetFirstProvisional(seen bool) {
+	s.phaseMu.Lock()
+	s.firstProvisional = seen
+	s.phaseMu.Unlock()
+}
+
+// HasFirstProvisional reports whether a first 1xx has been
+// observed/sent. Cluster 2 F2.
+func (s *State) HasFirstProvisional() bool {
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	return s.firstProvisional
+}
+
 // EnsureLocalTag returns the dialog's LocalTag, minting a fresh value
 // via gen() if it is currently empty. Atomic against concurrent calls.
 // Used by the UAS response builder so all responses to one INVITE
@@ -707,6 +756,17 @@ func (s *State) Transition(event Event) error {
 	// it triggered. The log surface (EventHistory) is what
 	// @assert.events.contains reads against.
 	s.appendEventLocked(event)
+
+	// Cluster 2 F2: first-1xx marker. Any provisional-received event
+	// flips firstProvisional. UAC-side events (TryingReceived,
+	// RingingReceived, EarlyMedia, and the coarse Provisional
+	// fallback) all qualify. UAS-side first 1xx is marked from
+	// sendResponse (no FSM event today); callers can also invoke
+	// SetFirstProvisional directly.
+	switch event {
+	case EventTryingReceived, EventRingingReceived, EventEarlyMedia, EventProvisional:
+		s.firstProvisional = true
+	}
 
 	// Track which side initiated the current re-INVITE so the reject
 	// gate can distinguish "rejecting the inbound that put me in
