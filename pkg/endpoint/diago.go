@@ -179,6 +179,19 @@ func (d *Diago) observeMessage(msg sip.Message) {
 	if !ok {
 		return
 	}
+	// Skip CANCEL responses. CANCEL reuses the INVITE's top Via branch
+	// per RFC 3261 §17.1.1.3, so a CSeq-blind route-by-branch would
+	// mis-deliver the 200 OK to CANCEL into the INVITE observer — the
+	// INVITE response handler would then run captureDialogState and
+	// fire EventAnswered on a dialog that's actually being torn down,
+	// transitioning to PhaseAnswering / PhaseAnswered. Filter on CSeq
+	// method so CANCEL responses flow through sipgo's own tx.Responses()
+	// instead, where sendCancel already drains them. All other request
+	// methods (INVITE, BYE, re-INVITE, INFO, …) use their own distinct
+	// Via branches and don't have this conflict.
+	if cseq := res.CSeq(); cseq != nil && cseq.MethodName == sip.CANCEL {
+		return
+	}
 	via := res.Via()
 	if via == nil {
 		return

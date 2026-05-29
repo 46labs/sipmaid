@@ -98,7 +98,7 @@ func TestDiagoSDESSRTPBothSides(t *testing.T) {
 		t.Fatalf("UAS RecordAudio: %v", err)
 	}
 
-	err = uac.PlayAudio(ctx, "../../audio/reference.wav")
+	err = uac.PlayAudio(ctx, "../../audio/reference.wav", false)
 	if err != nil {
 		t.Fatalf("UAC PlayAudio: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestDiagoSDESSRTP(t *testing.T) {
 	}
 
 	t.Log("UAC playing reference.wav (encrypted via SRTP)")
-	err = uac.PlayAudio(ctx, "../../audio/reference.wav")
+	err = uac.PlayAudio(ctx, "../../audio/reference.wav", false)
 	if err != nil {
 		t.Fatalf("UAC PlayAudio: %v", err)
 	}
