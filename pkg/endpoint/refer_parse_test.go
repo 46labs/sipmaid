@@ -155,22 +155,34 @@ func TestSupportedHeaderValueWebexSuppresses100rel(t *testing.T) {
 
 func TestApplyCarrierProfile(t *testing.T) {
 	cases := []struct {
-		name       string
-		profile    string
-		initialRel bool
-		wantRel    bool
+		name          string
+		profile       string
+		initialRel    bool
+		initialRelSet bool
+		wantRel       bool
 	}{
-		{"teams enables rel1xx", "teams", false, true},
-		{"zoom enables rel1xx", "zoom", false, true},
-		{"webex forces rel1xx off even if set true", "webex", true, false},
-		{"empty profile preserves explicit setting (on)", "", true, true},
-		{"empty profile preserves explicit setting (off)", "", false, false},
+		// Default (unset) — teams/zoom force-true.
+		{"teams enables rel1xx when unset", "teams", false, false, true},
+		{"zoom enables rel1xx when unset", "zoom", false, false, true},
+		// Explicit-set survives teams/zoom (codex v1 MEDIUM 6).
+		{"teams respects explicit false", "teams", false, true, false},
+		{"zoom respects explicit false", "zoom", false, true, false},
+		{"teams respects explicit true (no change)", "teams", true, true, true},
+		// Webex always force-off, even with explicit true.
+		{"webex forces off when set true", "webex", true, true, false},
+		{"webex forces off when set false", "webex", false, true, false},
+		{"webex forces off when unset", "webex", false, false, false},
+		// No profile preserves whatever was set.
+		{"empty profile preserves explicit on", "", true, true, true},
+		{"empty profile preserves explicit off", "", false, true, false},
+		{"empty profile preserves unset (zero value)", "", false, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := types.Participant{
-				Reliable100rel: tc.initialRel,
-				CarrierProfile: tc.profile,
+				Reliable100rel:    tc.initialRel,
+				Reliable100relSet: tc.initialRelSet,
+				CarrierProfile:    tc.profile,
 			}
 			p.ApplyCarrierProfile()
 			assert.Equal(t, tc.wantRel, p.Reliable100rel)

@@ -553,7 +553,11 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			// Cluster 2 M4: per-participant 100rel opt-in. Renders
 			// "100rel" into Supported header on outbound INVITE/200
 			// (RFC 3262). Acceptable values: "true"/"false" or "1"/"0".
+			// Codex v1 MEDIUM 6: track explicit-set so CarrierProfile
+			// teams/zoom force-true does NOT override an explicit
+			// false.
 			p.Reliable100rel = strings.ToLower(v) == "true" || v == "1"
+			p.Reliable100relSet = true
 		case "carrier_profile", "profile":
 			// Cluster 2 M5: carrier-empirical defaults. Resolved at
 			// Diago.Start via Participant.ApplyCarrierProfile.

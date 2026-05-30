@@ -112,6 +112,15 @@ type Participant struct {
 	// Gateway) should leave this false or set CarrierProfile="webex".
 	Reliable100rel bool
 
+	// Reliable100relSet records whether Reliable100rel was set
+	// explicitly by the test author. Codex v1 MEDIUM 6: Go zero-value
+	// false is indistinguishable from "user didn't set" — so
+	// CarrierProfile force-true on teams/zoom would silently
+	// override an explicit false. This flag makes intent unambiguous:
+	// ApplyCarrierProfile only writes when Reliable100relSet is
+	// false. Parser sets it on @reliable100rel= attribute.
+	Reliable100relSet bool
+
 	// CarrierProfile applies cert-empirical defaults to other
 	// Participant fields. Valid values:
 	//   "teams"  → Reliable100rel=true (empirical from cert traces).
@@ -135,23 +144,27 @@ func (p *Participant) IsControlled() bool {
 }
 
 // ApplyCarrierProfile resolves CarrierProfile-driven defaults onto
-// explicit fields. Idempotent. Explicit non-zero values win over
-// profile defaults — the profile only fills gaps. Cluster 2 v9.
+// explicit fields. Idempotent. EXPLICIT settings win over profile
+// defaults — codex v1 MEDIUM 6: tracking is via Reliable100relSet so
+// an explicit `false` survives a teams/zoom profile.
 func (p *Participant) ApplyCarrierProfile() {
 	switch p.CarrierProfile {
 	case "teams", "zoom":
 		// Both certify reliable provisional responses for early-media
-		// confirmation. Set Reliable100rel=true unless already
-		// configured (zero value treated as "not set" so the profile
-		// fills in; users who want to suppress should use "webex").
-		if !p.Reliable100rel {
+		// confirmation. Only set when the user did NOT explicitly
+		// set Reliable100rel — distinguish "user set false" from
+		// "user didn't set anything".
+		if !p.Reliable100relSet {
 			p.Reliable100rel = true
+			p.Reliable100relSet = true
 		}
 	case "webex":
-		// Webex Local Gateway: "rel1xx disable" — force off, regardless
-		// of any earlier override. The whole point of the webex profile
-		// is to MATCH Cisco's trunk policy.
+		// Webex Local Gateway: "rel1xx disable" trunk policy — force
+		// off regardless of earlier override. The whole point of the
+		// webex profile is to MATCH Cisco's policy, so even an
+		// explicit Reliable100rel=true is overruled.
 		p.Reliable100rel = false
+		p.Reliable100relSet = true
 	}
 }
 

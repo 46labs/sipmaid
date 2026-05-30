@@ -137,6 +137,7 @@ const (
 	EventUpdateReceived      Event = "update_received"
 	EventUpdateAccepted      Event = "update_accepted" // 2xx to UPDATE
 	EventUpdateRejected      Event = "update_rejected" // 4xx-6xx to UPDATE
+	EventPrackRAckMismatch   Event = "prack_rack_mismatch" // inbound PRACK with RAck not matching outstanding RSeq (RFC 3262 §3 → 481)
 
 	// SDP role enforcement event (peer-misbehavior observability).
 	EventSdpRoleViolation Event = "sdp_role_violation" // inbound Invalid + body
