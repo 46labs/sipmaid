@@ -1186,7 +1186,13 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// goroutine writes through CaptureFromResponse concurrently.
 	ds := d.dialogs.Active()
 	id := ds.Identity()
-	inDialog := id.Established
+	// Cluster 2 BLOCKER 4 fix: in-dialog status flips on EITHER full
+	// establishment (2xx + ACK) OR early-dialog identity capture
+	// from a tagged 1xx (RFC 3261 §12.2). Without the early-dialog
+	// clause, an early-dialog PRACK / UPDATE / re-INVITE would build
+	// as an out-of-dialog request — fresh From-tag, no To-tag, no
+	// Route headers — which spec-compliant peers reject.
+	inDialog := id.Established || ds.IsEarlyDialog()
 
 	// Capture the peer participant name on the first INVITE so the
 	// runner cleanup can construct a routable BYE without re-parsing

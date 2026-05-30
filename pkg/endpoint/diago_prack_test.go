@@ -10,6 +10,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/stretchr/testify/assert"
 )
 
 // TestPrack100relReliableHandshake exercises the canonical RFC 3262
@@ -211,15 +212,15 @@ func TestPrackFirstProvisionalGatesUpdate(t *testing.T) {
 	if _, err := uac.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
 		t.Fatalf("UAC expect 180: %v", err)
 	}
-	// Allow the receive-side Transition to fire.
-	time.Sleep(50 * time.Millisecond)
-
-	if !uas.DialogManager().Active().HasFirstProvisional() {
-		t.Error("UAS firstProvisional should flip on first 1xx send")
-	}
-	if !uac.DialogManager().Active().HasFirstProvisional() {
-		t.Error("UAC firstProvisional should flip on first 1xx receive")
-	}
+	// Poll for the receive-side Transition to fire — no time.Sleep
+	// (project rule). UAC's firstProvisional flips inside Transition
+	// which runs from the response goroutine after Expect returns.
+	assert.Eventually(t, func() bool {
+		return uas.DialogManager().Active().HasFirstProvisional()
+	}, 2*time.Second, 5*time.Millisecond, "UAS firstProvisional should flip on first 1xx send")
+	assert.Eventually(t, func() bool {
+		return uac.DialogManager().Active().HasFirstProvisional()
+	}, 2*time.Second, 5*time.Millisecond, "UAC firstProvisional should flip on first 1xx receive")
 
 	// Cleanup: UAS sends 200, UAC ACKs, then UAC BYE.
 	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}); err != nil {
