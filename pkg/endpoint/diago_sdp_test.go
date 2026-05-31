@@ -65,17 +65,27 @@ func TestSDPRoleForPRACK(t *testing.T) {
 	// shape).
 	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "PRACK", 0, dialog.OfferLocal))
 	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "PRACK", 0, dialog.OfferRemote))
-	// PRACK can open its own offer/answer cycle (rare, RFC 3262 §5).
+	// PRACK request with offer=None classifies a body-IF-present as
+	// Offer (RFC 3262 §5 — PRACK CAN open its own O/A cycle when no
+	// outstanding offer exists). Auto-attach is OFF for PRACK (see
+	// AutoAttachLocalSDP); explicit StructuredBody opts in, and the
+	// table then correctly tracks the resulting body as Offer.
 	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "PRACK", 0, dialog.OfferNone))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "PRACK", 0, dialog.OfferNone))
 	// PRACK 200 — answer if peer's PRACK opened an offer, else None.
 	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "PRACK", 200, dialog.OfferNone))
 	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "PRACK", 200, dialog.OfferLocal))
 }
 
 func TestSDPRoleForUPDATE(t *testing.T) {
-	// UPDATE request — fresh offer when offer cycle is closed; else
-	// Invalid (RFC 3311 §5.1 forbids interleaved offers).
+	// UPDATE request with offer=None classifies a body-IF-present
+	// as Offer (RFC 3311 §5 — UPDATE MAY carry an offer). Auto-
+	// attach is OFF for UPDATE; explicit StructuredBody opts in,
+	// and the table correctly tracks the resulting body as Offer.
 	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "UPDATE", 0, dialog.OfferNone))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "UPDATE", 0, dialog.OfferNone))
+	// UPDATE during an outstanding offer cycle is illegal per RFC
+	// 3311 §5.1 — interleaved offers are forbidden.
 	assert.Equal(t, SDPRoleInvalid, SDPRoleFor(DirectionInbound, "UPDATE", 0, dialog.OfferLocal))
 	assert.Equal(t, SDPRoleInvalid, SDPRoleFor(DirectionOutbound, "UPDATE", 0, dialog.OfferRemote))
 	// UPDATE 200 — answers if we have an outstanding offer cycle.
@@ -83,6 +93,27 @@ func TestSDPRoleForUPDATE(t *testing.T) {
 	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "UPDATE", 200, dialog.OfferRemote))
 	// UPDATE 200 with no outstanding offer — no body expected.
 	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionInbound, "UPDATE", 200, dialog.OfferNone))
+}
+
+// TestAutoAttachLocalSDP guards the body-attach decision: only INVITE
+// auto-attaches LocalSDP; PRACK/UPDATE require explicit body via
+// StructuredBody when scenarios need the rare O/A-opening path.
+func TestAutoAttachLocalSDP(t *testing.T) {
+	// INVITE auto-attaches on Offer / Answer.
+	assert.True(t, AutoAttachLocalSDP("INVITE", SDPRoleOffer))
+	assert.True(t, AutoAttachLocalSDP("invite", SDPRoleAnswer))
+	// INVITE does NOT auto-attach on None / Invalid.
+	assert.False(t, AutoAttachLocalSDP("INVITE", SDPRoleNone))
+	assert.False(t, AutoAttachLocalSDP("INVITE", SDPRoleInvalid))
+	// PRACK / UPDATE never auto-attach, even on Offer / Answer.
+	for _, m := range []string{"PRACK", "UPDATE"} {
+		for _, r := range []SDPRole{SDPRoleOffer, SDPRoleAnswer, SDPRoleNone, SDPRoleInvalid} {
+			assert.False(t, AutoAttachLocalSDP(m, r), "method=%s role=%s", m, r)
+		}
+	}
+	// Other methods don't auto-attach.
+	assert.False(t, AutoAttachLocalSDP("BYE", SDPRoleOffer))
+	assert.False(t, AutoAttachLocalSDP("REFER", SDPRoleOffer))
 }
 
 func TestSDPRoleForByeCancelOptions(t *testing.T) {
@@ -103,6 +134,54 @@ func TestSDPRoleForUnknownMethod(t *testing.T) {
 	// already in the bodyless-method list above; this guards future
 	// additions.
 	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "PUBLISH", 0, dialog.OfferNone))
+}
+
+// TestBodyForbidden (codex v5 BLOCKER): an SDP body on INVITE 2xx /
+// reliable 18x after the early O/A cycle has closed is a protocol
+// violation per RFC 3261 §13.2.1. SDPRoleForWithFlags
+// collapses this to None (no auto-attach); bodyForbidden detects the
+// stricter "body-present-when-forbidden" case for violation firing.
+func TestBodyForbidden(t *testing.T) {
+	// Forbidden cases — inviteOAClosed=true + OfferNone + INVITE
+	// 2xx/reliable 18x.
+	assert.True(t, bodyForbidden("INVITE", 200, dialog.OfferNone, true))
+	assert.True(t, bodyForbidden("invite", 200, dialog.OfferNone, true))
+	assert.True(t, bodyForbidden("INVITE", 183, dialog.OfferNone, true))
+	assert.True(t, bodyForbidden("INVITE", 199, dialog.OfferNone, true))
+
+	// Not forbidden — inviteOAClosed=false (the canonical first-cycle case).
+	assert.False(t, bodyForbidden("INVITE", 200, dialog.OfferNone, false))
+	// Not forbidden — outstanding offer cycle (Local or Remote).
+	assert.False(t, bodyForbidden("INVITE", 200, dialog.OfferLocal, true))
+	assert.False(t, bodyForbidden("INVITE", 200, dialog.OfferRemote, true))
+	// Not forbidden — non-INVITE methods.
+	assert.False(t, bodyForbidden("PRACK", 200, dialog.OfferNone, true))
+	assert.False(t, bodyForbidden("UPDATE", 200, dialog.OfferNone, true))
+	// Not forbidden — 100 Trying (hop-by-hop only, not eligible for SDP).
+	assert.False(t, bodyForbidden("INVITE", 100, dialog.OfferNone, true))
+	// Not forbidden — 3xx-6xx finals.
+	assert.False(t, bodyForbidden("INVITE", 486, dialog.OfferNone, true))
+}
+
+// TestSDPRoleForInviteOAClosed (codex v3 BLOCKER): once the early O/A
+// cycle has been closed on an INVITE transaction (reliable-18x answer
+// or PRACK 2xx answer), the final 200 OK to the same INVITE MUST be
+// bodyless per RFC 3261 §13.2.1. Same for the reliable-18x
+// in the same transaction.
+func TestSDPRoleForInviteOAClosed(t *testing.T) {
+	// Without the flag: 200-INVITE with OfferNone is a (rare)
+	// delayed-offer 2xx.
+	assert.Equal(t, SDPRoleOffer, SDPRoleForWithFlags(DirectionOutbound, "INVITE", 200, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleOffer, SDPRoleForWithFlags(DirectionInbound, "INVITE", 200, dialog.OfferNone, false))
+	// With the flag: the final 200 must be bodyless.
+	assert.Equal(t, SDPRoleNone, SDPRoleForWithFlags(DirectionOutbound, "INVITE", 200, dialog.OfferNone, true))
+	assert.Equal(t, SDPRoleNone, SDPRoleForWithFlags(DirectionInbound, "INVITE", 200, dialog.OfferNone, true))
+	// Reliable 18x mirrors 2xx.
+	assert.Equal(t, SDPRoleOffer, SDPRoleForWithFlags(DirectionOutbound, "INVITE", 183, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleNone, SDPRoleForWithFlags(DirectionOutbound, "INVITE", 183, dialog.OfferNone, true))
+	// Flag does not affect outstanding-offer rows.
+	assert.Equal(t, SDPRoleAnswer, SDPRoleForWithFlags(DirectionOutbound, "INVITE", 200, dialog.OfferRemote, true))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleForWithFlags(DirectionInbound, "INVITE", 200, dialog.OfferLocal, true))
 }
 
 func TestDirectionString(t *testing.T) {

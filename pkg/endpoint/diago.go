@@ -43,10 +43,19 @@ type LoggedMessage struct {
 
 // incomingMsg wraps a received SIP message (request or response) along with
 // the server transaction that can be used to send a response.
+//
+// sdpRole is the SDPRole decision made by blockingHandler / handle() at
+// receipt time, BEFORE the OfferState transition. matchMsg gates
+// RemoteSDP on this value so the apply-body decision honors the PRE-
+// transition state (codex v2 BLOCKER 1) without racing the RTP
+// MonitorBackground goroutine in the diago-media layer.
+// SDPRoleNone means "no role computed" — body application is
+// unrestricted (legacy behavior).
 type incomingMsg struct {
 	request  *sip.Request
 	response *sip.Response
 	tx       sip.ServerTransaction
+	sdpRole  SDPRole
 }
 
 // Diago is a real SIP endpoint backed by the sipgo library.
@@ -788,11 +797,28 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		d.mu.Unlock()
 
+		// Cluster 2 BLOCKER 1 + HIGH 5 (codex v2): SDP role check on
+		// originDialog (the correctly-scoped dialog at request-receipt
+		// time). Invalid+body → fire EventSdpRoleViolation; Offer/
+		// Answer + body → transition OfferState on originDialog. Runs
+		// BEFORE method-specific transitions so EventInviteReceived /
+		// EventReInviteReceived see the correct OfferState. The
+		// returned role is carried on incomingMsg so matchMsg gates
+		// RemoteSDP against the PRE-transition state without racing
+		// the diago-media MonitorBackground goroutine.
+		inboundRole := applyInboundSDPRole(originDialog, DirectionInbound, method, 0, req.Body())
+
 		// Fire UAS-side FSM events on the originating dialog. These are
 		// the receive-side mirror of the UAC events fired in
 		// sendRequest's fireOnSent.
 		switch req.Method {
 		case sip.INVITE:
+			// Codex v3 BLOCKER: reset the per-INVITE O/A completion
+			// marker at the START of every new INVITE transaction.
+			// A new transaction opens a fresh O/A cycle so the next
+			// 200/18x with OfferNone is once again a candidate for
+			// delayed-offer 2xx (until the cycle closes again).
+			originDialog.SetInviteOACompleted(false)
 			// Distinguish initial INVITE from re-INVITE by the dialog
 			// phase at receipt time (cluster 1 FSM expansion):
 			//   - PhaseInit       → initial INVITE → EventInviteReceived → Ringing
@@ -867,15 +893,17 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		case sip.PRACK:
 			// Cluster 2 M2: PRACK received on this dialog (RFC 3262).
 			originDialog.LogEvent(dialog.EventPrackReceived)
-			// HIGH 5: parse RAck and validate against outstanding
-			// RSeq. RFC 3262 §3 / §7.2: RAck header value is
-			// "<rseq> <cseq> <method>" — the rseq token must match
-			// the most recent reliable 1xx the UAS sent on this
-			// dialog. Mismatch is a protocol violation; sipmaid logs
+			// HIGH 5 + codex v2 HIGH 4: parse RAck and validate the
+			// FULL triplet against the outstanding reliable 1xx per
+			// RFC 3262 §7.2. RAck header value is "<rseq> <cseq>
+			// <method>"; all three tokens must match what the UAS
+			// captured at reliable-1xx send-time. Any field mismatch
+			// is a protocol violation; sipmaid logs
 			// EventPrackRAckMismatch (the test author scripts the
 			// 481 response if testing the error path).
-			if rseq, _, _, ok := parseRAckHeader(req); ok {
-				if outstanding := originDialog.LastSentRSeq(); outstanding != 0 && rseq != outstanding {
+			if rseq, cseq, method, ok := parseRAckHeader(req); ok {
+				outRseq, outCseq, outMethod := originDialog.LastSentReliableProvisional()
+				if outRseq != 0 && (rseq != outRseq || cseq != outCseq || method != outMethod) {
 					originDialog.LogEvent(dialog.EventPrackRAckMismatch)
 				}
 			}
@@ -985,6 +1013,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		d.incoming <- incomingMsg{
 			request: req,
 			tx:      tx,
+			sdpRole: inboundRole,
 		}
 
 		// Block until the final response is sent (or context cancelled).
@@ -1221,7 +1250,16 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// message.
 	if method == sip.UPDATE {
 		if !ds.HasFirstProvisional() && !phaseAtLeastAnswered(ds.CurrentPhase()) {
-			return fmt.Errorf("diago %q: UPDATE in phase %q without prior 1xx — RFC 3311 §5.1 prohibits UPDATE before the first provisional response", d.name, ds.CurrentPhase())
+			// Codex v2 MEDIUM 6: AllowIllegal opt-out so negative
+			// tests can put an illegal UPDATE on the wire and assert
+			// the peer's 481 response. Log the violation so
+			// assertions still have visibility into the gate
+			// decision.
+			if step.AllowIllegal {
+				ds.LogEvent(dialog.EventUpdateRejected)
+			} else {
+				return fmt.Errorf("diago %q: UPDATE in phase %q without prior 1xx — RFC 3311 §5.1 prohibits UPDATE before the first provisional response (set @allow_illegal on the step to override for negative tests)", d.name, ds.CurrentPhase())
+			}
 		}
 	}
 
@@ -1237,6 +1275,14 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// branches as forked responses arrive). Idempotent no-op when none.
 	if method == sip.INVITE && !inDialog {
 		d.dialogs.ResetForkGroup(d.dialogs.ActiveName())
+	}
+	// Codex v3 BLOCKER: reset the per-INVITE-transaction O/A
+	// completion marker at the START of every new INVITE (initial
+	// or re-INVITE). A new transaction opens a fresh O/A cycle so
+	// the next 200/18x with OfferNone is once again a candidate for
+	// delayed-offer 2xx (until the cycle closes again).
+	if method == sip.INVITE {
+		ds.SetInviteOACompleted(false)
 	}
 
 	// Resolve the target address. For in-dialog requests with a captured
@@ -1387,14 +1433,38 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		Params:          viaParams,
 	})
 
-	// For INVITE, include SDP offer body.
-	if method == sip.INVITE && d.mediaSess != nil {
-		sdpBody := d.mediaSess.LocalSDP()
-		if step.SDP != nil {
-			sdpBody = applySDP(sdpBody, step.SDP)
+	// Cluster 2 BLOCKER 1 + BLOCKER 2 + codex v4 BLOCKER: outbound
+	// SDP attach decouples ROLE CLASSIFICATION (what does a body
+	// MEAN if present?) from BODY ATTACH (should we put a body on
+	// the wire?). The role decides OfferState transitions; the body
+	// attach decides whether to auto-fill from LocalSDP.
+	//
+	//   - INVITE: auto-attaches LocalSDP on Offer/Answer (canonical
+	//     INVITE carries SDP).
+	//   - PRACK/UPDATE: never auto-attach. Canonical PRACK is
+	//     bodyless (RFC 3262 §3); canonical UPDATE can be bodyless
+	//     (RFC 3311 §5 — session-timer refresh). Authors opt-in to
+	//     PRACK/UPDATE-as-offer via explicit @body / StructuredBody;
+	//     the role classification still recognizes the resulting
+	//     body so the OfferState machine rolls forward correctly.
+	//
+	// The state transition fires AFTER applyStepPayload (further
+	// below) so explicit StructuredBody attaches are observed before
+	// the snapshot/transition decision.
+	var outboundRole SDPRole
+	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE) {
+		outboundRole = SDPRoleForWithFlags(DirectionOutbound, string(method), 0, ds.OfferState(), ds.InviteOACompleted())
+		if d.mediaSess != nil && AutoAttachLocalSDP(string(method), outboundRole) {
+			sdpBody := d.mediaSess.LocalSDP()
+			if step.SDP != nil {
+				sdpBody = applySDP(sdpBody, step.SDP)
+			}
+			req.SetBody(sdpBody)
+			req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+		} else if outboundRole == SDPRoleInvalid {
+			log.Printf("diago %q: outbound %s in OfferState=%s — RFC 3264 forbids new SDP in this state (warn-only)",
+				d.name, method, ds.OfferState())
 		}
-		req.SetBody(sdpBody)
-		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	}
 
 	// Cluster 2 M1: PRACK outbound. RAck header per RFC 3262 §7.2
@@ -1439,6 +1509,26 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		},
 	); err != nil {
 		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
+	}
+
+	// Codex v4 BLOCKER: snapshot + transition OfferState AFTER
+	// applyStepPayload so explicit StructuredBody attaches (the
+	// rare PRACK/UPDATE-as-offer path) are observed. Body presence
+	// gates the mutation — a bodyless outbound message must NOT
+	// transition state even when the table classifies it as
+	// Offer/Answer.
+	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE) &&
+		(outboundRole == SDPRoleOffer || outboundRole == SDPRoleAnswer) &&
+		len(req.Body()) > 0 {
+		var snapCSeq uint32
+		if cseq := req.CSeq(); cseq != nil {
+			snapCSeq = cseq.SeqNo
+		}
+		ds.SnapshotOfferForTransaction(snapCSeq, string(method))
+		ds.SetOfferState(nextOfferStateAfter(ds.OfferState(), outboundRole, DirectionOutbound))
+		if outboundRole == SDPRoleAnswer {
+			ds.SetInviteOACompleted(true)
+		}
 	}
 
 	// STIR/SHAKEN: sign INVITE with an Identity header if configured.
@@ -1674,6 +1764,36 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 			if method == sip.INVITE && res.StatusCode >= 100 && res.StatusCode < 200 {
 				captureInboundReliableProvisional(respDialog, req, res)
 			}
+			// Cluster 2 BLOCKER 1 + HIGH 5: OfferState transition on
+			// respDialog (the correctly-scoped dialog), NOT Active().
+			// Invalid+body → fire EventSdpRoleViolation on this
+			// dialog. Offer/Answer → transition state. The returned
+			// role is carried on incomingMsg so matchMsg gates
+			// RemoteSDP against the PRE-transition state — keeping
+			// the RemoteSDP call in the test-goroutine path avoids
+			// racing the diago-media MonitorBackground goroutine.
+			respRole := applyInboundSDPRole(respDialog, DirectionInbound, string(method), res.StatusCode, res.Body())
+			// Cluster 2 BLOCKER 3 (codex v2): transactional OfferState.
+			// On 2xx-6xx final for the transaction that produced an
+			// outbound offer/answer, clear or roll back the snapshot.
+			// 2xx → cycle completed, clear snapshot. 3xx-6xx → cycle
+			// failed, roll OfferState back to the pre-send value so
+			// the next INVITE can offer cleanly per RFC 3264 §5.6.
+			if respDialog != nil && res.StatusCode >= 200 {
+				var respCSeq uint32
+				if cseq := res.CSeq(); cseq != nil {
+					respCSeq = cseq.SeqNo
+				}
+				switch {
+				case res.StatusCode >= 200 && res.StatusCode < 300:
+					// Codex v3 HIGH 2: keyed clear so a 2xx for an
+					// unrelated tx cannot erase a snapshot held by
+					// a concurrently in-flight INVITE/PRACK/UPDATE.
+					respDialog.ClearOfferSnapshot(respCSeq, string(method))
+				case res.StatusCode >= 300:
+					respDialog.RollbackOfferIfPending(respCSeq, string(method))
+				}
+			}
 			// Clean up saved INVITE on any final response (2xx-6xx) — the
 			// transaction is complete and no further CANCEL is meaningful.
 			// Keyed by the parent pointer captured at send time; multiple
@@ -1684,7 +1804,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 				d.mu.Unlock()
 			}
 			fireOnReceived(respDialog, method, res, inDialog)
-			d.incoming <- incomingMsg{response: res}
+			d.incoming <- incomingMsg{response: res, sdpRole: respRole}
 		}
 		// finalDrain reads everything still buffered in respChan with no
 		// blocking. Used on the grace-elapsed exit path so a response that
@@ -2236,16 +2356,16 @@ func reliableProvisionalAllowed(cfg types.Participant, req *sip.Request) bool {
 }
 
 // optionTagPresent scans the named header for an option tag (case-
-// insensitive token match). The header may carry multiple
-// comma-separated tags; checks each.
+// insensitive token match). RFC 3261 §7.3.1 permits multiple instances
+// of a header name in one message, with option tags split across
+// instances (e.g., Supported: replaces ⏎ Supported: 100rel). Codex v2
+// LOW 8b: scan EVERY instance via GetHeaders, not just the first.
 func optionTagPresent(req *sip.Request, headerName, tag string) bool {
-	h := req.GetHeader(headerName)
-	if h == nil {
-		return false
-	}
-	for _, raw := range strings.Split(h.Value(), ",") {
-		if strings.EqualFold(strings.TrimSpace(raw), tag) {
-			return true
+	for _, h := range req.GetHeaders(headerName) {
+		for _, raw := range strings.Split(h.Value(), ",") {
+			if strings.EqualFold(strings.TrimSpace(raw), tag) {
+				return true
+			}
 		}
 	}
 	return false
@@ -2406,11 +2526,23 @@ func captureInboundReliableProvisional(ds *dialog.State, req *sip.Request, res *
 		return
 	}
 	// Require:100rel test — only act on responses that opted into
-	// reliability. A reliable response without the option tag is
-	// non-compliant; ignore (the test scenario can also explicitly
-	// assert on RSeq's absence if desired).
-	require := res.GetHeader("Require")
-	if require == nil || !strings.Contains(strings.ToLower(require.Value()), "100rel") {
+	// reliability. RFC 3261 §7.3.1 permits multiple instances of the
+	// same header; tags may be split across instances (codex v3
+	// MEDIUM 2). Scan EVERY Require header with token match (not
+	// substring — "100rel" must be a distinct token).
+	hasRel := false
+	for _, h := range res.GetHeaders("Require") {
+		for _, raw := range strings.Split(h.Value(), ",") {
+			if strings.EqualFold(strings.TrimSpace(raw), "100rel") {
+				hasRel = true
+				break
+			}
+		}
+		if hasRel {
+			break
+		}
+	}
+	if !hasRel {
 		return
 	}
 	rseqHdr := res.GetHeader("RSeq")
@@ -2544,41 +2676,14 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		reason = reasonPhrase(step.StatusCode)
 	}
 
-	// For 200 OK to an INVITE, include SDP answer body.
-	var sdpBody []byte
-	if step.StatusCode == 200 && txKey == "INVITE" && d.mediaSess != nil {
-		sdpBody = d.mediaSess.LocalSDP()
-		if step.SDP != nil {
-			sdpBody = applySDP(sdpBody, step.SDP)
-		}
-	}
-
-	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, sdpBody)
-	if len(sdpBody) > 0 {
-		res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
-	}
-
-	// Stabilize the To-tag across all responses to this transaction
-	// (RFC 3261 §8.2.6.2). NewResponseFromRequest adds a FRESH uuid per
-	// call, so without this a UAS sending 180 then 183 (or 200) would
-	// emit DIFFERENT To-tags — RFC-non-compliant and indistinguishable
-	// from a fork to a receive-side matcher.
-	//
-	// Non-branched: cache+reuse `pt.dialog.LocalTag` (mint on first use).
-	// Branched (B5): resolve or mint a per-branch tag via the parent's
-	// labelToTag alias; reuse for every @branch L step. respDialog is
-	// the branch State (parent for branch-zero); FSM events + ACK
-	// routing below target it (P2), and a 2xx promotes the parent name
-	// to it.
+	// Resolve respDialog FIRST (codex v3 HIGH 1) so the SDP role
+	// computation + OfferState mutations target the correctly-scoped
+	// dialog. For non-branched steps respDialog == pt.dialog; for
+	// branched steps it is the per-branch State so a forked response
+	// does not corrupt the parent's OfferState.
 	respDialog := pt.dialog
 	var sentToTag string
 	if step.Branch != "" {
-		// Resolve the fork parent from the TRANSACTION'S originating
-		// dialog (pt.dialog), NOT d.dialogs.ActiveName() — the active
-		// dialog could have been switched by a concurrent step between
-		// request receipt and this response build, which would route
-		// the branch label/tag under the wrong parent (codex post-fix
-		// review HIGH).
 		parent := forkParentName(pt.dialog)
 		bs, tag := d.dialogs.ResolveOrCreateBranch(parent, step.Branch, func() string {
 			return sip.GenerateTagN(16)
@@ -2595,6 +2700,76 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 			return sip.GenerateTagN(16)
 		})
 	}
+
+	// Cluster 2 BLOCKER 1 + BLOCKER 2 (codex v2): outbound response
+	// SDP attach covers every (method, status-class) combination that
+	// legitimately carries SDP per the SDPRoleFor table:
+	//   - INVITE 2xx — answer (offer=Remote) or delayed-offer (offer=None)
+	//   - INVITE reliable 1xx — answer or delayed-offer (RFC 3262 §3)
+	//   - PRACK 2xx — answer when PRACK responded a reliable-1xx offer
+	//   - UPDATE 2xx — answer to the UPDATE request's offer
+	//
+	// Consult SDPRoleFor before attaching the body so the response
+	// doesn't put illegal SDP on the wire. The role also drives the
+	// OfferState transition. Invalid is logged + body suppressed.
+	var sdpBody []byte
+	var responseRole SDPRole
+	if d.mediaSess != nil && respDialog != nil {
+		responseRole = SDPRoleForWithFlags(DirectionOutbound, string(pt.req.Method), step.StatusCode, respDialog.OfferState(), respDialog.InviteOACompleted())
+		// Codex v8 BLOCKER: only reliable 18x carry SDP per RFC 3262
+		// §3. The role table is shape-only (it tells us what a body
+		// WOULD MEAN if attached); the auto-attach decision for 1xx
+		// must additionally require step.Reliable=true. Non-reliable
+		// 180 Ringing / 183 Session Progress MUST stay bodyless even
+		// when the table classifies the role as Answer/Offer —
+		// otherwise sipmaid silently puts SDP on every 18x and
+		// auto-latches inviteOACompleted, corrupting the canonical
+		// "180 (no SDP) → 200 (answer)" early-offer flow.
+		is1xx := step.StatusCode > 100 && step.StatusCode < 200
+		if is1xx && !step.Reliable {
+			responseRole = SDPRoleNone
+		}
+		switch responseRole {
+		case SDPRoleOffer, SDPRoleAnswer:
+			sdpBody = d.mediaSess.LocalSDP()
+			if step.SDP != nil {
+				sdpBody = applySDP(sdpBody, step.SDP)
+			}
+		case SDPRoleInvalid:
+			log.Printf("diago %q: outbound %d %s in OfferState=%s — RFC 3264 violation (warn-only, body suppressed)",
+				d.name, step.StatusCode, pt.req.Method, respDialog.OfferState())
+		}
+	}
+
+	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, sdpBody)
+	if len(sdpBody) > 0 && respDialog != nil {
+		res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+		// Codex v2 BLOCKER 3 + v3 HIGH 1: transactional OfferState
+		// snapshot on respDialog (branch-scoped). 2xx/reliable-1xx
+		// pair the request CSeq so a later 4xx can roll back.
+		var snapCSeq uint32
+		if cseq := pt.req.CSeq(); cseq != nil {
+			snapCSeq = cseq.SeqNo
+		}
+		respDialog.SnapshotOfferForTransaction(snapCSeq, string(pt.req.Method))
+		respDialog.SetOfferState(nextOfferStateAfter(respDialog.OfferState(), responseRole, DirectionOutbound))
+		// Codex v3 BLOCKER latch: outbound Answer closes the current
+		// INVITE transaction's offer/answer cycle.
+		if responseRole == SDPRoleAnswer {
+			respDialog.SetInviteOACompleted(true)
+		}
+	}
+
+	// Stabilize the To-tag across all responses to this transaction
+	// (RFC 3261 §8.2.6.2). NewResponseFromRequest adds a FRESH uuid per
+	// call, so without this a UAS sending 180 then 183 (or 200) would
+	// emit DIFFERENT To-tags — RFC-non-compliant and indistinguishable
+	// from a fork to a receive-side matcher.
+	//
+	// respDialog + sentToTag were resolved at the top of sendResponse
+	// (codex v3 HIGH 1) so SDP-role mutations target the branch-scoped
+	// dialog. The To-tag stamping below uses sentToTag from that
+	// resolution step.
 	if sentToTag != "" {
 		if to := res.To(); to != nil {
 			to.Params.Add("tag", sentToTag)
@@ -2630,9 +2805,24 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	//      be used for provisional responses sent to a UAC that
 	//      did not indicate support." Use the captured inbound
 	//      INVITE headers via pt.req.
-	if step.Reliable && step.StatusCode > 100 && step.StatusCode < 200 && pt.dialog != nil {
+	// Codex v2 MEDIUM 7: reliable provisionals are an INVITE feature
+	// per RFC 3262 §3. A 1xx to PRACK/UPDATE/OPTIONS must not carry
+	// RSeq+Require:100rel even if the scenario asked for @reliable; the
+	// pending request's method gates the entire reliable path.
+	if step.Reliable && step.StatusCode > 100 && step.StatusCode < 200 && pt.dialog != nil &&
+		pt.req != nil && pt.req.Method == sip.INVITE {
 		if reliableProvisionalAllowed(d.cfg, pt.req) {
 			rseq := pt.dialog.NextOutboundRSeq(initialRSeq)
+			// Capture the CSeq+method of the request this 1xx
+			// responds to so an inbound PRACK can be validated
+			// against the full RAck triplet (codex v2 HIGH 4).
+			var reqCSeq uint32
+			var reqMethod string
+			if cseq := pt.req.CSeq(); cseq != nil {
+				reqCSeq = cseq.SeqNo
+				reqMethod = string(cseq.MethodName)
+			}
+			pt.dialog.RecordSentReliableProvisional(rseq, reqCSeq, reqMethod)
 			res.AppendHeader(sip.NewHeader("RSeq", uint32ToDecStr(rseq)))
 			res.AppendHeader(sip.NewHeader("Require", "100rel"))
 			// Contact header for early-dialog peer routing: RFC 3261
@@ -2679,6 +2869,29 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		},
 	); err != nil {
 		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
+	}
+
+	// Codex v5+v6 BLOCKER: post-applyStepPayload check for an
+	// explicit SDP body on an INVITE 2xx / reliable 18x after the
+	// early O/A cycle has closed — RFC 3261 §13.2.1 + RFC 3311 §5
+	// forbid this. Honor explicit author intent (negative-test
+	// path) but log the violation event so assertions can catch it.
+	//
+	// IMPORTANT (codex v6 BLOCKER): only check when responseRole
+	// was None (auto-attach skipped). A canonical Answer flow has
+	// responseRole=Answer + body auto-attached + OfferState
+	// post-transition is OfferNone + inviteOACompleted just latched
+	// to true — bodyForbidden(...) would return TRUE on the
+	// post-transition state and fire a false-positive violation
+	// for a perfectly valid 200/183 answer. The role-None gate
+	// guarantees the body we're inspecting came from explicit
+	// StructuredBody (the negative-test path), not from the
+	// canonical answer attach.
+	if respDialog != nil && responseRole == SDPRoleNone && len(res.Body()) > 0 &&
+		bodyForbidden(string(pt.req.Method), step.StatusCode, respDialog.OfferState(), respDialog.InviteOACompleted()) {
+		respDialog.LogEvent(dialog.EventSdpRoleViolation)
+		log.Printf("diago %q: outbound %d %s carries SDP body after early O/A closed — RFC 3261 §13.2.1 violation",
+			d.name, step.StatusCode, pt.req.Method)
 	}
 
 	// Capture sent headers and body for assertion evaluation.
@@ -3091,9 +3304,36 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 				return false, true, types.Step{}
 			}
 		}
-		// Parse remote SDP from 200 OK response.
-		if msg.response.StatusCode == 200 && d.mediaSess != nil {
-			if body := msg.response.Body(); len(body) > 0 {
+		// Cluster 2 BLOCKER 1 (codex v2-v7): RemoteSDP application
+		// gated on msg.sdpRole — the role decision made in the
+		// response goroutine handle() against respDialog at PRE-
+		// transition time. Invalid+body must NOT be applied per
+		// RFC 3264.
+		//
+		// Race-safe scope (codex v7 BLOCKER): apply RemoteSDP to
+		// INVITE responses (1xx reliable + 2xx) ONLY when initRTP
+		// has not yet armed MonitorBackground (d.rtpSess == nil).
+		// After the dialog's first ACK, MonitorBackground holds a
+		// reference to Raddr and a concurrent SetRemoteAddr races
+		// the read inside diago-media. Pre-ACK responses (canonical
+		// reliable-18x answer + 200-INVITE answer + delayed-offer
+		// 2xx) are safe. UPDATE / PRACK 200 responses that arrive
+		// post-ACK still skip RemoteSDP — cert wire visibility is
+		// honored via captureLastReceived, but media-session
+		// re-negotiation stays on the canonical INVITE lifecycle.
+		if msg.response.StatusCode > 0 && d.mediaSess != nil && msg.sdpRole != SDPRoleInvalid {
+			cseqMethod := ""
+			if cseq := msg.response.CSeq(); cseq != nil {
+				cseqMethod = string(cseq.MethodName)
+			}
+			body := msg.response.Body()
+			isInviteResponse := cseqMethod == "INVITE" &&
+				((msg.response.StatusCode >= 200 && msg.response.StatusCode < 300) ||
+					(msg.response.StatusCode > 100 && msg.response.StatusCode < 200))
+			d.mu.Lock()
+			preInitRTP := d.rtpSess == nil
+			d.mu.Unlock()
+			if isInviteResponse && preInitRTP && len(body) > 0 {
 				if err := d.mediaSess.RemoteSDP(body); err != nil {
 					log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
 				} else {
@@ -3101,6 +3341,12 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 					d.negotiatedSDP = body
 					d.mu.Unlock()
 				}
+			} else if len(body) > 0 {
+				// Capture the body for assertion replay without
+				// applying it to the media session.
+				d.mu.Lock()
+				d.negotiatedSDP = body
+				d.mu.Unlock()
 			}
 		}
 		d.captureLastReceived(nil, msg.response)
@@ -3114,8 +3360,13 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 	if msg.request != nil {
 		method := string(msg.request.Method)
 
-		// Parse remote SDP from incoming INVITE.
-		if method == "INVITE" && d.mediaSess != nil {
+		// Cluster 2 BLOCKER 1 (codex v2): RemoteSDP application gated
+		// on msg.sdpRole — the role decision made in blockingHandler
+		// against originDialog at PRE-transition time. Invalid+body
+		// must NOT be applied per RFC 3264. Lives here (not in
+		// blockingHandler) to avoid racing diago-media's
+		// MonitorBackground.
+		if method == "INVITE" && d.mediaSess != nil && msg.sdpRole != SDPRoleInvalid {
 			if body := msg.request.Body(); len(body) > 0 {
 				if err := d.mediaSess.RemoteSDP(body); err != nil {
 					log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)

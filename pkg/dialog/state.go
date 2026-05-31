@@ -219,9 +219,37 @@ type State struct {
 	//     RAck: <rseq> <cseq> <method>
 	// All guarded by identityMu.
 	outboundRSeq           uint32
+	lastSentRSeqCSeq       uint32
+	lastSentRSeqMethod     string
 	lastReceivedRSeq       uint32
 	lastReceivedRSeqCSeq   uint32
 	lastReceivedRSeqMethod string
+
+	// Cluster 2 BLOCKER 3 (codex v2): transactional OfferState snapshot.
+	// Set by SnapshotOfferForTransaction at outbound-send time (just
+	// BEFORE SetOfferState rolls the state forward); cleared/restored by
+	// RollbackOfferIfPending when a 4xx-6xx final response on
+	// pendingOfferCSeq tells us the offer/answer cycle never completed.
+	// Only one offer/answer cycle is in flight at a time per RFC 3264;
+	// no need for a map.
+	offerSnapshotValid bool
+	offerSnapshot      OfferState
+	pendingOfferCSeq   uint32
+	pendingOfferMethod string
+
+	// Cluster 2 codex v3 BLOCKER: tracks whether the current INVITE
+	// transaction's offer has ALREADY been answered in early dialog
+	// (via a reliable 18x answer, a PRACK 2xx answer, or an UPDATE
+	// 2xx answer). RFC 3261 §13.2.1 forbid the UAS from
+	// generating another offer in the final 200 OK to the same
+	// INVITE once the early O/A cycle has closed; the SDPRoleFor
+	// table uses this flag to switch INVITE 2xx / Reliable 18x with
+	// offer=None from "delayed offer" (SDPRoleOffer, auto-attach SDP)
+	// to "completed" (SDPRoleNone, no body).
+	//
+	// Reset to false at the START of every new INVITE transaction
+	// (out-of-dialog or in-dialog re-INVITE).
+	inviteOACompleted bool
 
 	// Role is the dialog-lifetime identity (UAC = this endpoint
 	// initiated, UAS = this endpoint accepted). Set on first
@@ -594,6 +622,94 @@ func (s *State) SetOfferState(next OfferState) {
 	s.identityMu.Unlock()
 }
 
+// SnapshotOfferForTransaction records the current OfferState as the
+// pre-transaction snapshot for the request identified by (cseq,
+// method). Pair with RollbackOfferIfPending on 4xx-6xx final to undo
+// the offer/answer roll-forward when the transaction failed (codex v2
+// BLOCKER 3 — RFC 3264 §5.6 "On-hold by 488" semantics).
+//
+// Idempotent overwrite: if a snapshot already exists for a different
+// cseq, the previous snapshot is discarded — that earlier transaction
+// has already completed (offer/answer cycles never overlap per RFC
+// 3264 §6) so its snapshot is no longer load-bearing.
+func (s *State) SnapshotOfferForTransaction(cseq uint32, method string) {
+	s.identityMu.Lock()
+	s.offerSnapshot = s.offer
+	s.offerSnapshotValid = true
+	s.pendingOfferCSeq = cseq
+	s.pendingOfferMethod = method
+	s.identityMu.Unlock()
+}
+
+// RollbackOfferIfPending restores OfferState to the snapshot value
+// when (cseq, method) matches the pending offer transaction. Returns
+// true when rollback fired (i.e., transaction matched + snapshot
+// applied). Callers invoke this on receipt of 4xx-6xx final.
+//
+// On success the snapshot is cleared. Subsequent successful 2xx for a
+// later transaction will produce its own snapshot.
+func (s *State) RollbackOfferIfPending(cseq uint32, method string) bool {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	if !s.offerSnapshotValid {
+		return false
+	}
+	if s.pendingOfferCSeq != cseq || s.pendingOfferMethod != method {
+		return false
+	}
+	s.offer = s.offerSnapshot
+	s.offerSnapshotValid = false
+	s.pendingOfferCSeq = 0
+	s.pendingOfferMethod = ""
+	return true
+}
+
+// ClearOfferSnapshot discards the pending offer snapshot ONLY when
+// (cseq, method) match. Called on successful 2xx receipt — the
+// offer/answer cycle has closed normally and the snapshot is no
+// longer needed. Codex v3 HIGH 2: keyed-clear so a 2xx for an
+// unrelated transaction cannot erase the rollback snapshot held by a
+// concurrently-in-flight UPDATE/PRACK/re-INVITE.
+//
+// Returns true when the snapshot was cleared (i.e. tx matched);
+// false when there was no snapshot or it belongs to a different tx.
+func (s *State) ClearOfferSnapshot(cseq uint32, method string) bool {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	if !s.offerSnapshotValid {
+		return false
+	}
+	if s.pendingOfferCSeq != cseq || s.pendingOfferMethod != method {
+		return false
+	}
+	s.offerSnapshotValid = false
+	s.pendingOfferCSeq = 0
+	s.pendingOfferMethod = ""
+	return true
+}
+
+// SetInviteOACompleted marks (or clears) the "early O/A completed for
+// the current INVITE transaction" flag. Codex v3 BLOCKER: prevents
+// the final 200 OK to the original INVITE from auto-attaching SDP
+// after an early reliable-18x answer / PRACK answer / UPDATE answer
+// has already closed the cycle (RFC 3261 §13.2.1). Reset
+// at the START of each new INVITE transaction.
+func (s *State) SetInviteOACompleted(v bool) {
+	s.identityMu.Lock()
+	s.inviteOACompleted = v
+	s.identityMu.Unlock()
+}
+
+// InviteOACompleted reports whether the current INVITE transaction's
+// offer has ALREADY been answered in early dialog. Read by SDPRoleFor
+// at the call site (auto-attach decision for INVITE 2xx / Reliable
+// 18x with OfferNone).
+func (s *State) InviteOACompleted() bool {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	return s.inviteOACompleted
+}
+
 // NextOutboundRSeq returns the next RSeq value for an outbound
 // reliable 1xx on this dialog per RFC 3262 §7.1. On first call the
 // counter is seeded from a fresh 31-bit random number passed via
@@ -617,6 +733,30 @@ func (s *State) LastSentRSeq() uint32 {
 	s.identityMu.RLock()
 	defer s.identityMu.RUnlock()
 	return s.outboundRSeq
+}
+
+// RecordSentReliableProvisional captures the RSeq + the CSeq and method
+// of the request the reliable 1xx is responding to. The UAS stores
+// this triplet on every reliable 1xx send so an inbound PRACK can be
+// validated against the FULL triplet per RFC 3262 §7.2 (codex v2 HIGH
+// 4): RAck rseq MUST match the outstanding RSeq, RAck cseq MUST match
+// the responded-to request's CSeq, RAck method MUST match the
+// responded-to request's method.
+func (s *State) RecordSentReliableProvisional(rseq, cseq uint32, method string) {
+	s.identityMu.Lock()
+	s.outboundRSeq = rseq
+	s.lastSentRSeqCSeq = cseq
+	s.lastSentRSeqMethod = method
+	s.identityMu.Unlock()
+}
+
+// LastSentReliableProvisional returns the triplet recorded by the most
+// recent RecordSentReliableProvisional. Zero rseq → no reliable 1xx
+// has been sent yet on this dialog.
+func (s *State) LastSentReliableProvisional() (rseq, cseq uint32, method string) {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	return s.outboundRSeq, s.lastSentRSeqCSeq, s.lastSentRSeqMethod
 }
 
 // SetLastReceivedRSeq captures the RSeq, request CSeq, and request

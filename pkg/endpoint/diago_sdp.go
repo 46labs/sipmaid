@@ -99,7 +99,31 @@ func (r SDPRole) String() string {
 // the request is INVITE. Plain (non-reliable) 18x without SDP returns
 // SDPRoleNone — only reliable responses CAN carry an offer answer
 // per RFC 3262.
+//
+// Note (codex v3 BLOCKER): the OfferNone column for INVITE 2xx /
+// Reliable 18x flips from "Offer" (delayed-offer) to "None" once the
+// current INVITE transaction's O/A cycle has already closed in early
+// dialog. SDPRoleForWithFlags(..., inviteOAClosed=true) carries that
+// flag; the wire code consults it via dialog.State.InviteOACompleted().
+//
+// Note (codex v4 BLOCKER): the table classifies the role of a body
+// IF ONE IS PRESENT. The decision to ATTACH a body is separate (see
+// AutoAttachLocalSDP) — only INVITE auto-attaches LocalSDP; PRACK /
+// UPDATE rely on explicit StructuredBody opt-in for the rare
+// O/A-opening path. PRACK/UPDATE request with OfferNone returns
+// Offer in the table because, if a body IS present, that body IS
+// the new offer per RFC 3262 §5 / RFC 3311 §5.
 func SDPRoleFor(dir Direction, method string, statusCode int, offer dialog.OfferState) SDPRole {
+	return SDPRoleForWithFlags(dir, method, statusCode, offer, false)
+}
+
+// SDPRoleForWithFlags extends SDPRoleFor with an inviteOAClosed flag:
+// when true, INVITE 2xx and Reliable 18x with OfferNone return
+// SDPRoleNone instead of the (rare) delayed-offer SDPRoleOffer path.
+// Codex v3 BLOCKER: after an early O/A cycle closes (e.g., reliable
+// 18x answer to the INVITE offer), the final 200 OK to the original
+// INVITE must be bodyless per RFC 3261 §13.2.1.
+func SDPRoleForWithFlags(dir Direction, method string, statusCode int, offer dialog.OfferState, inviteOAClosed bool) SDPRole {
 	method = strings.ToUpper(method)
 	isResponse := statusCode > 0
 
@@ -154,11 +178,21 @@ func SDPRoleFor(dir Direction, method string, statusCode int, offer dialog.Offer
 		// INVITE response.
 		switch {
 		case statusCode >= 200 && statusCode < 300:
+			// Codex v3 BLOCKER: 200-INVITE with OfferNone is a
+			// delayed-offer 2xx ONLY when the early O/A cycle has
+			// not already closed. Once closed (inviteOAClosed=true),
+			// the final 200 MUST NOT carry a fresh offer per RFC
+			// 3261 §13.2.1.
+			if offer == dialog.OfferNone && inviteOAClosed {
+				return SDPRoleNone
+			}
 			return inviteOrPrackResponseRole(dir, offer)
 		case statusCode >= 100 && statusCode < 200:
-			// Reliable 18x carries the same SDP role table as 2xx.
-			// Non-reliable 18x callers won't attach a body; this is
-			// the table for "if a body is here, what is it?"
+			// Reliable 18x mirrors the 2xx semantics: delayed-offer
+			// 18x only when the cycle isn't already closed.
+			if offer == dialog.OfferNone && inviteOAClosed {
+				return SDPRoleNone
+			}
 			return inviteOrPrackResponseRole(dir, offer)
 		default:
 			// 3xx-6xx final on INVITE — no SDP role.
@@ -166,9 +200,16 @@ func SDPRoleFor(dir Direction, method string, statusCode int, offer dialog.Offer
 		}
 	case "PRACK":
 		if !isResponse {
-			// PRACK request — usually answers a reliable 18x offer
-			// inbound (offer=Local for the answering side). Rarely
-			// opens its own offer/answer cycle when offer=None.
+			// PRACK request. RFC 3262 §5: PRACK CAN open its own
+			// O/A cycle when offer=None (rare in practice). The
+			// table classifies a body-IF-present as Offer; the
+			// auto-attach decision is made separately in sendRequest
+			// (PRACK does NOT auto-attach LocalSDP — canonical PRACK
+			// is bodyless). Explicit StructuredBody opt-in is
+			// honored via the role classification here (codex v4
+			// BLOCKER fix: don't return None unconditionally; that
+			// breaks the receiver's role recognition of the
+			// explicit-offer path).
 			switch offer {
 			case dialog.OfferNone:
 				return SDPRoleOffer
@@ -185,7 +226,13 @@ func SDPRoleFor(dir Direction, method string, statusCode int, offer dialog.Offer
 		}
 	case "UPDATE":
 		if !isResponse {
-			// UPDATE request.
+			// UPDATE request. RFC 3311 §5: UPDATE MAY carry an
+			// offer; it MAY also be bodyless. Same shape as PRACK
+			// (codex v4 BLOCKER fix): table classifies the
+			// body-IF-present as Offer for offer=None, and the
+			// auto-attach decision is separate (UPDATE does NOT
+			// auto-attach LocalSDP; explicit StructuredBody opts
+			// in).
 			switch offer {
 			case dialog.OfferNone:
 				return SDPRoleOffer
@@ -202,6 +249,56 @@ func SDPRoleFor(dir Direction, method string, statusCode int, offer dialog.Offer
 		}
 	}
 	return SDPRoleNone
+}
+
+// bodyForbidden reports whether attaching an SDP body to an INVITE
+// 2xx / reliable 18x is forbidden by RFC 3261 §13.2.1
+// because the current INVITE transaction's early O/A cycle has
+// already closed. SDPRoleForWithFlags collapses this case to
+// SDPRoleNone (the dial-tone "no body expected" semantics) for
+// callers that only care about whether to auto-attach; this helper
+// captures the stricter "if a body IS present it's illegal" sense
+// used to fire EventSdpRoleViolation on receive and to warn on
+// outbound explicit-body attaches.
+func bodyForbidden(method string, statusCode int, offer dialog.OfferState, inviteOAClosed bool) bool {
+	if !inviteOAClosed || offer != dialog.OfferNone {
+		return false
+	}
+	if !strings.EqualFold(method, "INVITE") {
+		return false
+	}
+	if statusCode >= 200 && statusCode < 300 {
+		return true
+	}
+	if statusCode > 100 && statusCode < 200 {
+		return true
+	}
+	return false
+}
+
+// AutoAttachLocalSDP reports whether sendRequest should auto-attach
+// the local SDP body for an outbound request of the given method +
+// role. The body-application decision is decoupled from the role
+// classification (codex v4 BLOCKER): SDPRoleFor decides what a body
+// MEANS if present; AutoAttachLocalSDP decides whether to ATTACH one
+// when the scenario hasn't supplied an explicit StructuredBody.
+//
+//   - INVITE: auto-attaches on Offer or Answer (canonical INVITE
+//     carries SDP).
+//   - PRACK/UPDATE: never auto-attaches. Canonical PRACK is bodyless
+//     (RFC 3262 §3 — PRACK exists to acknowledge a reliable 18x);
+//     canonical UPDATE can be bodyless (session-timer refresh, RFC
+//     3311 §5). When the rare "PRACK/UPDATE opens own O/A cycle"
+//     path is needed, the scenario opts in via @body /
+//     StructuredBody — the role classification still recognizes the
+//     opt-in body as Offer/Answer, so the OfferState machine rolls
+//     forward correctly.
+//   - All other methods: never auto-attach.
+func AutoAttachLocalSDP(method string, role SDPRole) bool {
+	if role != SDPRoleOffer && role != SDPRoleAnswer {
+		return false
+	}
+	return strings.EqualFold(method, "INVITE")
 }
 
 // inviteOrPrackResponseRole encodes the asymmetric Answer rows for
@@ -225,6 +322,87 @@ func inviteOrPrackResponseRole(dir Direction, offer dialog.OfferState) SDPRole {
 		return SDPRoleInvalid
 	}
 	return SDPRoleNone
+}
+
+// nextOfferStateAfter returns the OfferState the dialog should be in
+// AFTER a message with the given SDPRole was processed (sent or
+// received). Pure function; used by the wire path to roll the
+// offer/answer cycle forward.
+//
+//	role=Offer  + outbound → OfferLocal  (we sent offer)
+//	role=Offer  + inbound  → OfferRemote (peer sent us offer)
+//	role=Answer + any dir  → OfferNone   (offer/answer cycle closed)
+//	role=None / Invalid    → unchanged
+//
+// Rejected transactions (4xx-6xx) restore the pre-transaction state;
+// that rollback is handled by the caller, not this function.
+func nextOfferStateAfter(current dialog.OfferState, role SDPRole, dir Direction) dialog.OfferState {
+	switch role {
+	case SDPRoleOffer:
+		if dir == DirectionOutbound {
+			return dialog.OfferLocal
+		}
+		return dialog.OfferRemote
+	case SDPRoleAnswer:
+		return dialog.OfferNone
+	}
+	return current
+}
+
+// applyInboundSDPRole computes the SDP role for an inbound message on
+// the scoped dialog, applies the resulting side-effects, and returns
+// the computed role so callers can gate body-application against it:
+//
+//   - Invalid + body  → fire EventSdpRoleViolation on `ds`.
+//   - Offer/Answer + body → transition `ds.OfferState()` via
+//     nextOfferStateAfter.
+//   - None / no body  → no-op.
+//
+// The role is computed against the PRE-transition OfferState so
+// downstream code (e.g. RemoteSDP gating) can use the returned value
+// without racing the mutation. Re-reading ds.OfferState() AFTER this
+// returns will reflect the post-transition value — that's not what
+// body-application gates want.
+//
+// The caller is responsible for passing the *correctly-scoped* dialog
+// (originDialog at request-receipt time for inbound requests, the
+// branch-resolved respDialog from the response goroutine for inbound
+// responses). matchMsg does not call this — it would only have access
+// to Active(), which may not be the dialog the message belongs to in
+// multi-dialog or forked flows (codex cluster-2 v2 HIGH 5).
+//
+// statusCode is 0 for requests; non-zero for responses. Returns
+// SDPRoleNone when ds is nil or body is empty (no role decision to
+// make).
+func applyInboundSDPRole(ds *dialog.State, dir Direction, method string, statusCode int, body []byte) SDPRole {
+	if ds == nil || len(body) == 0 {
+		return SDPRoleNone
+	}
+	offer := ds.OfferState()
+	closed := ds.InviteOACompleted()
+	role := SDPRoleForWithFlags(dir, method, statusCode, offer, closed)
+	// Codex v5 BLOCKER: an SDP body on an INVITE 2xx / reliable 18x
+	// AFTER the early O/A cycle closed is a protocol violation per
+	// RFC 3261 §13.2.1. SDPRoleForWithFlags returns None
+	// for the auto-attach decision, but a body-present-when-
+	// forbidden is Invalid for the violation/event-firing decision.
+	if role == SDPRoleNone && bodyForbidden(method, statusCode, offer, closed) {
+		role = SDPRoleInvalid
+	}
+	switch role {
+	case SDPRoleInvalid:
+		ds.LogEvent(dialog.EventSdpRoleViolation)
+	case SDPRoleOffer, SDPRoleAnswer:
+		ds.SetOfferState(nextOfferStateAfter(offer, role, dir))
+		// Codex v3 BLOCKER: latch inviteOACompleted on Answer that
+		// closes the cycle during early dialog (statusCode < 200) or
+		// via PRACK/UPDATE — so the next INVITE 2xx / Reliable 18x
+		// with OfferNone does not generate a fresh offer.
+		if role == SDPRoleAnswer {
+			ds.SetInviteOACompleted(true)
+		}
+	}
+	return role
 }
 
 // prackRequestRole — PRACK request body, PRACK 200, UPDATE 200 share

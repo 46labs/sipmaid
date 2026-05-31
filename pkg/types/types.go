@@ -241,6 +241,17 @@ type Step struct {
 	// auto-PRACK so missing-PRACK timeout scenarios are testable).
 	// Only meaningful on response steps with 100 ≤ StatusCode < 200.
 	Reliable bool
+
+	// AllowIllegal lets a scenario explicitly opt out of the runtime's
+	// RFC-legality gates (codex v2 MEDIUM 6) so negative tests can put
+	// an illegal message on the wire and assert the peer's reject
+	// response. Currently consulted by:
+	//   - Outbound UPDATE pre-1xx + pre-Answered (RFC 3311 §5.1):
+	//     normally returns an error; with AllowIllegal the request is
+	//     sent and the EventUpdateRejected is logged for assertion.
+	// Defaults to false — the legality gates remain hard for normal
+	// scenarios so authors don't silently ship illegal traffic.
+	AllowIllegal bool
 }
 
 // IsProvisional returns true if this step is a provisional SIP response (1xx).

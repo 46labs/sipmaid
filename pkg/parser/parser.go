@@ -159,6 +159,20 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 				step.Reliable = v == "" || v == "true" || v == "1"
 				continue
 			}
+			// Codex v2 MEDIUM 6: @allow_illegal opts a step out of the
+			// runtime's RFC-legality gates so negative scenarios can
+			// put an illegal message on the wire and assert the peer
+			// reject path. Currently affects outbound UPDATE pre-1xx
+			// (RFC 3311 §5.1); future expansion may cover other gates.
+			if attr.key == "allow_illegal" {
+				if lastStepIndex < 0 {
+					td.Warnings = append(td.Warnings, "@allow_illegal before any step; ignored")
+					continue
+				}
+				v := strings.ToLower(strings.TrimSpace(attr.value))
+				td.Steps[lastStepIndex].AllowIllegal = v == "" || v == "true" || v == "1"
+				continue
+			}
 			pending = append(pending, attr)
 			continue
 		}

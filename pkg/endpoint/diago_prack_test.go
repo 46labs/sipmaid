@@ -157,6 +157,78 @@ func TestPrack100relReliableHandshake(t *testing.T) {
 		t.Fatalf("UAC ACK: %v", err)
 	}
 	t.Log("100rel/PRACK handshake completed end-to-end")
+
+	// Codex v3 BLOCKER regression-guard: with reliable 18x having
+	// answered the INVITE's offer in early dialog, the final 200
+	// OK to the original INVITE MUST be bodyless per RFC 3261
+	// §13.2.1 + RFC 3262 §5. Verify via the UAC's last-received body length.
+	finalBody := uac.LastReceivedBody()
+	assert.Empty(t, finalBody, "final 200 INVITE must be bodyless after reliable-18x already closed the early O/A cycle (RFC 3261 §13.2.1 / RFC 3262 §5)")
+
+	// Codex v6 BLOCKER regression-guard: the canonical Answer flow
+	// MUST NOT fire EventSdpRoleViolation on a valid 200/180 with
+	// SDP. The post-applyStepPayload bodyForbidden check is gated
+	// on responseRole==None so a perfectly legal 180 with answer
+	// SDP (offer=Remote -> SDPRoleAnswer auto-attach -> OfferNone)
+	// does not trigger a false positive.
+	assert.False(t, eventHistoryContains(uas.DialogManager().Active(), dialog.EventSdpRoleViolation),
+		"UAS must NOT log EventSdpRoleViolation on the canonical reliable Answer flow")
+	assert.False(t, eventHistoryContains(uac.DialogManager().Active(), dialog.EventSdpRoleViolation),
+		"UAC must NOT log EventSdpRoleViolation on the canonical reliable Answer flow")
+}
+
+// TestNonReliable180IsBodyless (codex v8 BLOCKER regression-guard):
+// per RFC 3262 §3, only reliable 18x carries SDP answer. A plain
+// (non-reliable) 180 Ringing in early-offer flow must stay bodyless
+// — the answer is delivered in the final 200 OK. Asserts the wire
+// shape via UAC's LastReceivedBody after a no-@reliable 180.
+func TestNonReliable180IsBodyless(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
+	uas := NewDiago("UAS")
+	uas.SetTargetResolver(func(name string) string {
+		if name == "UAC" {
+			return uacAddr
+		}
+		return ""
+	})
+	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer uas.Stop()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(name string) string {
+		if name == "UAS" {
+			return uasAddr
+		}
+		return ""
+	})
+	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
+		t.Fatalf("UAC start: %v", err)
+	}
+	defer uac.Stop()
+
+	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
+		t.Fatalf("UAC INVITE: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAS expect INVITE: %v", err)
+	}
+	// NON-reliable 180 (no Reliable flag). Per RFC 3262, MUST stay bodyless.
+	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 180, Method: "Ringing", Type: types.StepTypeResponse}); err != nil {
+		t.Fatalf("UAS 180: %v", err)
+	}
+	if _, err := uac.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
+		t.Fatalf("UAC expect 180: %v", err)
+	}
+
+	assert.Empty(t, uac.LastReceivedBody(), "non-reliable 180 Ringing must be bodyless (RFC 3262 §3)")
+	assert.False(t, uas.DialogManager().Active().InviteOACompleted(), "non-reliable 180 must NOT latch inviteOACompleted (the 200 OK still owes the answer)")
 }
 
 // TestPrackFirstProvisionalGatesUpdate exercises RFC 3311 §5.1 — the
@@ -265,6 +337,104 @@ func TestUpdateRequestEvents(t *testing.T) {
 	if !eventHistoryContains(uac.DialogManager().Active(), dialog.EventUpdateAccepted) {
 		t.Error("UAC event log missing EventUpdateAccepted (2xx to UPDATE)")
 	}
+}
+
+// TestSdpRoleViolationOnInvalidInboundBody (codex v2 LOW 8a): the SDP
+// offer/answer state machine fires EventSdpRoleViolation on a REAL
+// wire path when an inbound message carries SDP in a state RFC 3264
+// forbids.
+//
+// Wire shape:
+//  1. UAC INVITE → UAS 200 → UAC ACK establishes the dialog. OfferState
+//     ends at None on both sides (normal close-out).
+//  2. UAC manually flips its OfferState back to OfferLocal via the
+//     public setter, simulating a state where its own offer is
+//     outstanding (e.g., a pending in-dialog INVITE).
+//  3. UAS sends an in-dialog UPDATE with SDP. The SDPRoleFor table
+//     declares inbound UPDATE with offer=Local → SDPRoleInvalid, so
+//     the UAC's blockingHandler MUST fire EventSdpRoleViolation on the
+//     correctly-scoped dialog (originDialog).
+//
+// This is the wire-driven counterpart to the pure-State unit tests in
+// sdp_state_test.go; it exercises the live applyInboundSDPRole path
+// rather than asserting the table in isolation.
+func TestSdpRoleViolationOnInvalidInboundBody(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
+	uas := NewDiago("UAS")
+	uas.SetTargetResolver(func(name string) string {
+		if name == "UAC" {
+			return uacAddr
+		}
+		return ""
+	})
+	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer uas.Stop()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(name string) string {
+		if name == "UAS" {
+			return uasAddr
+		}
+		return ""
+	})
+	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
+		t.Fatalf("UAC start: %v", err)
+	}
+	defer uac.Stop()
+
+	// Establish the dialog with a clean offer/answer cycle.
+	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
+		t.Fatalf("UAC INVITE: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAS expect INVITE: %v", err)
+	}
+	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}); err != nil {
+		t.Fatalf("UAS 200 OK: %v", err)
+	}
+	if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
+		t.Fatalf("UAC expect 200 OK: %v", err)
+	}
+	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
+		t.Fatalf("UAC ACK: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAS expect ACK: %v", err)
+	}
+
+	// Stage the bad state: UAC's OfferState back to OfferLocal so the
+	// next inbound SDP-bearing message lands as Invalid per the table.
+	uac.DialogManager().Active().SetOfferState(dialog.OfferLocal)
+
+	// UAS sends an in-dialog UPDATE with SDP via StructuredBody. The
+	// auto-attach gate (AutoAttachLocalSDP returns false for UPDATE)
+	// keeps LocalSDP off the wire by default; the body is forced via
+	// explicit StructuredBody (the "put illegal SDP on the wire to
+	// test peer rejection" path — codex v2 MEDIUM 6 escape hatch
+	// applies here in spirit). UAC receives the UPDATE; UAC's
+	// offer=Local + inbound UPDATE with body → SDPRoleInvalid →
+	// EventSdpRoleViolation fires on UAC's dialog.
+	if err := uas.Send(ctx, types.Step{
+		From: "UAS", To: "UAC", Method: "UPDATE", Type: types.StepTypeSend,
+		StructuredBody: &types.BodyConfig{
+			ContentType: "application/sdp",
+			Content: "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\n" +
+				"t=0 0\r\nm=audio 5006 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n",
+		},
+	}); err != nil {
+		t.Fatalf("UAS UPDATE: %v", err)
+	}
+
+	assert.Eventually(t, func() bool {
+		return eventHistoryContains(uac.DialogManager().Active(), dialog.EventSdpRoleViolation)
+	}, 2*time.Second, 5*time.Millisecond, "UAC event log should contain EventSdpRoleViolation after inbound UPDATE with SDP in OfferLocal state")
 }
 
 // TestPrackWithWrongRAck asserts the UAS-side RAck validation per
