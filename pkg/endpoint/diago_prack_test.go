@@ -580,6 +580,15 @@ func TestReliable18xDegradesWhenPeerLacksSupport(t *testing.T) {
 	if headers["RSeq"] != "" {
 		t.Errorf("180 must NOT carry RSeq when peer did not advertise 100rel; got RSeq=%q", headers["RSeq"])
 	}
+	// Codex v9 BLOCKER regression-guard: when reliable-1xx
+	// degrades because the peer didn't advertise 100rel, sipmaid
+	// MUST also suppress SDP body and the inviteOACompleted latch
+	// (RFC 3262 §3: non-reliable 18x is bodyless). Otherwise the
+	// degraded wire would carry SDP without RSeq/Require — a
+	// half-reliable shape that breaks the canonical 200 flow.
+	assert.Empty(t, uac.LastReceivedBody(), "degraded 180 (no peer 100rel support) must be bodyless")
+	assert.False(t, uas.DialogManager().Active().InviteOACompleted(),
+		"degraded 180 must NOT latch inviteOACompleted — the 200 OK still owes the answer")
 }
 
 // TestReliable100TryingNeverReliable asserts the RFC 3262 §3 rule
@@ -639,6 +648,14 @@ func TestReliable100TryingNeverReliable(t *testing.T) {
 	if headers["RSeq"] != "" {
 		t.Errorf("100 Trying must never carry RSeq; got RSeq=%q", headers["RSeq"])
 	}
+	// Codex v9 BLOCKER regression-guard: 100 Trying is hop-by-hop
+	// per RFC 3261 §17.2.1 — never carries SDP. The auto-attach
+	// gate must clamp role on statusCode==100 even when @reliable
+	// is set; otherwise sipmaid puts SDP on every Trying and
+	// latches inviteOACompleted prematurely.
+	assert.Empty(t, uac.LastReceivedBody(), "100 Trying must be bodyless (RFC 3261 §17.2.1)")
+	assert.False(t, uas.DialogManager().Active().InviteOACompleted(),
+		"100 Trying must NOT latch inviteOACompleted — no O/A activity in a 100")
 }
 
 // TestOutboundUpdateRefusedBeforeFirstProvisional asserts RFC 3311 §5.1

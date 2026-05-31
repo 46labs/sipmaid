@@ -2716,17 +2716,22 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	var responseRole SDPRole
 	if d.mediaSess != nil && respDialog != nil {
 		responseRole = SDPRoleForWithFlags(DirectionOutbound, string(pt.req.Method), step.StatusCode, respDialog.OfferState(), respDialog.InviteOACompleted())
-		// Codex v8 BLOCKER: only reliable 18x carry SDP per RFC 3262
-		// §3. The role table is shape-only (it tells us what a body
-		// WOULD MEAN if attached); the auto-attach decision for 1xx
-		// must additionally require step.Reliable=true. Non-reliable
-		// 180 Ringing / 183 Session Progress MUST stay bodyless even
-		// when the table classifies the role as Answer/Offer —
+		// Codex v8 + v9 BLOCKER: only effectively-reliable 1xx
+		// carry SDP per RFC 3262 §3. "Effectively reliable" means
+		// the scenario marked @reliable AND the peer's INVITE
+		// advertised support (Supported:100rel or Require:100rel
+		// — reliableProvisionalAllowed). 100 Trying is NEVER
+		// effectively reliable (hop-by-hop per RFC 3262 §3).
+		//
+		// Non-effectively-reliable 1xx must stay bodyless even when
+		// the role table classifies the body as Answer/Offer —
 		// otherwise sipmaid silently puts SDP on every 18x and
 		// auto-latches inviteOACompleted, corrupting the canonical
 		// "180 (no SDP) → 200 (answer)" early-offer flow.
-		is1xx := step.StatusCode > 100 && step.StatusCode < 200
-		if is1xx && !step.Reliable {
+		is1xx := step.StatusCode >= 100 && step.StatusCode < 200
+		effectivelyReliable := step.StatusCode > 100 && step.StatusCode < 200 &&
+			step.Reliable && reliableProvisionalAllowed(d.cfg, pt.req)
+		if is1xx && !effectivelyReliable {
 			responseRole = SDPRoleNone
 		}
 		switch responseRole {
@@ -2873,7 +2878,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 
 	// Codex v5+v6 BLOCKER: post-applyStepPayload check for an
 	// explicit SDP body on an INVITE 2xx / reliable 18x after the
-	// early O/A cycle has closed — RFC 3261 §13.2.1 + RFC 3311 §5
+	// early O/A cycle has closed — RFC 3261 §13.2.1 + RFC 3262 §5
 	// forbid this. Honor explicit author intent (negative-test
 	// path) but log the violation event so assertions can catch it.
 	//
