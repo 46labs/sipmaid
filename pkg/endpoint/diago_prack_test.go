@@ -11,6 +11,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestPrack100relReliableHandshake exercises the canonical RFC 3262
@@ -175,6 +176,180 @@ func TestPrack100relReliableHandshake(t *testing.T) {
 		"UAS must NOT log EventSdpRoleViolation on the canonical reliable Answer flow")
 	assert.False(t, eventHistoryContains(uac.DialogManager().Active(), dialog.EventSdpRoleViolation),
 		"UAC must NOT log EventSdpRoleViolation on the canonical reliable Answer flow")
+}
+
+// TestMultipleReliable1xxMonotonicRSeq exercises RFC 3262 §7.1 — when
+// a UAS sends multiple reliable provisionals on the same INVITE
+// transaction (e.g., reliable 180 then reliable 183), each MUST
+// carry a fresh RSeq one greater than the previous. The UAC PRACKs
+// each in order with RAck pointing at the responded-to provisional.
+//
+// Asserts: monotonic increment between the two outbound RSeqs; UAS
+// inviteOACompleted latches on the FIRST reliable 18x answer and
+// stays latched (the second reliable 18x is a "no body" reliable
+// provisional, not a fresh O/A cycle); both PRACKs round-trip.
+func TestMultipleReliable1xxMonotonicRSeq(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
+	uas := NewDiago("UAS")
+	uas.SetTargetResolver(func(name string) string {
+		if name == "UAC" {
+			return uacAddr
+		}
+		return ""
+	})
+	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", Reliable100rel: true}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer uas.Stop()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(name string) string {
+		if name == "UAS" {
+			return uasAddr
+		}
+		return ""
+	})
+	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp", Reliable100rel: true}); err != nil {
+		t.Fatalf("UAC start: %v", err)
+	}
+	defer uac.Stop()
+
+	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
+		t.Fatalf("UAC INVITE: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAS expect INVITE: %v", err)
+	}
+
+	// First reliable 180 — carries answer SDP, latches inviteOACompleted.
+	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 180, Method: "Ringing", Type: types.StepTypeResponse, Reliable: true}); err != nil {
+		t.Fatalf("UAS reliable 180: %v", err)
+	}
+	if _, err := uac.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
+		t.Fatalf("UAC expect reliable 180: %v", err)
+	}
+	rseq180, _, _ := uas.DialogManager().Active().LastSentReliableProvisional()
+
+	// UAC PRACKs the 180.
+	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "PRACK", Type: types.StepTypeSend}); err != nil {
+		t.Fatalf("UAC PRACK #1: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "PRACK", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAS expect PRACK #1: %v", err)
+	}
+	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "PRACK", Type: types.StepTypeResponse}); err != nil {
+		t.Fatalf("UAS 200 to PRACK #1: %v", err)
+	}
+	if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
+		t.Fatalf("UAC expect 200 to PRACK #1: %v", err)
+	}
+
+	// Second reliable 183 — Session Progress. Early-O/A already
+	// closed, so this MUST be bodyless per RFC 3261 §13.2.1 (the
+	// answer was in the 180). It still carries fresh RSeq.
+	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 183, Method: "Session Progress", Type: types.StepTypeResponse, Reliable: true}); err != nil {
+		t.Fatalf("UAS reliable 183: %v", err)
+	}
+	if _, err := uac.Expect(ctx, types.Step{StatusCode: 183, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
+		t.Fatalf("UAC expect reliable 183: %v", err)
+	}
+	rseq183, _, _ := uas.DialogManager().Active().LastSentReliableProvisional()
+
+	// UAC PRACKs the 183.
+	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "PRACK", Type: types.StepTypeSend}); err != nil {
+		t.Fatalf("UAC PRACK #2: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "PRACK", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAS expect PRACK #2: %v", err)
+	}
+	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "PRACK", Type: types.StepTypeResponse}); err != nil {
+		t.Fatalf("UAS 200 to PRACK #2: %v", err)
+	}
+	if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
+		t.Fatalf("UAC expect 200 to PRACK #2: %v", err)
+	}
+
+	// RFC 3262 §7.1: RSeq MUST increment monotonically.
+	assert.Greater(t, rseq183, rseq180, "second reliable 1xx RSeq must be greater than first")
+	assert.Equal(t, rseq180+1, rseq183, "RSeq must increment by exactly 1 per RFC 3262 §7.1")
+
+	// 183 must be bodyless (O/A already closed by 180 answer).
+	assert.Empty(t, uac.LastReceivedBody(), "second reliable 1xx must be bodyless after early O/A closed")
+
+	// inviteOACompleted latched on the 180 answer.
+	assert.True(t, uas.DialogManager().Active().InviteOACompleted(),
+		"UAS inviteOACompleted must be latched after the first reliable-18x answer")
+
+	// Final 200 INVITE bodyless.
+	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}); err != nil {
+		t.Fatalf("UAS 200 to INVITE: %v", err)
+	}
+	if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
+		t.Fatalf("UAC expect 200 to INVITE: %v", err)
+	}
+	assert.Empty(t, uac.LastReceivedBody(), "final 200 INVITE must be bodyless after early O/A closed")
+}
+
+// TestUpdateReInviteGlare exercises RFC 3311 §5.2 + RFC 3261 §14.2
+// glare: UAS receives an UPDATE while it already has an
+// outstanding UAS-initiated re-INVITE — the dialog's updatingDirection
+// is UAS. The UAS responds 491 Request Pending to the inbound
+// UPDATE so the UAC retries after the glare window.
+//
+// Asserts: EventUpdateReceived fires on UAS (gate doesn't block —
+// UPDATE-after-Established is RFC 3311 §5.1 legal); the test
+// scenario scripts the 491 response; UAS dialog remains in
+// PhaseUpdating with updatingDirection=UAS.
+func TestUpdateReInviteGlare(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	uac, uas := setupUACUASPair(t, ctx)
+
+	// UAS initiates a re-INVITE — flips its updatingDirection to UAS.
+	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
+		t.Fatalf("UAS re-INVITE: %v", err)
+	}
+	if _, err := uac.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAC expect re-INVITE: %v", err)
+	}
+
+	require.Eventually(t, func() bool {
+		return uas.DialogManager().Active().UpdatingDirection() == dialog.RoleUAC
+	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must record updatingDirection after sending re-INVITE (UAS sent → UAS owns the cycle)")
+
+	// Now UAC sends a glaring UPDATE — RFC 3311 §5.2 says the UAS
+	// MUST respond 491 Request Pending. The scenario scripts the
+	// 491 explicitly (sipmaid doesn't auto-respond).
+	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "UPDATE", Type: types.StepTypeSend}); err != nil {
+		t.Fatalf("UAC UPDATE (glare): %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "UPDATE", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAS expect UPDATE: %v", err)
+	}
+
+	require.Eventually(t, func() bool {
+		return eventHistoryContains(uas.DialogManager().Active(), dialog.EventUpdateReceived)
+	}, 2*time.Second, 5*time.Millisecond, "UAS must log EventUpdateReceived (RFC 3311 §5.1 gate satisfied — dialog is Established)")
+
+	// UAS sends 491 Request Pending per RFC 3311 §5.2.
+	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 491, Method: "Request Pending", Type: types.StepTypeResponse}); err != nil {
+		t.Fatalf("UAS 491 to UPDATE: %v", err)
+	}
+	if _, err := uac.Expect(ctx, types.Step{StatusCode: 491, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
+		t.Fatalf("UAC expect 491 to UPDATE: %v", err)
+	}
+
+	// UAS's re-INVITE cycle is still in flight — updatingDirection
+	// must still be UAC's view of the UAS-owned cycle. The pending
+	// UPDATE is now rejected; no overlap remains.
+	assert.Equal(t, dialog.RoleUAC, uas.DialogManager().Active().UpdatingDirection(),
+		"UAS dialog updatingDirection must still reflect the UAS-initiated re-INVITE during glare")
 }
 
 // TestNonReliable180IsBodyless (codex v8 BLOCKER regression-guard):

@@ -3376,13 +3376,26 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 		// Cluster 2 BLOCKER 1 (codex v2): RemoteSDP application gated
 		// on msg.sdpRole — the role decision made in blockingHandler
 		// against originDialog at PRE-transition time. Invalid+body
-		// must NOT be applied per RFC 3264. Lives here (not in
-		// blockingHandler) to avoid racing diago-media's
-		// MonitorBackground.
+		// must NOT be applied per RFC 3264. Race-safe scope (same
+		// as the response branch): only apply RemoteSDP while
+		// d.rtpSess is nil (pre-MonitorBackground). Re-INVITE bodies
+		// arrive post-ACK with rtpSess armed, so the body is captured
+		// for assertion replay but not pushed to the media session
+		// (avoids racing the long-running MonitorBackground inside
+		// the external diago-media dep).
 		if method == "INVITE" && d.mediaSess != nil && msg.sdpRole != SDPRoleInvalid {
 			if body := msg.request.Body(); len(body) > 0 {
-				if err := d.mediaSess.RemoteSDP(body); err != nil {
-					log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
+				d.mu.Lock()
+				preInitRTP := d.rtpSess == nil
+				d.mu.Unlock()
+				if preInitRTP {
+					if err := d.mediaSess.RemoteSDP(body); err != nil {
+						log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
+					} else {
+						d.mu.Lock()
+						d.negotiatedSDP = body
+						d.mu.Unlock()
+					}
 				} else {
 					d.mu.Lock()
 					d.negotiatedSDP = body
