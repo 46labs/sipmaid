@@ -10,6 +10,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/stretchr/testify/require"
 )
 
 // setupUACUASPair drives the standard INVITE → 200 → ACK establishment
@@ -67,8 +68,10 @@ func setupUACUASPair(t *testing.T, ctx context.Context) (uac, uas *Diago) {
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC ACK: %v", err)
 	}
-	// Allow ACK to land.
-	time.Sleep(100 * time.Millisecond)
+	// Wait for ACK to land on UAS and flip Established.
+	require.Eventually(t, func() bool {
+		return uas.DialogManager().Active().Identity().Established
+	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must be Established after ACK")
 	return uac, uas
 }
 
@@ -128,15 +131,11 @@ func TestReferBlindTransferHappyPath(t *testing.T) {
 	// Subscription must exist on UAS (it sent REFER) and on UAC
 	// (it 2xx-accepted) — both with state AwaitingFirstNotify, NOT
 	// Pending (codex v1 BLOCKER).
-	time.Sleep(50 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return len(uasDialog.Subscriptions()) == 1 && len(uacDialog.Subscriptions()) == 1
+	}, 2*time.Second, 5*time.Millisecond, "both UAS and UAC must have 1 subscription after REFER+202")
 	uasSubs := uasDialog.Subscriptions()
 	uacSubs := uacDialog.Subscriptions()
-	if len(uasSubs) != 1 {
-		t.Fatalf("UAS subscriptions: got %d, want 1", len(uasSubs))
-	}
-	if len(uacSubs) != 1 {
-		t.Fatalf("UAC subscriptions: got %d, want 1", len(uacSubs))
-	}
 	if uasSubs[0].State != dialog.SubscriptionAwaitingFirstNotify {
 		t.Errorf("UAS subscription state: got %s, want AwaitingFirstNotify (2xx-to-REFER does NOT activate)", uasSubs[0].State)
 	}
@@ -175,7 +174,10 @@ func TestReferBlindTransferHappyPath(t *testing.T) {
 
 	// First NOTIFY arrived; subscription must now be Active per
 	// Subscription-State header (NOTIFY-driven).
-	time.Sleep(50 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		s := uasDialog.Subscriptions()
+		return len(s) == 1 && s[0].State == dialog.SubscriptionActive
+	}, 2*time.Second, 5*time.Millisecond, "UAS subscription must be Active after NOTIFY active")
 	uasSubs = uasDialog.Subscriptions()
 	if uasSubs[0].State != dialog.SubscriptionActive {
 		t.Errorf("UAS subscription after NOTIFY 100 Trying (Subscription-State: active): got %s, want Active", uasSubs[0].State)
@@ -212,7 +214,10 @@ func TestReferBlindTransferHappyPath(t *testing.T) {
 	}
 
 	// Final NOTIFY arrived with Subscription-State: terminated.
-	time.Sleep(50 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		s := uasDialog.Subscriptions()
+		return len(s) == 1 && s[0].State == dialog.SubscriptionTerminated
+	}, 2*time.Second, 5*time.Millisecond, "UAS subscription must be Terminated after terminated NOTIFY")
 	uasSubs = uasDialog.Subscriptions()
 	if uasSubs[0].State != dialog.SubscriptionTerminated {
 		t.Errorf("UAS subscription after terminated NOTIFY: got %s, want Terminated", uasSubs[0].State)
@@ -327,7 +332,10 @@ func TestReferBlindTransferFails(t *testing.T) {
 		t.Fatalf("expect 200 to NOTIFY 503: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		s := uasDialog.Subscriptions()
+		return len(s) == 1 && s[0].State == dialog.SubscriptionTerminated
+	}, 2*time.Second, 5*time.Millisecond, "subscription must reach Terminated after rejected NOTIFY")
 	sub := uasDialog.Subscriptions()[0]
 	if sub.State != dialog.SubscriptionTerminated {
 		t.Errorf("subscription state: got %s, want Terminated", sub.State)
@@ -391,7 +399,10 @@ func TestReferImmediateTerminatingNotify(t *testing.T) {
 		t.Fatalf("expect 200 to NOTIFY: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		s := uasDialog.Subscriptions()
+		return len(s) == 1 && s[0].State == dialog.SubscriptionTerminated
+	}, 2*time.Second, 5*time.Millisecond, "initial NOTIFY may terminate (RFC 3515 §2.4.5)")
 	sub := uasDialog.Subscriptions()[0]
 	if sub.State != dialog.SubscriptionTerminated {
 		t.Errorf("RFC 3515 §2.4.5 — initial NOTIFY may terminate. State: got %s, want Terminated", sub.State)
@@ -434,7 +445,9 @@ func TestReferMultipleSubscriptionsDisambiguatedByID(t *testing.T) {
 		}
 	}
 
-	time.Sleep(50 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return len(uasDialog.Subscriptions()) == 2
+	}, 2*time.Second, 5*time.Millisecond, "UAS must have 2 subscriptions after two REFERs")
 	subs := uasDialog.Subscriptions()
 	if len(subs) != 2 {
 		t.Fatalf("UAS subscriptions: got %d, want 2", len(subs))
@@ -467,7 +480,13 @@ func TestReferMultipleSubscriptionsDisambiguatedByID(t *testing.T) {
 		t.Fatalf("expect 200 to ambiguous: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
+	// Wait for the NOTIFY to be processed (EventNotifyReceived in
+	// the dialog event log), then assert NO state mutation —
+	// ambiguous NOTIFYs (no id with multiple subscriptions) MUST
+	// log but not mutate any subscription per RFC 6665 §4.1.3.
+	require.Eventually(t, func() bool {
+		return eventHistoryContains(uasDialog, dialog.EventNotifyReceived)
+	}, 2*time.Second, 5*time.Millisecond, "UAS must log EventNotifyReceived after ambiguous NOTIFY")
 	subs = uasDialog.Subscriptions()
 	for _, s := range subs {
 		if s.State != dialog.SubscriptionAwaitingFirstNotify {
@@ -496,7 +515,16 @@ func TestReferMultipleSubscriptionsDisambiguatedByID(t *testing.T) {
 		t.Fatalf("expect 200 to targeted: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
+	// Wait for the targeted NOTIFY to reach subB (Active state +
+	// LastNotifyStatus=180). subA must stay AwaitingFirstNotify.
+	require.Eventually(t, func() bool {
+		for _, s := range uasDialog.Subscriptions() {
+			if s.ReferCSeq == cseqB && s.State == dialog.SubscriptionActive {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second, 5*time.Millisecond, "subB must reach Active after its targeted NOTIFY")
 	subs = uasDialog.Subscriptions()
 	var subA, subB *dialog.Subscription
 	for _, s := range subs {
@@ -604,7 +632,9 @@ func TestReferConsultativeReplacesWireShape(t *testing.T) {
 	if err := a.Send(ctx, types.Step{From: "A", To: "B", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("A ACK B: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return a.DialogManager().Get("default").Identity().Established
+	}, 2*time.Second, 5*time.Millisecond, "d1 must be Established after INVITE/200/ACK")
 	d1ID := a.DialogManager().Get("default").Identity()
 	if !d1ID.Established {
 		t.Fatalf("d1 not established after INVITE/200/ACK")
@@ -857,7 +887,12 @@ func TestReferMismatchedNotifyDoesNotMutate(t *testing.T) {
 		t.Fatalf("expect 200: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
+	// Wait for the foreign-event NOTIFY to be processed
+	// (EventNotifyReceived appears), then assert NO state mutation on
+	// the refer subscription.
+	require.Eventually(t, func() bool {
+		return eventHistoryContains(uasDialog, dialog.EventNotifyReceived)
+	}, 2*time.Second, 5*time.Millisecond, "UAS must log EventNotifyReceived after foreign-event NOTIFY")
 	sub := uasDialog.Subscriptions()[0]
 	if sub.State != dialog.SubscriptionAwaitingFirstNotify {
 		t.Errorf("refer subscription must not transition on a NOTIFY for a different event package; got state=%s", sub.State)
