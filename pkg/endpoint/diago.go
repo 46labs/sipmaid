@@ -2729,8 +2729,16 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		// auto-latches inviteOACompleted, corrupting the canonical
 		// "180 (no SDP) → 200 (answer)" early-offer flow.
 		is1xx := step.StatusCode >= 100 && step.StatusCode < 200
+		// Codex v10 HIGH: mirror the RSeq/Require negotiation gate
+		// (pt.req.Method == INVITE). Reliable provisional responses
+		// are an INVITE-only feature per RFC 3262 §3; a PRACK/UPDATE
+		// request paired with a scripted @reliable 1xx must NOT
+		// auto-attach SDP (the RSeq/Require headers would be
+		// suppressed downstream — producing the same half-reliable
+		// shape the v9 fix removed for the canonical INVITE path).
 		effectivelyReliable := step.StatusCode > 100 && step.StatusCode < 200 &&
-			step.Reliable && reliableProvisionalAllowed(d.cfg, pt.req)
+			step.Reliable && pt.req != nil && pt.req.Method == sip.INVITE &&
+			reliableProvisionalAllowed(d.cfg, pt.req)
 		if is1xx && !effectivelyReliable {
 			responseRole = SDPRoleNone
 		}
