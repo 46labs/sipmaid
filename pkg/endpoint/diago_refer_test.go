@@ -68,17 +68,22 @@ func setupUACUASPair(t *testing.T, ctx context.Context) (uac, uas *Diago) {
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC ACK: %v", err)
 	}
-	// Wait for both sides to reach PhaseAnswered. Established=true flips
-	// on UAS at 200 send (BEFORE ACK arrives), so it is not sufficient
-	// to confirm the FSM has advanced past PhaseAnswering — the
-	// EventReInviteSent / EventReInviteReceived transitions are only
-	// valid from PhaseAnswered/PhaseHeld. On slow schedulers the ACK
-	// can land after a test's next Send, leaving the dialog stuck in
-	// Answering and silently dropping the re-INVITE FSM event.
-	require.Eventually(t, func() bool {
-		return uas.DialogManager().Active().CurrentPhase() == dialog.PhaseAnswered &&
-			uac.DialogManager().Active().CurrentPhase() == dialog.PhaseAnswered
-	}, 2*time.Second, 5*time.Millisecond, "both dialogs must reach PhaseAnswered after ACK")
+	// Wait for both sides to reach PhaseAnswered via the FSM's
+	// phaseChanged channel (no polling). Established=true flips on UAS
+	// at 200 send (BEFORE ACK arrives), so an Established gate would
+	// return while the dialog is still in PhaseAnswering — and
+	// EventReInviteSent / EventReInviteReceived are only valid from
+	// PhaseAnswered/PhaseHeld. WaitForPhase wakes on every Transition,
+	// so the helper unblocks the instant EventAckReceived (UAS) /
+	// EventAckSent (UAC) fires.
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := uas.DialogManager().Active().WaitForPhase(waitCtx, dialog.PhaseAnswered); err != nil {
+		t.Fatalf("UAS WaitForPhase(PhaseAnswered): %v", err)
+	}
+	if err := uac.DialogManager().Active().WaitForPhase(waitCtx, dialog.PhaseAnswered); err != nil {
+		t.Fatalf("UAC WaitForPhase(PhaseAnswered): %v", err)
+	}
 	return uac, uas
 }
 
