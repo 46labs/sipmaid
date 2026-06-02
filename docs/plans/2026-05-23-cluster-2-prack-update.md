@@ -823,3 +823,98 @@ production paths because they are not what observes the race.
    true as empirical-from-traces (codex v2 MEDIUM). If your
    actual Teams cert traces show no Supported: 100rel, flip the
    default to false before implementation.
+
+---
+
+## Implementation Status (2026-06-02)
+
+### Shipped on `feat/cluster-2-prack-update`
+
+11 commits between `4597369` and `754c315`. Pushed to origin; PR not
+yet opened. All four gates clean: `go vet ./...`, `golangci-lint`,
+`go test ./... -race`, `go test -tags integration ./... -race`.
+
+| Phase | Commit | Scope |
+|---|---|---|
+| Foundation | `4597369` | Schema, early-dialog capture, firstProvisional, carrier profiles, additive Allow+Supported |
+| F3 SDP FSM | `5398ccc` | `SDPRoleFor` decision table, `OfferState` enum (RFC 3264) |
+| Wire path | `77cce1c` | PRACK/UPDATE send + receive, RSeq/RAck/Require:100rel, parser annotations, 4 integration tests |
+| BLOCKER 4 | `6f4a08e` | `inDialog = id.Established \|\| ds.IsEarlyDialog()` + replace sleep with Eventually |
+| Codex v1 | `242aea1` | UPDATE gate, reliable-1xx negotiation, RAck validation, ExpectedCSeqMethod routing, carrier-profile tri-state |
+| Codex v2-v8 | `88e9cbb` | 3 BLOCKERs + 2 HIGHs + 2 MEDIUMs + 1 LOW; transactional `OfferState` snapshot/rollback; `bodyForbidden` detector; race-safe `RemoteSDP` scope; `AutoAttachLocalSDP` decoupled from role table |
+| Codex v9 | `741f01e` | 100 Trying + degraded-reliable 1xx must be bodyless (effective-reliable gate) |
+| Codex v10 | `f4f77b2` | `effectivelyReliable` gates on `pt.req.Method == INVITE` |
+| Docs | `4f73756` | AGENTS.md spec paths refresh |
+| Sleep sweep | `0605718` | 17 `time.Sleep` calls replaced with `require.Eventually` / `WaitForPhase` |
+| Edge tests | `754c315` | `TestMultipleReliable1xxMonotonicRSeq`, `TestUpdateReInviteGlare`, race-safe inbound-INVITE `RemoteSDP` |
+
+### Codex Review Cycles
+
+Ten codex rounds (v1 in `242aea1`, v2-v10 in subsequent commits). Each
+round read the cumulative working tree, identified RFC violations,
+and the fix landed BEFORE the next cycle ran. Convergence at v10
+(only 1 HIGH, no BLOCKER). Findings table in conversation log; key
+takeaways:
+
+- The SDP role state machine has two orthogonal axes — **role-of-body-if-present** (the table) and **whether to auto-attach** (`AutoAttachLocalSDP`). Conflating them was the root cause of three BLOCKERs (v3, v4, v8).
+- `inviteOACompleted` flag latches when the early O/A cycle closes; reset at every new INVITE transaction. Drives bodyless-final-200 (RFC 3261 §13.2.1).
+- `bodyForbidden(method, status, offer, oaClosed)` distinguishes "no body expected" (None) from "body-present-when-forbidden" (Invalid) — the receiver fires `EventSdpRoleViolation`, the wire-path warn-and-allows for negative-test authoring.
+- The diago-media v0.28.0 dep has an internal race in `MonitorBackground` reading `Raddr` concurrently with `SetRemoteAddr`. Race-safe scope is `d.rtpSess == nil` (pre-ACK only) — applied at all three `RemoteSDP` call sites in matchMsg.
+
+### Follow-ups (deferred — acceptable for v0.1.20 ship)
+
+Codex accepted each of these as defer for the Teams / Webex / Zoom
+certification target set. They are real gaps with future work
+implications but no cert-blocking impact.
+
+1. **ACK-with-answer (delayed-offer 2xx)**. RFC 3261 §13.2.1 supports
+   bodyless-INVITE → 2xx-with-offer → ACK-with-answer. None of the
+   three cert targets accept delayed-offer INVITEs (Teams Direct
+   Routing rejects, Zoom BYOC requires early-offer, Webex Local
+   Gateway forces early-offer). When a carrier needs it, the work
+   is:
+   - `sendRequest`: extend the SDP-attach block to include `ACK` for
+     `OfferRemote` outbound (the UAC's answer side).
+   - `OnAck` handler (pkg/endpoint/diago.go line ~1014): call
+     `applyInboundSDPRole(originDialog, DirectionInbound, "ACK", 0,
+     body)` and apply `RemoteSDP` (race-safe — initRTP fires on ACK
+     receipt, so the rtpSess gate is fine).
+   - `matchMsg` request branch: gate `RemoteSDP` for ACK method
+     similarly.
+   - Test: `TestDelayedOfferINVITE` exercising the full
+     bodyless-INVITE → 200-with-SDP → ACK-with-SDP flow.
+
+2. **`AllowIllegal` scope expansion** (codex v2 LOW). The
+   `types.Step.AllowIllegal` field currently affects ONLY the
+   outbound UPDATE pre-1xx gate. The field name implies broader
+   scope. Options when needed:
+   - Rename to `AllowIllegalUpdate` (narrow, accurate name).
+   - Extend semantics to cover other gates (PRACK pre-RAck-receipt,
+     INVITE pre-init for "re-INVITE before establish" cases, etc.) —
+     each new gate adds its own opt-out branch.
+
+3. **Header-aware `bodyForbidden`** (codex v6 LOW). The helper at
+   `pkg/endpoint/diago_sdp.go` treats any non-empty body as a
+   violation. Strictly per RFC 3261 §13.2.1, only session bodies
+   (`Content-Disposition: session`, defaults to `application/sdp`)
+   are subject to offer/answer constraints. Other body types
+   (sipfrag, isup, multipart with non-session disposition) bypass
+   the rule. Work when needed:
+   - Parse `Content-Type` + `Content-Disposition` headers from the
+     message.
+   - `bodyForbidden` returns true only for session-disposition SDP.
+   - Tests covering `message/sipfrag` ACK bodies in the
+     ACK-with-answer follow-up.
+
+### Where to Pick Up
+
+Branch is shippable. Recommended next steps in order:
+
+1. Open PR via `gh pr create` from `feat/cluster-2-prack-update`.
+2. After merge: `git fetch && git tag v0.1.20 && git push --tags`
+   (per `feedback_git_discipline`).
+3. Update `project_v2_roadmap` memory: cluster 2 done, cluster 5
+   (media) next per the v2 roadmap.
+4. Pee SBC repo can consume v0.1.20 for cluster-2 cert tests.
+5. When a delayed-offer-using carrier surfaces, file the follow-up
+   ticket — start from the ACK-with-answer notes above.
