@@ -2200,14 +2200,14 @@ func routeInboundNotifyToSubscription(ds *dialog.State, req *sip.Request) {
 		// event exists. RFC 3515 says id is only mandatory on the
 		// second-and-later REFERs in a dialog; for the first/only
 		// REFER an unlabeled NOTIFY is RFC-legal.
-		var open []*dialog.Subscription
+		var open []dialog.Subscription
 		for _, s := range ds.Subscriptions() {
 			if s.Event == event && s.IsOpen() {
 				open = append(open, s)
 			}
 		}
 		if len(open) == 1 {
-			sub = open[0]
+			sub = ds.FindSubscription(open[0].Event, open[0].ReferCSeq)
 		}
 	}
 	if sub == nil {

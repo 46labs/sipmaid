@@ -68,7 +68,9 @@ type Subscription struct {
 }
 
 // IsOpen reports whether the subscription is still in flight. False
-// once terminated. Used by cleanup gating.
-func (s *Subscription) IsOpen() bool {
+// once terminated. Used by cleanup gating. Value receiver so callers
+// reading a snapshot from State.Subscriptions() can invoke it without
+// taking an address.
+func (s Subscription) IsOpen() bool {
 	return s.State != SubscriptionTerminated
 }

@@ -262,11 +262,13 @@ type State struct {
 	// gating (UAS reject vs. UAC 491 send) reads a consistent value.
 	updatingDirection Role
 
-	// phaseChanged is closed by Transition() after a successful
-	// phase update and replaced with a fresh channel. WaitForPhase
-	// uses it as the "something changed, re-read Phase" signal so
-	// tests and internal code can synchronize on phase transitions
-	// without polling. nil-checked at construction in NewState.
+	// phaseChanged is closed (and replaced with a fresh open channel)
+	// on every observable state change: phase transitions, subscription
+	// create / state / last-NOTIFY-status updates. WaitForPhase and
+	// WaitForCondition use it as the "something changed, re-read"
+	// signal so tests and internal code can synchronize on state
+	// evolution without polling. nil-checked at construction in
+	// NewState.
 	phaseChanged chan struct{}
 
 	// identityMu serializes the SIP-identity fields below
@@ -358,6 +360,7 @@ const EventLogCap = 256
 func (s *State) LogEvent(event Event) {
 	s.phaseMu.Lock()
 	s.appendEventLocked(event)
+	s.signalPhaseChange()
 	s.phaseMu.Unlock()
 }
 
@@ -401,6 +404,7 @@ func (s *State) CreateSubscription(event string, referCSeq uint32) *Subscription
 		State:     SubscriptionAwaitingFirstNotify,
 	}
 	s.subscriptions = append(s.subscriptions, sub)
+	s.signalPhaseChange()
 	return sub
 }
 
@@ -453,6 +457,7 @@ func (s *State) SetSubscriptionState(event string, referCSeq uint32, next Subscr
 	if next == SubscriptionTerminated {
 		sub.TerminatedReason = reason
 	}
+	s.signalPhaseChange()
 	return sub
 }
 
@@ -468,18 +473,22 @@ func (s *State) SetSubscriptionLastNotifyStatus(event string, referCSeq uint32, 
 		return nil
 	}
 	sub.LastNotifyStatus = status
+	s.signalPhaseChange()
 	return sub
 }
 
-// Subscriptions returns a snapshot of the dialog's subscriptions.
-// The returned slice is a defensive copy; the *Subscription pointers
-// inside are shared, so callers must not mutate them directly — use
-// SetSubscriptionState / SetSubscriptionLastNotifyStatus for updates.
-func (s *State) Subscriptions() []*Subscription {
+// Subscriptions returns a value-copy snapshot of the dialog's
+// subscriptions. Each entry is a struct copy so callers can read fields
+// without holding any State lock. Use SetSubscriptionState /
+// SetSubscriptionLastNotifyStatus to mutate; never write to the
+// returned slice's fields.
+func (s *State) Subscriptions() []Subscription {
 	s.phaseMu.RLock()
 	defer s.phaseMu.RUnlock()
-	out := make([]*Subscription, len(s.subscriptions))
-	copy(out, s.subscriptions)
+	out := make([]Subscription, len(s.subscriptions))
+	for i, sub := range s.subscriptions {
+		out[i] = *sub
+	}
 	return out
 }
 
@@ -891,6 +900,35 @@ func (s *State) WaitForPhase(ctx context.Context, want Phase) error {
 	}
 }
 
+// WaitForCondition blocks until predicate(s) returns true or ctx is
+// cancelled. Returns nil on success, ctx.Err() on cancellation. The
+// predicate is invoked WITHOUT holding any State lock so it may call
+// any public State method (Subscriptions, CurrentPhase, etc.) without
+// risking re-entrant lock acquisition.
+//
+// Double-checked against the phaseChanged channel snapshot to close
+// the window where a change lands between the predicate's first
+// evaluation and the channel grab — without that, a state change
+// could be missed and the call would block until ctx expires.
+func (s *State) WaitForCondition(ctx context.Context, predicate func() bool) error {
+	for {
+		if predicate() {
+			return nil
+		}
+		s.phaseMu.RLock()
+		ch := s.phaseChanged
+		s.phaseMu.RUnlock()
+		if predicate() {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 var transitions = map[Phase]map[Event]Phase{
 	PhaseInit: {
 		EventInviteSent:     PhaseDialing, // UAC: we initiated
@@ -1061,9 +1099,12 @@ func (s *State) Transition(event Event) error {
 }
 
 // signalPhaseChange must be called with phaseMu held in write mode.
-// Closes the current phaseChanged channel (waking all WaitForPhase
-// callers) and replaces it with a fresh channel for subsequent
-// transitions.
+// Closes the current phaseChanged channel (waking all WaitForPhase /
+// WaitForCondition callers) and replaces it with a fresh channel for
+// subsequent state changes. Despite the name, this is the
+// "state-changed" signal for the whole State: phase transitions,
+// subscription create / state / last-NOTIFY-status updates, and
+// LogEvent calls all fire it.
 func (s *State) signalPhaseChange() {
 	if s.phaseChanged != nil {
 		close(s.phaseChanged)
