@@ -122,7 +122,7 @@ Specs use a conflict-threaded review format for cross-agent review cycles:
 
 ## Notes
 
-- Specs and plans live in `docs/superpowers/specs/` and `plans/` (dated filenames). Current work is on `feat/v2-design`.
+- Specs live in `docs/specs/` and implementation plans in `docs/plans/` (dated filenames). Conflict-marker decision blocks remain in final docs.
 - DUT participants (`type=passthrough`) are not controlled. The runner detects an uncontrolled sender/receiver and expects the message at the controlled peer instead of sending it.
 - Setup hooks return `variables.Variables`. Keys prefixed `host_override:` become per-target host rewrites; other `{var}` keys resolve into participant fields before endpoints start.
 - After every test the runner sends BYE from every controlled endpoint and audits each message log: every observed SIP message must be accounted for by a step or the test fails.

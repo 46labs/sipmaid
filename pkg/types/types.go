@@ -96,15 +96,84 @@ type Participant struct {
 	// "replaces"; non-transfer scenarios should not advertise Replaces
 	// capability (codex v3 HIGH). Transfer participants opt in:
 	//     SupportedOptionTags: []string{"replaces"}
-	// Cluster 2 will additively extend with "100rel" for participants
-	// opting into reliable provisional responses.
+	// Cluster 2 adds "100rel" via Reliable100rel below; the rendered
+	// Supported header is the union of explicit tags + the 100rel tag
+	// when Reliable100rel is true.
 	SupportedOptionTags []string
+
+	// Reliable100rel enables the 100rel option tag (RFC 3262) for
+	// this participant. When true:
+	//   - Outbound INVITE / 200 OK advertise "100rel" in the
+	//     Supported header (additive with any explicit
+	//     SupportedOptionTags entries).
+	//   - The UAS may upgrade specific 18x to reliable via the
+	//     `%% @reliable` annotation on the response step.
+	// Default false; carriers requiring rel1xx-disable (Webex Local
+	// Gateway) should leave this false or set CarrierProfile="webex".
+	Reliable100rel bool
+
+	// Reliable100relSet records whether Reliable100rel was set
+	// explicitly by the test author. Codex v1 MEDIUM 6: Go zero-value
+	// false is indistinguishable from "user didn't set" — so
+	// CarrierProfile force-true on teams/zoom would silently
+	// override an explicit false. This flag makes intent unambiguous:
+	// ApplyCarrierProfile only writes when Reliable100relSet is
+	// false. Parser sets it on @reliable100rel= attribute.
+	Reliable100relSet bool
+
+	// CarrierProfile applies cert-empirical defaults to other
+	// Participant fields. Valid values:
+	//   "teams"  → Reliable100rel=true (empirical from cert traces).
+	//   "zoom"   → Reliable100rel=true (Zoom BYOC requires PRACK +
+	//              100rel for early-media confirmation).
+	//   "webex"  → Reliable100rel=false; Supported:100rel
+	//              advertisement suppressed even if 100rel is in
+	//              SupportedOptionTags (Cisco Webex Local Gateway:
+	//              "rel1xx disable" trunk policy).
+	//   "generic" or "" → no carrier defaults applied.
+	// Explicit per-field overrides beat the profile. Resolved at
+	// participant construction; downstream code reads the resolved
+	// fields, not the profile string.
+	CarrierProfile string
 }
 
 // IsControlled returns true if this participant is managed by sipmaid
 // (i.e. it is a SIP endpoint, not a DUT).
 func (p *Participant) IsControlled() bool {
 	return p.Type != ParticipantTypeDUT
+}
+
+// ApplyCarrierProfile resolves CarrierProfile-driven defaults onto
+// explicit fields. Idempotent. EXPLICIT settings win over profile
+// defaults — codex v1 MEDIUM 6: tracking is via Reliable100relSet so
+// an explicit `false` survives a teams/zoom profile.
+func (p *Participant) ApplyCarrierProfile() {
+	switch p.CarrierProfile {
+	case "teams", "zoom":
+		// Both certify reliable provisional responses for early-media
+		// confirmation. Only set when the user did NOT explicitly
+		// set Reliable100rel — distinguish "user set false" from
+		// "user didn't set anything".
+		if !p.Reliable100relSet {
+			p.Reliable100rel = true
+			p.Reliable100relSet = true
+		}
+	case "webex":
+		// Webex Local Gateway: "rel1xx disable" trunk policy — force
+		// off regardless of earlier override. The whole point of the
+		// webex profile is to MATCH Cisco's policy, so even an
+		// explicit Reliable100rel=true is overruled.
+		p.Reliable100rel = false
+		p.Reliable100relSet = true
+	}
+}
+
+// WebexProfileSuppresses100rel reports whether this participant's
+// carrier profile mandates suppression of Supported:100rel
+// advertisement, even when other tags are set. Read by the Allow /
+// Supported header renderer in pkg/endpoint.
+func (p *Participant) WebexProfileSuppresses100rel() bool {
+	return p.CarrierProfile == "webex"
 }
 
 // MediaDefaults holds default media configuration for the test.
@@ -164,6 +233,25 @@ type Step struct {
 	// Empty for non-forked steps. Post-step (not carry-forward): each
 	// branch-scoped step carries its own `@branch` line.
 	Branch string
+
+	// Reliable marks a 1xx response step as reliable per RFC 3262.
+	// When true on a UAS-sent 1xx, the sender adds RSeq + Require:100rel
+	// to the response; the UAC side queues a PRACK confirmation
+	// (scripted explicitly via a separate step — sipmaid does not
+	// auto-PRACK so missing-PRACK timeout scenarios are testable).
+	// Only meaningful on response steps with 100 ≤ StatusCode < 200.
+	Reliable bool
+
+	// AllowIllegal lets a scenario explicitly opt out of the runtime's
+	// RFC-legality gates (codex v2 MEDIUM 6) so negative tests can put
+	// an illegal message on the wire and assert the peer's reject
+	// response. Currently consulted by:
+	//   - Outbound UPDATE pre-1xx + pre-Answered (RFC 3311 §5.1):
+	//     normally returns an error; with AllowIllegal the request is
+	//     sent and the EventUpdateRejected is logged for assertion.
+	// Defaults to false — the legality gates remain hard for normal
+	// scenarios so authors don't silently ship illegal traffic.
+	AllowIllegal bool
 }
 
 // IsProvisional returns true if this step is a provisional SIP response (1xx).

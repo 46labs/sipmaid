@@ -9,6 +9,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/stretchr/testify/require"
 )
 
 // TestUASEstablishedDialogIdentity verifies the UAS side captures full
@@ -104,8 +105,10 @@ func TestUASEstablishedDialogIdentity(t *testing.T) {
 		t.Fatalf("UAC send ACK: %v", err)
 	}
 
-	// Give the ACK a moment to arrive and complete dialog establishment.
-	time.Sleep(100 * time.Millisecond)
+	// Wait for the ACK to land on UAS and flip Established.
+	require.Eventually(t, func() bool {
+		return uas.DialogManager().Active().Identity().Established
+	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must be Established after ACK")
 
 	uacID := uac.DialogManager().Active().Identity()
 	uasID := uas.DialogManager().Active().Identity()
@@ -221,7 +224,9 @@ func TestUASInitiatedBYERoundTrip(t *testing.T) {
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC ACK: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return uas.DialogManager().Active().Identity().Established
+	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must be Established after ACK")
 
 	uacCallID := uac.DialogManager().Active().Identity().CallID
 	uasLocalTag := uas.DialogManager().Active().Identity().LocalTag
@@ -335,7 +340,9 @@ func TestUASInitiatedBYENoResolver(t *testing.T) {
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC ACK: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return uas.DialogManager().Active().Identity().Established
+	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must be Established after ACK")
 
 	// UAS-initiated BYE — no resolver for "UAC", must use RemoteURI.
 	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "BYE", Type: types.StepTypeSend}); err != nil {
@@ -407,7 +414,9 @@ func TestUASInitiatedINFO(t *testing.T) {
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC ACK: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return uas.DialogManager().Active().Identity().Established
+	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must be Established after ACK")
 
 	// UAS-initiated INFO. Same in-dialog identity primitive as cluster
 	// 3's REFER/NOTIFY: must use captured CallID/RemoteTag/RemoteURI/
@@ -510,9 +519,11 @@ func TestUASInitiatedBYEThroughProxy(t *testing.T) {
 	// governs wire order, since sendRequest's appendRoute loop
 	// iterates id.RouteSet IN ORDER.
 
-	// Allow inbound-INVITE handler to run captureDialogStateFromRequest
-	// before inspecting state.
-	time.Sleep(100 * time.Millisecond)
+	// Wait for the inbound-INVITE handler to capture identity (RouteSet
+	// populated from inbound Record-Route).
+	require.Eventually(t, func() bool {
+		return len(uas.DialogManager().Active().Identity().RouteSet) >= 2
+	}, 2*time.Second, 5*time.Millisecond, "UAS must capture Record-Route into RouteSet after inbound INVITE")
 
 	uasID := uas.DialogManager().Active().Identity()
 	t.Logf("UAS RouteSet (captured in order per RFC §12.1.1): %v", uasID.RouteSet)
@@ -600,18 +611,14 @@ func TestUASInitiatedBYEFromPromotedBranch(t *testing.T) {
 		t.Fatalf("UAC ACK: %v", err)
 	}
 
-	// Wait for the promoted branch on UAS to reach Answered.
-	deadline := time.Now().Add(2 * time.Second)
+	// Wait for the promoted branch on UAS to reach Answered. The
+	// State's phaseChanged channel drives the wait — no polling.
 	mgr := uas.DialogManager()
-	for {
-		if mgr.Get("default").CurrentPhase() == dialog.PhaseAnswered {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("UAS promoted branch did not reach Answered: phase=%s", mgr.Get("default").CurrentPhase())
-		}
-		time.Sleep(10 * time.Millisecond)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 2*time.Second)
+	if err := mgr.Get("default").WaitForPhase(waitCtx, dialog.PhaseAnswered); err != nil {
+		t.Fatalf("UAS promoted branch did not reach Answered: %v (phase=%s)", err, mgr.Get("default").CurrentPhase())
 	}
+	cancelWait()
 
 	// Assert the promoted branch carries full request-derived identity.
 	// Without the forkRootSeed extension these fields would be empty.

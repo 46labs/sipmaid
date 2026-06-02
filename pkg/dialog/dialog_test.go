@@ -1438,3 +1438,56 @@ func TestResolveReplacesEmptyWhenIncomplete(t *testing.T) {
 		"missing LocalTag/RemoteTag must yield empty (don't emit half-tuples)")
 	assert.Equal(t, "", m.Resolve("dialog.d2.replaces_uri_escaped"))
 }
+
+// TestClearOfferSnapshotKeyed (codex v3 HIGH 2): ClearOfferSnapshot
+// only clears the snapshot when (cseq, method) match the value
+// captured by SnapshotOfferForTransaction. A 2xx for an unrelated
+// transaction must NOT erase the rollback snapshot held by a
+// concurrently in-flight INVITE/PRACK/UPDATE.
+func TestClearOfferSnapshotKeyed(t *testing.T) {
+	s := NewState("test")
+	s.SetOfferState(OfferLocal)
+
+	// Snapshot for CSeq=5 method=INVITE.
+	s.SnapshotOfferForTransaction(5, "INVITE")
+
+	// Try to clear with a different transaction — must return false
+	// and leave the snapshot intact.
+	cleared := s.ClearOfferSnapshot(4, "UPDATE")
+	assert.False(t, cleared, "ClearOfferSnapshot must NOT clear when (cseq, method) don't match")
+
+	// Rollback still works for the original transaction.
+	rolled := s.RollbackOfferIfPending(5, "INVITE")
+	assert.True(t, rolled, "RollbackOfferIfPending must succeed for the original (cseq, method)")
+	assert.Equal(t, OfferLocal, s.OfferState(), "OfferState restored to snapshot value")
+
+	// Now a clear with the right key DOES work after another snapshot.
+	s.SnapshotOfferForTransaction(7, "INVITE")
+	cleared = s.ClearOfferSnapshot(7, "INVITE")
+	assert.True(t, cleared, "ClearOfferSnapshot must clear when (cseq, method) match")
+	// Second clear is a no-op (snapshot already gone).
+	cleared = s.ClearOfferSnapshot(7, "INVITE")
+	assert.False(t, cleared, "second ClearOfferSnapshot is a no-op")
+}
+
+// TestEnsureBranchInheritsOfferState (codex v3 HIGH 1): forked
+// sibling branches inherit the parent's OfferState + inviteOACompleted
+// so a response on the new branch starts from the correct early-
+// dialog state rather than the default OfferNone.
+func TestEnsureBranchInheritsOfferState(t *testing.T) {
+	m := NewManager()
+	m.Set("default")
+	parent := m.Get("default")
+	require.NoError(t, parent.Transition(EventInviteReceived))
+	parent.SetOfferState(OfferLocal)
+	parent.SetInviteOACompleted(true)
+
+	// First tag adopts parent (branch-zero); a distinct second tag
+	// creates a sibling that should inherit the parent's offer state.
+	_ = m.EnsureBranch("default", "primaryTagOnParent")
+	sib := m.EnsureBranch("default", "siblingTag")
+	require.NotSame(t, parent, sib)
+
+	assert.Equal(t, OfferLocal, sib.OfferState(), "sibling inherits parent OfferState")
+	assert.True(t, sib.InviteOACompleted(), "sibling inherits parent inviteOACompleted")
+}

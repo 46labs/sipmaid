@@ -80,6 +80,13 @@ type forkRootSeed struct {
 	remoteURI   string
 	routeSet    []string
 	established bool
+	// Cluster 2 codex v3 HIGH 1: forked branches inherit the parent's
+	// SDP offer state at branch-bind time. Without inheritance, a
+	// sibling response carrying SDP would land in OfferNone on the
+	// new branch even though the parent INVITE established OfferLocal
+	// — corrupting role decisions on the answer path.
+	offer             OfferState
+	inviteOACompleted bool
 }
 
 func NewManager() *Manager {
@@ -229,17 +236,19 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 		idp := p.Identity()
 		m.forkRootState[parent] = p
 		m.forkRootSeed[parent] = forkRootSeed{
-			callID:         idp.CallID,
-			cseq:           idp.CSeq,
-			lastInviteCSeq: idp.LastInviteCSeq,
-			phase:          p.CurrentPhase(),
-			phaseHistory:   p.History(),
-			role:           p.CurrentRole(),
-			peerName:       idp.PeerName,
-			remoteTag:      idp.RemoteTag,
-			remoteURI:      idp.RemoteURI,
-			routeSet:       idp.RouteSet,
-			established:    idp.Established,
+			callID:            idp.CallID,
+			cseq:              idp.CSeq,
+			lastInviteCSeq:    idp.LastInviteCSeq,
+			phase:             p.CurrentPhase(),
+			phaseHistory:      p.History(),
+			role:              p.CurrentRole(),
+			peerName:          idp.PeerName,
+			remoteTag:         idp.RemoteTag,
+			remoteURI:         idp.RemoteURI,
+			routeSet:          idp.RouteSet,
+			established:       idp.Established,
+			offer:             p.OfferState(),
+			inviteOACompleted: p.InviteOACompleted(),
 		}
 		return p
 	}
@@ -266,17 +275,19 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 	if !ok {
 		idp := p.Identity()
 		seed = forkRootSeed{
-			callID:         idp.CallID,
-			cseq:           idp.CSeq,
-			lastInviteCSeq: idp.LastInviteCSeq,
-			phase:          p.CurrentPhase(),
-			phaseHistory:   p.History(),
-			role:           p.CurrentRole(),
-			peerName:       idp.PeerName,
-			remoteTag:      idp.RemoteTag,
-			remoteURI:      idp.RemoteURI,
-			routeSet:       idp.RouteSet,
-			established:    idp.Established,
+			callID:            idp.CallID,
+			cseq:              idp.CSeq,
+			lastInviteCSeq:    idp.LastInviteCSeq,
+			phase:             p.CurrentPhase(),
+			phaseHistory:      p.History(),
+			role:              p.CurrentRole(),
+			peerName:          idp.PeerName,
+			remoteTag:         idp.RemoteTag,
+			remoteURI:         idp.RemoteURI,
+			routeSet:          idp.RouteSet,
+			established:       idp.Established,
+			offer:             p.OfferState(),
+			inviteOACompleted: p.InviteOACompleted(),
 		}
 	}
 	b := NewState(key)
@@ -316,6 +327,11 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 		b.RouteSet = append([]string(nil), seed.routeSet...)
 	}
 	b.Established = seed.established
+	// Codex v3 HIGH 1: inherit the parent's SDP offer/answer state so
+	// a forked response on this branch sees the correct OfferState
+	// (e.g. OfferLocal when the parent's INVITE carried an offer).
+	b.SetOfferState(seed.offer)
+	b.SetInviteOACompleted(seed.inviteOACompleted)
 	m.dialogs[key] = b
 	m.branchOrder[parent] = append(m.branchOrder[parent], key)
 	return b

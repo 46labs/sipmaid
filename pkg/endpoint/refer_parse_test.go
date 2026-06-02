@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
+	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -109,19 +110,82 @@ func TestSipfragEventFromBody(t *testing.T) {
 }
 
 func TestAllowHeaderValueDefaults(t *testing.T) {
-	// Empty config falls back to cluster-3 method set.
+	// Empty config falls back to the cumulative method set
+	// (cluster 3 REFER+NOTIFY + cluster 2 PRACK+UPDATE — additive).
 	got := allowHeaderValue(nil)
-	assert.Equal(t, "INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY", got)
+	assert.Equal(t, "INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY, PRACK, UPDATE", got)
 	// Explicit config overrides default.
 	got = allowHeaderValue([]string{"INVITE", "ACK", "BYE"})
 	assert.Equal(t, "INVITE, ACK, BYE", got)
 }
 
-func TestSupportedHeaderValue(t *testing.T) {
-	// Empty config → empty string (header omitted, codex v3 HIGH).
+func TestSupportedHeaderValueEmpty(t *testing.T) {
 	assert.Equal(t, "", supportedHeaderValue(nil))
-	assert.Equal(t, "", supportedHeaderValue([]string{}))
-	// Replaces opt-in.
-	assert.Equal(t, "replaces", supportedHeaderValue([]string{"replaces"}))
-	assert.Equal(t, "replaces, 100rel", supportedHeaderValue([]string{"replaces", "100rel"}))
+	assert.Equal(t, "", supportedHeaderValue(&types.Participant{}))
+}
+
+func TestSupportedHeaderValueReplaces(t *testing.T) {
+	p := &types.Participant{SupportedOptionTags: []string{"replaces"}}
+	assert.Equal(t, "replaces", supportedHeaderValue(p))
+}
+
+func TestSupportedHeaderValueReliable100rel(t *testing.T) {
+	// Reliable100rel=true adds "100rel" implicitly.
+	p := &types.Participant{Reliable100rel: true}
+	assert.Equal(t, "100rel", supportedHeaderValue(p))
+	// Combined with explicit replaces — order: explicit tags first,
+	// then implicit 100rel appended.
+	p = &types.Participant{
+		SupportedOptionTags: []string{"replaces"},
+		Reliable100rel:      true,
+	}
+	assert.Equal(t, "replaces, 100rel", supportedHeaderValue(p))
+}
+
+func TestSupportedHeaderValueWebexSuppresses100rel(t *testing.T) {
+	// Webex carrier profile suppresses 100rel even if Reliable100rel
+	// were set. ApplyCarrierProfile forces Reliable100rel=false on
+	// "webex"; the renderer also defensively checks the profile.
+	p := &types.Participant{
+		Reliable100rel: true,
+		CarrierProfile: "webex",
+	}
+	assert.Equal(t, "", supportedHeaderValue(p))
+}
+
+func TestApplyCarrierProfile(t *testing.T) {
+	cases := []struct {
+		name          string
+		profile       string
+		initialRel    bool
+		initialRelSet bool
+		wantRel       bool
+	}{
+		// Default (unset) — teams/zoom force-true.
+		{"teams enables rel1xx when unset", "teams", false, false, true},
+		{"zoom enables rel1xx when unset", "zoom", false, false, true},
+		// Explicit-set survives teams/zoom (codex v1 MEDIUM 6).
+		{"teams respects explicit false", "teams", false, true, false},
+		{"zoom respects explicit false", "zoom", false, true, false},
+		{"teams respects explicit true (no change)", "teams", true, true, true},
+		// Webex always force-off, even with explicit true.
+		{"webex forces off when set true", "webex", true, true, false},
+		{"webex forces off when set false", "webex", false, true, false},
+		{"webex forces off when unset", "webex", false, false, false},
+		// No profile preserves whatever was set.
+		{"empty profile preserves explicit on", "", true, true, true},
+		{"empty profile preserves explicit off", "", false, true, false},
+		{"empty profile preserves unset (zero value)", "", false, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := types.Participant{
+				Reliable100rel:    tc.initialRel,
+				Reliable100relSet: tc.initialRelSet,
+				CarrierProfile:    tc.profile,
+			}
+			p.ApplyCarrierProfile()
+			assert.Equal(t, tc.wantRel, p.Reliable100rel)
+		})
+	}
 }

@@ -139,6 +139,40 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 				td.Steps[lastStepIndex].Branch = strings.TrimSpace(attr.value)
 				continue
 			}
+			// Reliable provisional (cluster 2 M4 — post-step). Marks
+			// a 1xx response step as reliable per RFC 3262: the
+			// sender adds RSeq + Require:100rel; the receiver
+			// queues a PRACK confirmation (scripted explicitly).
+			if attr.key == "reliable" {
+				if lastStepIndex < 0 {
+					td.Warnings = append(td.Warnings, "@reliable before any step; ignored")
+					continue
+				}
+				step := &td.Steps[lastStepIndex]
+				if !step.IsProvisional() {
+					td.Warnings = append(td.Warnings, fmt.Sprintf("@reliable on step %d (status %d) is only meaningful on 1xx responses; ignored", step.Index, step.StatusCode))
+					continue
+				}
+				// Annotation has no value (presence-only). Tolerate
+				// "true"/"" interchangeably; "false" disables.
+				v := strings.ToLower(strings.TrimSpace(attr.value))
+				step.Reliable = v == "" || v == "true" || v == "1"
+				continue
+			}
+			// Codex v2 MEDIUM 6: @allow_illegal opts a step out of the
+			// runtime's RFC-legality gates so negative scenarios can
+			// put an illegal message on the wire and assert the peer
+			// reject path. Currently affects outbound UPDATE pre-1xx
+			// (RFC 3311 §5.1); future expansion may cover other gates.
+			if attr.key == "allow_illegal" {
+				if lastStepIndex < 0 {
+					td.Warnings = append(td.Warnings, "@allow_illegal before any step; ignored")
+					continue
+				}
+				v := strings.ToLower(strings.TrimSpace(attr.value))
+				td.Steps[lastStepIndex].AllowIllegal = v == "" || v == "true" || v == "1"
+				continue
+			}
 			pending = append(pending, attr)
 			continue
 		}
@@ -529,6 +563,19 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			p.STIRAttest = strings.ToUpper(v)
 		case "stir_trust_anchors":
 			p.STIRTrustAnchorsFile = v
+		case "reliable100rel", "reliable_100rel":
+			// Cluster 2 M4: per-participant 100rel opt-in. Renders
+			// "100rel" into Supported header on outbound INVITE/200
+			// (RFC 3262). Acceptable values: "true"/"false" or "1"/"0".
+			// Codex v1 MEDIUM 6: track explicit-set so CarrierProfile
+			// teams/zoom force-true does NOT override an explicit
+			// false.
+			p.Reliable100rel = strings.ToLower(v) == "true" || v == "1"
+			p.Reliable100relSet = true
+		case "carrier_profile", "profile":
+			// Cluster 2 M5: carrier-empirical defaults. Resolved at
+			// Diago.Start via Participant.ApplyCarrierProfile.
+			p.CarrierProfile = strings.ToLower(v)
 		}
 	}
 }
