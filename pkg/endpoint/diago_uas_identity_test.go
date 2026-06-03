@@ -9,7 +9,6 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
-	"github.com/stretchr/testify/require"
 )
 
 // TestUASEstablishedDialogIdentity verifies the UAS side captures full
@@ -105,10 +104,16 @@ func TestUASEstablishedDialogIdentity(t *testing.T) {
 		t.Fatalf("UAC send ACK: %v", err)
 	}
 
-	// Wait for the ACK to land on UAS and flip Established.
-	require.Eventually(t, func() bool {
-		return uas.DialogManager().Active().Identity().Established
-	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must be Established after ACK")
+	// Wait for ACK to land on UAS — PhaseAnswered (post-EventAckReceived)
+	// is the deterministic gate.
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if err := uas.DialogManager().Active().WaitForPhase(wait, dialog.PhaseAnswered); err != nil {
+			cancel()
+			t.Fatalf("UAS WaitForPhase(PhaseAnswered): %v", err)
+		}
+		cancel()
+	}
 
 	uacID := uac.DialogManager().Active().Identity()
 	uasID := uas.DialogManager().Active().Identity()
@@ -224,9 +229,14 @@ func TestUASInitiatedBYERoundTrip(t *testing.T) {
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC ACK: %v", err)
 	}
-	require.Eventually(t, func() bool {
-		return uas.DialogManager().Active().Identity().Established
-	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must be Established after ACK")
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if err := uas.DialogManager().Active().WaitForPhase(wait, dialog.PhaseAnswered); err != nil {
+			cancel()
+			t.Fatalf("UAS WaitForPhase(PhaseAnswered): %v", err)
+		}
+		cancel()
+	}
 
 	uacCallID := uac.DialogManager().Active().Identity().CallID
 	uasLocalTag := uas.DialogManager().Active().Identity().LocalTag
@@ -340,9 +350,14 @@ func TestUASInitiatedBYENoResolver(t *testing.T) {
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC ACK: %v", err)
 	}
-	require.Eventually(t, func() bool {
-		return uas.DialogManager().Active().Identity().Established
-	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must be Established after ACK")
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if err := uas.DialogManager().Active().WaitForPhase(wait, dialog.PhaseAnswered); err != nil {
+			cancel()
+			t.Fatalf("UAS WaitForPhase(PhaseAnswered): %v", err)
+		}
+		cancel()
+	}
 
 	// UAS-initiated BYE — no resolver for "UAC", must use RemoteURI.
 	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "BYE", Type: types.StepTypeSend}); err != nil {
@@ -414,9 +429,14 @@ func TestUASInitiatedINFO(t *testing.T) {
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC ACK: %v", err)
 	}
-	require.Eventually(t, func() bool {
-		return uas.DialogManager().Active().Identity().Established
-	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must be Established after ACK")
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if err := uas.DialogManager().Active().WaitForPhase(wait, dialog.PhaseAnswered); err != nil {
+			cancel()
+			t.Fatalf("UAS WaitForPhase(PhaseAnswered): %v", err)
+		}
+		cancel()
+	}
 
 	// UAS-initiated INFO. Same in-dialog identity primitive as cluster
 	// 3's REFER/NOTIFY: must use captured CallID/RemoteTag/RemoteURI/
@@ -520,10 +540,18 @@ func TestUASInitiatedBYEThroughProxy(t *testing.T) {
 	// iterates id.RouteSet IN ORDER.
 
 	// Wait for the inbound-INVITE handler to capture identity (RouteSet
-	// populated from inbound Record-Route).
-	require.Eventually(t, func() bool {
-		return len(uas.DialogManager().Active().Identity().RouteSet) >= 2
-	}, 2*time.Second, 5*time.Millisecond, "UAS must capture Record-Route into RouteSet after inbound INVITE")
+	// populated from inbound Record-Route). EventInviteReceived's
+	// Transition signals after captureDialogStateFromRequest runs.
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := uas.DialogManager().Active().WaitForCondition(wait, func() bool {
+			return len(uas.DialogManager().Active().Identity().RouteSet) >= 2
+		})
+		cancel()
+		if err != nil {
+			t.Fatalf("UAS RouteSet capture: %v", err)
+		}
+	}
 
 	uasID := uas.DialogManager().Active().Identity()
 	t.Logf("UAS RouteSet (captured in order per RFC §12.1.1): %v", uasID.RouteSet)

@@ -11,7 +11,6 @@ import (
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // TestPrack100relReliableHandshake exercises the canonical RFC 3262
@@ -319,9 +318,16 @@ func TestUpdateReInviteGlare(t *testing.T) {
 		t.Fatalf("UAC expect re-INVITE: %v", err)
 	}
 
-	require.Eventually(t, func() bool {
-		return uas.DialogManager().Active().UpdatingDirection() == dialog.RoleUAC
-	}, 2*time.Second, 5*time.Millisecond, "UAS dialog must record updatingDirection after sending re-INVITE (UAS sent → UAS owns the cycle)")
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := uas.DialogManager().Active().WaitForCondition(wait, func() bool {
+			return uas.DialogManager().Active().UpdatingDirection() == dialog.RoleUAC
+		})
+		cancel()
+		if err != nil {
+			t.Fatalf("UAS updatingDirection after re-INVITE: %v", err)
+		}
+	}
 
 	// Now UAC sends a glaring UPDATE — RFC 3311 §5.2 says the UAS
 	// MUST respond 491 Request Pending. The scenario scripts the
@@ -333,9 +339,16 @@ func TestUpdateReInviteGlare(t *testing.T) {
 		t.Fatalf("UAS expect UPDATE: %v", err)
 	}
 
-	require.Eventually(t, func() bool {
-		return eventHistoryContains(uas.DialogManager().Active(), dialog.EventUpdateReceived)
-	}, 2*time.Second, 5*time.Millisecond, "UAS must log EventUpdateReceived (RFC 3311 §5.1 gate satisfied — dialog is Established)")
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := uas.DialogManager().Active().WaitForCondition(wait, func() bool {
+			return eventHistoryContains(uas.DialogManager().Active(), dialog.EventUpdateReceived)
+		})
+		cancel()
+		if err != nil {
+			t.Fatalf("UAS EventUpdateReceived: %v", err)
+		}
+	}
 
 	// UAS sends 491 Request Pending per RFC 3311 §5.2.
 	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 491, Method: "Request Pending", Type: types.StepTypeResponse}); err != nil {
@@ -459,15 +472,30 @@ func TestPrackFirstProvisionalGatesUpdate(t *testing.T) {
 	if _, err := uac.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
 		t.Fatalf("UAC expect 180: %v", err)
 	}
-	// Poll for the receive-side Transition to fire — no time.Sleep
-	// (project rule). UAC's firstProvisional flips inside Transition
-	// which runs from the response goroutine after Expect returns.
-	assert.Eventually(t, func() bool {
-		return uas.DialogManager().Active().HasFirstProvisional()
-	}, 2*time.Second, 5*time.Millisecond, "UAS firstProvisional should flip on first 1xx send")
-	assert.Eventually(t, func() bool {
-		return uac.DialogManager().Active().HasFirstProvisional()
-	}, 2*time.Second, 5*time.Millisecond, "UAC firstProvisional should flip on first 1xx receive")
+	// Wait for the receive-side Transition (which calls
+	// signalPhaseChange) so the firstProvisional flag is visible.
+	// SetFirstProvisional also signals, so explicit setter calls wake
+	// WaitForCondition too.
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := uas.DialogManager().Active().WaitForCondition(wait, func() bool {
+			return uas.DialogManager().Active().HasFirstProvisional()
+		})
+		cancel()
+		if err != nil {
+			t.Errorf("UAS firstProvisional after first 1xx send: %v", err)
+		}
+	}
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := uac.DialogManager().Active().WaitForCondition(wait, func() bool {
+			return uac.DialogManager().Active().HasFirstProvisional()
+		})
+		cancel()
+		if err != nil {
+			t.Errorf("UAC firstProvisional after first 1xx receive: %v", err)
+		}
+	}
 
 	// Cleanup: UAS sends 200, UAC ACKs, then UAC BYE.
 	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}); err != nil {
@@ -607,9 +635,16 @@ func TestSdpRoleViolationOnInvalidInboundBody(t *testing.T) {
 		t.Fatalf("UAS UPDATE: %v", err)
 	}
 
-	assert.Eventually(t, func() bool {
-		return eventHistoryContains(uac.DialogManager().Active(), dialog.EventSdpRoleViolation)
-	}, 2*time.Second, 5*time.Millisecond, "UAC event log should contain EventSdpRoleViolation after inbound UPDATE with SDP in OfferLocal state")
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := uac.DialogManager().Active().WaitForCondition(wait, func() bool {
+			return eventHistoryContains(uac.DialogManager().Active(), dialog.EventSdpRoleViolation)
+		})
+		cancel()
+		if err != nil {
+			t.Errorf("UAC EventSdpRoleViolation after inbound UPDATE with SDP in OfferLocal: %v", err)
+		}
+	}
 }
 
 // TestPrackWithWrongRAck asserts the UAS-side RAck validation per
@@ -678,9 +713,16 @@ func TestPrackWithWrongRAck(t *testing.T) {
 	}
 
 	// EventPrackRAckMismatch must be in the UAS dialog event log.
-	assert.Eventually(t, func() bool {
-		return eventHistoryContains(uas.DialogManager().Active(), dialog.EventPrackRAckMismatch)
-	}, 2*time.Second, 5*time.Millisecond, "UAS event log should contain EventPrackRAckMismatch after wrong-RAck PRACK")
+	{
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := uas.DialogManager().Active().WaitForCondition(wait, func() bool {
+			return eventHistoryContains(uas.DialogManager().Active(), dialog.EventPrackRAckMismatch)
+		})
+		cancel()
+		if err != nil {
+			t.Errorf("UAS EventPrackRAckMismatch after wrong-RAck PRACK: %v", err)
+		}
+	}
 }
 
 // TestReliable18xDegradesWhenPeerLacksSupport covers RFC 3262 §3:

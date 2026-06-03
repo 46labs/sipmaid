@@ -602,6 +602,7 @@ func (s *State) IsEarlyDialog() bool {
 func (s *State) SetFirstProvisional(seen bool) {
 	s.phaseMu.Lock()
 	s.firstProvisional = seen
+	s.signalPhaseChange()
 	s.phaseMu.Unlock()
 }
 
