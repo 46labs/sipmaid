@@ -53,6 +53,14 @@ type Collector struct {
 	rtcpSourceSSRCsSent map[uint32]int
 	sumSqSent           float64
 	countSent           int64
+
+	// DTMF (RFC 4733 telephone-event) receive-side aggregation.
+	// dtmfIndex maps (SSRC, RTP timestamp) → position in dtmfEvents so
+	// repeated packets for the same digit update an existing entry
+	// rather than appending duplicates. dtmfEvents preserves insertion
+	// order for the Stats snapshot.
+	dtmfIndex  map[dtmfEventKey]int
+	dtmfEvents []DTMFEvent
 }
 
 // New returns a new Collector for the named participant.
@@ -63,6 +71,7 @@ func New(participant string) *Collector {
 		ssrcSent:            make(map[uint32]struct{}),
 		rtcpSourceSSRCsRecv: make(map[uint32]int),
 		rtcpSourceSSRCsSent: make(map[uint32]int),
+		dtmfIndex:           make(map[dtmfEventKey]int),
 	}
 }
 
@@ -126,6 +135,11 @@ func (c *Collector) Stats() Stats {
 		sourcesSent[k] = v
 	}
 
+	// Defensive copy of the DTMF events slice so callers can't mutate
+	// the Collector's internal log through the snapshot.
+	dtmfEvents := make([]DTMFEvent, len(c.dtmfEvents))
+	copy(dtmfEvents, c.dtmfEvents)
+
 	return Stats{
 		Participant:     c.participant,
 		Duration:        dur,
@@ -141,12 +155,15 @@ func (c *Collector) Stats() Stats {
 		EnergySent:      energySent,
 		CNDetected:      c.cnDetected,
 		Clipping:        c.clipping,
+		DTMFEvents:      dtmfEvents,
 	}
 }
 
 // OnRTPRead handles an inbound RTP packet.
 // It tracks SSRC, packet count, energy (ulaw only), CN detection (PT 13),
-// and clipping (first 200ms, threshold ±7800).
+// clipping (first 200ms, threshold ±7800), and DTMF telephone-events
+// (cluster 5 #4 — heuristic detection on dynamic PT 96-127 with a
+// valid 4-byte payload shape).
 func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -177,6 +194,41 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 			}
 		}
 	}
+
+	// DTMF telephone-event aggregation. parseDTMFEvents returns nil
+	// for any payload that doesn't match the RFC 4733 shape — including
+	// the static PTs above (ulaw=0, CN=13) — so this is mutually
+	// exclusive with the energy / CN paths above. RFC 4733 §2.5 allows
+	// multiple events packed in one packet; recordDTMFLocked keys on
+	// (SSRC, RTP timestamp), so packed blocks collapse into a single
+	// stored DTMFEvent (Duration = max across blocks, EndOfEvent
+	// latches if any block sets it). This is faithful to §2.5.1's
+	// redundancy use case (the documented intent) and lossy for the
+	// hypothetical multi-distinct-digit case (out of scope for
+	// cluster-5 cert — see plan decision record).
+	for _, ev := range parseDTMFEvents(pkt) {
+		c.recordDTMFLocked(ev)
+	}
+}
+
+// recordDTMFLocked appends a new DTMF event or updates an existing one
+// keyed by (SSRC, RTP timestamp). Subsequent packets for the same key
+// update Duration (taking the larger value) and latch EndOfEvent once
+// the E bit is seen. Caller must hold c.mu.
+func (c *Collector) recordDTMFLocked(ev DTMFEvent) {
+	key := dtmfEventKey{ssrc: ev.SSRC, timestamp: ev.StartTimestamp}
+	if idx, ok := c.dtmfIndex[key]; ok {
+		existing := &c.dtmfEvents[idx]
+		if ev.Duration > existing.Duration {
+			existing.Duration = ev.Duration
+		}
+		if ev.EndOfEvent {
+			existing.EndOfEvent = true
+		}
+		return
+	}
+	c.dtmfEvents = append(c.dtmfEvents, ev)
+	c.dtmfIndex[key] = len(c.dtmfEvents) - 1
 }
 
 // OnRTPWrite handles an outbound RTP packet.

@@ -135,6 +135,18 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 			Actual: fmt.Sprintf("cn_detected=%v", stats.CNDetected),
 		}
 
+	case "dtmf_telephone_event":
+		// Cluster 5 #4: passes when at least one RFC 4733 telephone-
+		// event was observed on the receive side. The Collector's
+		// heuristic detection (dynamic PT 96-127 + 4-byte payload
+		// shape) already enforces the "PT range" half of the check
+		// upstream, so this evaluator only needs to verify presence.
+		return assert.Result{
+			Rule:   rule,
+			Passed: len(stats.DTMFEvents) > 0,
+			Actual: fmt.Sprintf("dtmf_event_count=%d", len(stats.DTMFEvents)),
+		}
+
 	case "rtcp_passthrough", "rtcp_terminated":
 		return assert.Result{
 			Rule:   rule,

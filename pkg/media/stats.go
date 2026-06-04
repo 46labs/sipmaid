@@ -26,6 +26,25 @@ func (c RTCPTypeCounts) Total() int {
 	return c.SR + c.RR + c.SDES + c.BYE + c.PLI + c.FIR + c.NACK + c.Other
 }
 
+// DTMFEvent is one telephone-event (RFC 4733 / RFC 2833) digit observed
+// on the receive side. Multiple RTP packets carrying the same digit
+// (start + intermediate + end packets with the same RTP timestamp)
+// collapse into a single DTMFEvent entry; Duration tracks the largest
+// value reported across those packets, and EndOfEvent latches true when
+// the final (E=1) packet is seen.
+//
+// Cluster 5 #4: enables `@assert.media dtmf_telephone_event` checks
+// against the MS Teams DR SBC cert plan (RFC 2833 DTMF cells).
+type DTMFEvent struct {
+	Event          uint8  // event code: 0-9='0'-'9', 10='*', 11='#', 12-15='A'-'D', 16=flash
+	Duration       uint16 // duration in RTP timebase (typically 8000 Hz)
+	EndOfEvent     bool   // true once the final packet for this event was observed
+	Volume         uint8  // dBm0 absolute value (0-63)
+	SSRC           uint32 // sender SSRC
+	StartTimestamp uint32 // RTP timestamp shared by every packet of the event
+	PayloadType    uint8  // dynamic PT used by this stream (96-127)
+}
+
 // Stats is a snapshot of accumulated media statistics for one participant leg.
 type Stats struct {
 	Participant string
@@ -50,4 +69,10 @@ type Stats struct {
 	EnergySent      float64
 	CNDetected      bool
 	Clipping        bool
+
+	// DTMFEvents is the receive-side telephone-event log for this leg
+	// (cluster 5 #4). Insertion order is preserved: the first time a
+	// new (SSRC, StartTimestamp) pair is seen the event is appended;
+	// subsequent packets for the same pair update the existing entry.
+	DTMFEvents []DTMFEvent
 }

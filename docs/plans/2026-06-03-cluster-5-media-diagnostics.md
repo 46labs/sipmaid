@@ -31,8 +31,8 @@ target.
 |---|-----------|--------------|------------|--------|
 | 1 | RTCP type parsing (SR / RR / SDES / BYE / PSFB / RTPFB) — replace counter-only with `pion/rtcp` type-aware parsing | #10 foundation | — | **SHIPPED** main `4d3d6c4` (was `9f28926`) |
 | 2 | `@assert.media.*` operator surface — expose current 8 checks + new RTCP-type checks + SDES SDP-shape as scenario-level annotations | #7, #9, #10 | 1 | **SHIPPED** main `4d3d6c4` (was `2a2e23a` + `1c7197d`) |
-| 3 | pcap export (`gopacket`, libpcap format) — SIP + RTP + RTCP capture per-test under `results/<test>/capture.pcap` | roadmap D4, cross-cutting debug | — | **IN PROGRESS** on `feat/cluster-5-remainder` |
-| 4 | DTMF telephone-event (RFC 2833) — receive-side detect + event-code parse; track per-event log on Collector | #13 | — | not started |
+| 3 | pcap export (`gopacket`, libpcap format) — SIP + RTP + RTCP capture per-test under `results/<test>/capture.pcap` | roadmap D4, cross-cutting debug | — | **SHIPPED** `a66ebe8` on `feat/cluster-5-remainder` |
+| 4 | DTMF telephone-event (RFC 2833) — receive-side detect + event-code parse; track per-event log on Collector | #13 | — | **IN PROGRESS** on `feat/cluster-5-remainder` (uncommitted) |
 | 5 | Comfort noise generation — extend the detect-only CN path to also send CN packets during silence windows | #14 | — | not started |
 | 6 | SRTCP type-aware parsing — distinguish from SRTP, count separately, expose as `srtcp_recv` / `srtcp_sent` on Stats | #8 partial, #12 partial | 1 | not started |
 | 7 | rtcp-mux transport validation — assert RTCP arrives on RTP port when peer offers mux; today only SDP-attribute is asserted | #11 | 1 | not started |
@@ -133,6 +133,28 @@ within the independent set.
 - Files: `pkg/media/{stats,collector,evaluate}.go`.
 - Codex review prompt: "RFC 2833 says payload type is dynamic (96-127). Does the collector handle the case where the negotiated PT is read from SDP `a=rtpmap` rather than hardcoded, and where re-INVITE renegotiates the PT mid-call?"
 
+<<<<<<< sdp-pt-plumbing
+**Decision (2026-06-04, codex round 5)**: heuristic dynamic-PT detection
+chosen over SDP `a=rtpmap` plumbing. Detection accepts any PT in 96-127
+with a payload that is a positive multiple of 4 bytes and a valid
+telephone-event shape in every block. Re-INVITE PT renegotiation
+naturally works because detection isn't pinned to a specific PT.
+
+Trade-off: a non-DTMF dynamic-PT stream whose payload happens to
+satisfy the shape filters (4-byte chunks + reserved-bit clear + event
+0-16) would false-positive. Realistic candidates: RFC 3389 CN
+remapped to a dynamic PT (rare), or synthetic test traffic
+inadvertently using PT 101 with small payloads. RED (RFC 2198) is
+naturally excluded (F-bit forces byte-0 ≥ 0x80, exceeds event max).
+Standard Opus DTX is 1-2 bytes, not 4.
+
+Hybrid escalation (SDP-plumbed PT with heuristic fallback) is the
+right move if a real cert scenario surfaces a false positive. For
+cluster-5 cert scope — which uses PT 101 with real telephone-event
+payloads — the heuristic is sufficient.
+=======
+>>>>>>> sdp-pt-plumbing
+
 ### #5 Comfort noise generation
 
 - Extend the RTP send path to emit CN (PT 13) packets at a configurable interval during silence windows.
@@ -223,13 +245,14 @@ with zero BLOCKER and zero HIGH.
 
 ### Codex Review Cycles
 
-Four codex rounds against this body of work so far:
+Five codex rounds against this body of work so far:
 - Round 1 (in-progress review of sub-cycle #1): 1 BLOCKER + 2 HIGH + 1 MEDIUM + 1 LOW. All addressed before commit `9f28926`.
 - Round 2 (in-progress review of sub-cycle #2): 1 HIGH + 1 MEDIUM + 2 LOW. All addressed before commit `2a2e23a`.
 - Round 3 (completeness review against committed `9f28926` + `2a2e23a`): 1 HIGH (the structural defect in `matchRTCPPassthrough` that prior rounds missed because they reviewed in-progress trees, not committed state) + 1 MEDIUM (asymmetric §11.3.6 cells) + 3 LOW. HIGH and LOWs landed in `1c7197d`; MEDIUM documented as a known limitation, deferred.
 - Round 4 (in-progress review of sub-cycle #3 on `feat/cluster-5-remainder`): 2 BLOCKER + 1 HIGH + 4 MEDIUM + 4 LOW. **BLOCKER 1** (SIP-over-TCP/TLS scenarios wrote fake-UDP SIP frames into pcap) — fixed by gating `captureSIPMessage` on UDP transport. **BLOCKER 2** (SRTP scenarios recorded decrypted RTP/RTCP as plaintext) — fixed by skipping RTP/RTCP capture when `d.cfg.SRTP != ""`; carry-over to sub-cycle #8 for encrypted-on-wire recording. **HIGH 1** (wildcard bind 0.0.0.0:NNNN → pcap shows source as 0.0.0.0) — documented in `pkg/endpoint/capture.go` package doc; real fix needs server-socket plumbing, deferred. **MEDIUM 1** (RTCP port = RTP+1 wrong for mux) — carry-over to sub-cycle #7. **MEDIUM 2** (race on `captureWriter` field) — fixed by switching to `atomic.Pointer[capture.Writer]`. **MEDIUM 3** (late SetCapture didn't rebuild observer chain) — fixed; SetCapture now mirrors SetRTPObserver's rebuild path. **MEDIUM 4** (auto-200 to matched-INVITE CANCEL missing) — documented; same gap as msgLog, no sipgo hook. **LOW 1** (defer-close in run.go) — fixed. **LOW 2/3** (SIP capture before transport send) — documented as intentional msgLog-symmetric semantic. **LOW 4** (`@capture` value validation) — kept as warning rather than fatal.
+- Round 5 (in-progress review of sub-cycle #4 on `feat/cluster-5-remainder`): 1 HIGH + 2 MEDIUM + 3 LOW. **HIGH 1** (heuristic dynamic-PT DTMF detection false-positive surface) — reconciled at MEDIUM-documented for cluster-5 scope (cert scenarios use PT 101 with real telephone-event payloads; mixed-codec dynamic-PT collisions are out of scope). Hybrid SDP-plumbed-PT detection logged as carry-over for the case where a real cert scenario surfaces a collision. **MEDIUM 1** (packed multi-event payloads per RFC 4733 §2.5 were rejected) — fixed; `parseDTMFEvents` iterates 4-byte blocks. **MEDIUM 2** (no live diago integration test for DTMF) — added `TestDiago_DTMF_DetectedThroughObserver` in `pkg/endpoint/diago_dtmf_test.go`. **LOW 1** (timestamp-collision diagnostics) — deferred. **LOW 2** (R-bit rejection technically non-conformant per §2.3.1) — kept as heuristic discriminator with inline doc explaining intent. **LOW 3** (test cleanup) — fixed; renamed `TestOnRTPRead_DTMF_PTAboveDynamicRange_Rejected` to `_StaticAndOutOfRangePT_Rejected`, removed dead `_ = c`. Plan decision record added (heuristic vs SDP-plumbed PT trade-off).
 
-Key takeaway from round 3 (carried into round 4): codex review against in-progress trees catches local diff defects but misses structural assumptions about the full wire-path behavior. Round 4 incorporated the completeness lens from the start and surfaced the TLS/SRTP false-data BLOCKERs that a pure-diff review would have missed. The per-sub-cycle convergence pattern is now the standard for #3-#9.
+Key takeaway from round 3 (carried into rounds 4 + 5): codex review against in-progress trees catches local diff defects but misses structural assumptions about the full wire-path behavior. Round 4 incorporated the completeness lens from the start and surfaced the TLS/SRTP false-data BLOCKERs. Round 5 caught the packed-payload spec gap and a missing integration test that the unit-only review trajectory would have shipped without. The per-sub-cycle convergence pattern is now the standard for #3-#9.
 
 ### Cert §11.3.6 Coverage (transcoding × trunk_rtcp matrix)
 

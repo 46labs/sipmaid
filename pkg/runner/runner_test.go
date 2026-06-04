@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -143,6 +146,51 @@ func TestRunnerMediaStep(t *testing.T) {
 	if len(result.Steps) != 1 {
 		t.Errorf("expected 1 step result, got %d", len(result.Steps))
 	}
+}
+
+// TestRunnerMediaCheck_DTMFTelephoneEvent pins cluster-5 #4 single-leg
+// assertion routing through the runner pipeline: a media step with
+// @assert.media dtmf_telephone_event on a controlled participant
+// must reach EvaluateCheck and produce ONE assertion result. Mock
+// endpoints carry no RTP, so the assertion fails with
+// "dtmf_event_count=0" — that itself proves the runner constructed a
+// Collector, wired the observer, and called the single-leg evaluator
+// without misrouting to EvaluateCrossLegCheck.
+func TestRunnerMediaCheck_DTMFTelephoneEvent(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-dtmf",
+		Timeout: 10 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  50 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "UAS", Checks: []string{"dtmf_telephone_event"}},
+					},
+				}},
+		},
+	}
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": endpoint.NewMock("UAC"),
+		"UAS": endpoint.NewMock("UAS"),
+	}, nil)
+	result := r.Run(context.Background())
+
+	require.Len(t, result.Assertions, 1,
+		"single-leg dtmf check must produce exactly one assertion result")
+	ar := result.Assertions[0]
+	assert.False(t, ar.Result.Passed, "mock RTP plane has no DTMF events; check must fail")
+	assert.Contains(t, ar.Result.Actual, "dtmf_event_count=0",
+		"actual field must reflect zero observed events, not a routing error")
+	assert.Empty(t, ar.Result.Error,
+		"single-leg routing must not surface an EvaluateCrossLegCheck error")
 }
 
 // TestRunnerMediaCrossLegCheck_TwoParticipants pins the cluster-5 #2
