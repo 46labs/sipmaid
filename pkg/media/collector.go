@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/zaf/g711"
 )
@@ -36,28 +37,32 @@ type Collector struct {
 	stopAt  time.Time
 
 	// inbound tracking
-	ssrcRecv    map[uint32]struct{}
-	packetsRecv int
-	rtcpRecv    int
-	sumSqRecv   float64
-	countRecv   int64
-	cnDetected  bool
-	clipping    bool
+	ssrcRecv            map[uint32]struct{}
+	packetsRecv         int
+	rtcpRecv            RTCPTypeCounts
+	rtcpSourceSSRCsRecv map[uint32]int
+	sumSqRecv           float64
+	countRecv           int64
+	cnDetected          bool
+	clipping            bool
 
 	// outbound tracking
-	ssrcSent    map[uint32]struct{}
-	packetsSent int
-	rtcpSent    int
-	sumSqSent   float64
-	countSent   int64
+	ssrcSent            map[uint32]struct{}
+	packetsSent         int
+	rtcpSent            RTCPTypeCounts
+	rtcpSourceSSRCsSent map[uint32]int
+	sumSqSent           float64
+	countSent           int64
 }
 
 // New returns a new Collector for the named participant.
 func New(participant string) *Collector {
 	return &Collector{
-		participant: participant,
-		ssrcRecv:    make(map[uint32]struct{}),
-		ssrcSent:    make(map[uint32]struct{}),
+		participant:         participant,
+		ssrcRecv:            make(map[uint32]struct{}),
+		ssrcSent:            make(map[uint32]struct{}),
+		rtcpSourceSSRCsRecv: make(map[uint32]int),
+		rtcpSourceSSRCsSent: make(map[uint32]int),
 	}
 }
 
@@ -110,19 +115,32 @@ func (c *Collector) Stats() Stats {
 		energySent = math.Sqrt(c.sumSqSent / float64(c.countSent))
 	}
 
+	// Defensive copies of the RTCP-source maps so callers can't mutate
+	// collector internals through the snapshot.
+	sourcesRecv := make(map[uint32]int, len(c.rtcpSourceSSRCsRecv))
+	for k, v := range c.rtcpSourceSSRCsRecv {
+		sourcesRecv[k] = v
+	}
+	sourcesSent := make(map[uint32]int, len(c.rtcpSourceSSRCsSent))
+	for k, v := range c.rtcpSourceSSRCsSent {
+		sourcesSent[k] = v
+	}
+
 	return Stats{
-		Participant: c.participant,
-		Duration:    dur,
-		SSRCRecv:    ssrcRecv,
-		SSRCSent:    ssrcSent,
-		PacketsRecv: c.packetsRecv,
-		PacketsSent: c.packetsSent,
-		RTCPRecv:    c.rtcpRecv,
-		RTCPSent:    c.rtcpSent,
-		EnergyRecv:  energyRecv,
-		EnergySent:  energySent,
-		CNDetected:  c.cnDetected,
-		Clipping:    c.clipping,
+		Participant:     c.participant,
+		Duration:        dur,
+		SSRCRecv:        ssrcRecv,
+		SSRCSent:        ssrcSent,
+		PacketsRecv:     c.packetsRecv,
+		PacketsSent:     c.packetsSent,
+		RTCPRecv:        c.rtcpRecv,
+		RTCPSent:        c.rtcpSent,
+		RTCPSourcesRecv: sourcesRecv,
+		RTCPSourcesSent: sourcesSent,
+		EnergyRecv:      energyRecv,
+		EnergySent:      energySent,
+		CNDetected:      c.cnDetected,
+		Clipping:        c.clipping,
 	}
 }
 
@@ -179,16 +197,107 @@ func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	}
 }
 
-// OnRTCPRead increments the inbound RTCP packet counter.
-func (c *Collector) OnRTCPRead() {
+// OnRTCPRead handles an inbound RTCP packet. The packet's runtime type is
+// inspected and the corresponding per-type counter is incremented; the
+// source SSRC (or set of SSRCs for SDES/BYE) is also tracked so the
+// cross-leg passthrough check can require SSRC continuity.
+//
+// Diago's RTCP read path (emiago/diago v0.28.0 media/rtp_parse.go:105)
+// only constructs SR/RR/SDES/BYE; every other type — including PLI/FIR
+// (PSFB=206) and NACK (RTPFB=205) — arrives as *rtcp.RawPacket. The
+// raw bytes are decoded via Header() + offset-4 SenderSSRC lookup so
+// feedback packets are not silently misfiled into Other.
+func (c *Collector) OnRTCPRead(pkt rtcp.Packet) {
 	c.mu.Lock()
-	c.rtcpRecv++
+	bumpRTCPCount(&c.rtcpRecv, c.rtcpSourceSSRCsRecv, pkt)
 	c.mu.Unlock()
 }
 
-// OnRTCPWrite increments the outbound RTCP packet counter.
-func (c *Collector) OnRTCPWrite() {
+// OnRTCPWrite handles an outbound RTCP packet. Symmetric to OnRTCPRead.
+func (c *Collector) OnRTCPWrite(pkt rtcp.Packet) {
 	c.mu.Lock()
-	c.rtcpSent++
+	bumpRTCPCount(&c.rtcpSent, c.rtcpSourceSSRCsSent, pkt)
 	c.mu.Unlock()
+}
+
+// bumpRTCPCount routes pkt to the matching counter on cs by runtime
+// type. *rtcp.RawPacket is decoded via the wire header to recover the
+// PSFB/RTPFB feedback types diago does not type-promote. Caller must
+// hold the Collector lock.
+func bumpRTCPCount(cs *RTCPTypeCounts, sources map[uint32]int, pkt rtcp.Packet) {
+	switch p := pkt.(type) {
+	case *rtcp.SenderReport:
+		cs.SR++
+		trackSource(sources, p.SSRC)
+	case *rtcp.ReceiverReport:
+		cs.RR++
+		trackSource(sources, p.SSRC)
+	case *rtcp.SourceDescription:
+		cs.SDES++
+		for _, ch := range p.Chunks {
+			trackSource(sources, ch.Source)
+		}
+	case *rtcp.Goodbye:
+		cs.BYE++
+		for _, s := range p.Sources {
+			trackSource(sources, s)
+		}
+	case *rtcp.PictureLossIndication:
+		cs.PLI++
+		trackSource(sources, p.SenderSSRC)
+	case *rtcp.FullIntraRequest:
+		cs.FIR++
+		trackSource(sources, p.SenderSSRC)
+	case *rtcp.TransportLayerNack:
+		cs.NACK++
+		trackSource(sources, p.SenderSSRC)
+	case *rtcp.RawPacket:
+		// Diago hands feedback packets through as raw bytes. Decode
+		// the header to route, and extract SenderSSRC from offset 4
+		// for PSFB/RTPFB per RFC 4585 §6.1 packet shape.
+		raw := []byte(*p)
+		if len(raw) < 8 {
+			cs.Other++
+			return
+		}
+		var h rtcp.Header
+		if err := h.Unmarshal(raw); err != nil {
+			cs.Other++
+			return
+		}
+		senderSSRC := uint32(raw[4])<<24 | uint32(raw[5])<<16 | uint32(raw[6])<<8 | uint32(raw[7])
+		switch h.Type {
+		case rtcp.TypePayloadSpecificFeedback: // RFC 4585 §6.3 (PSFB)
+			switch h.Count { // FMT field shares the header Count slot
+			case rtcp.FormatPLI:
+				cs.PLI++
+				trackSource(sources, senderSSRC)
+			case rtcp.FormatFIR:
+				cs.FIR++
+				trackSource(sources, senderSSRC)
+			default:
+				cs.Other++
+			}
+		case rtcp.TypeTransportSpecificFeedback: // RFC 4585 §6.2 (RTPFB)
+			// FMT=1 is Generic NACK; other FMTs (TMMBR, etc.) fall through.
+			if h.Count == 1 {
+				cs.NACK++
+				trackSource(sources, senderSSRC)
+			} else {
+				cs.Other++
+			}
+		default:
+			cs.Other++
+		}
+	default:
+		cs.Other++
+	}
+}
+
+func trackSource(m map[uint32]int, ssrc uint32) {
+	if ssrc == 0 {
+		// SSRC 0 is "no contributing source" / unknown — don't track.
+		return
+	}
+	m[ssrc]++
 }

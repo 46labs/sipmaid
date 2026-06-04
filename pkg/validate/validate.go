@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/generate"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -57,8 +58,10 @@ var validMediaProperties = map[string]bool{
 var validMediaChecks = map[string]bool{
 	"ssrc_stable": true, "ssrc_nonzero": true, "bidirectional": true,
 	"no_clipping": true, "cn_present": true, "rtcp_present": true,
-	"rtcp_generated": true, "rtcp_passthrough": true, "rtcp_mux": true,
-	"srtcp_present": true,
+	"rtcp_generated": true, "rtcp_passthrough": true, "rtcp_terminated": true,
+	"rtcp_absent": true, "rtcp_mux": true, "srtcp_present": true,
+	"rtcp_sr_present": true, "rtcp_rr_present": true,
+	"rtcp_pli_present": true, "rtcp_fir_present": true, "rtcp_nack_present": true,
 }
 
 // validTLSSubjectOps maps TLS assertion subjects to their valid operators.
@@ -329,6 +332,22 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 							Line:    lineHint,
 							Rule:    "media_assert_check",
 							Message: fmt.Sprintf("step %d: unknown media check %q in @assert.media %s", i, check, mar.Participant),
+						})
+						continue
+					}
+					// Cross-leg checks (rtcp_passthrough, rtcp_terminated)
+					// compare TWO participants' collectors. A scenario that
+					// targets a single named participant for a cross-leg
+					// check is malformed — reject at validate time rather
+					// than emit a runner-time arity error.
+					if mediapkg.IsCrossLegCheck(check) && mar.Participant != "both" {
+						errs = append(errs, Error{
+							Line: lineHint,
+							Rule: "media_assert_crossleg_arity",
+							Message: fmt.Sprintf(
+								"step %d: cross-leg check %q requires '@assert.media both %s', not a single participant (%s)",
+								i, check, check, mar.Participant,
+							),
 						})
 					}
 				}

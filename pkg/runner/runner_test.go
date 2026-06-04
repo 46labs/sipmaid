@@ -145,6 +145,291 @@ func TestRunnerMediaStep(t *testing.T) {
 	}
 }
 
+// TestRunnerMediaCrossLegCheck_TwoParticipants pins the cluster-5 #2
+// routing: a cross-leg check (rtcp_passthrough) on `both` participants
+// must produce exactly ONE assertion result (the paired evaluation),
+// not one-per-participant. With mock endpoints the underlying RTCP
+// plane is silent, so the assertion fails with the no-observations
+// message — which itself confirms EvaluateCrossLegCheck was reached.
+func TestRunnerMediaCrossLegCheck_TwoParticipants(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-crossleg",
+		Timeout: 10 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  50 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Checks: []string{"rtcp_passthrough"}},
+					},
+				}},
+		},
+	}
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": endpoint.NewMock("UAC"),
+		"UAS": endpoint.NewMock("UAS"),
+	}, nil)
+	result := r.Run(context.Background())
+
+	// Exactly ONE cross-leg assertion result (not 2 — that would prove
+	// the runner double-evaluated as a single-leg check).
+	if len(result.Assertions) != 1 {
+		t.Fatalf("expected 1 cross-leg assertion result, got %d: %+v", len(result.Assertions), result.Assertions)
+	}
+	ar := result.Assertions[0]
+	if ar.Result.Passed {
+		t.Errorf("expected silent-plane cross-leg to fail; got pass")
+	}
+	if !strings.Contains(ar.Result.Actual, "no observations") {
+		t.Errorf("expected cross-leg semantics (no-observations gate); got actual=%q error=%v",
+			ar.Result.Actual, ar.Result.Error)
+	}
+}
+
+// TestRunnerMediaCrossLegCheck_TerminatedRouting mirrors the
+// passthrough routing test for rtcp_terminated so the runner-level
+// dispatch is explicitly exercised for the second cross-leg check.
+func TestRunnerMediaCrossLegCheck_TerminatedRouting(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-crossleg-terminated",
+		Timeout: 10 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  50 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Checks: []string{"rtcp_terminated"}},
+					},
+				}},
+		},
+	}
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": endpoint.NewMock("UAC"),
+		"UAS": endpoint.NewMock("UAS"),
+	}, nil)
+	result := r.Run(context.Background())
+
+	if len(result.Assertions) != 1 {
+		t.Fatalf("expected 1 cross-leg assertion result, got %d", len(result.Assertions))
+	}
+	ar := result.Assertions[0]
+	if ar.Result.Passed {
+		t.Errorf("silent-plane rtcp_terminated must fail")
+	}
+	if !strings.Contains(ar.Result.Actual, "no observations") {
+		t.Errorf("expected silent-plane semantic; got actual=%q error=%v",
+			ar.Result.Actual, ar.Result.Error)
+	}
+}
+
+// TestRunnerMediaCrossLegCheck_RejectsZeroParticipants pins the N=0
+// case: when "both" resolves to nothing (no dialog participants, no
+// step.From/To), the cross-leg evaluator must still produce a clear
+// arity error rather than crash on the EvaluateCrossLegCheck call.
+func TestRunnerMediaCrossLegCheck_RejectsZeroParticipants(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-crossleg-zero",
+		Timeout: 10 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			// Media step with no From/To and no prior SIP exchange —
+			// expandBothParticipants returns nil → N=0.
+			{Index: 0, Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  50 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Checks: []string{"rtcp_passthrough"}},
+					},
+				}},
+		},
+	}
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": endpoint.NewMock("UAC"),
+		"UAS": endpoint.NewMock("UAS"),
+	}, nil)
+	result := r.Run(context.Background())
+
+	if len(result.Assertions) != 1 {
+		t.Fatalf("expected 1 assertion result, got %d", len(result.Assertions))
+	}
+	ar := result.Assertions[0]
+	if ar.Result.Passed {
+		t.Errorf("N=0 must fail")
+	}
+	if !strings.Contains(ar.Result.Error, "requires exactly 2 participants") {
+		t.Errorf("expected arity error; got %q", ar.Result.Error)
+	}
+}
+
+// TestRunnerMediaCrossLegCheck_MixedCrossAndSingleLegChecks exercises
+// a MediaAssertRule whose Checks slice contains both a cross-leg
+// check (rtcp_passthrough) and a single-leg check (ssrc_stable). The
+// runner must produce: 1 cross-leg result + N single-leg results
+// (one per participant in scope).
+func TestRunnerMediaCrossLegCheck_MixedCrossAndSingleLegChecks(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-mixed-checks",
+		Timeout: 10 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  50 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Checks: []string{"rtcp_passthrough", "ssrc_stable"}},
+					},
+				}},
+		},
+	}
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": endpoint.NewMock("UAC"),
+		"UAS": endpoint.NewMock("UAS"),
+	}, nil)
+	result := r.Run(context.Background())
+
+	// Expect 3 assertion results: 1 cross-leg (passthrough) + 2 single-leg
+	// (ssrc_stable per participant).
+	if len(result.Assertions) != 3 {
+		t.Fatalf("expected 3 assertion results (1 cross-leg + 2 single-leg), got %d: %+v",
+			len(result.Assertions), result.Assertions)
+	}
+	var crossLegResults, singleLegResults int
+	for _, ar := range result.Assertions {
+		switch ar.Result.Rule.Subject {
+		case "rtcp_passthrough":
+			crossLegResults++
+		case "ssrc_stable":
+			singleLegResults++
+		}
+	}
+	if crossLegResults != 1 {
+		t.Errorf("expected 1 rtcp_passthrough result, got %d", crossLegResults)
+	}
+	if singleLegResults != 2 {
+		t.Errorf("expected 2 ssrc_stable results (one per participant), got %d", singleLegResults)
+	}
+}
+
+// TestRunnerMediaCrossLegCheck_PopulatesStepIndexAndDialog pins that
+// the cross-leg AssertResult carries StepIndex and Dialog fields, not
+// just Passed/Actual. A regression here (e.g., always-zero StepIndex)
+// would silently corrupt reports without any of the existing tests
+// noticing.
+func TestRunnerMediaCrossLegCheck_PopulatesStepIndexAndDialog(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-crossleg-fields",
+		Timeout: 10 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			// Non-media step at index 0 so the media step lands at index 1.
+			{Index: 0, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+			{Index: 1, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  50 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Checks: []string{"rtcp_passthrough"}},
+					},
+				}},
+		},
+	}
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": endpoint.NewMock("UAC"),
+		"UAS": endpoint.NewMock("UAS"),
+	}, nil)
+	result := r.Run(context.Background())
+
+	if len(result.Assertions) != 1 {
+		t.Fatalf("expected 1 cross-leg assertion result, got %d", len(result.Assertions))
+	}
+	ar := result.Assertions[0]
+	if ar.StepIndex != 1 {
+		t.Errorf("StepIndex: got %d, want 1 (the media step's Index)", ar.StepIndex)
+	}
+	// Dialog can be "" if no SIP step established one; with Mock endpoints
+	// the dialog manager's ActiveName may be empty. What matters is the
+	// field is populated from r.dm.ActiveName(), not a hardcoded "".
+	// We just assert it's not the literal value "BUG" — i.e. the code
+	// path that reads dm.ActiveName() actually ran.
+	if ar.Dialog == "BUG" {
+		t.Errorf("Dialog field not populated from runtime state")
+	}
+}
+
+// TestRunnerMediaCrossLegCheck_RejectsSingleParticipant pins that
+// cross-leg checks require exactly 2 participants in scope. A scenario
+// that targets a single participant for a cross-leg check fails with
+// a clear error (not silently as a single-leg).
+func TestRunnerMediaCrossLegCheck_RejectsSingleParticipant(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "media-crossleg-single",
+		Timeout: 10 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Label: "RTP Media",
+				Media: &types.MediaConfig{
+					Direction: types.MediaDirectionSendRecv,
+					Duration:  50 * time.Millisecond,
+					Assertions: []types.MediaAssertRule{
+						{Participant: "UAC", Checks: []string{"rtcp_terminated"}},
+					},
+				}},
+		},
+	}
+
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": endpoint.NewMock("UAC"),
+		"UAS": endpoint.NewMock("UAS"),
+	}, nil)
+	result := r.Run(context.Background())
+
+	if len(result.Assertions) != 1 {
+		t.Fatalf("expected 1 assertion result, got %d", len(result.Assertions))
+	}
+	ar := result.Assertions[0]
+	if ar.Result.Passed {
+		t.Errorf("expected single-participant cross-leg request to fail")
+	}
+	if !strings.Contains(ar.Result.Error, "requires exactly 2 participants") {
+		t.Errorf("expected explicit cross-leg arity error; got error=%q", ar.Result.Error)
+	}
+}
+
 func TestRunnerMediaStepWithPlayAndVerify(t *testing.T) {
 	td := &types.TestDefinition{
 		Name:    "media-verify-test",

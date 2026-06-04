@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -217,14 +218,219 @@ func TestClipping_NoStart_NotChecked(t *testing.T) {
 	assert.False(t, stats.Clipping, "clipping check requires Start() to be called")
 }
 
-func TestRTCPCounters(t *testing.T) {
+func TestRTCPCounters_PerType_TypedPackets(t *testing.T) {
 	c := media.New("alice")
-	c.OnRTCPRead()
-	c.OnRTCPRead()
-	c.OnRTCPWrite()
+	c.OnRTCPRead(&rtcp.SenderReport{SSRC: 0x1111})
+	c.OnRTCPRead(&rtcp.SenderReport{SSRC: 0x1111})
+	c.OnRTCPRead(&rtcp.ReceiverReport{SSRC: 0x2222})
+	c.OnRTCPRead(&rtcp.SourceDescription{Chunks: []rtcp.SourceDescriptionChunk{{Source: 0x3333}}})
+	c.OnRTCPRead(&rtcp.Goodbye{Sources: []uint32{0x4444}})
+	c.OnRTCPRead(&rtcp.PictureLossIndication{SenderSSRC: 0x5555})
+	c.OnRTCPRead(&rtcp.FullIntraRequest{SenderSSRC: 0x6666})
+	c.OnRTCPRead(&rtcp.TransportLayerNack{SenderSSRC: 0x7777})
+	c.OnRTCPWrite(&rtcp.SenderReport{SSRC: 0xDEAD})
 	stats := c.Stats()
-	assert.Equal(t, 2, stats.RTCPRecv)
-	assert.Equal(t, 1, stats.RTCPSent)
+
+	assert.Equal(t, 2, stats.RTCPRecv.SR)
+	assert.Equal(t, 1, stats.RTCPRecv.RR)
+	assert.Equal(t, 1, stats.RTCPRecv.SDES)
+	assert.Equal(t, 1, stats.RTCPRecv.BYE)
+	assert.Equal(t, 1, stats.RTCPRecv.PLI)
+	assert.Equal(t, 1, stats.RTCPRecv.FIR)
+	assert.Equal(t, 1, stats.RTCPRecv.NACK)
+	assert.Equal(t, 0, stats.RTCPRecv.Other)
+	assert.Equal(t, 8, stats.RTCPRecv.Total())
+
+	// Source SSRC tracking: every distinct SSRC from each typed packet
+	// gets recorded; the two SR{0x1111} reads collapse to one entry
+	// with count 2.
+	assert.Equal(t, 2, stats.RTCPSourcesRecv[0x1111], "SR ssrc 0x1111 seen twice")
+	assert.Equal(t, 1, stats.RTCPSourcesRecv[0x2222])
+	assert.Equal(t, 1, stats.RTCPSourcesRecv[0x3333])
+	assert.Equal(t, 1, stats.RTCPSourcesRecv[0x4444])
+	assert.Equal(t, 1, stats.RTCPSourcesRecv[0x5555])
+	assert.Equal(t, 1, stats.RTCPSourcesRecv[0x6666])
+	assert.Equal(t, 1, stats.RTCPSourcesRecv[0x7777])
+
+	assert.Equal(t, 1, stats.RTCPSent.SR)
+	assert.Equal(t, 1, stats.RTCPSent.Total())
+	assert.Equal(t, 1, stats.RTCPSourcesSent[0xDEAD])
+}
+
+// TestRTCPCounters_RawPacket_PSFB exercises the diago wire path: PSFB
+// and RTPFB packets arrive as *rtcp.RawPacket (diago v0.28.0 does not
+// type-promote them). The collector must decode the header and route.
+func TestRTCPCounters_RawPacket_PSFB(t *testing.T) {
+	c := media.New("alice")
+
+	// Build a real PLI packet via pion's Marshal, then re-wrap as RawPacket
+	// so we exercise the same shape diago hands to the collector.
+	plyPkt := &rtcp.PictureLossIndication{SenderSSRC: 0xABCD0001, MediaSSRC: 0xABCD0002}
+	plyBytes, err := plyPkt.Marshal()
+	require.NoError(t, err)
+	rawPLI := rtcp.RawPacket(plyBytes)
+	c.OnRTCPRead(&rawPLI)
+
+	firPkt := &rtcp.FullIntraRequest{SenderSSRC: 0xABCD0003, MediaSSRC: 0xABCD0004,
+		FIR: []rtcp.FIREntry{{SSRC: 0xABCD0004, SequenceNumber: 1}}}
+	firBytes, err := firPkt.Marshal()
+	require.NoError(t, err)
+	rawFIR := rtcp.RawPacket(firBytes)
+	c.OnRTCPRead(&rawFIR)
+
+	nackPkt := &rtcp.TransportLayerNack{SenderSSRC: 0xABCD0005, MediaSSRC: 0xABCD0006,
+		Nacks: []rtcp.NackPair{{PacketID: 100, LostPackets: 0}}}
+	nackBytes, err := nackPkt.Marshal()
+	require.NoError(t, err)
+	rawNACK := rtcp.RawPacket(nackBytes)
+	c.OnRTCPRead(&rawNACK)
+
+	stats := c.Stats()
+	assert.Equal(t, 1, stats.RTCPRecv.PLI, "PLI decoded from RawPacket")
+	assert.Equal(t, 1, stats.RTCPRecv.FIR, "FIR decoded from RawPacket")
+	assert.Equal(t, 1, stats.RTCPRecv.NACK, "NACK decoded from RawPacket")
+	assert.Equal(t, 0, stats.RTCPRecv.Other, "feedback types must not fall into Other")
+
+	assert.Equal(t, 1, stats.RTCPSourcesRecv[0xABCD0001], "PLI SenderSSRC tracked")
+	assert.Equal(t, 1, stats.RTCPSourcesRecv[0xABCD0003], "FIR SenderSSRC tracked")
+	assert.Equal(t, 1, stats.RTCPSourcesRecv[0xABCD0005], "NACK SenderSSRC tracked")
+}
+
+// TestRTCPCounters_RawPacket_Other confirms that truly unknown RTCP
+// types (e.g., APP) still land in Other rather than crashing.
+func TestRTCPCounters_RawPacket_Other(t *testing.T) {
+	c := media.New("alice")
+	// Empty RawPacket — too short for header parse, must go to Other.
+	short := rtcp.RawPacket{}
+	c.OnRTCPRead(&short)
+	stats := c.Stats()
+	assert.Equal(t, 1, stats.RTCPRecv.Other)
+}
+
+// TestRTCPCounters_RawPacket_MalformedHeader closes coverage of the
+// h.Unmarshal error branch in bumpRTCPCount: ≥8 bytes (long enough to
+// pass the len gate) but with an invalid RTCP version, forcing the
+// header parser to fail. Must increment Other, not panic.
+func TestRTCPCounters_RawPacket_MalformedHeader(t *testing.T) {
+	c := media.New("alice")
+	// Version 0 (top two bits of byte 0 = 00) — pion/rtcp Header.Unmarshal
+	// rejects this with errBadVersion.
+	bad := rtcp.RawPacket{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+	c.OnRTCPRead(&bad)
+	stats := c.Stats()
+	assert.Equal(t, 1, stats.RTCPRecv.Other, "malformed header must route to Other")
+}
+
+// rawRTCPHeader builds a minimal 8-byte RTCP header with the given
+// packet-type and FMT (Count slot). SSRC bytes 4-7 are zero. Used to
+// drive the PSFB/RTPFB FMT-routing branches.
+func rawRTCPHeader(pt uint8, fmt uint8) rtcp.RawPacket {
+	const version2 = 0x80
+	// First byte: V=2 (top 2 bits) + P=0 (1 bit) + Count/FMT (5 bits).
+	b0 := version2 | (fmt & 0x1F)
+	// Length = 1 word (4 bytes after header) so total = 8 bytes.
+	return rtcp.RawPacket{b0, pt, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00}
+}
+
+// TestRTCPCounters_RawPacket_UnknownPSFBFMT closes the default arm of
+// the PSFB FMT switch. PT 206 with FMT outside {1=PLI, 4=FIR} must
+// route to Other.
+func TestRTCPCounters_RawPacket_UnknownPSFBFMT(t *testing.T) {
+	c := media.New("alice")
+	// PT=206 (PSFB), FMT=2 (SLI — not handled), should land in Other.
+	pkt := rawRTCPHeader(206, 2)
+	c.OnRTCPRead(&pkt)
+	// PT=206, FMT=15 (reserved) — same.
+	pkt2 := rawRTCPHeader(206, 15)
+	c.OnRTCPRead(&pkt2)
+	stats := c.Stats()
+	assert.Equal(t, 2, stats.RTCPRecv.Other)
+	assert.Equal(t, 0, stats.RTCPRecv.PLI)
+	assert.Equal(t, 0, stats.RTCPRecv.FIR)
+}
+
+// TestRTCPCounters_RawPacket_UnknownRTPFBFMT closes the non-NACK arm
+// of the RTPFB switch. PT 205 with FMT ≠ 1 must route to Other.
+func TestRTCPCounters_RawPacket_UnknownRTPFBFMT(t *testing.T) {
+	c := media.New("alice")
+	pkt := rawRTCPHeader(205, 3) // TMMBR (RFC 5104) — not handled
+	c.OnRTCPRead(&pkt)
+	stats := c.Stats()
+	assert.Equal(t, 1, stats.RTCPRecv.Other)
+	assert.Equal(t, 0, stats.RTCPRecv.NACK)
+}
+
+// TestRTCPCounters_RawPacket_UnknownRTCPType closes the outer-default
+// arm — Header.Type that is neither PSFB nor RTPFB nor one of the
+// pre-typed types diago promotes.
+func TestRTCPCounters_RawPacket_UnknownRTCPType(t *testing.T) {
+	c := media.New("alice")
+	pkt := rawRTCPHeader(207, 0) // PT=207 (XR — Extended Reports)
+	c.OnRTCPRead(&pkt)
+	stats := c.Stats()
+	assert.Equal(t, 1, stats.RTCPRecv.Other)
+}
+
+// TestRTCPCounters_IgnoresZeroSourceSSRC pins the trackSource zero-SSRC
+// suppression: counters still increment, but RTCPSourcesRecv/Sent
+// must not record SSRC 0 (which means "no contributing source" in
+// RFC 3550 — tracking it would pollute the cross-leg continuity gate).
+func TestRTCPCounters_IgnoresZeroSourceSSRC(t *testing.T) {
+	c := media.New("alice")
+	c.OnRTCPRead(&rtcp.SenderReport{SSRC: 0})
+	c.OnRTCPWrite(&rtcp.SenderReport{SSRC: 0})
+	stats := c.Stats()
+	assert.Equal(t, 1, stats.RTCPRecv.SR, "counter still increments")
+	assert.Equal(t, 1, stats.RTCPSent.SR)
+	assert.Empty(t, stats.RTCPSourcesRecv, "SSRC 0 must not be tracked")
+	assert.Empty(t, stats.RTCPSourcesSent)
+}
+
+// TestRTCPCounters_RawPacket_PaddedPLI exercises a padded PSFB
+// fixture: P bit set in the header, padding bytes appended at the
+// tail. The SenderSSRC at offset 4 is stable regardless of padding,
+// so PLI must still be recognized and the source tracked.
+func TestRTCPCounters_RawPacket_PaddedPLI(t *testing.T) {
+	c := media.New("alice")
+	// Build a real PLI, then append 4 pad bytes and set the P bit.
+	pli := &rtcp.PictureLossIndication{SenderSSRC: 0xDADA0001, MediaSSRC: 0xDADA0002}
+	body, err := pli.Marshal()
+	require.NoError(t, err)
+	// Append 4 padding bytes (last byte = pad count per RFC 3550 §6.4).
+	padded := append([]byte{}, body...)
+	padded = append(padded, 0x00, 0x00, 0x00, 0x04)
+	// Set P bit (bit 5 of byte 0) and bump Length field (bytes 2-3) by
+	// 1 (additional word).
+	padded[0] |= 0x20
+	padded[2] = byte((len(padded)/4 - 1) >> 8)
+	padded[3] = byte(len(padded)/4 - 1)
+	raw := rtcp.RawPacket(padded)
+	c.OnRTCPRead(&raw)
+	stats := c.Stats()
+	assert.Equal(t, 1, stats.RTCPRecv.PLI, "padded PLI must still classify as PLI")
+	assert.Equal(t, 1, stats.RTCPSourcesRecv[0xDADA0001])
+}
+
+// TestStats_RTCPSourcesMapsAreDefensiveCopies pins that the maps
+// returned by Stats() are independent of the collector's internal
+// state — mutating the snapshot must not leak back, and the next
+// snapshot must reflect new ingestion not the test's mutation.
+func TestStats_RTCPSourcesMapsAreDefensiveCopies(t *testing.T) {
+	c := media.New("alice")
+	c.OnRTCPRead(&rtcp.SenderReport{SSRC: 0x1111})
+
+	s1 := c.Stats()
+	require.Equal(t, 1, s1.RTCPSourcesRecv[0x1111])
+	// Mutate the snapshot — must NOT bleed back.
+	s1.RTCPSourcesRecv[0x9999] = 99
+	s1.RTCPSourcesSent[0x8888] = 77
+
+	c.OnRTCPRead(&rtcp.SenderReport{SSRC: 0x2222})
+	s2 := c.Stats()
+	assert.NotContains(t, s2.RTCPSourcesRecv, uint32(0x9999), "mutation must not leak into collector")
+	assert.NotContains(t, s2.RTCPSourcesSent, uint32(0x8888))
+	assert.Equal(t, 1, s2.RTCPSourcesRecv[0x1111])
+	assert.Equal(t, 1, s2.RTCPSourcesRecv[0x2222])
 }
 
 func TestStats_IsSnapshot(t *testing.T) {

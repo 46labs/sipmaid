@@ -72,6 +72,61 @@ UAC->>DUT: INVITE
 UAC->>DUT: REFER
 ```
 
+### Transfer (REFER + NOTIFY + REPLACES)
+
+Blind and consultative transfers per RFC 5589. NOTIFY-driven subscription
+state machine tracks transferee progress via `message/sipfrag`. Supports
+the Profile T (Transferor) cert path:
+
+```
+UAS->>UAC: REFER
+%% @header Refer-To: <sip:c@target?Replaces=cid;to-tag=x;from-tag=y>
+UAC->>UAS: 202 Accepted
+UAC->>UAS: NOTIFY
+%% @header Subscription-State: active
+%% @body message/sipfrag SIP/2.0 100 Trying
+```
+
+### Reliable provisionals + UPDATE (PRACK / 100rel / RFC 3311)
+
+Carrier profiles (Teams DR, Webex Calling, Zoom Phone) drive 100rel
+advertisement and PRACK confirmation. UPDATE for in-dialog SDP
+renegotiation without a full re-INVITE. SDP O/A state machine per
+RFC 3264:
+
+```
+%% @reliable
+UAS->>UAC: 183 Session Progress
+UAC->>UAS: PRACK
+UAS->>UAC: 200 PRACK
+UAC->>UAS: UPDATE
+```
+
+### Forking
+
+Multi-target INVITE with multiple early dialogs (distinct To-tags),
+per-branch response routing. Required for cert §11.8 simring,
+delegates, and group call pickup tests:
+
+```
+UAS->>UAC: 180 Ringing
+%% @branch a
+UAS->>UAC: 180 Ringing
+%% @branch b
+UAS->>UAC: 200 OK
+%% @branch b
+```
+
+### STIR/SHAKEN
+
+Sign and verify the `Identity` header (RFC 8224) with ATIS-1000074
+attestation:
+
+```
+%% @stir.sign A +15551234567
+UAC->>DUT: INVITE
+```
+
 ### Assertion framework
 
 Assert on SIP headers, SDP attributes, TLS transport, and media streams:
@@ -87,7 +142,8 @@ Assert on SIP headers, SDP attributes, TLS transport, and media streams:
 
 Per-participant RTP/RTCP observation during media phases:
 - SSRC stability, packet counts, bidirectional audio energy
-- RTCP presence/generation detection
+- RTCP per-type counters (SR / RR / SDES / BYE / PLI / FIR / NACK)
+  with per-source-SSRC tracking for cross-leg passthrough analysis
 - Comfort noise (PT 13), clipping detection
 - Audio playback, recording, and cross-correlation comparison
 
@@ -150,15 +206,23 @@ Verify TLS version, cipher suite, and SNI on both client and server paths:
 
 ### Media checks
 
-| Check | Pass condition |
-|-------|---------------|
-| `ssrc_stable` | Single inbound SSRC observed |
-| `ssrc_nonzero` | All SSRCs are non-zero |
-| `bidirectional` | Audio energy in both directions |
-| `no_clipping` | No energy spike at call start |
-| `rtcp_present` | RTCP packets received |
-| `rtcp_generated` | RTCP packets sent |
-| `cn_present` | Comfort noise (PT 13) detected |
+| Check | Pass condition | Scope |
+|-------|---------------|-------|
+| `ssrc_stable` | Single inbound SSRC observed | single-leg |
+| `ssrc_nonzero` | All SSRCs are non-zero | single-leg |
+| `bidirectional` | Audio energy in both directions | single-leg |
+| `no_clipping` | No energy spike at call start | single-leg |
+| `rtcp_present` | RTCP packets received (any type) | single-leg |
+| `rtcp_generated` | RTCP packets sent (any type) | single-leg |
+| `rtcp_absent` | No RTCP packets received | single-leg |
+| `rtcp_sr_present` | At least one inbound Sender Report | single-leg |
+| `rtcp_rr_present` | At least one inbound Receiver Report | single-leg |
+| `rtcp_pli_present` | At least one inbound Picture Loss Indication (RFC 4585 PSFB) | single-leg |
+| `rtcp_fir_present` | At least one inbound Full Intra Request (RFC 5104 PSFB) | single-leg |
+| `rtcp_nack_present` | At least one inbound Generic NACK (RFC 4585 RTPFB) | single-leg |
+| `cn_present` | Comfort noise (PT 13) detected | single-leg |
+| `rtcp_passthrough` | SBC forwards SR/RR with same source SSRCs end-to-end | cross-leg (use `@assert.media both`) |
+| `rtcp_terminated` | SBC observed on both legs but with zero SSRC overlap (transcoding) | cross-leg (use `@assert.media both`) |
 
 ### DUT (device under test)
 

@@ -41,6 +41,114 @@ func TestInvalidDialogName(t *testing.T) {
 	assert.True(t, hasRule, "expected dialog_name error, got: %v", errs)
 }
 
+// TestMediaAssertCrossLegArity_RejectsSingleParticipant pins the
+// cluster-5 #2 rule: scenarios using a cross-leg media check
+// (rtcp_passthrough / rtcp_terminated) with a single named
+// participant are malformed and must be flagged at validate time.
+func TestMediaAssertCrossLegArity_RejectsSingleParticipant(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC"}, {Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Media: &types.MediaConfig{
+					Assertions: []types.MediaAssertRule{
+						{Participant: "UAC", Checks: []string{"rtcp_passthrough"}},
+					},
+				}},
+		},
+	}
+	errs := Validate(td)
+	hasRule := false
+	for _, e := range errs {
+		if e.Rule == "media_assert_crossleg_arity" {
+			hasRule = true
+		}
+	}
+	assert.True(t, hasRule, "expected media_assert_crossleg_arity error; got %+v", errs)
+}
+
+// TestMediaAssertCrossLegArity_RejectsThirdDeclaredParticipant pins
+// that the arity rule also fires for a third declared participant
+// name (e.g. "MIDDLE") — not just unknown names. Cross-leg checks
+// require Participant=="both" regardless of declaration count.
+func TestMediaAssertCrossLegArity_RejectsThirdDeclaredParticipant(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC"}, {Name: "UAS"}, {Name: "MIDDLE"},
+		},
+		Steps: []types.Step{
+			{From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Media: &types.MediaConfig{
+					Assertions: []types.MediaAssertRule{
+						{Participant: "MIDDLE", Checks: []string{"rtcp_passthrough"}},
+					},
+				}},
+		},
+	}
+	errs := Validate(td)
+	hasRule := false
+	for _, e := range errs {
+		if e.Rule == "media_assert_crossleg_arity" {
+			hasRule = true
+		}
+	}
+	assert.True(t, hasRule, "third-participant cross-leg must trip arity rule")
+}
+
+// TestMediaAssertCrossLegArity_RejectsEmptyParticipant pins that an
+// empty Participant string with a cross-leg check is also rejected
+// (would otherwise default to single-participant scope at runtime
+// and produce a misleading error).
+func TestMediaAssertCrossLegArity_RejectsEmptyParticipant(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC"}, {Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Media: &types.MediaConfig{
+					Assertions: []types.MediaAssertRule{
+						{Participant: "", Checks: []string{"rtcp_terminated"}},
+					},
+				}},
+		},
+	}
+	errs := Validate(td)
+	hasRule := false
+	for _, e := range errs {
+		if e.Rule == "media_assert_crossleg_arity" {
+			hasRule = true
+		}
+	}
+	assert.True(t, hasRule, "empty Participant with cross-leg check must trip arity rule")
+}
+
+// TestMediaAssertCrossLegArity_AcceptsBoth pins the inverse: cross-leg
+// check with Participant=="both" must NOT trip the arity rule.
+func TestMediaAssertCrossLegArity_AcceptsBoth(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC"}, {Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{From: "UAC", To: "UAS", Type: types.StepTypeMedia,
+				Media: &types.MediaConfig{
+					Assertions: []types.MediaAssertRule{
+						{Participant: "both", Checks: []string{"rtcp_terminated"}},
+					},
+				}},
+		},
+	}
+	errs := Validate(td)
+	for _, e := range errs {
+		if e.Rule == "media_assert_crossleg_arity" {
+			t.Errorf("'both' must not trigger arity rule; got %s", e.Message)
+		}
+	}
+}
+
 func TestUndeclaredParticipant(t *testing.T) {
 	td := &types.TestDefinition{
 		Participants: []types.Participant{

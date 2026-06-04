@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -152,11 +153,11 @@ func (r *Runner) Run(ctx context.Context) Result {
 				if ep, ok := r.endpoints[name]; ok {
 					ep.SetRTPObserver(c)
 					if rtpSess := ep.RTPSession(); rtpSess != nil {
-						rtpSess.OnReadRTCP(func(_ rtcp.Packet, _ media.RTPReadStats) {
-							c.OnRTCPRead()
+						rtpSess.OnReadRTCP(func(pkt rtcp.Packet, _ media.RTPReadStats) {
+							c.OnRTCPRead(pkt)
 						})
-						rtpSess.OnWriteRTCP(func(_ rtcp.Packet, _ media.RTPWriteStats) {
-							c.OnRTCPWrite()
+						rtpSess.OnWriteRTCP(func(pkt rtcp.Packet, _ media.RTPWriteStats) {
+							c.OnRTCPWrite(pkt)
 						})
 					}
 				}
@@ -277,9 +278,46 @@ func (r *Runner) Run(ctx context.Context) Result {
 					if ma.Participant == "both" {
 						checkParticipants = r.expandBothParticipants(step)
 					}
-					for _, pName := range checkParticipants {
-						stats := r.getCollectorStats(pName)
-						for _, check := range ma.Checks {
+					for _, check := range ma.Checks {
+						if mediapkg.IsCrossLegCheck(check) {
+							// Cross-leg (passthrough / terminated): require exactly 2
+							// participants in scope. Forking scenarios with >2 collectors
+							// would need explicit leg-pairing grammar; not in cluster-5
+							// scope (would surface as a separate cluster).
+							var ar assertpkg.Result
+							switch len(checkParticipants) {
+							case 2:
+								statsA := r.getCollectorStats(checkParticipants[0])
+								statsB := r.getCollectorStats(checkParticipants[1])
+								ar = mediapkg.EvaluateCrossLegCheck(check, statsA, statsB)
+							default:
+								ar = assertpkg.Result{
+									Rule: types.AssertRule{
+										Domain:   types.AssertMedia,
+										Subject:  check,
+										Operator: types.AssertPresent,
+									},
+									Passed: false,
+									Error: fmt.Sprintf(
+										"cross-leg check %q requires exactly 2 participants in scope; got %d (%v) — use '@assert.media both %s' on a 2-endpoint scenario",
+										check, len(checkParticipants), checkParticipants, check,
+									),
+								}
+							}
+							result.Assertions = append(result.Assertions, AssertResult{
+								StepIndex: step.Index,
+								Dialog:    r.dm.ActiveName(),
+								Result:    ar,
+							})
+							if !ar.Passed {
+								failed = true
+								result.Passed = false
+							}
+							continue
+						}
+						// Single-leg check: evaluate per participant.
+						for _, pName := range checkParticipants {
+							stats := r.getCollectorStats(pName)
 							ar := mediapkg.EvaluateCheck(check, stats)
 							result.Assertions = append(result.Assertions, AssertResult{
 								StepIndex: step.Index,
@@ -1271,12 +1309,16 @@ func (r *Runner) expandBothParticipants(step types.Step) []string {
 		return out
 	}
 	// Unscoped: fall back to active dialog's controlled participants.
+	// Sort for determinism — without it the cross-leg matcher's
+	// Actual-string "A→B" / "B→A" labels flip between runs depending
+	// on map iteration order.
 	dialogName := r.dm.ActiveName()
 	if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
-		var out []string
+		out := make([]string, 0, len(participants))
 		for name := range participants {
 			out = append(out, name)
 		}
+		sort.Strings(out)
 		return out
 	}
 	// No dialog participants known — return empty. This makes unscoped "both"
