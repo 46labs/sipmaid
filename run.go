@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/46labs/sipmaid/pkg/capture"
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/generate"
 	"github.com/46labs/sipmaid/pkg/parser"
@@ -247,6 +249,26 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			}
 		}
 
+		// Open per-endpoint capture writers BEFORE Start (so the first
+		// outbound packet is recorded). On any open error we degrade to
+		// "no capture for this scenario" rather than failing the test —
+		// pcap export is a debug accelerator, not a correctness gate.
+		captureWriters := openCaptureWriters(td, endpoints, cfg.output)
+		// captureClosed guards against double-close in the explicit
+		// teardown path below; the deferred close is the safety net
+		// for panics or early-return paths.
+		captureClosed := false
+		closeCaptureWriters := func() {
+			if captureClosed {
+				return
+			}
+			captureClosed = true
+			for _, w := range captureWriters {
+				_ = w.Close()
+			}
+		}
+		defer closeCaptureWriters()
+
 		// Build address map from participant configs.
 		addrMap := make(map[string]string)
 		for _, p := range td.Participants {
@@ -296,6 +318,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 		if startFailed {
 			stopEndpoints()
+			closeCaptureWriters()
 			if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
 				_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
 			}
@@ -325,6 +348,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		}
 
 		stopEndpoints()
+		closeCaptureWriters()
 		if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
 			hasFailure = true
@@ -335,6 +359,46 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		return fmt.Errorf("one or more tests failed")
 	}
 	return nil
+}
+
+// openCaptureWriters creates a per-endpoint pcap writer under
+// results/<test-name>/<endpoint>.pcap and wires it into each endpoint
+// via SetCapture. Returns the open writers so callers can close them
+// at test teardown.
+//
+// No-op when td.CaptureDisabled is true (the scenario opted out via
+// `%% @capture none`). On any open error the per-endpoint writer is
+// skipped and a log line is emitted — capture is a debug accelerator
+// and must not fail the test.
+func openCaptureWriters(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, _ io.Writer) []*capture.Writer {
+	if td == nil || td.CaptureDisabled {
+		return nil
+	}
+	if len(endpoints) == 0 {
+		return nil
+	}
+	if td.Name == "" {
+		// Scenario has no @name annotation — skip capture rather than
+		// littering ./results with un-attributable files.
+		return nil
+	}
+	dir := filepath.Join("results", td.Name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		log.Printf("capture: mkdir %q: %v", dir, err)
+		return nil
+	}
+	writers := make([]*capture.Writer, 0, len(endpoints))
+	for name, ep := range endpoints {
+		path := filepath.Join(dir, name+".pcap")
+		w, err := capture.New(path)
+		if err != nil {
+			log.Printf("capture: open %q: %v", path, err)
+			continue
+		}
+		ep.SetCapture(w)
+		writers = append(writers, w)
+	}
+	return writers
 }
 
 // convertResult maps a runner.Result to a report.FunctionalResult for markdown rendering.

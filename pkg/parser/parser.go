@@ -502,6 +502,20 @@ func applyConfigAttrs(td *types.TestDefinition, attrs []attribute) {
 			td.From = parseGenerateConfig(a.value)
 		case "to":
 			td.To = parseGenerateConfig(a.value)
+		case "capture":
+			// `%% @capture none` disables per-test pcap recording.
+			// Any other non-empty value is reserved for future
+			// granularity (e.g. `@capture sip-only`) and currently
+			// warned about so authors don't silently misconfigure.
+			v := strings.ToLower(strings.TrimSpace(a.value))
+			switch v {
+			case "none", "off", "false":
+				td.CaptureDisabled = true
+			case "", "on", "true", "all":
+				td.CaptureDisabled = false
+			default:
+				td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @capture value %q; expected none|off|false|on|true|all", a.value))
+			}
 		default:
 			// Check for participant config: participant.NAME key=value...
 			if strings.HasPrefix(a.key, "participant.") {

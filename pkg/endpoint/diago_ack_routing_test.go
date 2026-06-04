@@ -40,7 +40,7 @@ func TestDiagoUASAckRoutingRace(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC-ackroute")
 	uac.SetTargetResolver(func(name string) string {
@@ -54,7 +54,7 @@ func TestDiagoUASAckRoutingRace(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// UAC sends INVITE on its default dialog. UAS receives on default.
 	if err := uac.Send(ctx, types.Step{

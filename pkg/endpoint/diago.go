@@ -20,13 +20,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
+	"github.com/pion/rtcp"
 	"github.com/pion/srtp/v3"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/46labs/sipmaid/pkg/capture"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/stirshaken"
@@ -114,8 +118,22 @@ type Diago struct {
 	rtpWriter *media.RTPPacketWriter
 	rtpRW     RTPReaderWriter // active read/write path (raw session or observer wrapper)
 
-	// observer is notified for every RTP packet read/written, if set.
+	// observer is notified for every RTP packet read/written, if set
+	// (the runner-managed media.Collector slot).
 	observer RTPObserver
+
+	// captureWriter is the per-endpoint pcap writer set by SetCapture.
+	// atomic.Pointer for lock-free hot-path reads (SIP, RTP, RTCP all
+	// fire frequently); replacement via SetCapture is safe at any time
+	// without racing readers.
+	captureWriter atomic.Pointer[capture.Writer]
+
+	// externalRTCPRead / externalRTCPWrite are the runner-provided RTCP
+	// handlers from SetRTCPHandlers. Diago internally owns the
+	// rtpSess.OnReadRTCP / OnWriteRTCP registration so the capture
+	// hook fires alongside the external handler.
+	externalRTCPRead  func(rtcp.Packet)
+	externalRTCPWrite func(rtcp.Packet)
 
 	// TLS connection state per direction. Separately tracked so callers
 	// inspecting the outbound (client) leg do not observe the inbound
@@ -796,6 +814,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		d.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		d.mu.Unlock()
+		d.captureSIPMessage(captureDirectionInbound, req)
 
 		// Cluster 2 BLOCKER 1 + HIGH 5 (codex v2): SDP role check on
 		// originDialog (the correctly-scoped dialog at request-receipt
@@ -947,6 +966,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
 				d.mu.Unlock()
 				d.captureLastReceived(cancelReq, nil)
+				d.captureSIPMessage(captureDirectionInbound, cancelReq)
 				// Fire UAS-side EventCancelReceived at CANCEL receipt
 				// — cluster 1 FSM expansion. Previously this fired
 				// EventCancelled which sent the dialog directly to
@@ -989,6 +1009,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 						d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
 						d.mu.Unlock()
 						d.captureLastReceived(ack, nil)
+						d.captureSIPMessage(captureDirectionInbound, ack)
 						select {
 						case d.incoming <- incomingMsg{request: ack}:
 						default:
@@ -1031,6 +1052,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// immediately so media is ready regardless of whether the test
 	// explicitly expects ACK.
 	d.server.OnAck(func(req *sip.Request, tx sip.ServerTransaction) {
+		d.captureSIPMessage(captureDirectionInbound, req)
 		d.mu.Lock()
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
 		// Look up the originDialog for this ACK by (Call-ID, CSeq)
@@ -1555,6 +1577,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		d.mu.Lock()
 		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
 		d.mu.Unlock()
+		d.captureSIPMessage(captureDirectionOutbound, req)
 		// Re-snapshot Established — captureDialogState may have run
 		// since the top-of-function snapshot if a 2xx arrived during
 		// the build phase. Cheap RLock; the read is single-field.
@@ -1585,6 +1608,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	d.mu.Lock()
 	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: string(method)})
 	d.mu.Unlock()
+	d.captureSIPMessage(captureDirectionOutbound, req)
 
 	// Capture the originating dialog BEFORE TransactionRequest so the
 	// response goroutine fires FSM events against THIS dialog even if
@@ -1718,6 +1742,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 			d.mu.Lock()
 			d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 			d.mu.Unlock()
+			d.captureSIPMessage(captureDirectionInbound, res)
 
 			// Resolve which branch State this response belongs to.
 			// Tagless responses (e.g. 100 Trying) route to the parent.
@@ -1877,6 +1902,7 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 	d.mu.Lock()
 	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: "CANCEL"})
 	d.mu.Unlock()
+	d.captureSIPMessage(captureDirectionOutbound, cancel)
 
 	d.captureLastSent(cancel, nil)
 	d.applyHostOverride(cancel)
@@ -1909,6 +1935,7 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 				d.mu.Lock()
 				d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 				d.mu.Unlock()
+				d.captureSIPMessage(captureDirectionInbound, res)
 				d.incoming <- incomingMsg{response: res}
 			}
 		}
@@ -2913,6 +2940,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	d.mu.Lock()
 	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Status: step.StatusCode})
 	d.mu.Unlock()
+	d.captureSIPMessage(captureDirectionOutbound, res)
 
 	// Initial-INVITE acceptance preparation — must happen BEFORE
 	// tx.Respond so that on loopback (where the ACK can arrive
@@ -3610,23 +3638,65 @@ func (d *Diago) initRTP() {
 	d.rtpSess = media.NewRTPSession(d.mediaSess)
 
 	codec := media.CodecAudioFromSession(d.mediaSess)
-	if d.observer != nil {
-		obs := &ObservingRTPSession{inner: d.rtpSess, observer: d.observer}
-		d.rtpRW = obs
-		d.rtpReader = media.NewRTPPacketReader(obs, codec)
-		d.rtpWriter = media.NewRTPPacketWriter(obs, codec)
+	obs := d.buildRTPObserverLocked()
+	if obs != nil {
+		wrapper := &ObservingRTPSession{inner: d.rtpSess, observer: obs}
+		d.rtpRW = wrapper
+		d.rtpReader = media.NewRTPPacketReader(wrapper, codec)
+		d.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
 	} else {
 		d.rtpRW = d.rtpSess
 		d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
 		d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
 	}
 
+	// Diago always owns the rtpSess RTCP callback registration so the
+	// internal capture hook fires alongside any external handler
+	// installed via SetRTCPHandlers. Registered AFTER NewRTPSession so
+	// the pion writer goroutine sees the dispatcher from its first
+	// emission.
+	disp := &rtcpDispatcher{d: d}
+	d.rtpSess.OnReadRTCP(func(pkt rtcp.Packet, _ media.RTPReadStats) {
+		disp.onRead(pkt)
+	})
+	d.rtpSess.OnWriteRTCP(func(pkt rtcp.Packet, _ media.RTPWriteStats) {
+		disp.onWrite(pkt)
+	})
+
 	_ = d.rtpSess.MonitorBackground()
+}
+
+// buildRTPObserverLocked returns the composite RTPObserver that
+// dispatches to the user-supplied observer slot AND the internal
+// capture observer (when a capture writer is set). Returns nil when
+// neither slot is populated, signalling initRTP / SetRTPObserver to
+// bypass the wrapping path.
+//
+// Caller must hold d.mu.
+func (d *Diago) buildRTPObserverLocked() RTPObserver {
+	var observers fanoutRTPObserver
+	if d.observer != nil {
+		observers = append(observers, d.observer)
+	}
+	if d.captureWriter.Load() != nil {
+		observers = append(observers, &captureRTPObserver{d: d})
+	}
+	switch len(observers) {
+	case 0:
+		return nil
+	case 1:
+		return observers[0]
+	default:
+		return observers
+	}
 }
 
 // SetRTPObserver installs an observer that is notified for every RTP packet
 // read or written. If the RTP session is already initialized, rebuilds the
 // reader/writer pair to wrap (or unwrap) the observer. Pass nil to remove.
+//
+// The capture observer (set via SetCapture) is independent of this slot —
+// both fire in parallel when both are configured.
 func (d *Diago) SetRTPObserver(obs RTPObserver) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -3636,8 +3706,9 @@ func (d *Diago) SetRTPObserver(obs RTPObserver) {
 		return
 	}
 	codec := media.CodecAudioFromSession(d.mediaSess)
-	if obs != nil {
-		wrapper := &ObservingRTPSession{inner: d.rtpSess, observer: obs}
+	combined := d.buildRTPObserverLocked()
+	if combined != nil {
+		wrapper := &ObservingRTPSession{inner: d.rtpSess, observer: combined}
 		d.rtpRW = wrapper
 		d.rtpReader = media.NewRTPPacketReader(wrapper, codec)
 		d.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)

@@ -59,6 +59,12 @@ type TestDefinition struct {
 	From          *GenerateConfig
 	To            *GenerateConfig
 	Warnings      []string
+
+	// CaptureDisabled is set when the scenario carries `%% @capture none`.
+	// When false (default), the runner opens a per-endpoint pcap file
+	// under the test results directory and records SIP, RTP, and RTCP
+	// traffic for post-test debugging.
+	CaptureDisabled bool
 }
 
 // Participant represents a SIP endpoint or device under test in a scenario.

@@ -1,8 +1,8 @@
 # Cluster 5: Media Diagnostics + Cert Assertion Library
 
-**Date:** 2026-06-03 (updated 2026-06-04 for sub-cycle #1+#2 + completeness ship)
-**Status:** In progress — 2 of 9 sub-cycles shipped on branch
-**Branch:** `feat/cluster-5-media-diagnostics`
+**Date:** 2026-06-03 (updated 2026-06-04 for sub-cycle #1+#2 squash-merge to main; new branch for #3-#9)
+**Status:** In progress — 2 of 9 sub-cycles squash-merged to main as `4d3d6c4`; 7 remaining on `feat/cluster-5-remainder`
+**Branch:** `feat/cluster-5-remainder` (sub-cycles #3-#9). Prior branch `feat/cluster-5-media-diagnostics` is consumed.
 
 ## Decision Record
 
@@ -29,9 +29,9 @@ target.
 
 | # | Sub-cycle | Cert §5 item | Depends on | Status |
 |---|-----------|--------------|------------|--------|
-| 1 | RTCP type parsing (SR / RR / SDES / BYE / PSFB / RTPFB) — replace counter-only with `pion/rtcp` type-aware parsing | #10 foundation | — | **SHIPPED** `9f28926` |
-| 2 | `@assert.media.*` operator surface — expose current 8 checks + new RTCP-type checks + SDES SDP-shape as scenario-level annotations | #7, #9, #10 | 1 | **SHIPPED** `2a2e23a` + `1c7197d` (completeness fix) |
-| 3 | pcap export (`gopacket`, libpcap format) — SIP + RTP + RTCP capture per-test under `results/<test>/capture.pcap` | roadmap D4, cross-cutting debug | — | not started |
+| 1 | RTCP type parsing (SR / RR / SDES / BYE / PSFB / RTPFB) — replace counter-only with `pion/rtcp` type-aware parsing | #10 foundation | — | **SHIPPED** main `4d3d6c4` (was `9f28926`) |
+| 2 | `@assert.media.*` operator surface — expose current 8 checks + new RTCP-type checks + SDES SDP-shape as scenario-level annotations | #7, #9, #10 | 1 | **SHIPPED** main `4d3d6c4` (was `2a2e23a` + `1c7197d`) |
+| 3 | pcap export (`gopacket`, libpcap format) — SIP + RTP + RTCP capture per-test under `results/<test>/capture.pcap` | roadmap D4, cross-cutting debug | — | **IN PROGRESS** on `feat/cluster-5-remainder` |
 | 4 | DTMF telephone-event (RFC 2833) — receive-side detect + event-code parse; track per-event log on Collector | #13 | — | not started |
 | 5 | Comfort noise generation — extend the detect-only CN path to also send CN packets during silence windows | #14 | — | not started |
 | 6 | SRTCP type-aware parsing — distinguish from SRTP, count separately, expose as `srtcp_recv` / `srtcp_sent` on Stats | #8 partial, #12 partial | 1 | not started |
@@ -158,6 +158,7 @@ within the independent set.
 - New check `@assert.media.rtcp_mux_honored`: passes if RTCP packets observed AND all arrived on the RTP port; fails if any RTCP arrived on the +1 port.
 - Tests: integration test with mux=true scenario, verify check passes; same with mux=false, verify RTCP arrives on +1.
 - Files: `pkg/media/collector.go` (track arrival port), `pkg/media/evaluate.go`.
+- **Carry-over from #3**: `pkg/endpoint/capture.go` records RTCP port as RTP+1 (matches diago v0.28.0 default non-mux layout). When mux is negotiated, the pcap will show RTCP on RTP+1 even though the wire used RTP. Fix as part of this sub-cycle by plumbing the real RTCP port from the collector (which gains port tracking here) into `captureRTCP`.
 - Codex review prompt: "How does the collector know the 'RTP port' vs 'RTP+1 port'? Likely needs the endpoint's local RTP port passed in at Collector construction."
 
 ### #8 SRTP-encryption verification
@@ -166,6 +167,7 @@ within the independent set.
 - Negative path: if SDP negotiated SRTP but an inbound packet decrypts as plain RTP, fire `EventSrtpViolation` on the dialog event log.
 - Tests: SRTP scenario passes; manual negative fixture (force-disable SRTP on one side post-SDP) fires the violation.
 - Files: `pkg/endpoint/diago.go` RTP receive path, `pkg/dialog/state.go` new event, `pkg/media/evaluate.go`.
+- **Carry-over from #3**: `pkg/endpoint/capture.go` currently skips RTP/RTCP capture entirely when `d.cfg.SRTP != ""` to avoid recording decrypted packets as plaintext (codex round 4 BLOCKER 2). This sub-cycle should reopen capture for SRTP scenarios by hooking the encrypted bytes BEFORE the SRTP decrypt context — either via a custom pion/srtp wrapper on the diago session or by capturing at the UDP read level. Whichever approach is chosen, `captureRTP` / `captureRTCP` must be updated to honor it.
 - Codex review prompt: "Is there a clean way to verify 'this packet was decrypted with SRTP context' without re-implementing pion/srtp's bookkeeping? If the diago wrapper exposes a 'decrypted-vs-plain' marker per packet, the collector can just count."
 
 ### #9 Codec edges
@@ -188,7 +190,11 @@ For each sub-cycle:
 5. Signal user "sub-cycle #N complete, ready for review" — pause for user confirmation.
 6. User commits + authorizes progression to next sub-cycle.
 
-No squash-merge to main until ALL 9 sub-cycles land; then one squash-merge per the cluster-2 pattern.
+Originally: "no squash to main until all 9 land." Revised after sub-cycles #1+#2:
+the partial body (sub-cycles #1+#2 + completeness + docs + test-coverage closure)
+was squash-merged to main as `4d3d6c4` to unblock PEE scenario authors. Sub-cycles
+#3-#9 ship in further squash-merges as they converge (one squash per converged
+sub-cycle pair or triple, not one squash-per-cycle).
 
 ## Ship Target
 
@@ -205,12 +211,9 @@ with zero BLOCKER and zero HIGH.
 
 ## Implementation Status (2026-06-04)
 
-### Shipped on `feat/cluster-5-media-diagnostics`
+### Shipped to main (`4d3d6c4`)
 
-3 commits between `9f28926` and `1c7197d`. Branch not pushed; squash-merge
-to main planned after all 9 sub-cycles land. Gates green: `go vet ./...`,
-`golangci-lint run ./...` (0 issues), `go test ./... -race`, `go test
--tags integration ./... -race`.
+5 commits from `feat/cluster-5-media-diagnostics` (sub-cycles #1+#2 + completeness fix + docs refresh + 14-gap test coverage closure) squash-merged to main as `4d3d6c4`. Gates green at squash time: `go vet ./...`, `golangci-lint run ./...` (0 issues), `go test ./... -race`, `go test -tags integration ./... -race`. `pkg/media` coverage 94.9% → 99.1%.
 
 | Phase | Commit | Scope |
 |---|---|---|
@@ -220,12 +223,13 @@ to main planned after all 9 sub-cycles land. Gates green: `go vet ./...`,
 
 ### Codex Review Cycles
 
-Three codex rounds against this branch so far:
+Four codex rounds against this body of work so far:
 - Round 1 (in-progress review of sub-cycle #1): 1 BLOCKER + 2 HIGH + 1 MEDIUM + 1 LOW. All addressed before commit `9f28926`.
 - Round 2 (in-progress review of sub-cycle #2): 1 HIGH + 1 MEDIUM + 2 LOW. All addressed before commit `2a2e23a`.
 - Round 3 (completeness review against committed `9f28926` + `2a2e23a`): 1 HIGH (the structural defect in `matchRTCPPassthrough` that prior rounds missed because they reviewed in-progress trees, not committed state) + 1 MEDIUM (asymmetric §11.3.6 cells) + 3 LOW. HIGH and LOWs landed in `1c7197d`; MEDIUM documented as a known limitation, deferred.
+- Round 4 (in-progress review of sub-cycle #3 on `feat/cluster-5-remainder`): 2 BLOCKER + 1 HIGH + 4 MEDIUM + 4 LOW. **BLOCKER 1** (SIP-over-TCP/TLS scenarios wrote fake-UDP SIP frames into pcap) — fixed by gating `captureSIPMessage` on UDP transport. **BLOCKER 2** (SRTP scenarios recorded decrypted RTP/RTCP as plaintext) — fixed by skipping RTP/RTCP capture when `d.cfg.SRTP != ""`; carry-over to sub-cycle #8 for encrypted-on-wire recording. **HIGH 1** (wildcard bind 0.0.0.0:NNNN → pcap shows source as 0.0.0.0) — documented in `pkg/endpoint/capture.go` package doc; real fix needs server-socket plumbing, deferred. **MEDIUM 1** (RTCP port = RTP+1 wrong for mux) — carry-over to sub-cycle #7. **MEDIUM 2** (race on `captureWriter` field) — fixed by switching to `atomic.Pointer[capture.Writer]`. **MEDIUM 3** (late SetCapture didn't rebuild observer chain) — fixed; SetCapture now mirrors SetRTPObserver's rebuild path. **MEDIUM 4** (auto-200 to matched-INVITE CANCEL missing) — documented; same gap as msgLog, no sipgo hook. **LOW 1** (defer-close in run.go) — fixed. **LOW 2/3** (SIP capture before transport send) — documented as intentional msgLog-symmetric semantic. **LOW 4** (`@capture` value validation) — kept as warning rather than fatal.
 
-Key takeaway from round 3: the per-sub-cycle convergence pass — codex review against the committed state, not just the in-progress diff — catches structural assumptions that the in-progress review misses because the in-progress review reasons about the diff in isolation, not against the full wire-path behavior. Adopted as the standard pattern for sub-cycles #3-9.
+Key takeaway from round 3 (carried into round 4): codex review against in-progress trees catches local diff defects but misses structural assumptions about the full wire-path behavior. Round 4 incorporated the completeness lens from the start and surfaced the TLS/SRTP false-data BLOCKERs that a pure-diff review would have missed. The per-sub-cycle convergence pattern is now the standard for #3-#9.
 
 ### Cert §11.3.6 Coverage (transcoding × trunk_rtcp matrix)
 
@@ -240,6 +244,22 @@ All four cells expressible. Asymmetric cells (passthrough one way, terminated th
 
 ### Where to Pick Up
 
-Next: sub-cycle #3 (pcap export, `gopacket`). Independent of sub-cycles
-#1+#2 — no dependency edge. Largest standalone debugging-leverage
-deliverable in the cluster.
+In progress: sub-cycle #3 (pcap export, `gopacket`) on `feat/cluster-5-remainder`. Independent of sub-cycles #1+#2 — no dependency edge. Largest standalone debugging-leverage deliverable in the cluster.
+
+Design decisions for #3 (resolved 2026-06-04, codex round 4 confirmed):
+- **Format**: pcap (libpcap, not pcapng). pcapng's per-interface metadata is wasted on synthetic frames; tshark/Wireshark read both; simpler is better.
+- **LinkType**: `LINKTYPE_RAW` (101) — payload starts at the IPv4 header. No Ethernet framing (we're not on Ethernet).
+- **One file per endpoint, per test** under `results/<test-name>/<endpoint>.pcap`. Each endpoint owns its own writer; no cross-endpoint mutex contention. Wireshark `mergecap` can combine when correlated view is needed.
+- **API**: `pkg/capture` handles only UDP frame synthesis (`WriteUDP(srcIP, dstIP, srcPort, dstPort, payload, ts)`). Callers (endpoint wiring) marshal RTP/RTCP/SIP to bytes. Keeps the package decoupled from sip/rtp types.
+- **Transport gate**: SIP capture only runs when `d.cfg.Transport` is empty or "udp" (case-insensitive). TLS/TCP scenarios produce no SIP frames in the pcap — better than misleading fake-UDP.
+- **SRTP gate**: RTP/RTCP capture skipped when `d.cfg.SRTP != ""` so decrypted packets are never recorded as plaintext. Encrypted-on-wire capture is sub-cycle #8 work.
+- **Annotation**: default = capture on; `%% @capture none` disables.
+
+### Known Limitations (sub-cycle #3, codex round 4)
+
+1. **Wildcard bind 0.0.0.0 records 0.0.0.0 as source IP** — sipmaid's standard bind is `0.0.0.0:NNNN`; the synthesized pcap frame shows source IP 0.0.0.0, consistent with the Via stamped on the wire but unhelpful for source-side filtering in Wireshark. Real fix requires querying the actual bound socket addr from sipgo's transport pool; deferred.
+2. **SIP-over-TCP/TLS not captured** — see "Transport gate" above; cluster-5 cert scope is UDP-only for now.
+3. **SDES-SRTP RTP/RTCP not captured** — see "SRTP gate"; sub-cycle #8 carry-over.
+4. **RTCP port off-by-one when rtcp-mux is in effect** — pcap records RTCP on RTP+1; Wireshark dissects RTCP from payload regardless of port. Sub-cycle #7 carry-over.
+5. **Auto-200 to matched-INVITE CANCEL missing from pcap** — sipgo's transaction layer auto-emits 200 OK to matched-INVITE CANCEL without calling a sipmaid handler. Same gap exists in msgLog; not fixable from sipmaid.
+6. **SIP capture is optimistic (before transport send)** — failed sends leave ghost frames in the pcap. Symmetry with msgLog is intentional; a future cycle could thread post-send confirmation through both surfaces.

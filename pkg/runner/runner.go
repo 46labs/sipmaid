@@ -23,7 +23,6 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
 	"github.com/emiago/diago/media"
-	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )
 
@@ -152,14 +151,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 				c := mediapkg.New(name)
 				if ep, ok := r.endpoints[name]; ok {
 					ep.SetRTPObserver(c)
-					if rtpSess := ep.RTPSession(); rtpSess != nil {
-						rtpSess.OnReadRTCP(func(pkt rtcp.Packet, _ media.RTPReadStats) {
-							c.OnRTCPRead(pkt)
-						})
-						rtpSess.OnWriteRTCP(func(pkt rtcp.Packet, _ media.RTPWriteStats) {
-							c.OnRTCPWrite(pkt)
-						})
-					}
+					ep.SetRTCPHandlers(c.OnRTCPRead, c.OnRTCPWrite)
 				}
 				c.Start()
 				r.lastMediaCollectors[name] = c
@@ -174,10 +166,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 				c.Stop()
 				if ep, ok := r.endpoints[name]; ok {
 					ep.SetRTPObserver(nil)
-					if rtpSess := ep.RTPSession(); rtpSess != nil {
-						rtpSess.OnReadRTCP(nil)
-						rtpSess.OnWriteRTCP(nil)
-					}
+					ep.SetRTCPHandlers(nil, nil)
 				}
 			}
 		}

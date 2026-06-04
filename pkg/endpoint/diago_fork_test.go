@@ -35,7 +35,7 @@ func TestDiagoForkEmitTwoEarlyDialogsOneAnswers(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -47,7 +47,7 @@ func TestDiagoForkEmitTwoEarlyDialogsOneAnswers(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// UAC → INVITE
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
@@ -89,10 +89,7 @@ func TestDiagoForkEmitTwoEarlyDialogsOneAnswers(t *testing.T) {
 	// Allow the ACK to land and route.
 	deadline := time.Now().Add(2 * time.Second)
 	mgr := uas.DialogManager()
-	for {
-		if mgr.Get("default").CurrentPhase() == dialog.PhaseAnswered {
-			break
-		}
+	for mgr.Get("default").CurrentPhase() != dialog.PhaseAnswered {
 		if time.Now().After(deadline) {
 			t.Fatalf("answered branch did not reach Answered; phase=%s", mgr.Get("default").CurrentPhase())
 		}
@@ -141,7 +138,7 @@ func TestDiagoForkReceiveTracksBranchesByToTag(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -153,7 +150,7 @@ func TestDiagoForkReceiveTracksBranchesByToTag(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)
@@ -241,10 +238,7 @@ func TestDiagoForkReceiveTracksBranchesByToTag(t *testing.T) {
 		t.Fatalf("UAC ACK: %v", err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if uasMgr.Get("default").CurrentPhase() == dialog.PhaseAnswered {
-			break
-		}
+	for uasMgr.Get("default").CurrentPhase() != dialog.PhaseAnswered {
 		if time.Now().After(deadline) {
 			t.Fatalf("UAS answered branch did not reach Answered; phase=%s", uasMgr.Get("default").CurrentPhase())
 		}
@@ -278,7 +272,7 @@ func TestDiagoUASStableToTagAcrossResponses(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -290,7 +284,7 @@ func TestDiagoUASStableToTagAcrossResponses(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("INVITE: %v", err)
@@ -379,7 +373,7 @@ func TestDiagoOutOfOrderStatusExpectsRetainsInsteadOfDropping(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -391,7 +385,7 @@ func TestDiagoOutOfOrderStatusExpectsRetainsInsteadOfDropping(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)

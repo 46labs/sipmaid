@@ -40,7 +40,7 @@ func TestDiagoSDESSRTPBothSides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -59,7 +59,7 @@ func TestDiagoSDESSRTPBothSides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// INVITE / 200 / ACK
 	err = uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend})
@@ -136,7 +136,7 @@ func TestDiagoSDESSRTPBothSides(t *testing.T) {
 		t.Fatalf("expect 200 for BYE: %v", err)
 	}
 
-	os.Remove(recFile)
+	_ = os.Remove(recFile)
 	t.Log("SDES-SRTP both sides test passed")
 }
 
@@ -167,7 +167,7 @@ func TestDiagoSDESSRTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	// UAC — SDES-SRTP.
 	uac := NewDiago("UAC")
@@ -187,7 +187,7 @@ func TestDiagoSDESSRTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// 3. INVITE / 200 OK / ACK flow.
 	t.Log("UAC sending INVITE (with SRTP SDP offer)")
@@ -292,6 +292,6 @@ func TestDiagoSDESSRTP(t *testing.T) {
 		t.Fatalf("UAC expect 200 for BYE: %v", err)
 	}
 
-	os.Remove(recFile)
+	_ = os.Remove(recFile)
 	t.Log("SDES-SRTP media exchange test completed successfully")
 }

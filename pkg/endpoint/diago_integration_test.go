@@ -35,7 +35,7 @@ func TestDiagoUACInviteUAS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -52,7 +52,7 @@ func TestDiagoUACInviteUAS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// 3. UAC sends INVITE to UAS
 	t.Log("UAC sending INVITE")
@@ -200,7 +200,7 @@ func TestDiagoSDPExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	// Verify media session was created on start.
 	if uas.mediaSess == nil {
@@ -223,7 +223,7 @@ func TestDiagoSDPExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if uac.mediaSess == nil {
 		t.Fatal("UAC mediaSess is nil after Start")
@@ -394,7 +394,7 @@ func TestDiagoMediaPlayback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -411,7 +411,7 @@ func TestDiagoMediaPlayback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// 3. INVITE / 200 OK / ACK flow to set up RTP
 	t.Log("UAC sending INVITE")
@@ -521,7 +521,7 @@ func TestDiagoMediaPlayback(t *testing.T) {
 	}
 
 	// 9. Clean up temp file
-	os.Remove(recFile)
+	_ = os.Remove(recFile)
 
 	t.Log("Media playback and recording test completed successfully")
 }
@@ -549,7 +549,7 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC-fsm")
 	uac.SetTargetResolver(func(name string) string {
@@ -563,7 +563,7 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// Pre-INVITE: UAC's active dialog should be at PhaseInit.
 	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseInit {
@@ -672,7 +672,7 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC-uasfsm")
 	uac.SetTargetResolver(func(name string) string {
@@ -686,7 +686,7 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// UAS pre-INVITE: PhaseInit.
 	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseInit {
@@ -793,7 +793,7 @@ func TestDiagoUASFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC-route2")
 	uac.SetTargetResolver(func(name string) string {
@@ -807,7 +807,7 @@ func TestDiagoUASFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// UAC sends INVITE; UAS will receive it on default dialog.
 	if err := uac.Send(ctx, types.Step{
@@ -877,7 +877,7 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC-route")
 	uac.SetTargetResolver(func(name string) string {
@@ -891,7 +891,7 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// UAC sends INVITE on the default dialog.
 	if err := uac.Send(ctx, types.Step{
@@ -1003,7 +1003,7 @@ func TestDiagoTLSEndpointAcceptsInbound(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Start UAC over TLS: %v", err)
 	}
-	defer d.Stop()
+	defer func() { _ = d.Stop() }()
 
 	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
@@ -1047,7 +1047,7 @@ func TestDiagoNamedDialogCallIDAndCSeq(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -1061,7 +1061,7 @@ func TestDiagoNamedDialogCallIDAndCSeq(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// Switch to a named dialog before any send — this exercises the gap
 	// that existed before dialog.NewState auto-init.
