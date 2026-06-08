@@ -43,7 +43,7 @@ func TestPrack100relReliableHandshake(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -60,7 +60,7 @@ func TestPrack100relReliableHandshake(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)
@@ -204,7 +204,7 @@ func TestMultipleReliable1xxMonotonicRSeq(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", Reliable100rel: true}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -216,7 +216,7 @@ func TestMultipleReliable1xxMonotonicRSeq(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp", Reliable100rel: true}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)
@@ -387,7 +387,7 @@ func TestNonReliable180IsBodyless(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -399,7 +399,7 @@ func TestNonReliable180IsBodyless(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)
@@ -440,7 +440,7 @@ func TestPrackFirstProvisionalGatesUpdate(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -452,7 +452,7 @@ func TestPrackFirstProvisionalGatesUpdate(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// Pre-INVITE: neither side has seen a 1xx.
 	if uac.DialogManager().Active().HasFirstProvisional() {
@@ -578,7 +578,7 @@ func TestSdpRoleViolationOnInvalidInboundBody(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -590,7 +590,7 @@ func TestSdpRoleViolationOnInvalidInboundBody(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// Establish the dialog with a clean offer/answer cycle.
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
@@ -668,7 +668,7 @@ func TestPrackWithWrongRAck(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", Reliable100rel: true}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -680,7 +680,7 @@ func TestPrackWithWrongRAck(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp", Reliable100rel: true}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)
@@ -756,7 +756,7 @@ func TestReliable18xDegradesWhenPeerLacksSupport(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -771,7 +771,7 @@ func TestReliable18xDegradesWhenPeerLacksSupport(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)
@@ -828,7 +828,7 @@ func TestReliable100TryingNeverReliable(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", Reliable100rel: true}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -840,7 +840,7 @@ func TestReliable100TryingNeverReliable(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp", Reliable100rel: true}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)
@@ -896,7 +896,7 @@ func TestOutboundUpdateRefusedBeforeFirstProvisional(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -908,7 +908,7 @@ func TestOutboundUpdateRefusedBeforeFirstProvisional(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// Pre-INVITE: dialog is PhaseInit, no firstProvisional. Sending
 	// UPDATE MUST be refused.
@@ -942,7 +942,7 @@ func TestInboundUpdateRejectedBeforeFirstProvisional(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -954,7 +954,7 @@ func TestInboundUpdateRejectedBeforeFirstProvisional(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// UAC INVITE arrives at UAS.
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
@@ -1002,7 +1002,7 @@ func TestWebexProfileSuppresses100rel(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -1022,7 +1022,7 @@ func TestWebexProfileSuppresses100rel(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)

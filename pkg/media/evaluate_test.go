@@ -227,6 +227,65 @@ func TestEvaluate_CNPresent_Fail(t *testing.T) {
 	assert.False(t, r.Passed)
 }
 
+// --- cn_generated ---
+
+func TestEvaluate_CNGenerated_Pass(t *testing.T) {
+	stats := makeStats("alice")
+	stats.CNSent = true
+	r := media.EvaluateCheck("cn_generated", stats)
+	assert.True(t, r.Passed)
+	assert.Contains(t, r.Actual, "cn_sent=true")
+}
+
+func TestEvaluate_CNGenerated_Fail(t *testing.T) {
+	stats := makeStats("alice")
+	stats.CNSent = false
+	r := media.EvaluateCheck("cn_generated", stats)
+	assert.False(t, r.Passed)
+	assert.Contains(t, r.Actual, "cn_sent=false")
+}
+
+// --- dtmf_telephone_event ---
+
+func TestEvaluate_DTMF_Pass(t *testing.T) {
+	stats := makeStats("alice")
+	stats.DTMFEvents = []media.DTMFEvent{{Event: 5, Duration: 160, EndOfEvent: true}}
+	r := media.EvaluateCheck("dtmf_telephone_event", stats)
+	assert.True(t, r.Passed)
+	assert.Contains(t, r.Actual, "dtmf_event_count=1")
+}
+
+func TestEvaluate_DTMF_Fail_NoEvents(t *testing.T) {
+	stats := makeStats("alice")
+	stats.DTMFEvents = nil
+	r := media.EvaluateCheck("dtmf_telephone_event", stats)
+	assert.False(t, r.Passed)
+	assert.Contains(t, r.Actual, "dtmf_event_count=0")
+}
+
+func TestEvaluate_DTMF_Fail_EmptySlice(t *testing.T) {
+	// Empty slice and nil slice must produce identical failures.
+	// Pins the contract that the check is "len() > 0", not "!= nil".
+	// Codex round 6 F7.
+	stats := makeStats("alice")
+	stats.DTMFEvents = []media.DTMFEvent{}
+	r := media.EvaluateCheck("dtmf_telephone_event", stats)
+	assert.False(t, r.Passed)
+	assert.Contains(t, r.Actual, "dtmf_event_count=0")
+}
+
+func TestEvaluate_DTMF_Pass_MultipleEvents(t *testing.T) {
+	stats := makeStats("alice")
+	stats.DTMFEvents = []media.DTMFEvent{
+		{Event: 1, Duration: 160, EndOfEvent: true},
+		{Event: 2, Duration: 160, EndOfEvent: true},
+		{Event: 3, Duration: 160, EndOfEvent: true},
+	}
+	r := media.EvaluateCheck("dtmf_telephone_event", stats)
+	assert.True(t, r.Passed)
+	assert.Contains(t, r.Actual, "dtmf_event_count=3")
+}
+
 // --- rtcp_passthrough (cross-leg) ---
 
 func TestEvaluate_RTCPPassthrough_RoutedToCrossLeg(t *testing.T) {

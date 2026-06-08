@@ -59,6 +59,12 @@ type TestDefinition struct {
 	From          *GenerateConfig
 	To            *GenerateConfig
 	Warnings      []string
+
+	// CaptureDisabled is set when the scenario carries `%% @capture none`.
+	// When false (default), the runner opens a per-endpoint pcap file
+	// under the test results directory and records SIP, RTP, and RTCP
+	// traffic for post-test debugging.
+	CaptureDisabled bool
 }
 
 // Participant represents a SIP endpoint or device under test in a scenario.
@@ -90,6 +96,12 @@ type Participant struct {
 	// set: [INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY].
 	// Cluster 2 (PRACK + UPDATE) will additively extend this list.
 	AdvertiseMethods []string
+
+	// SendCN, when true, instructs this endpoint to emit RFC 3389
+	// Comfort Noise packets during silence windows. Inherited from
+	// TestDefinition.MediaDefaults.SendCN unless set per-participant.
+	// Cluster 5 #5.
+	SendCN bool
 
 	// SupportedOptionTags is the value of the Supported header on
 	// outbound INVITE / 200 OK. Empty by default — do NOT default-on
@@ -180,6 +192,12 @@ func (p *Participant) WebexProfileSuppresses100rel() bool {
 type MediaDefaults struct {
 	Codec      string
 	SampleRate int
+
+	// SendCN, when true, instructs controlled endpoints to emit RFC 3389
+	// Comfort Noise (RTP payload type 13) packets during silence windows
+	// — i.e. any time PlayAudio is not actively pushing audio frames.
+	// Default off. Set via `%% @media.send_cn true`. Cluster 5 #5.
+	SendCN bool
 }
 
 // SetupConfig holds configuration for setup or teardown phases.

@@ -427,6 +427,75 @@ func TestInvalidMediaCheck(t *testing.T) {
 	assert.Contains(t, rules, "media_assert_check")
 }
 
+func TestValidMediaCheck_RTCPMuxNegotiated(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAC"},
+		},
+		Steps: []types.Step{
+			{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{
+					{Participant: "UAC", Checks: []string{"rtcp_mux_negotiated"}},
+				},
+			}},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.NotContains(t, rules, "media_assert_check",
+		"rtcp_mux_negotiated must be a recognized check name")
+}
+
+func TestValidMediaCheck_CNGenerated(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAC"},
+		},
+		Steps: []types.Step{
+			{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{
+					{Participant: "UAC", Checks: []string{"cn_generated"}},
+				},
+			}},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.NotContains(t, rules, "media_assert_check",
+		"cn_generated must be a recognized check name")
+}
+
+func TestValidMediaCheck_DTMFTelephoneEvent(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAS"},
+		},
+		Steps: []types.Step{
+			{Type: types.StepTypeMedia, From: "DUT", To: "UAS", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{
+					{Participant: "UAS", Checks: []string{"dtmf_telephone_event"}},
+				},
+			}},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.NotContains(t, rules, "media_assert_check",
+		"dtmf_telephone_event must be a recognized check name")
+}
+
 func TestValidMediaPropertyAndCheck(t *testing.T) {
 	td := &types.TestDefinition{
 		Participants: []types.Participant{

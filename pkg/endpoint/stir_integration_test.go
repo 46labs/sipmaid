@@ -113,7 +113,7 @@ func TestDiagoSTIRSignVerify(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -133,7 +133,7 @@ func TestDiagoSTIRSignVerify(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// The verifier needs to resolve x5u to the signer's cert. Inject
 	// the signer's cert into the verifier so the FileFetchCert path
@@ -200,7 +200,7 @@ func TestDiagoSTIRWrongTrustAnchorRejects(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -216,7 +216,7 @@ func TestDiagoSTIRWrongTrustAnchorRejects(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	uas.mu.Lock()
 	uas.stirCert = uac.stirCert

@@ -11,9 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emiago/diago/media"
+	"github.com/pion/rtcp"
+
+	"github.com/46labs/sipmaid/pkg/capture"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
-	"github.com/emiago/diago/media"
 )
 
 // TransportContext holds transport-layer metadata captured during a SIP connection.
@@ -64,6 +67,19 @@ type Endpoint interface {
 	// SetRTPObserver installs an observer that is notified for every RTP
 	// packet read or written. Pass nil to remove the observer.
 	SetRTPObserver(obs RTPObserver)
+
+	// SetRTCPHandlers installs callbacks called for every inbound and
+	// outbound RTCP packet. Replaces existing handlers; pass nil to
+	// clear a slot. Internally, Diago retains ownership of the
+	// rtpSess.OnReadRTCP / OnWriteRTCP registration so the capture
+	// hook fires in parallel with the runner-supplied handler.
+	SetRTCPHandlers(onRead, onWrite func(rtcp.Packet))
+
+	// SetCapture installs a pcap writer that records SIP, RTP, and
+	// RTCP traffic observed by this endpoint. Pass nil to disable.
+	// Intended to be called BEFORE Start; changing the writer during
+	// an active call is unsupported.
+	SetCapture(w *capture.Writer)
 
 	// RTPSession returns the underlying *media.RTPSession for RTCP hook
 	// registration by the runner. Returns nil if RTP is not yet initialized.
@@ -247,6 +263,12 @@ func (m *Mock) SetNegotiatedSDP(sdp []byte) {
 
 // SetRTPObserver is a no-op for the mock endpoint.
 func (m *Mock) SetRTPObserver(_ RTPObserver) {}
+
+// SetRTCPHandlers is a no-op for the mock endpoint.
+func (m *Mock) SetRTCPHandlers(_, _ func(rtcp.Packet)) {}
+
+// SetCapture is a no-op for the mock endpoint.
+func (m *Mock) SetCapture(_ *capture.Writer) {}
 
 // RTPSession returns nil for the mock endpoint.
 func (m *Mock) RTPSession() *media.RTPSession { return nil }

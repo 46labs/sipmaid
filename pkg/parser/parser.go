@@ -456,6 +456,17 @@ func applyConfigAttrs(td *types.TestDefinition, attrs []attribute) {
 		case "media.sample_rate":
 			ensureMediaDefaults(td)
 			td.MediaDefaults.SampleRate = atoi(a.value)
+		case "media.send_cn":
+			ensureMediaDefaults(td)
+			v := strings.ToLower(strings.TrimSpace(a.value))
+			switch v {
+			case "true", "1", "on", "yes":
+				td.MediaDefaults.SendCN = true
+			case "false", "0", "off", "no", "":
+				td.MediaDefaults.SendCN = false
+			default:
+				td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @media.send_cn value %q; expected true|false|on|off|yes|no|1|0", a.value))
+			}
 		case "media.sample":
 			ensureBenchmark(td)
 			td.Benchmark.MediaSamplePct = atof(a.value)
@@ -502,6 +513,20 @@ func applyConfigAttrs(td *types.TestDefinition, attrs []attribute) {
 			td.From = parseGenerateConfig(a.value)
 		case "to":
 			td.To = parseGenerateConfig(a.value)
+		case "capture":
+			// `%% @capture none` disables per-test pcap recording.
+			// Any other non-empty value is reserved for future
+			// granularity (e.g. `@capture sip-only`) and currently
+			// warned about so authors don't silently misconfigure.
+			v := strings.ToLower(strings.TrimSpace(a.value))
+			switch v {
+			case "none", "off", "false":
+				td.CaptureDisabled = true
+			case "", "on", "true", "all":
+				td.CaptureDisabled = false
+			default:
+				td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @capture value %q; expected none|off|false|on|true|all", a.value))
+			}
 		default:
 			// Check for participant config: participant.NAME key=value...
 			if strings.HasPrefix(a.key, "participant.") {

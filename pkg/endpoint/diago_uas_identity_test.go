@@ -40,7 +40,7 @@ func TestUASEstablishedDialogIdentity(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -56,7 +56,7 @@ func TestUASEstablishedDialogIdentity(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{
 		From:   "UAC",
@@ -195,7 +195,7 @@ func TestUASInitiatedBYERoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -211,7 +211,7 @@ func TestUASInitiatedBYERoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// INVITE / 200 / ACK to establish.
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
@@ -317,7 +317,7 @@ func TestUASInitiatedBYENoResolver(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -333,7 +333,7 @@ func TestUASInitiatedBYENoResolver(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)
@@ -396,7 +396,7 @@ func TestUASInitiatedINFO(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -412,7 +412,7 @@ func TestUASInitiatedINFO(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)
@@ -484,7 +484,7 @@ func TestUASInitiatedBYEThroughProxy(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -500,7 +500,7 @@ func TestUASInitiatedBYEThroughProxy(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// INVITE with simulated proxy Record-Route headers. The Step.Headers
 	// path appends them as-is. Note that in real proxy traffic two RRs
@@ -593,7 +593,7 @@ func TestUASInitiatedBYEFromPromotedBranch(t *testing.T) {
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -605,7 +605,7 @@ func TestUASInitiatedBYEFromPromotedBranch(t *testing.T) {
 	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)

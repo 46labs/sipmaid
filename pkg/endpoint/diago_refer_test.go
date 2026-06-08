@@ -34,7 +34,7 @@ func setupUACUASPair(t *testing.T, ctx context.Context) (uac, uas *Diago) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	t.Cleanup(func() { uas.Stop() })
+	t.Cleanup(func() { _ = uas.Stop() })
 
 	uac = NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -50,7 +50,7 @@ func setupUACUASPair(t *testing.T, ctx context.Context) (uac, uas *Diago) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	t.Cleanup(func() { uac.Stop() })
+	t.Cleanup(func() { _ = uac.Stop() })
 
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC INVITE: %v", err)
@@ -635,7 +635,7 @@ func TestReferConsultativeReplacesWireShape(t *testing.T) {
 	if err := a.Start(ctx, types.Participant{Name: "A", Bind: aAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("A start: %v", err)
 	}
-	defer a.Stop()
+	defer func() { _ = a.Stop() }()
 
 	b := NewDiago("B")
 	b.SetTargetResolver(func(name string) string {
@@ -647,7 +647,7 @@ func TestReferConsultativeReplacesWireShape(t *testing.T) {
 	if err := b.Start(ctx, types.Participant{Name: "B", Bind: bAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("B start: %v", err)
 	}
-	defer b.Stop()
+	defer func() { _ = b.Stop() }()
 
 	c := NewDiago("C")
 	c.SetTargetResolver(func(name string) string {
@@ -659,7 +659,7 @@ func TestReferConsultativeReplacesWireShape(t *testing.T) {
 	if err := c.Start(ctx, types.Participant{Name: "C", Bind: cAddr, Transport: "udp"}); err != nil {
 		t.Fatalf("C start: %v", err)
 	}
-	defer c.Stop()
+	defer func() { _ = c.Stop() }()
 
 	// --- A↔B established (dialog d1 on A — the "default") ---
 	if err := a.Send(ctx, types.Step{From: "A", To: "B", Method: "INVITE", Type: types.StepTypeSend}); err != nil {

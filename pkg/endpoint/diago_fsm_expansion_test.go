@@ -32,7 +32,7 @@ func TestDiagoUACRoleSetOnInviteSend(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC-role")
 	uac.SetTargetResolver(func(name string) string {
@@ -46,7 +46,7 @@ func TestDiagoUACRoleSetOnInviteSend(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC-role", To: "UAS-role", Method: "INVITE", Type: types.StepTypeSend,
@@ -87,7 +87,7 @@ func TestDiagoTryingRingingEarly(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC-prov")
 	uac.SetTargetResolver(func(name string) string {
@@ -101,7 +101,7 @@ func TestDiagoTryingRingingEarly(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC-prov", To: "UAS-prov", Method: "INVITE", Type: types.StepTypeSend,
@@ -210,7 +210,7 @@ func TestDiagoUASReinviteReceived(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAS start: %v", err)
 	}
-	defer uas.Stop()
+	defer func() { _ = uas.Stop() }()
 
 	uac := NewDiago("UAC-reinv")
 	uac.SetTargetResolver(func(name string) string {
@@ -224,7 +224,7 @@ func TestDiagoUASReinviteReceived(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC start: %v", err)
 	}
-	defer uac.Stop()
+	defer func() { _ = uac.Stop() }()
 
 	// Establish the call: INVITE → 200 → ACK.
 	if err := uac.Send(ctx, types.Step{From: "UAC-reinv", To: "UAS-reinv", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
