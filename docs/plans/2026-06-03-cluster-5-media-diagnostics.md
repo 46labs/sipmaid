@@ -33,11 +33,11 @@ target.
 | 2 | `@assert.media.*` operator surface — expose current 8 checks + new RTCP-type checks + SDES SDP-shape as scenario-level annotations | #7, #9, #10 | 1 | **SHIPPED** main `4d3d6c4` (was `2a2e23a` + `1c7197d`) |
 | 3 | pcap export (`gopacket`, libpcap format) — SIP + RTP + RTCP capture per-test under `results/<test>/capture.pcap` | roadmap D4, cross-cutting debug | — | **SHIPPED** `a66ebe8` on `feat/cluster-5-remainder` |
 | 4 | DTMF telephone-event (RFC 2833) — receive-side detect + event-code parse; track per-event log on Collector | #13 | — | **SHIPPED** `8d8e691` on `feat/cluster-5-remainder` |
-| 5 | Comfort noise generation — extend the detect-only CN path to also send CN packets during silence windows | #14 | — | **IN PROGRESS** on `feat/cluster-5-remainder` (uncommitted) |
-| 6 | SRTCP type-aware parsing — distinguish from SRTP, count separately, expose as `srtcp_recv` / `srtcp_sent` on Stats | #8 partial, #12 partial | 1 | not started |
-| 7 | rtcp-mux transport validation — assert RTCP arrives on RTP port when peer offers mux; today only SDP-attribute is asserted | #11 | 1 | not started |
-| 8 | SRTP-encryption verification — assert wire packets actually encrypted with SDES keys; negative: detect plain RTP when SRTP was negotiated | #8 | — | not started |
-| 9 | Codec edges — PCMA (A-law) decode parity with µ-law; codec-list configuration on scenario SDP; codec-priority assertion | roadmap B4 | — | not started |
+| 5 | Comfort noise generation — extend the detect-only CN path to also send CN packets during silence windows | #14 | — | **SHIPPED** `a67d347` on `feat/cluster-5-remainder` |
+| 6 | SRTCP type-aware parsing — distinguish from SRTP, count separately, expose as `srtcp_recv` / `srtcp_sent` on Stats | #8 partial, #12 partial | 1 | deferred — future cluster-5 cycle |
+| 7 | rtcp-mux transport validation — SDP-echo smoke check only (wire-side validation deferred — diago v0.28.0 lacks mux support; see Known Limitations) | #11 partial | 1 | **IN PROGRESS** (scoped) on `feat/cluster-5-remainder` (uncommitted) |
+| 8 | SRTP-encryption verification — assert wire packets actually encrypted with SDES keys; negative: detect plain RTP when SRTP was negotiated | #8 | — | deferred — future cluster-5 cycle |
+| 9 | Codec edges — PCMA (A-law) decode parity with µ-law; codec-list configuration on scenario SDP; codec-priority assertion | roadmap B4 | — | deferred — future cluster-5 cycle |
 
 ### Dependency graph
 
@@ -54,6 +54,16 @@ Implementation order: **1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9**. Ord
 on PEE immediately). Order 3 third (pcap is the highest-leverage
 debug accelerator). Remainder by dependency-readiness; can re-order
 within the independent set.
+
+**Revised closeout (2026-06-08)**: `feat/cluster-5-remainder` ships
+sub-cycles #3, #4, #5, and **#7 (scoped — SDP-echo smoke only)**.
+Sub-cycles #6, #8, and #9 plus the **wire-side #7** are deferred to a
+future cluster-5 cycle. Rationale in sub-cycle #7 entry below: diago
+v0.28.0's lack of rtcp-mux support escalates wire-side #7 into a
+spec-worthy libpcap-live integration that does not fit "small chunk
+for this branch." Squash-merging now ships ~5 of 9 sub-cycles' value
+plus closes several #3/#5 carry-overs, and unblocks PEE scenario
+authors for DTMF, CN, mux-negotiation smoke, and pcap debug.
 
 ### Known limitations (documented during cluster-5 codex review, not in scope to close)
 
@@ -273,13 +283,52 @@ authoritative gate for promoting findings to "both confirm."
 
 ### #7 rtcp-mux transport validation
 
-- Today: scenario asserts `a=rtcp-mux` is present in SDP via `@assert.sdp rtcp-mux present`.
-- Add: on the wire, assert RTCP packets actually arrive on the RTP port (not the +1 port) when mux is negotiated.
-- New check `@assert.media.rtcp_mux_honored`: passes if RTCP packets observed AND all arrived on the RTP port; fails if any RTCP arrived on the +1 port.
-- Tests: integration test with mux=true scenario, verify check passes; same with mux=false, verify RTCP arrives on +1.
-- Files: `pkg/media/collector.go` (track arrival port), `pkg/media/evaluate.go`.
-- **Carry-over from #3**: `pkg/endpoint/capture.go` records RTCP port as RTP+1 (matches diago v0.28.0 default non-mux layout). When mux is negotiated, the pcap will show RTCP on RTP+1 even though the wire used RTP. Fix as part of this sub-cycle by plumbing the real RTCP port from the collector (which gains port tracking here) into `captureRTCP`.
-- Codex review prompt: "How does the collector know the 'RTP port' vs 'RTP+1 port'? Likely needs the endpoint's local RTP port passed in at Collector construction."
+**This branch (scoped delivery): SDP-echo smoke check only.** Wire-side
+validation is deferred — see "Known Limitations" below.
+
+Scoped scope shipped on `feat/cluster-5-remainder`:
+- New `Stats.LocalSDPRTCPMux` + `Stats.RemoteSDPRTCPMux` populated by
+  the runner from the endpoint's `LastSentBody` / `LastReceivedBody`
+  via a small `media.HasSDPRTCPMux` helper (line-anchored attribute
+  match per RFC 5761 §5.1.3).
+- New `@assert.media rtcp_mux_negotiated` check: passes when (a) our
+  SDP offered `a=rtcp-mux`, (b) the peer's SDP echoed it, and (c)
+  any RTCP arrived (`RTCPRecv.Total() > 0`). Files: `pkg/media/
+  sdp_mux.go` (new), `pkg/media/evaluate.go`, `pkg/runner/runner.go`
+  (`getCollectorStats` enrichment), `pkg/validate/validate.go`.
+- Used for mediabridge mux-negotiation smoke testing: confirms the
+  DUT agrees to mux in SDP and emits RTCP at all. Does NOT confirm
+  the DUT honors mux on the wire (destination port).
+
+**Deferred to a future cluster-5 cycle** (full original spec):
+- Wire-side validation: assert RTCP packets arrive on the RTP port
+  (not the +1 port) when mux is negotiated.
+- New check `@assert.media.rtcp_mux_honored`: passes if RTCP packets
+  observed AND all arrived on the RTP port; fails if any RTCP arrived
+  on the +1 port.
+- Carry-over from #3: `pkg/endpoint/capture.go` records RTCP port as
+  RTP+1. Fix by plumbing real RTCP port from the collector.
+
+Why deferred (codex review prompt answer):
+> "How does the collector know the 'RTP port' vs 'RTP+1 port'? Likely
+> needs the endpoint's local RTP port passed in at Collector
+> construction."
+
+Answer: diago v0.28.0 does NOT support rtcp-mux on either side.
+(a) On send, diago always writes RTCP via `rtcpConn` regardless of
+SDP — sipmaid as a sender can't honor mux. (b) On receive,
+`RTPSession.ReadRTP` drops RTCP arriving on the RTP socket (treats
+it as RTP, fails the codec check, returns `(0, nil)`). The observer
+chain never sees it. (c) diago's `RTPReadStats` does NOT expose the
+source port of received RTCP packets through the `OnReadRTCP`
+callback. The ~50 LOC estimate in the original plan was incorrect.
+
+The proper fix requires either (i) a libpcap-live raw-socket sniffer
+running in parallel with diago to capture wire frames independently
+(~200-300 LOC + CAP_NET_RAW in CI), (ii) waiting for a diago version
+that supports rtcp-mux, or (iii) a sipmaid-side socket-layer rework.
+None fits the "small chunk for this branch" scope; logged as a
+deferred sub-cycle.
 
 ### #8 SRTP-encryption verification
 

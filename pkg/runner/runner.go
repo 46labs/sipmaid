@@ -1273,14 +1273,26 @@ func stepLabel(step types.Step) string {
 // getCollectorStats returns the Stats snapshot for the named participant from
 // the most recently created set of media collectors. If no collector exists for
 // the participant, an empty Stats with the participant name is returned.
+//
+// Cluster 5 #7 (scoped): the returned snapshot is enriched with SDP-
+// derived RTCP-mux indicators read from the endpoint's last sent and
+// received bodies. The runner is the integration point because the
+// Collector is wire-layer only and doesn't see the SDP exchange.
 func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
-	if r.lastMediaCollectors == nil {
-		return mediapkg.Stats{Participant: participant}
+	var stats mediapkg.Stats
+	if r.lastMediaCollectors != nil {
+		if c, ok := r.lastMediaCollectors[participant]; ok {
+			stats = c.Stats()
+		}
 	}
-	if c, ok := r.lastMediaCollectors[participant]; ok {
-		return c.Stats()
+	if stats.Participant == "" {
+		stats.Participant = participant
 	}
-	return mediapkg.Stats{Participant: participant}
+	if ep, ok := r.endpoints[participant]; ok {
+		stats.LocalSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.LastSentBody())
+		stats.RemoteSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.LastReceivedBody())
+	}
+	return stats
 }
 
 // expandBothParticipants resolves "both" into concrete controlled endpoint names.

@@ -85,4 +85,15 @@ type Stats struct {
 	// new (SSRC, StartTimestamp) pair is seen the event is appended;
 	// subsequent packets for the same pair update the existing entry.
 	DTMFEvents []DTMFEvent
+
+	// LocalSDPRTCPMux is true when this endpoint's last sent SDP body
+	// contained `a=rtcp-mux`. Populated by the runner from the
+	// endpoint's LastSentBody at evaluation time (cluster 5 #7
+	// scoped: SDP-echo only — wire-side mux validation deferred).
+	LocalSDPRTCPMux bool
+
+	// RemoteSDPRTCPMux is true when the peer's last received SDP body
+	// contained `a=rtcp-mux`. Populated by the runner from the
+	// endpoint's LastReceivedBody at evaluation time.
+	RemoteSDPRTCPMux bool
 }

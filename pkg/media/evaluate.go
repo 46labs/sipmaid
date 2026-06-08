@@ -144,6 +144,26 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 			Actual: fmt.Sprintf("cn_sent=%v", stats.CNSent),
 		}
 
+	case "rtcp_mux_negotiated":
+		// Cluster 5 #7 (scoped): SDP-echo smoke test for RTCP-mux
+		// negotiation. Passes when (a) this endpoint's last sent SDP
+		// included `a=rtcp-mux`, (b) the peer's last received SDP
+		// echoed it, and (c) RTCP packets actually flowed. Does NOT
+		// prove the peer sent RTCP on the RTP port — diago v0.28.0
+		// drops RTCP arriving on the RTP socket, so wire-side mux
+		// validation is deferred (see plan known limitations). For
+		// mediabridge testing this answers "did the peer agree to mux
+		// in SDP and emit RTCP at all," not "did the peer honor mux
+		// on the wire."
+		rtcpCount := stats.RTCPRecv.Total()
+		passed := stats.LocalSDPRTCPMux && stats.RemoteSDPRTCPMux && rtcpCount > 0
+		return assert.Result{
+			Rule:   rule,
+			Passed: passed,
+			Actual: fmt.Sprintf("local_offered=%v remote_answered=%v rtcp_recv=%d",
+				stats.LocalSDPRTCPMux, stats.RemoteSDPRTCPMux, rtcpCount),
+		}
+
 	case "dtmf_telephone_event":
 		// Cluster 5 #4: passes when at least one RFC 4733 telephone-
 		// event was observed on the receive side. The Collector's

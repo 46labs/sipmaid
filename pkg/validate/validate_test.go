@@ -427,6 +427,29 @@ func TestInvalidMediaCheck(t *testing.T) {
 	assert.Contains(t, rules, "media_assert_check")
 }
 
+func TestValidMediaCheck_RTCPMuxNegotiated(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAC"},
+		},
+		Steps: []types.Step{
+			{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{
+					{Participant: "UAC", Checks: []string{"rtcp_mux_negotiated"}},
+				},
+			}},
+		},
+	}
+	errs := Validate(td)
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.NotContains(t, rules, "media_assert_check",
+		"rtcp_mux_negotiated must be a recognized check name")
+}
+
 func TestValidMediaCheck_CNGenerated(t *testing.T) {
 	td := &types.TestDefinition{
 		Participants: []types.Participant{
