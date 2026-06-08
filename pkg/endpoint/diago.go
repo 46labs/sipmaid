@@ -187,6 +187,11 @@ type Diago struct {
 	txObserversMu sync.Mutex
 
 	cancel context.CancelFunc
+	// ctx is the cancellable context derived from Start's caller; used
+	// by background goroutines (CN generator, etc.) so they unblock
+	// the moment Stop() runs without each goroutine needing its own
+	// shutdown channel.
+	ctx context.Context
 	// listenDone is closed by the ListenAndServe goroutine when it
 	// returns (i.e., after the underlying UDP/TCP/TLS socket is fully
 	// closed). Stop() waits on it so callers (especially integration
@@ -194,6 +199,21 @@ type Diago struct {
 	// "this endpoint has truly released its port" rather than just
 	// "Stop has been called."
 	listenDone chan struct{}
+
+	// sendMu serializes RTP writes across PlayAudio and the comfort-
+	// noise generator (cluster 5 #5). diago v0.28.0's RTPPacketWriter
+	// uses RLock around its shared packet/seq/ts state, which is not
+	// safe for concurrent writers. PlayAudio holds sendMu across the
+	// play loop; the CN goroutine acquires it per emit. Net effect:
+	// CN never interleaves mid-frame, and PlayAudio's first frame is
+	// delayed at most one CN-write duration (microseconds) — never
+	// dropped.
+	sendMu sync.Mutex
+
+	// cnDone is closed by the CN goroutine when it returns; Stop()
+	// waits on it before closing the RTP session so no CN write fires
+	// against a closed pion writer. Nil when SendCN is disabled.
+	cnDone chan struct{}
 }
 
 // observeMessage is registered on the TransportLayer; it sees every
@@ -1108,6 +1128,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// listener is up before returning.
 	srvCtx, cancel := context.WithCancel(ctx)
 	d.cancel = cancel
+	d.ctx = srvCtx
 	d.listenDone = make(chan struct{})
 
 	listenReady := make(chan struct{})
@@ -3664,6 +3685,13 @@ func (d *Diago) initRTP() {
 	})
 
 	_ = d.rtpSess.MonitorBackground()
+
+	// Cluster 5 #5: start the comfort-noise generator if enabled.
+	// Held under d.mu so the goroutine sees a stable d.rtpWriter; the
+	// goroutine itself does NOT hold d.mu while ticking — it acquires
+	// d.sendMu per emit, which is the write-serialization mutex
+	// shared with PlayAudio.
+	d.startCNLoopLocked(d.ctx)
 }
 
 // buildRTPObserverLocked returns the composite RTPObserver that
@@ -3736,6 +3764,10 @@ func (d *Diago) RTPReady() bool {
 
 // PlayAudio reads a WAV file and sends it as RTP packets using G.711 ulaw
 // encoding. It blocks until the file is fully played or the context is cancelled.
+//
+// Holds d.sendMu across the entire play loop (cluster 5 #5). When CN
+// generation is enabled, this starves the CN goroutine for the duration
+// of playback — guaranteeing no CN packet interleaves an audio frame.
 func (d *Diago) PlayAudio(ctx context.Context, file string) error {
 	d.mu.Lock()
 	w := d.rtpWriter
@@ -3744,6 +3776,8 @@ func (d *Diago) PlayAudio(ctx context.Context, file string) error {
 		return fmt.Errorf("diago %q: RTP not initialized", d.name)
 	}
 
+	d.sendMu.Lock()
+	defer d.sendMu.Unlock()
 	return playWAVToRTP(ctx, file, w)
 }
 
@@ -3781,6 +3815,8 @@ func (d *Diago) Stop() error {
 	d.mu.Lock()
 	rtpS := d.rtpSess
 	mediaS := d.mediaSess
+	cnDone := d.cnDone
+	cancelFn := d.cancel
 	// Drain inviteAckRouting so the endpoint does not retain
 	// references to dialog states for ACKs that will never arrive
 	// (transport failure, test timeout, peer never sends ACK). Per
@@ -3788,6 +3824,20 @@ func (d *Diago) Stop() error {
 	// lifetimes.
 	d.inviteAckRouting = nil
 	d.mu.Unlock()
+
+	// Cancel the endpoint context BEFORE closing the RTP session so
+	// background goroutines (CN generator from cluster 5 #5,
+	// ListenAndServe) unblock and stop writing into resources we're
+	// about to tear down. The CN goroutine selects on ctx.Done; on
+	// cancel it returns and closes cnDone, after which it's safe to
+	// close the underlying RTP session.
+	if cancelFn != nil {
+		cancelFn()
+	}
+	if cnDone != nil {
+		<-cnDone
+	}
+
 	// Close RTP session first (stops RTCP monitor goroutines).
 	if rtpS != nil {
 		_ = rtpS.Close()
@@ -3795,9 +3845,6 @@ func (d *Diago) Stop() error {
 	// Close media session (closes RTP/RTCP UDP sockets).
 	if mediaS != nil {
 		_ = mediaS.Close()
-	}
-	if d.cancel != nil {
-		d.cancel()
 	}
 	if d.server != nil {
 		_ = d.server.Close()

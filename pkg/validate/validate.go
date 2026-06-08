@@ -63,6 +63,7 @@ var validMediaChecks = map[string]bool{
 	"rtcp_sr_present": true, "rtcp_rr_present": true,
 	"rtcp_pli_present": true, "rtcp_fir_present": true, "rtcp_nack_present": true,
 	"dtmf_telephone_event": true,
+	"cn_generated":         true,
 }
 
 // validTLSSubjectOps maps TLS assertion subjects to their valid operators.

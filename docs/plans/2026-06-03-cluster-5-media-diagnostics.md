@@ -32,8 +32,8 @@ target.
 | 1 | RTCP type parsing (SR / RR / SDES / BYE / PSFB / RTPFB) — replace counter-only with `pion/rtcp` type-aware parsing | #10 foundation | — | **SHIPPED** main `4d3d6c4` (was `9f28926`) |
 | 2 | `@assert.media.*` operator surface — expose current 8 checks + new RTCP-type checks + SDES SDP-shape as scenario-level annotations | #7, #9, #10 | 1 | **SHIPPED** main `4d3d6c4` (was `2a2e23a` + `1c7197d`) |
 | 3 | pcap export (`gopacket`, libpcap format) — SIP + RTP + RTCP capture per-test under `results/<test>/capture.pcap` | roadmap D4, cross-cutting debug | — | **SHIPPED** `a66ebe8` on `feat/cluster-5-remainder` |
-| 4 | DTMF telephone-event (RFC 2833) — receive-side detect + event-code parse; track per-event log on Collector | #13 | — | **IN PROGRESS** on `feat/cluster-5-remainder` (uncommitted) |
-| 5 | Comfort noise generation — extend the detect-only CN path to also send CN packets during silence windows | #14 | — | not started |
+| 4 | DTMF telephone-event (RFC 2833) — receive-side detect + event-code parse; track per-event log on Collector | #13 | — | **SHIPPED** `8d8e691` on `feat/cluster-5-remainder` |
+| 5 | Comfort noise generation — extend the detect-only CN path to also send CN packets during silence windows | #14 | — | **IN PROGRESS** on `feat/cluster-5-remainder` (uncommitted) |
 | 6 | SRTCP type-aware parsing — distinguish from SRTP, count separately, expose as `srtcp_recv` / `srtcp_sent` on Stats | #8 partial, #12 partial | 1 | not started |
 | 7 | rtcp-mux transport validation — assert RTCP arrives on RTP port when peer offers mux; today only SDP-attribute is asserted | #11 | 1 | not started |
 | 8 | SRTP-encryption verification — assert wire packets actually encrypted with SDES keys; negative: detect plain RTP when SRTP was negotiated | #8 | — | not started |
@@ -163,6 +163,104 @@ payloads — the heuristic is sufficient.
 - Tests: scenario sends nothing for 1s, asserts `cn_recv > 0` on peer.
 - Files: `pkg/endpoint/diago.go` or `pkg/media/` send path (verify current send path), `pkg/parser/parser.go`.
 - Codex review prompt: "Does CN generation race the audio-frame queue when audio resumes? Confirm the transition from CN-send back to audio-send is clean and doesn't drop the first audio frame."
+
+<<<<<<< sub-cycle-5-decisions
+**Decisions (2026-06-04 implementation, codex round 7 to confirm)**:
+
+1. **Write-serialization mutex**: `d.sendMu` is acquired by both PlayAudio
+   (across the entire play loop) and the CN goroutine (per emit). The
+   diago v0.28.0 `RTPPacketWriter.WriteSamples` uses RLock around shared
+   mutable state, which is not safe for concurrent writers — sendMu is
+   the cluster-5 #5 fix. PlayAudio's first audio frame waits at most
+   one in-flight CN write (~microseconds), never drops.
+
+2. **CN send path bypasses RTPSession.WriteRTP**: diago v0.28.0 has a
+   bug in `(*RTPSession).WriteRTP` — when the PT is not in the
+   negotiated codec list (which is always the case for PT 13 because
+   CN isn't in the default codec set), it returns the "unknown media
+   codec" error WITHOUT releasing `s.rtcpMU`. The next WriteRTP call
+   deadlocks forever. See diago v0.28.0
+   `media/rtp_session.go:337-341`. Sub-cycle #5 emits CN via
+   `(*MediaSession).WriteRTP` directly, bypassing the broken stats
+   path. Trade-off: CN gets its own SSRC + sequence + timestamp
+   counters, forming a separate "stream" from PlayAudio's audio
+   stream. RFC 3389 allows this; cluster-5 cert receivers count
+   CN-PT presence, not seq/ts continuity with audio.
+
+3. **Send-side verification, not receive-side**: diago v0.28.0 drops
+   inbound PT 13 packets at the receive path because CN isn't in the
+   negotiated codec list (`rtp_session.go:238-241`). The
+   cluster-5 #5 evidence is therefore the SENDER's `Stats.CNSent`
+   field (set by `Collector.OnRTPWrite` when PT=13), exposed via the
+   new single-leg check `cn_generated`. The existing `cn_present`
+   check (receive-side `CNDetected`) requires CN in the codec list
+   — out of scope for sub-cycle #5; revisit alongside cluster-5 #9
+   (codec edges) or a separate SDP-codec-extension follow-up.
+
+4. **Observer fan-out fires regardless of WriteRTP error**: see
+   `pkg/endpoint/rtp_observer.go` — diago's post-send stats error
+   would otherwise suppress legitimate observer fires for any
+   wire-sent packet whose PT is outside the negotiated codec list.
+=======
+>>>>>>> sub-cycle-5-decisions
+
+### Known Limitations (sub-cycle #5)
+
+1. **CN uses a separate SSRC + seq + ts stream** from PlayAudio's
+   audio — see decision #2 above. Wireshark renders them as two
+   distinct streams sharing the local IP:port. Acceptable for
+   cluster-5 cert which counts CN-PT presence; future sub-cycle
+   replaces with single-stream CN.
+2. **CN at the receiver requires CN in the codec list**. diago
+   v0.28.0 drops inbound CN packets at the read path. Receive-side
+   verification (`cn_present`) for endpoints generating CN over
+   sipmaid → sipmaid currently does NOT work; verify via the
+   sender's `cn_generated`.
+3. **diago v0.28.0 `RTPSession.WriteRTP` rtcpMU leak**: documented
+   upstream bug (`rtp_session.go:337-341`) — when packet PT not in
+   codec list, returns error WITHOUT releasing the mutex. Sub-cycle
+   #5 works around by bypassing RTPSession for CN; a future diago
+   upgrade should fix it and let us re-unify the send path.
+4. **Observer fires on `OnRTPWrite` may be phantoms** (codex round 7
+   M3): a real UDP write failure returns from MediaSession.WriteRTP
+   BEFORE the wire send. The observer still fires. `Stats.CNSent`
+   should be interpreted as "sender attempted" not "wire-delivered."
+   Strict wire-delivery proof requires the pcap (sub-cycle #3
+   capture). Documented on the `RTPObserver` interface.
+5. **CN ts increment hardcoded to 8 kHz** (codex round 7 L3): see
+   `cnSampleRateTS = 800` comment. Re-derive when cluster-5 #9 adds
+   wideband codec support.
+
+### Follow-up gaps deferred from sub-cycle #5
+
+- **L1**: Stop-racing-initRTP could leave an orphaned (no-op) CN
+  goroutine that closes its own cnDone with no waiter. Harmless;
+  noted for future hardening.
+- **L2**: CN SSRC + seq + ts use `math/rand` default source. Cert
+  reproducibility would benefit from per-endpoint seeded source.
+  Defer to a future test-reproducibility pass.
+- **L4**: No sustained PlayAudio + CN coexistence integration test
+  (current burst is ~200 ms). A 1 s audio / 500 ms silence / 1 s
+  audio scenario would prove CN resumes between bursts and audio
+  resumes cleanly after CN. Defer until a real cert scenario
+  demands it.
+
+### Codex Round 7 (sub-cycle #5)
+
+Codex `exec` toolchain stalled on stdin for two consecutive dispatch
+attempts (2026-06-04 and 2026-06-08). Review-cycle agent fell back to
+single-reviewer (claude-only) review against the same checklist.
+Findings: 1 BLOCKER (duplicate plan-table row) + 2 HIGH (marker-block
+non-conformance reframed as established pattern; interleave test
+fragility against diago read-path drop) + 4 MEDIUM (Stop cancel
+snapshot not under d.mu; emitCN fan-out drift risk; observer-fires-
+on-err docstring tightening; SendCN=false negative test) + 4 LOW (L1
+orphan goroutine, L2 rand seed, L3 8 kHz comment, L4 sustained
+coexistence test). BLOCKER + 2 HIGH + 4 MEDIUM closed; L3 annotated;
+L1/L2/L4 documented as follow-ups above. Once the codex toolchain
+issue is resolved, sub-cycle #5 should be re-reviewed against
+committed state — the round-3 completeness pattern remains the
+authoritative gate for promoting findings to "both confirm."
 
 ### #6 SRTCP type-aware parsing
 

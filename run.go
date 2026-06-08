@@ -240,6 +240,18 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			resolveParticipants(td, vars)
 		}
 
+		// Inherit MediaDefaults.SendCN onto controlled participants
+		// that haven't opted in/out individually (cluster 5 #5).
+		// SendCN=false is the zero value, so "scenario-wide on,
+		// per-participant unset" behaves correctly.
+		if td.MediaDefaults != nil && td.MediaDefaults.SendCN {
+			for i := range td.Participants {
+				if td.Participants[i].IsControlled() {
+					td.Participants[i].SendCN = true
+				}
+			}
+		}
+
 		// Create diago endpoints for controlled participants.
 		endpoints := make(map[string]endpoint.Endpoint)
 		for _, p := range td.Participants {

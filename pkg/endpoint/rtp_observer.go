@@ -15,6 +15,19 @@ type RTPReaderWriter interface {
 
 // RTPObserver receives notifications for every RTP packet read/written.
 // Implementations must be non-blocking and thread-safe.
+//
+// Delivery semantics:
+//   - OnRTPRead fires only for packets that successfully arrived AND
+//     were accepted by the underlying RTP session.
+//   - OnRTPWrite fires for every WriteRTP attempt, INCLUDING attempts
+//     where the underlying writer returned an error (codex round 7 M3).
+//     Two paths produce such errors: (a) the "unknown media codec"
+//     error from diago v0.28.0 RTPSession.WriteRTP returns AFTER the
+//     packet has been put on the wire — the observer fire is
+//     correct; (b) a real UDP write failure from MediaSession.WriteRTP
+//     returns BEFORE the wire send — the observer fire is a phantom.
+//     Implementations counting "emitted" packets should treat their
+//     counts as upper bounds rather than delivery proof.
 type RTPObserver interface {
 	OnRTPRead(pkt *rtp.Packet, ts time.Time)
 	OnRTPWrite(pkt *rtp.Packet, ts time.Time)
@@ -40,10 +53,22 @@ func (s *ObservingRTPSession) ReadRTP(buf []byte, pkt *rtp.Packet) (int, error) 
 	return n, err
 }
 
-// WriteRTP writes an RTP packet and notifies the observer with a deep copy.
+// WriteRTP writes an RTP packet and notifies the observer with a deep
+// copy.
+//
+// Observer fan-out fires regardless of err. diago v0.28.0's
+// RTPSession.WriteRTP performs the wire send FIRST and then runs
+// post-send stats bookkeeping that returns a "unknown media codec"
+// error when the PT is not in the negotiated codec list (e.g.
+// PT 13 Comfort Noise during cluster-5 #5). The packet IS on the
+// wire by the time the error is returned; observer suppression on
+// that path would lose legitimate emissions. Real send failures are
+// also reported through err — observers count them as an upper bound
+// on emitted packets, which matches the existing capture / Collector
+// best-effort semantics.
 func (s *ObservingRTPSession) WriteRTP(pkt *rtp.Packet) error {
 	err := s.inner.WriteRTP(pkt)
-	if err == nil && s.observer != nil {
+	if s.observer != nil {
 		cp := *pkt
 		if pkt.Payload != nil {
 			cp.Payload = append([]byte(nil), pkt.Payload...)

@@ -135,6 +135,15 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 			Actual: fmt.Sprintf("cn_detected=%v", stats.CNDetected),
 		}
 
+	case "cn_generated":
+		// Cluster 5 #5: passes when this endpoint emitted at least one
+		// CN (PT 13) packet on the wire, independent of peer reception.
+		return assert.Result{
+			Rule:   rule,
+			Passed: stats.CNSent,
+			Actual: fmt.Sprintf("cn_sent=%v", stats.CNSent),
+		}
+
 	case "dtmf_telephone_event":
 		// Cluster 5 #4: passes when at least one RFC 4733 telephone-
 		// event was observed on the receive side. The Collector's

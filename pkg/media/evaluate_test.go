@@ -227,6 +227,24 @@ func TestEvaluate_CNPresent_Fail(t *testing.T) {
 	assert.False(t, r.Passed)
 }
 
+// --- cn_generated ---
+
+func TestEvaluate_CNGenerated_Pass(t *testing.T) {
+	stats := makeStats("alice")
+	stats.CNSent = true
+	r := media.EvaluateCheck("cn_generated", stats)
+	assert.True(t, r.Passed)
+	assert.Contains(t, r.Actual, "cn_sent=true")
+}
+
+func TestEvaluate_CNGenerated_Fail(t *testing.T) {
+	stats := makeStats("alice")
+	stats.CNSent = false
+	r := media.EvaluateCheck("cn_generated", stats)
+	assert.False(t, r.Passed)
+	assert.Contains(t, r.Actual, "cn_sent=false")
+}
+
 // --- dtmf_telephone_event ---
 
 func TestEvaluate_DTMF_Pass(t *testing.T) {

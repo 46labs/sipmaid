@@ -68,7 +68,17 @@ type Stats struct {
 	EnergyRecv      float64
 	EnergySent      float64
 	CNDetected      bool
-	Clipping        bool
+	// CNSent is true when this endpoint ATTEMPTED to emit at least one
+	// RFC 3389 Comfort Noise (PT 13) RTP packet. It is set by
+	// Collector.OnRTPWrite, which (per endpoint.RTPObserver semantics)
+	// fires for every WriteRTP attempt — including the diago codec-
+	// mismatch path that always succeeds on the wire, AND the rarer
+	// real-network-error path that does not. Cluster 5 #5 cert
+	// scenarios use CNSent as "the sender intended to emit CN"; for
+	// strict wire-delivery proof, capture pcap output is the source
+	// of truth.
+	CNSent   bool
+	Clipping bool
 
 	// DTMFEvents is the receive-side telephone-event log for this leg
 	// (cluster 5 #4). Insertion order is preserved: the first time a

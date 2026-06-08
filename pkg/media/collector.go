@@ -53,6 +53,7 @@ type Collector struct {
 	rtcpSourceSSRCsSent map[uint32]int
 	sumSqSent           float64
 	countSent           int64
+	cnSent              bool
 
 	// DTMF (RFC 4733 telephone-event) receive-side aggregation.
 	// dtmfIndex maps (SSRC, RTP timestamp) → position in dtmfEvents so
@@ -154,6 +155,7 @@ func (c *Collector) Stats() Stats {
 		EnergyRecv:      energyRecv,
 		EnergySent:      energySent,
 		CNDetected:      c.cnDetected,
+		CNSent:          c.cnSent,
 		Clipping:        c.clipping,
 		DTMFEvents:      dtmfEvents,
 	}
@@ -232,13 +234,20 @@ func (c *Collector) recordDTMFLocked(ev DTMFEvent) {
 }
 
 // OnRTPWrite handles an outbound RTP packet.
-// It tracks SSRC, packet count, and energy (ulaw only).
+// It tracks SSRC, packet count, energy (ulaw only), and CN emission
+// (PT 13). Cluster 5 #5: CNSent latches true so cert assertions can
+// verify the local endpoint generated CN regardless of whether the
+// peer accepted it on the wire.
 func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	c.ssrcSent[pkt.SSRC] = struct{}{}
 	c.packetsSent++
+
+	if pkt.PayloadType == payloadTypeCN {
+		c.cnSent = true
+	}
 
 	if pkt.PayloadType == payloadTypeUlaw && len(pkt.Payload) > 0 {
 		for _, b := range pkt.Payload {
