@@ -1,0 +1,40 @@
+name: sipmaid-dut
+
+services:
+  rtpengine:
+    image: ghcr.io/46labs/rtpengine:latest-14
+    network_mode: host
+    volumes:
+      - ./rtpengine/rtpengine.conf:/etc/rtpengine/rtpengine.conf:ro
+    # 46labs image's default ENTRYPOINT is /bin/bash; --log-stderr is a CLI
+    # flag (the INI log-stderr=true option is inert in this build).
+    entrypoint: ["/usr/bin/rtpengine"]
+    command: ["--log-stderr", "--config-file=/etc/rtpengine/rtpengine.conf"]
+    healthcheck:
+      test: ["CMD-SHELL", "ss -lnu | grep -q ':2223 '"]
+      interval: 2s
+      timeout: 1s
+      retries: 10
+    restart: unless-stopped
+
+  opensips:
+    build: ./opensips
+    network_mode: host
+    user: "0:0"   # Dockerfile sets USER opensips; we need root for entrypoint and cert dir
+    depends_on:
+      rtpengine:
+        condition: service_healthy
+    volumes:
+      - ./opensips/opensips.cfg:/etc/opensips/opensips.cfg:ro
+      - ./opensips/entrypoint.sh:/entrypoint.sh:ro
+      - opensips-certs:/etc/opensips/certs
+    entrypoint: ["/entrypoint.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null 2>&1"]
+      interval: 2s
+      timeout: 1s
+      retries: 15
+    restart: unless-stopped
+
+volumes:
+  opensips-certs:

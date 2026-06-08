@@ -1,0 +1,5 @@
+table_name(str) table_version(int)
+dr_gateways:6
+dr_rules:4
+dr_groups:2
+dr_carriers:3

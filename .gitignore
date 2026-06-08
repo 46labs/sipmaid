@@ -3,8 +3,11 @@
 !audio/reference.wav
 .superpowers/
 
-# e2e DUT environment — local-only, not committed
-e2e/
+# e2e DUT environment — built binary + any local results are ignored
+# but the recipes, configs, and scenarios are tracked so the team
+# shares one source of truth for the DUT smoke suite.
+e2e/.sipmaid
+e2e/results/
 
 # sipmaid run output
 results/

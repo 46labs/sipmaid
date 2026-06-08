@@ -1,0 +1,33 @@
+```mermaid
+sequenceDiagram
+  %% @name dut-topology-hiding
+  %% @description Verify DUT strips UAC topology before forwarding to UAS
+  %% @tags dut, signaling, topology-hiding
+  %% @timeout 15s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  %% @assert.header Via contains :5060
+  %% @assert.header Contact contains did=
+  %% @assert.header Call-ID matches SIPMAID_*
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

@@ -1,0 +1,1 @@
+id(int,auto) carrierid(str) gwlist(str) flags(int) state(int) attrs(str) description(str)

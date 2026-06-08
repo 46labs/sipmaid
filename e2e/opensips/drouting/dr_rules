@@ -1,0 +1,2 @@
+ruleid(int,auto) groupid(string) prefix(string) timerec(string,null) priority(int) routeid(string,null) gwlist(string) sort_alg(string) sort_profile(int,null) attrs(string,null) description(string,null)
+1:1:+1::1::uas:N:::route +1NXXNXXXXXX to UAS

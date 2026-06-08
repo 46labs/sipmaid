@@ -1,0 +1,39 @@
+# sipmaid e2e DUT recipes — gitignored, local-only.
+# Run from the repo root: `just -f e2e/justfile test`
+
+set shell := ["bash", "-cu"]
+# Run recipes from the repo root so paths like `e2e/compose.yaml` and
+# `./cmd/sipmaid` resolve correctly regardless of invocation directory.
+set working-directory := '..'
+
+# Default: list recipes
+default:
+    @just -f e2e/justfile --list
+
+# Run e2e scenarios. With no arg, runs the full suite under e2e/tests/.
+# With an arg, treats it as a path or glob under e2e/tests/.
+test pattern='':
+    @docker compose -f e2e/compose.yaml ps --status running --quiet \
+        | grep -q . || docker compose -f e2e/compose.yaml up -d --wait
+    @docker compose -f e2e/compose.yaml exec -T opensips \
+        sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null \
+        || (echo "DUT not responding" && exit 1)
+    go build -o e2e/.sipmaid ./cmd/sipmaid
+    @if [ -z "{{pattern}}" ]; then \
+        ./e2e/.sipmaid run e2e/tests/; \
+    else \
+        ./e2e/.sipmaid run e2e/tests/{{pattern}}; \
+    fi
+
+# Tear the DUT down explicitly (named volumes too)
+down:
+    docker compose -f e2e/compose.yaml down -v
+
+# Tail logs from both services
+logs:
+    docker compose -f e2e/compose.yaml logs -f
+
+# Force-rebuild opensips image (cert iteration, sipsak change, etc.)
+rebuild:
+    docker compose -f e2e/compose.yaml build --no-cache opensips
+    docker compose -f e2e/compose.yaml up -d --wait
