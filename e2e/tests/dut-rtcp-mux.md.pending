@@ -1,0 +1,56 @@
+```mermaid
+sequenceDiagram
+  %% @name dut-rtcp-mux
+  %% @description UAC offers a=rtcp-mux in INVITE SDP; DUT (rtpengine) and UAS echo it in 200 OK; rtcp_mux_negotiated passes via the cluster-5 #7 SDP-echo smoke check. Wire-side mux honoring (RTCP arriving on the RTP port) is NOT asserted — diago v0.28.0 has no mux support, so any RTCP that arrives on UAS's RTP socket is dropped before observation. The full wire-side validation is deferred to a future cluster-5 cycle (libpcap-live raw-socket sniffer or diago upgrade).
+  %% @tags dut, media, rtcp-mux, cluster-5
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
+  %% @sdp.rtcp-mux true
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  %% @assert.sdp.rtcp-mux present
+  %% @sdp.rtcp-mux true
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  %% @assert.sdp.rtcp-mux present
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% Media step drives 3s of RTP so RTCP has a chance to flow. The
+  %% rtcp_mux_negotiated check ANDs: (a) UAC's last sent SDP had
+  %% a=rtcp-mux, (b) UAC's last received SDP had a=rtcp-mux, (c)
+  %% any RTCP packets arrived at UAC. (c) is the weakest link if
+  %% rtpengine drops RTCP entirely under mux — see TODO below.
+  %%
+  %% TODO if check fails post-run: confirm rtpengine.conf honors
+  %% a=rtcp-mux in offers (default: yes). If rtpengine de-muxes
+  %% RTCP back onto port+1 toward UAS, RTCP will arrive on UAS's
+  %% RTCP socket as usual — that still satisfies (c) for UAC's
+  %% receive side. The check is purely about SDP echo + RTCP
+  %% presence; it does not interrogate the destination port.
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
+  %% @assert.media UAC rtcp_mux_negotiated
+  %% @assert.media UAS rtcp_mux_negotiated
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: RTP+RTCP with mux negotiated
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

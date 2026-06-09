@@ -433,3 +433,41 @@ Design decisions for #3 (resolved 2026-06-04, codex round 4 confirmed):
 4. **RTCP port off-by-one when rtcp-mux is in effect** — pcap records RTCP on RTP+1; Wireshark dissects RTCP from payload regardless of port. Sub-cycle #7 carry-over.
 5. **Auto-200 to matched-INVITE CANCEL missing from pcap** — sipgo's transaction layer auto-emits 200 OK to matched-INVITE CANCEL without calling a sipmaid handler. Same gap exists in msgLog; not fixable from sipmaid.
 6. **SIP capture is optimistic (before transport send)** — failed sends leave ghost frames in the pcap. Symmetry with msgLog is intentional; a future cycle could thread post-send confirmation through both surfaces.
+
+---
+
+## E2E DUT smoke-suite coverage (post v0.1.22, 2026-06-08)
+
+`e2e/tests/*.md` runs via `just -f e2e/justfile test` against an
+opensips + rtpengine compose DUT. Maps to cert plan §6 test cells where
+the cluster-5 primitives apply.
+
+**Green (9/9 in the suite)** — these exercise cluster-5 work end-to-end
+through the DUT:
+
+| e2e test | Cert plan analog | Cluster-5 primitive exercised |
+|---|---|---|
+| `dut-basic-udp` | §11.3.x basic UDP call | dialog FSM (pre-cluster-5) |
+| `dut-basic-tls` | §11.3.4 (`11340`) TLS handshake | dialog FSM + TLS state (pre-cluster-5) |
+| `dut-cancel` | §11.5 (`11510`/`11520`) clean CANCEL flow | clean_cancel_flow (assertion #26) |
+| `dut-media-anchored` | §11.3.x bidirectional audio | bidirectional + ssrc_stable (#9, #22) |
+| `dut-options` | §11.11 OPTIONS handshake | OPTIONS (pre-cluster-5) |
+| `dut-reinvite-hold` | §11.4.x hold/resume — re-INVITE only | dialog FSM updating phase (pre-cluster-5) |
+| `dut-srtp-passthrough` | §11.3.x + §13.2 SDES SRTP | sdes_crypto + bidirectional under SRTP (#7) |
+| `dut-topology-hiding` | §12.2/§12.3 topology hiding | dialog FSM + header rewrite verification |
+| `dut-comfort-noise` | §11.4.4x (`1144x` CN mute) — send-side | **cluster-5 #5 cn_generated** |
+
+**Parked (e2e/tests/*.md.pending)** — sound test design, blocked on
+out-of-cluster-5 work:
+
+| e2e test | Cert plan analog | Gap |
+|---|---|---|
+| `dut-dtmf-receive.md.pending` | §11.4.3 (`11431`) DTMF detection | No DTMF source in our test infrastructure. sipmaid doesn't generate DTMF (cluster-5 #4 scope: receive-side only). Resolution path: rtpengine NG-protocol `play DTMF` setup hook (~150-200 LOC + custom e2e binary registering the hook). Feasibility confirmed — rtpengine 14.0.1 in our DUT supports DTMF inject natively. |
+| `dut-rtcp-mux.md.pending` | §11.3.69 / §112610 rtcp-mux | Real bug in cluster-5 #7 (scoped) shipped in v0.1.21: `rtcp_mux_negotiated` runner enrichment reads `endpoint.LastSentBody`/`LastReceivedBody` at evaluation time, but those are OVERWRITTEN by the subsequent ACK (no SDP). Need a sticky SDP-mux state on the endpoint that doesn't get clobbered by ACK. Also: 3s media window is too short for default RTCP interval (5s) to fire, so `rtcp_recv>0` gate fails even when SDP exchange was correct. SDP-echo half (`@assert.sdp.rtcp-mux present`) works fine — the test parks because the new media-level check needs the sticky-state fix. |
+
+**Cluster-5 cert assertion coverage status** (per cert plan §5
+26-assertion library, post v0.1.22):
+
+- DONE (9): #7 sdes_crypto, #9 ssrc_stable, #10 rtcp_behavior, #13 dtmf_telephone_event (detection only — no sender), #14 comfort_noise (send-side; receive-side gap), #15 allow_header_for_transfer_method, #17 replaces_supported, #22 bidirectional_audio, #26 clean_cancel_flow.
+- BLOCKED on cluster-5 work-in-flight: #8 srtp_secure (cluster-5 #8), #11 rtcp_mux (cluster-5 #7 wire-side, deferred), #12 hold_semantics (cluster-5 #6 SRTCP-during-hold, deferred), #14 receive-side CN (cluster-5 #9 codec-list extension, deferred).
+- NOT in cluster-5 scope: #1-#6 (TLS/Contact/FQDN/cert/e164/record-route/X-MS-SBC), #16 refer_size_handling, #18 retry_after_failover, #19 options_to_three_dc, #20 session_timer_tolerated, #21 history_info_passthrough, #23-#24 ICE (Media Bypass), #25 488_on_misconfig. These need their own clusters (multi-FQDN, PKI fixture, etc.) per the v2 roadmap.

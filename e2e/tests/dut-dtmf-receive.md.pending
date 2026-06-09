@@ -1,0 +1,56 @@
+```mermaid
+sequenceDiagram
+  %% @name dut-dtmf-receive
+  %% @description Receiver-side DTMF detection: a DTMF source injects RFC 4733 telephone-event packets (PT 101) into the RTP stream; UAS Collector latches Stats.DTMFEvents via the heuristic dynamic-PT detection from cluster-5 #4.
+  %%
+  %% LIMITATION (draft state): sipmaid does NOT generate DTMF (cluster-5 plan #4 scope note: "DTMF generation (send-side) — defer unless a cert test requires sipmaid to drive DTMF"). For this test to pass post-run, either:
+  %%   (a) rtpengine is configured to inject DTMF via its control protocol — `rtpengine play DTMF` command — driven from a setup hook; OR
+  %%   (b) a dedicated test fixture (script or small Go helper) crafts RFC 4733 packets and writes them to the UAS RTP socket out of band; OR
+  %%   (c) the test is restructured to put a DTMF-emitting peer (e.g. baresip or pjsua) opposite UAS.
+  %%
+  %% This draft assumes path (a) — a future setup hook named `dtmf_inject` that issues `rtpengine play_dtmf` on the call's media session for digits 1,2,3 at 200ms intervals starting at t+500ms after the media step begins. The hook needs to be implemented in setup/ before the test runs.
+  %%
+  %% Until then this test is EXPECTED TO FAIL with `dtmf_event_count=0` — that failure mode itself confirms the cluster-5 #4 evaluator is wired through the runner; the missing piece is the DTMF source, not sipmaid's detection.
+  %% @tags dut, media, dtmf, cluster-5, draft-pending-fixture
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+  %% @setup.run dtmf_inject
+  %% @setup.params {"digits":"123","interval_ms":200,"start_offset_ms":500,"pt":101}
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% Media window: 3s, enough for the dtmf_inject setup hook to fire
+  %% 3 digits at 200ms intervals starting at +500ms. UAS reads inbound
+  %% RTP through its observer, parseDTMFEvents detects the heuristic
+  %% match (PT in 96-127, 4-byte payload, valid telephone-event shape),
+  %% Stats.DTMFEvents gains 3 entries.
+  %%
+  %% The dtmf_telephone_event check passes when len(DTMFEvents) > 0.
+  %% A digit-specific check is out of scope for this draft.
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/reference.wav
+  %% @assert.media UAS dtmf_telephone_event
+  %% @assert.media UAC bidirectional
+  Note over UAC,UAS: UAC plays audio; rtpengine injects DTMF toward UAS
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```
