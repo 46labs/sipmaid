@@ -205,6 +205,7 @@ func TestParseMediaStep(t *testing.T) {
   %% @media.play audio/reference.wav
   %% @media.verify both
   %% @media.echoMode true
+  %% @media.playCount 5
   %% @media.threshold 0.85
   Note over UAC,UAS: RTP Media
 
@@ -245,6 +246,9 @@ func TestParseMediaStep(t *testing.T) {
 	}
 	if !mediaStep.Media.EchoMode {
 		t.Errorf("media EchoMode: got %v", mediaStep.Media.EchoMode)
+	}
+	if float64(mediaStep.Media.PlayCount) != 5 {
+		t.Errorf("media playCount: got %d", mediaStep.Media.PlayCount)
 	}
 }
 
@@ -1234,9 +1238,9 @@ func TestParseBodySipfragInvalid(t *testing.T) {
 	cases := []string{
 		"",
 		"not-a-status",
-		"99 too-short",     // 2-digit code rejected (must be 3)
-		"abc Trying",       // non-numeric code
-		"200",              // missing reason
+		"99 too-short", // 2-digit code rejected (must be 3)
+		"abc Trying",   // non-numeric code
+		"200",          // missing reason
 	}
 	for _, v := range cases {
 		input := "sequenceDiagram\n  participant UAC\n  participant UAS\n\n  %% @body.sipfrag " + v + "\n  UAC->>UAS: NOTIFY\n"

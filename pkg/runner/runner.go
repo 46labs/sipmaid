@@ -747,16 +747,30 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			wg.Add(1)
 			go func(p playJob) {
 				defer wg.Done()
-				if err := p.ep.PlayAudio(playCtx, p.file); err != nil && playCtx.Err() == nil {
-					errCh <- fmt.Errorf("playback on %q: %w", p.name, err)
-					cancelPlays()
+				repeat := uint64(1)
+
+				if mc.PlayCount != 0 {
+					repeat = mc.PlayCount
 				}
 
-				if echoModeEP != nil && mc.EchoMode {
-					if err := waitUasEchoResponse(playCtx, echoModeEP); err != nil {
-						errCh <- fmt.Errorf("[echo-test] error %q: %w", p.name, err)
+				for range repeat {
+					if err := p.ep.PlayAudio(playCtx, p.file); err != nil && playCtx.Err() == nil {
+						errCh <- fmt.Errorf("playback on %q: %w", p.name, err)
+						cancelPlays()
+					}
+
+					// echo mode check is disabled for repeated plays
+					if echoModeEP != nil && mc.EchoMode && repeat == 1 {
+						if err := waitUasEchoResponse(playCtx, echoModeEP); err != nil {
+							errCh <- fmt.Errorf("[echo-test] error %q: %w", p.name, err)
+						}
+					}
+
+					if repeat > 1 {
+						time.Sleep(time.Second)
 					}
 				}
+
 			}(p)
 		}
 		wg.Wait()
