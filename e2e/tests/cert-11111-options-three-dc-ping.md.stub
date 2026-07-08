@@ -1,0 +1,27 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11111-options-three-dc-ping
+  %% @description Cert §11.11 11111 · P1 · Only OPTIONS · Auto A — SBC configured to ping 3 DC FQDNs every 60s. Library item #19 `assert_options_to_three_dc`: OPTIONS to all three, From/Contact carry SBC FQDN, marks peers up on 200, **no call load-balancing**.
+  %% @tags dut, cert, 11111, options, multi-fqdn, failover, library-19
+  %% @timeout 200s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.DC1 bind=127.0.0.1:15062 transport=udp
+  %% @participant.DC2 bind=127.0.0.1:15064 transport=udp
+  %% @participant.DC3 bind=127.0.0.1:15066 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant DC1
+  participant DC2
+  participant DC3
+
+  %% PENDING: needs Multi-FQDN proxy cluster (cluster-5 plan
+  %% explicitly OUT of scope). The cert plan v2 roadmap §7 STIR
+  %% hardening doesn't cover this either — needs its own cluster
+  %% with three listener endpoints simulating sip.pstnhub.microsoft.com
+  %% in three regions.
+  %% @timeout 5s
+  Note over UAC,DC1: Scenario shape TBD — Multi-FQDN cluster needed
+```

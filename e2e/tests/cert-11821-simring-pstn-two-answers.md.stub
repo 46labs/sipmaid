@@ -1,0 +1,23 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11821-simring-pstn-two-answers
+  %% @description Cert §11.8 11821 · P1 · Both · Auto C — Simultaneous ring of PSTN User Two; PSTN Two answers. Proxy rings both legs; assert correct leg connects, other CANCELled.
+  %% @tags dut, cert, 11821, simring, forking, cancel
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @participant.PSTN2 bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+  participant PSTN2
+
+  %% PENDING: cluster-3 forking + race-resolution-on-200 from
+  %% non-answered branch shipped. Test choreography: both legs ring;
+  %% PSTN2 sends 200 OK; UAS leg gets CANCEL.
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD — simring with PSTN2 winner
+```

@@ -1,0 +1,21 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11822-simring-teams-answers
+  %% @description Cert §11.8 11822 · P1 · Both · Auto C — Simring; Teams answers (PSTN-Two leg gets CANCEL).
+  %% @tags dut, cert, 11822, simring, forking, cancel
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @participant.PSTN2 bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+  participant PSTN2
+
+  %% PENDING: sister to 11821; Teams (UAS) wins.
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD
+```

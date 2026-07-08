@@ -1,0 +1,21 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11920-conference-pstn-add-pstn
+  %% @description Cert §11.9 11920 · P1 · Both · Auto C — Outgoing PSTN call escalated by adding a 2nd PSTN participant; mute PSTN One; remove PSTN Two.
+  %% @tags dut, cert, 11920, conference
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @participant.PSTN2 bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+  participant PSTN2
+
+  %% PENDING: same conference blocker as 11910.
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD
+```

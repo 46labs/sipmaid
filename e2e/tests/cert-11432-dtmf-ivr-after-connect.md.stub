@@ -1,0 +1,41 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11432-dtmf-ivr-after-connect
+  %% @description Cert §11.4 11432 · P1 · Both · Auto B/C — IVR responder answers, DTMF sent **after** connect → digits recognized, call stays up.
+  %% @tags dut, cert, 11432, dtmf, ivr
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs (a) DTMF source (same as 11431 — rtpengine
+  %% play DTMF hook); (b) IVR responder on UAS side that accepts
+  %% DTMF and prompts/menu-walks; (c) sipmaid scenario surface for
+  %% "send N digits over T duration", possibly via a multi-step
+  %% media block. The IVR responder fixture is the bigger lift —
+  %% likely a small Go program registered as a setup hook with
+  %% scriptable prompts.
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 5s
+  %% @media.play UAC=audio/reference.wav
+  %% @assert.media UAS dtmf_telephone_event
+  Note over UAC,UAS: IVR prompts, DTMF after connect
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

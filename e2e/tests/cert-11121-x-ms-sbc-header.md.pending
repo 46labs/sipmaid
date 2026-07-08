@@ -1,0 +1,40 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11121-x-ms-sbc-header
+  %% @description Cert §11.12 11121 · P1 · Both · Auto A — assert `assert_x_ms_sbc_header` on an OPTIONS message AND on an outbound INVITE: present, format `X-MS-SBC: Vendor/Model/Firmware`, version equals published version. Library item #6.
+  %% @tags dut, cert, 11121, x-ms-sbc, library-6
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs opensips to emit X-MS-SBC header on
+  %% OPTIONS + outbound INVITE. opensips can add headers via
+  %% append_hf() in routing. Need a way to assert format
+  %% `Vendor/Model/Firmware` — sipmaid has @assert.header with
+  %% regex matching (verify), so `matches ^Vendor/Model/[0-9.]+$`
+  %% should work.
+  %% @timeout 5s
+  UAC->>DUT: OPTIONS
+  DUT-->>UAC: 200 OK
+  %% @assert.header X-MS-SBC matches ^[^/]+/[^/]+/.+$
+
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  %% @assert.header X-MS-SBC matches ^[^/]+/[^/]+/.+$
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

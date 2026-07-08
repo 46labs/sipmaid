@@ -1,0 +1,48 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11340-tls-1-2-only
+  %% @description Cert §11.3 11340 · P2 · Both · Auto A — Configure SBC TLS 1.2 only. Assert `assert_tls_1_2_or_higher` during OPTIONS handshake; then a call connects; disconnect. Library item #1.
+  %% @tags dut, cert, 11340, tls, library-1
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15061 transport=tls tls_insecure=true
+  %% @participant.DUT type=passthrough target=127.0.0.1:5061 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15063 transport=tls tls_insecure=true
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs `@assert.tls version >= 1.2` operator — sipmaid
+  %% has `@assert.tls.version` registered in validate.go (per cluster
+  %% earlier) but the matcher logic + comparison semantics need
+  %% verification; AND the opensips DUT must be config-locked to
+  %% TLS 1.2+ only (tls_mgm module). The negative-half of the test
+  %% (TLS 1.0/1.1 disabled) should ALSO be drafted as a sibling
+  %% scenario where TLS 1.0 connect FAILS — out of scope for this
+  %% initial splat.
+  %% @timeout 5s
+  UAC->>DUT: OPTIONS
+  DUT-->>UAC: 200 OK
+  %% @assert.tls.version >= 1.2
+
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: TLS 1.2+ media
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

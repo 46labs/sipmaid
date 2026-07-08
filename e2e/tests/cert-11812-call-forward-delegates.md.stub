@@ -1,0 +1,21 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11812-call-forward-delegates
+  %% @description Cert §11.8 11812 · P1 · Both · Auto C — Inbound forwarded to delegates; Proxy forks to "delegate" endpoints; one answers; others stop ringing.
+  %% @tags dut, cert, 11812, call-forward, delegates, forking
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs cluster-3 forking + CANCEL-on-other-branch
+  %% pattern; multi-delegate fixture (sipmaid scenario with N
+  %% UAS-style participants representing delegates).
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD — needs delegate fork harness
+```

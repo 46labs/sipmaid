@@ -1,0 +1,22 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11102-call-queue-direct-routing
+  %% @description Cert §11.10 11102 · P1 · Both · Auto C — Inbound to Call Queue (Direct Routing number) → MOH/greeting → rings agents. Proxy plays MOH then rings an "agent" endpoint; assert SBC handles queue/MOH media and agent connect.
+  %% @tags dut, cert, 11102, call-queue, moh
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @participant.AGENT bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+  participant AGENT
+
+  %% PENDING: MOH responder (loop a WAV during ring) + agent
+  %% endpoint that picks up.
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD
+```

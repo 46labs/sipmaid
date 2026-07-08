@@ -1,0 +1,21 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11723-refer-replaces-attended-teams
+  %% @description Cert §11.7 11723 · P1 · Both · Auto A — Teams-initiated attended REFER with Replaces.
+  %% @tags dut, cert, 11723, refer, replaces
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @participant.TGT bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+  participant TGT
+
+  %% PENDING: Replaces variant of 11714.
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD
+```

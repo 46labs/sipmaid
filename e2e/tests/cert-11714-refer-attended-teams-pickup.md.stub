@@ -1,0 +1,55 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11714-refer-attended-teams-pickup
+  %% @description Cert §11.7 11714 · P1 · Both · Auto A — Attended transfer initiated by Teams. Sister to 11713 with directions flipped.
+  %% @tags dut, cert, 11714, refer, transfer, attended, replaces, library-17
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @participant.TGT bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+  participant TGT
+
+  %% PENDING: same as 11713; Teams (UAC) initiates the attended
+  %% transfer.
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @dialog tgt-call
+  UAC->>DUT: INVITE
+  DUT->>TGT: INVITE
+  TGT->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>TGT: ACK
+
+  %% @dialog default
+  %% @header Refer-To: <sip:tgt@example.com?Replaces=...>
+  UAC->>DUT: REFER
+  DUT->>UAS: REFER
+  UAS->>DUT: 202 Accepted
+  DUT->>UAC: 202 Accepted
+
+  %% @dialog uas-tgt
+  UAS->>DUT: INVITE
+  DUT->>TGT: INVITE
+  TGT->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>TGT: ACK
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

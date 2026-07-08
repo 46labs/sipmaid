@@ -1,0 +1,45 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-112610-rtcp-mux-outbound
+  %% @description Cert §11.3 112610 · P2 · Both · Auto A/B — Outbound RTCP-mux: offer carries a=rtcp-mux, response echoes it, RTCP arrives on RTP port. Library item #11 `assert_rtcp_mux`. Sister to 11369 (inbound). Same blocker as dut-rtcp-mux.md.pending: cluster-5 #7 scoped check has the LastSentBody/LastReceivedBody ACK-overwrite bug; wire-side mux validation needs libpcap-live integration (deferred).
+  %% @tags dut, cert, 112610, rtcp-mux, library-11
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: same blockers as dut-rtcp-mux.md.pending — sticky
+  %% SDP-mux state on endpoint needed (currently ACK overwrites
+  %% LastSentBody/LastReceivedBody before evaluation).
+  %% @timeout 5s
+  %% @sdp.rtcp-mux true
+  UAS->>DUT: INVITE
+  DUT-->>UAS: 100 Trying
+  DUT->>UAC: INVITE
+  %% @assert.sdp.rtcp-mux present
+  %% @sdp.rtcp-mux true
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  %% @assert.sdp.rtcp-mux present
+  UAS->>DUT: ACK
+  DUT->>UAC: ACK
+
+  %% @media sendrecv 6s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
+  %% @assert.media UAC rtcp_mux_negotiated
+  %% @assert.media UAS rtcp_mux_negotiated
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Outbound rtcp-mux
+
+  UAS->>DUT: BYE
+  DUT->>UAC: BYE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+```

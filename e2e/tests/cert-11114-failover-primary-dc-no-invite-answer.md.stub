@@ -1,0 +1,22 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11114-failover-primary-dc-no-invite-answer
+  %% @description Cert §11.11 11114 · P1 · Both · Auto A — Primary DC accepts TLS but **never answers INVITE** → assert SBC re-sends INVITE to secondary DC, call connects, disconnect.
+  %% @tags dut, cert, 11114, failover, multi-fqdn
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.DC1 bind=127.0.0.1:15062 transport=udp
+  %% @participant.DC2 bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant DC1
+  participant DC2
+
+  %% PENDING: same Multi-FQDN blocker; primary DC is reachable but
+  %% silent on INVITE.
+  %% @timeout 5s
+  Note over UAC,DC1: Scenario shape TBD
+```

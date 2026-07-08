@@ -1,0 +1,41 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11431-dtmf-rfc2833-detection
+  %% @description Cert §11.4 11431 · P1 · Both · Auto A — assert `assert_dtmf_telephone_event` (payload 96-127, events 0-15 or 0-16, RFC 2833/4733). Library item #13. Same blocker as dut-dtmf-receive.md.pending: needs rtpengine NG-protocol play DTMF setup hook.
+  %% @tags dut, cert, 11431, dtmf, library-13
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+  %% @setup.run dtmf_inject
+  %% @setup.params {"digits":"123","interval_ms":200,"start_offset_ms":500,"pt":101}
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs dtmf_inject setup hook (rtpengine NG-protocol
+  %% play_dtmf bencode client). Feasibility confirmed in cluster-5
+  %% gap investigation (2026-06-08). Detection side is cluster-5 #4
+  %% shipped in v0.1.21.
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/reference.wav
+  %% @assert.media UAS dtmf_telephone_event
+  %% @assert.media UAC bidirectional
+  Note over UAC,UAS: DTMF injected via rtpengine
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

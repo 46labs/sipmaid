@@ -1,0 +1,29 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11580-488-srtp-misconfig
+  %% @description Cert §11.5 11580 · P1 · Both · Auto A — SRTP disabled on SBC; Proxy INVITE includes SRTP → assert `assert_488_on_misconfig`, call cleared. Library item #25.
+  %% @tags dut, cert, 11580, srtp, 488, library-25
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15061 transport=tls srtp=sdes tls_insecure=true
+  %% @participant.DUT type=passthrough target=127.0.0.1:5061 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15063 transport=tls tls_insecure=true
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs (a) DUT/UAS configured to REJECT SRTP — sipmaid
+  %% participant supports `srtp=sdes` toggle; need a way to say
+  %% "must NOT match SRTP-only offers". UAS without `srtp=sdes` will
+  %% answer with plain SDP, not 488 — rtpengine/opensips should
+  %% emit 488 if codec policy is strict (`SRTP=require` or similar);
+  %% (b) `@assert.response.status equals 488` operator on the 488
+  %% step (sipmaid has step-level status code matching natively via
+  %% the expected response, so this should just work).
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT-->>UAC: 488 Not Acceptable Here
+  UAC->>DUT: ACK
+```

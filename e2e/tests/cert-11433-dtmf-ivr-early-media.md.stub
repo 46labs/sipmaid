@@ -1,0 +1,40 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11433-dtmf-ivr-early-media
+  %% @description Cert §11.4 11433 · P1 · Both · Auto B/C — IVR plays **before** 200 OK; DTMF in early-media phase recognized.
+  %% @tags dut, cert, 11433, dtmf, ivr, early-media
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: combines 11432 IVR responder gap with 11610 early
+  %% media. Needs early-media (183+SDP) support and DTMF source
+  %% during the early-media window.
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 183 Session Progress
+  DUT-->>UAC: 183 Session Progress
+
+  %% Early media + DTMF
+  %% @media sendrecv 3s
+  %% @assert.media UAS dtmf_telephone_event
+  Note over UAC,UAS: Early-media IVR + DTMF
+
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

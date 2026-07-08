@@ -1,0 +1,38 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11364-rtcp-passthrough-outbound-no-transcode
+  %% @description Cert §11.3 11364 · P1 · Both · Auto B — Outbound, no transcoding, trunk **sends** RTCP → SBC **passes through**. Direction-flipped sister to 11363.
+  %% @tags dut, cert, 11364, rtcp, passthrough, library-10
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: same primitives as 11363; outbound direction.
+  %% @timeout 5s
+  UAS->>DUT: INVITE
+  DUT-->>UAS: 100 Trying
+  DUT->>UAC: INVITE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>UAC: ACK
+
+  %% @media sendrecv 6s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
+  %% @assert.media both rtcp_passthrough
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: RTCP passthrough — outbound
+
+  UAS->>DUT: BYE
+  DUT->>UAC: BYE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+```

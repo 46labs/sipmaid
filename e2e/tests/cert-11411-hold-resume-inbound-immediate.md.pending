@@ -1,0 +1,73 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11411-hold-resume-inbound-immediate
+  %% @description Cert §11.4 11411 · P1 · Both · Auto B — Inbound hold/resume, immediate duration. Library item #12 `assert_hold_semantics`: a=inactive only (not sendonly/recvonly/c=0.0.0.0); SRTCP continues during hold; resume restores bidirectional audio; clean disconnect.
+  %% @tags dut, cert, 11411, hold, resume, srtp, library-12
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15061 transport=tls srtp=sdes tls_insecure=true
+  %% @participant.DUT type=passthrough target=127.0.0.1:5061 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15063 transport=tls srtp=sdes tls_insecure=true
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs (a) `@assert.sdp direction equals inactive` —
+  %% sipmaid has @assert.sdp.direction but the matcher specifics
+  %% for `a=inactive` need verification; (b) SRTCP-during-hold
+  %% check needs cluster-5 #6 (SRTCP type-aware parsing, deferred);
+  %% (c) the "no sendonly/recvonly/c=0.0.0.0" negative assertions
+  %% need `@assert.sdp not-contains` operator (verify); (d)
+  %% bidirectional audio restored after resume.
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 1s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Pre-hold media
+
+  %% UAC re-INVITE with a=inactive
+  %% @sdp.direction inactive
+  UAC->>DUT: INVITE
+  DUT->>UAS: INVITE
+  %% @assert.sdp.direction equals inactive
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% Hold window
+  %% @media sendrecv 2s
+  %% @assert.media UAS ssrc_stable
+  %% @assert.media UAC ssrc_stable
+  Note over UAC,UAS: Held — a=inactive
+
+  %% Resume re-INVITE
+  %% @sdp.direction sendrecv
+  UAC->>DUT: INVITE
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 2s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Resumed — audio restored
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

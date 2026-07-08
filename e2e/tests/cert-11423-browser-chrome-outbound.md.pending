@@ -1,0 +1,36 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11423-browser-chrome-outbound
+  %% @description Cert §11.4 11423 · P1 · Both · Auto A (protocol) + D — Outbound from Chrome browser. Protocol-only.
+  %% @tags dut, cert, 11423, browser, chrome, protocol-only
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15061 transport=tls srtp=sdes tls_insecure=true
+  %% @participant.DUT type=passthrough target=127.0.0.1:5061 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15063 transport=tls srtp=sdes tls_insecure=true
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: protocol-equivalent to 11421; Chrome UX manual.
+  %% @timeout 5s
+  UAS->>DUT: INVITE
+  DUT-->>UAS: 100 Trying
+  DUT->>UAC: INVITE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>UAC: ACK
+
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Chrome outbound (protocol shape)
+
+  UAS->>DUT: BYE
+  DUT->>UAC: BYE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+```

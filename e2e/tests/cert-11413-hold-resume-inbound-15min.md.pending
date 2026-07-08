@@ -1,0 +1,67 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11413-hold-resume-inbound-15min
+  %% @description Cert §11.4 11413 · P1 · Both · Auto B · `long_running` — Inbound hold/resume, 15-minute hold duration. Same primitives as 11411 (a=inactive, SRTCP continuation, SSRC stable) over a 15-min window. Nightly lane, not per-commit.
+  %% @tags dut, cert, 11413, hold, srtp, long_running, library-12
+  %% @timeout 1100s
+  %% @participant.UAC bind=127.0.0.1:15061 transport=tls srtp=sdes tls_insecure=true
+  %% @participant.DUT type=passthrough target=127.0.0.1:5061 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15063 transport=tls srtp=sdes tls_insecure=true
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: same blockers as 11411; runs in long_running nightly lane.
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% Pre-hold media
+  %% @media sendrecv 2s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Pre-hold
+
+  %% @sdp.direction inactive
+  UAC->>DUT: INVITE
+  DUT->>UAS: INVITE
+  %% @assert.sdp.direction equals inactive
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% 15-minute hold window
+  %% @media sendrecv 900s
+  %% @assert.media UAS ssrc_stable
+  %% @assert.media UAC ssrc_stable
+  Note over UAC,UAS: 15-min hold
+
+  %% Resume
+  %% @sdp.direction sendrecv
+  UAC->>DUT: INVITE
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 2s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Resume audio
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

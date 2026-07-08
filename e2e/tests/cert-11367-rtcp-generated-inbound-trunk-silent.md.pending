@@ -1,0 +1,45 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11367-rtcp-generated-inbound-trunk-silent
+  %% @description Cert §11.3 11367 · P1 · Both · Auto B — Inbound, no transcoding, trunk **omits** RTCP → SBC **generates** RTCP toward Teams. Library item #10 `assert_rtcp_behavior(transcoding=off, trunk_rtcp=no)`. Asymmetric cell: trunk-side `rtcp_absent`; Teams-side `rtcp_present`.
+  %% @tags dut, cert, 11367, rtcp, generated, library-10
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs (a) trunk-side endpoint (UAS) configured to
+  %% NOT emit RTCP — diago doesn't have a "no RTCP" knob today; a
+  %% future cluster-5 work item could add it; (b) the Teams-side
+  %% endpoint receives SBC-regenerated RTCP — verifiable via
+  %% rtcp_present check from cluster-5 #2. The cluster-5 plan
+  %% documents this asymmetric cell as expressible via
+  %% rtcp_absent on trunk + rtcp_present on Teams.
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 6s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
+  %% @assert.media UAS rtcp_absent
+  %% @assert.media UAC rtcp_present
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: SBC generates RTCP to Teams when trunk silent
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

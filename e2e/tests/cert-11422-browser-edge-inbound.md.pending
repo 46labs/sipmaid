@@ -1,0 +1,36 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11422-browser-edge-inbound
+  %% @description Cert §11.4 11422 · P1 · Both · Auto A (protocol) + D — Inbound call to Edge browser. Protocol-only shape; live browser separate.
+  %% @tags dut, cert, 11422, browser, edge, protocol-only
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15061 transport=tls srtp=sdes tls_insecure=true
+  %% @participant.DUT type=passthrough target=127.0.0.1:5061 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15063 transport=tls srtp=sdes tls_insecure=true
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: protocol-equivalent to cert-11320; browser UX manual.
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Inbound to Edge (protocol shape)
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

@@ -1,0 +1,72 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11713-refer-attended-pstn-pickup
+  %% @description Cert §11.7 11713 · P1 · Both · Auto A — Attended transfer initiated by PSTN side with Replaces. Library item #17 `assert_replaces_supported`.
+  %% @tags dut, cert, 11713, refer, transfer, attended, replaces, library-17
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @participant.TGT bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+  participant TGT
+
+  %% PENDING: attended transfer needs a 3rd participant (TGT,
+  %% transfer target). sipmaid 4-participant scenarios are
+  %% supported. The flow: original call up between UAC and UAS;
+  %% UAS initiates second call to TGT; once TGT answers, UAS
+  %% sends REFER w/ Replaces to UAC pointing at the UAS-TGT
+  %% dialog; UAC sends INVITE w/ Replaces to TGT; original UAS-
+  %% TGT dialog closed; UAC-TGT connected; original UAS-UAC torn
+  %% down. Complex multi-dialog scenario — cluster-3 covers the
+  %% primitives but the dialog choreography in sipmaid scenario
+  %% language is the test-design challenge.
+  %% @timeout 5s
+  UAS->>DUT: INVITE
+  DUT->>UAC: INVITE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>UAC: ACK
+
+  Note over UAC,UAS: Original dialog connected
+
+  %% UAS calls transfer target (TGT) — second dialog
+  %% @dialog tgt-call
+  UAS->>DUT: INVITE
+  DUT->>TGT: INVITE
+  TGT->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>TGT: ACK
+
+  %% UAS REFERs UAC with Replaces pointing at UAS-TGT dialog
+  %% @dialog default
+  %% @header Refer-To: <sip:tgt@example.com?Replaces=...>
+  UAS->>DUT: REFER
+  DUT->>UAC: REFER
+  UAC->>DUT: 202 Accepted
+  DUT->>UAS: 202 Accepted
+
+  %% UAC INVITEs TGT with Replaces (new dialog)
+  %% @dialog uac-tgt
+  %% @header Replaces: <call-id of UAS-TGT>;to-tag=...;from-tag=...
+  UAC->>DUT: INVITE
+  DUT->>TGT: INVITE
+  TGT->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>TGT: ACK
+
+  Note over UAC,TGT: Transferred — UAC-TGT now connected
+
+  %% Original dialogs torn down
+  UAS->>DUT: BYE
+  DUT->>UAC: BYE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+```

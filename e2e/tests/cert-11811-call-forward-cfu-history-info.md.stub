@@ -1,0 +1,41 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11811-call-forward-cfu-history-info
+  %% @description Cert §11.8 11811 · P1 · Both · Auto C — Inbound forwarded to PSTN User Two (Call Forward Unconditional); History-Info + PAI enabled. Library item #21 `assert_history_info_passthrough` + audio between the two PSTN users.
+  %% @tags dut, cert, 11811, call-forward, history-info, library-21
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs (a) History-Info header parsing + assertion —
+  %% sipmaid has @assert.header but matching the RFC 7044 multi-
+  %% entry History-Info form needs a structured operator; (b)
+  %% PAI passthrough verification.
+  %% @timeout 5s
+  %% @header History-Info: <sip:original@example.com>;index=1
+  %% @header P-Asserted-Identity: <sip:+15551112222@example.com>
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 2s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Forwarded call connected
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

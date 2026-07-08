@@ -1,0 +1,45 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11331-e164-to-non-e164-pstn
+  %% @description Cert §11.3 11331 · P1 · Both · Auto A — Proxy sends INVITE with E.164 in Request-URI/From/To. Assert SBC rewrites all three to non-E.164 (<10 digits>) toward the PSTN trunk; audio; clean disconnect.
+  %% @tags dut, cert, 11331, e164, rewrite
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs (a) opensips DUT routing that performs E.164→
+  %% non-E.164 rewrite on Request-URI/From/To when the call exits
+  %% to the trunk leg — opensips DR module config additions; (b)
+  %% `@assert.request_uri` operator on inbound side asserting the
+  %% rewritten form `sip:5551234567@...` rather than `sip:+15551234567@...`;
+  %% (c) `@assert.header From matches sip:5551234567@` + same for To.
+  %% sipmaid has the @assert.header surface but not @assert.request_uri.
+  %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Audio after E.164 rewrite
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

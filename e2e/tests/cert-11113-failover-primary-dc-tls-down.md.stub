@@ -1,0 +1,22 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11113-failover-primary-dc-tls-down
+  %% @description Cert §11.11 11113 · P1 · Both · Auto A — Make primary DC un-connectable (drop TLS/TCP). Inbound call → assert SBC fails over to secondary DC, establishes TLS/TCP, call connects with two-way audio, disconnect. Library item #18 `assert_retry_after_failover`.
+  %% @tags dut, cert, 11113, failover, multi-fqdn, library-18
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.DC1 bind=127.0.0.1:15062 transport=udp
+  %% @participant.DC2 bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant DC1
+  participant DC2
+
+  %% PENDING: Multi-FQDN cluster + a way to make DC1 un-connectable
+  %% mid-test (e.g. drop the listener) + failover assertion.
+  %% @timeout 5s
+  Note over UAC,DC1: Scenario shape TBD
+```

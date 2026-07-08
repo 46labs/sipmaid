@@ -1,0 +1,23 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11715-refer-attended-three-way-glare
+  %% @description Cert §11.7 11715 · P1 · Both · Auto A — Three-way attended transfer with potential REFER/REFER glare or simultaneous Replaces. Stress-tests SBC's ability to disambiguate multiple in-flight transfers.
+  %% @tags dut, cert, 11715, refer, attended, glare
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @participant.TGT bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+  participant TGT
+
+  %% PENDING: same primitives as 11713/11714 plus glare-detection
+  %% choreography (two REFERs cross in flight). Detailed sequence
+  %% to be defined when the attended-transfer harness lands.
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD — needs cluster-3 attended-glare harness
+```

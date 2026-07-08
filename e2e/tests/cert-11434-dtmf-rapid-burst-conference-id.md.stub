@@ -1,0 +1,41 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11434-dtmf-rapid-burst-conference-id
+  %% @description Cert §11.4 11434 · P1 · Both · Auto B/C — Rapid DTMF burst (pasted conference ID) → all digits recognized, no drop.
+  %% @tags dut, cert, 11434, dtmf, rapid-burst
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+  %% @setup.run dtmf_inject
+  %% @setup.params {"digits":"9876543210","interval_ms":50,"start_offset_ms":200,"pt":101}
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: same DTMF source blocker as 11431; rapid-burst stresses
+  %% the cluster-5 #4 aggregation (per-digit key by (SSRC,
+  %% timestamp)). The detection side should handle 10 distinct
+  %% (SSRC,ts) tuples at 50ms intervals. Verify via DTMFEvents
+  %% length >= 10 (need a count-N assertion variant, not just
+  %% present-or-not).
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 3s
+  %% @assert.media UAS dtmf_telephone_event
+  Note over UAC,UAS: 10-digit conference-ID burst
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```

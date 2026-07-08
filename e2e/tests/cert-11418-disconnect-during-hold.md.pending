@@ -1,0 +1,46 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11418-disconnect-during-hold
+  %% @description Cert §11.4 11418 · P1 · Both · Auto C — Inbound (and outbound variant — spec drafts both as one cell) call put on hold by Teams; PSTN side disconnects during hold. Assert call tears down cleanly; UX "no missed-call toast" → live/manual.
+  %% @tags dut, cert, 11418, hold, disconnect, fsm
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15061 transport=tls srtp=sdes tls_insecure=true
+  %% @participant.DUT type=passthrough target=127.0.0.1:5061 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15063 transport=tls srtp=sdes tls_insecure=true
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs FSM state assertion that BYE during PhaseHeld
+  %% transitions to PhaseTerminating cleanly — cluster-1 FSM
+  %% expansion covers this but assertion isn't trivially expressible
+  %% via @assert.*; UX no-toast is manual.
+  %% @timeout 5s
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% Hold by Teams (UAC)
+  %% @sdp.direction inactive
+  UAC->>DUT: INVITE
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 1s
+  Note over UAC,UAS: Held
+
+  %% PSTN-side (UAS) disconnects during hold
+  UAS->>DUT: BYE
+  DUT->>UAC: BYE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+```

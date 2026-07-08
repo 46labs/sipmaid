@@ -1,0 +1,39 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11368-rtcp-generated-outbound-trunk-silent
+  %% @description Cert §11.3 11368 · P1 · Both · Auto B — Outbound, no transcoding, trunk **omits** RTCP → SBC **generates** RTCP. Direction-flipped sister to 11367.
+  %% @tags dut, cert, 11368, rtcp, generated, library-10
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: same primitives as 11367; outbound direction.
+  %% @timeout 5s
+  UAS->>DUT: INVITE
+  DUT-->>UAS: 100 Trying
+  DUT->>UAC: INVITE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>UAC: ACK
+
+  %% @media sendrecv 6s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
+  %% @assert.media UAS rtcp_absent
+  %% @assert.media UAC rtcp_present
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: SBC generates RTCP — outbound trunk silent
+
+  UAS->>DUT: BYE
+  DUT->>UAC: BYE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+```

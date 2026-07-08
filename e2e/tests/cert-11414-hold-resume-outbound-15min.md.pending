@@ -1,0 +1,63 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11414-hold-resume-outbound-15min
+  %% @description Cert §11.4 11414 · P1 · Both · Auto B · `long_running` — Outbound hold/resume, 15-min. Direction-flipped sister to 11413.
+  %% @tags dut, cert, 11414, hold, srtp, long_running, library-12
+  %% @timeout 1100s
+  %% @participant.UAC bind=127.0.0.1:15061 transport=tls srtp=sdes tls_insecure=true
+  %% @participant.DUT type=passthrough target=127.0.0.1:5061 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15063 transport=tls srtp=sdes tls_insecure=true
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: same as 11413; outbound direction.
+  %% @timeout 5s
+  UAS->>DUT: INVITE
+  DUT-->>UAS: 100 Trying
+  DUT->>UAC: INVITE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>UAC: ACK
+
+  %% @media sendrecv 2s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Pre-hold
+
+  %% @sdp.direction inactive
+  UAS->>DUT: INVITE
+  DUT->>UAC: INVITE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>UAC: ACK
+
+  %% @media sendrecv 900s
+  %% @assert.media UAS ssrc_stable
+  %% @assert.media UAC ssrc_stable
+  Note over UAC,UAS: 15-min hold
+
+  %% @sdp.direction sendrecv
+  UAS->>DUT: INVITE
+  DUT->>UAC: INVITE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>UAC: ACK
+
+  %% @media sendrecv 2s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Resume audio
+
+  UAS->>DUT: BYE
+  DUT->>UAC: BYE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+```

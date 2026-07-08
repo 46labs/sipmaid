@@ -1,0 +1,21 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11831-group-pickup-teams-one
+  %% @description Cert §11.8 11831 · P1 · Both · Auto C — Group call pickup; Teams User One answers. Proxy emits group-pickup fork pattern; SBC handles forking to a group.
+  %% @tags dut, cert, 11831, group-pickup, forking
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: group-pickup is a special fork shape; cluster-3
+  %% forking covers the basics but group-pickup may carry
+  %% specific headers (Replaces, Refer-To) for the pickup.
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD
+```

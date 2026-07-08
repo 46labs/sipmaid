@@ -1,0 +1,44 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11352-hold-outbound-ssrc-stable
+  %% @description Cert §11.3 11352 · P1 · Both · Auto B — Outbound call, hold connected ≥120s. `assert_ssrc_stable` (non-zero, unchanged). Sister to 11351; difference is direction (UAS initiates the call).
+  %% @tags dut, cert, 11352, hold, ssrc-stable, srtp, library-9, long_running
+  %% @timeout 180s
+  %% @participant.UAC bind=127.0.0.1:15061 transport=tls srtp=sdes tls_insecure=true
+  %% @participant.DUT type=passthrough target=127.0.0.1:5061 transport=tls
+  %% @participant.UAS bind=127.0.0.1:15063 transport=tls srtp=sdes tls_insecure=true
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: same blockers as 11351; long_running nightly.
+  %% @timeout 5s
+  UAS->>DUT: INVITE
+  DUT-->>UAS: 100 Trying
+  DUT->>UAC: INVITE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>UAC: ACK
+
+  %% UAS holds outbound call
+  %% @sdp.direction inactive
+  UAS->>DUT: INVITE
+  DUT->>UAC: INVITE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+  UAS->>DUT: ACK
+  DUT->>UAC: ACK
+
+  %% @media sendrecv 125s
+  %% @assert.media UAS ssrc_stable
+  %% @assert.media UAC ssrc_stable
+  Note over UAC,UAS: ≥120s outbound hold under SRTP
+
+  UAS->>DUT: BYE
+  DUT->>UAC: BYE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
+```

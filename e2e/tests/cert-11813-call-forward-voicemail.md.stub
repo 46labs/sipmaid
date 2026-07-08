@@ -1,0 +1,22 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11813-call-forward-voicemail
+  %% @description Cert §11.8 11813 · P1 · Both · Auto C — Inbound forwarded to voicemail after no answer; Proxy routes to a voicemail responder; DTMF navigation works.
+  %% @tags dut, cert, 11813, call-forward, voicemail, dtmf
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs voicemail responder fixture (greeting playback,
+  %% record-on-DTMF, etc.) + DTMF source for navigation (cert 11431
+  %% blocker). The DUT-side voicemail leg can be a UAS participant
+  %% with a scripted prompt.
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD — needs voicemail responder + DTMF source
+```

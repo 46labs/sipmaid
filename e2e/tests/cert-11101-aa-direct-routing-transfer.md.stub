@@ -1,0 +1,22 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11101-aa-direct-routing-transfer
+  %% @description Cert §11.10 11101 · P1 · Both · Auto C — Inbound to Auto Attendant (Direct Routing number) → menu option → transfer to Teams user. Proxy plays AA prompt, accepts DTMF menu selection, then transfers; assert SBC relays DTMF and handles the transfer leg.
+  %% @tags dut, cert, 11101, auto-attendant, dtmf, transfer
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @participant.TGT bind=127.0.0.1:15064 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+  participant TGT
+
+  %% PENDING: combines AA prompt responder + DTMF source + REFER
+  %% transfer. Big multi-fixture cell.
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD
+```

@@ -1,0 +1,20 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11823-simring-delegates-no-answer
+  %% @description Cert §11.8 11823 · P1 · Both · Auto C — Simring delegates; caller hangs up (no answer). Clean CANCEL; registered as missed call (UX→live).
+  %% @tags dut, cert, 11823, simring, delegates, missed-call
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: delegate fork pattern + caller-initiated CANCEL after
+  %% N seconds of unanswered ringing.
+  %% @timeout 5s
+  Note over UAC,UAS: Scenario shape TBD
+```

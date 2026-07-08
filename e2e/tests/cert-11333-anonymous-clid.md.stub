@@ -1,0 +1,47 @@
+```mermaid
+sequenceDiagram
+  %% @name cert-11333-anonymous-clid
+  %% @description Cert §11.3 11333 · P1 · Both · Auto A — Anonymous calling line identity (CLID policy `Anonymous`, `ForwardPAI $true`). Assert PSTN side shows caller ID `Anonymous`; PAI handling per RFC 3325; audio; disconnect.
+  %% @tags dut, cert, 11333, clid, anonymous, pai, rfc-3325
+  %% @timeout 30s
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @media.codec PCMU
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  %% PENDING: needs (a) Privacy header + PAI header handling per
+  %% RFC 3325 — sipmaid can attach headers via @header but no
+  %% verification operator exists for `Privacy: id` semantics
+  %% combined with PAI presence; (b) opensips routing that honors
+  %% Privacy header and strips/anonymizes From appropriately on
+  %% the trunk leg; (c) `@assert.header From matches sip:anonymous@`
+  %% + `@assert.header P-Asserted-Identity present`.
+  %% @timeout 5s
+  %% @header From-User: anonymous
+  %% @header To-User: +18005551234
+  %% @header Privacy: id
+  %% @header P-Asserted-Identity: <sip:+15551234567@example.com>
+  UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
+  DUT->>UAS: INVITE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+  UAC->>DUT: ACK
+  DUT->>UAS: ACK
+
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: Audio with anonymous CLID + PAI
+
+  UAC->>DUT: BYE
+  DUT->>UAS: BYE
+  UAS->>DUT: 200 OK
+  DUT->>UAC: 200 OK
+```
