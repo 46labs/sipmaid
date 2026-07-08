@@ -13,10 +13,10 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% Existing dut-cancel.md covers this. Parked here only for cert
-  %% ID traceability. Promote (rename to dut-cert-11510.md) when
-  %% the cert ID-driven naming becomes the convention.
+  %% v0.1.25: sibling of dut-cancel.md; kept for cert ID traceability.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
@@ -26,7 +26,7 @@ sequenceDiagram
   UAC->>DUT: CANCEL
   DUT-->>UAC: 200 OK
   DUT->>UAS: CANCEL
-  UAS->>DUT: 200 OK
+  %% sipgo autohandles 200 OK to CANCEL — mirroring dut-cancel.md.
   UAS->>DUT: 487 Request Terminated
   DUT-->>UAC: 487 Request Terminated
   UAC->>DUT: ACK
