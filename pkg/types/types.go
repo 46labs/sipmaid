@@ -298,6 +298,7 @@ type MediaConfig struct {
 	Threshold  float64
 	Assertions []MediaAssertRule
 	EchoMode   bool
+	PlayCount  uint64
 }
 
 // --- Assertions ---

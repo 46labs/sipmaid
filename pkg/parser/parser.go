@@ -743,6 +743,12 @@ func applyStepAttrs(step *types.Step, attrs []attribute) {
 			if d, err := time.ParseDuration(a.value); err == nil {
 				step.Media.Duration = d
 			}
+		case "media.playCount":
+			c, err := strconv.ParseUint(a.value, 10, 64)
+
+			if err == nil {
+				step.Media.PlayCount = c
+			}
 		}
 	}
 }
