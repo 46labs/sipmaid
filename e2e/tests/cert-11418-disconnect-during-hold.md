@@ -13,11 +13,13 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING: needs FSM state assertion that BYE during PhaseHeld
-  %% transitions to PhaseTerminating cleanly — cluster-1 FSM
-  %% expansion covers this but assertion isn't trivially expressible
-  %% via @assert.*; UX no-toast is manual.
+  %% v0.1.26: shape-only cert cell — the SIP flow (INVITE, hold
+  %% re-INVITE, BYE-during-hold, teardown) is the actual assertion.
+  %% Explicit FSM PhaseHeld → PhaseTerminating transition assertion
+  %% is a cluster-1 followup; UX no-toast is manual/live.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
@@ -26,9 +28,11 @@ sequenceDiagram
   UAC->>DUT: ACK
   DUT->>UAS: ACK
 
-  %% Hold by Teams (UAC)
+  %% Hold by Teams (UAC) — opensips auto-emits 100 Trying for the re-INVITE
+  %% just like the initial INVITE, so the step must be listed for audit.
   %% @sdp.direction inactive
   UAC->>DUT: INVITE
+  DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
   UAS->>DUT: 200 OK
   DUT->>UAC: 200 OK

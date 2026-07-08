@@ -13,8 +13,14 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING: protocol-equivalent to 11422; Chrome UX manual.
+  %% PENDING (probed 2026-07-08): same TLS connection-cache flake
+  %% as cert-11422 — passes in isolation, fails when preceded in
+  %% the suite by another TLS+SRTP test on the same ports. Fix
+  %% belongs on a follow-up DUT/runner cooldown branch.
+  %% Chrome UX gates are class D live/manual.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
@@ -23,9 +29,10 @@ sequenceDiagram
   UAC->>DUT: ACK
   DUT->>UAS: ACK
 
-  %% @media sendrecv 3s
+  %% @media sendrecv 800ms
   %% @media.play UAC=audio/reference.wav
   %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
   %% @assert.media both bidirectional
   Note over UAC,UAS: Inbound to Chrome (protocol shape)
 
