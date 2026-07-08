@@ -13,8 +13,11 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% Existing dut-cancel.md covers; kept for cert traceability.
+  %% v0.1.25: outbound-leg dispatch landed; existing dut-cancel.md covers
+  %% same shape from UAC side, kept for cert traceability.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAS->>DUT: INVITE
   DUT-->>UAS: 100 Trying
   DUT->>UAC: INVITE
@@ -24,7 +27,7 @@ sequenceDiagram
   UAS->>DUT: CANCEL
   DUT-->>UAS: 200 OK
   DUT->>UAC: CANCEL
-  UAC->>DUT: 200 OK
+  %% sipgo autohandles 200 OK to CANCEL — mirroring dut-cancel.md.
   UAC->>DUT: 487 Request Terminated
   DUT-->>UAS: 487 Request Terminated
   UAS->>DUT: ACK

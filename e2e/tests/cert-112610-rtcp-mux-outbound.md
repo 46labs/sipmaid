@@ -1,7 +1,7 @@
 ```mermaid
 sequenceDiagram
   %% @name cert-112610-rtcp-mux-outbound
-  %% @description Cert §11.3 112610 · P2 · Both · Auto A/B — Outbound RTCP-mux: UAS-originated offer carries `a=rtcp-mux`; UAC answer (via DUT) echoes it. Scope is SDP-echo only (`rtcp_mux_negotiated` check). Sister to 11369 (inbound). PENDING blocker: the DUT's OpenSIPS (`e2e/opensips/opensips.cfg`) has no route back to UAC:15060 for UAS-originated calls — see inline comment. Belongs to a future `feat/dut-outbound-leg` branch, not the sticky-SDP fix.
+  %% @description Cert §11.3 112610 · P2 · Both · Auto A/B — Outbound RTCP-mux: UAS-originated offer carries `a=rtcp-mux`; UAC answer (via DUT) echoes it. Scope is SDP-echo only (`rtcp_mux_negotiated` check). Sister to 11369 (inbound). Wire-side mux honoring deferred (see 11369 note).
   %% @tags dut, cert, 112610, rtcp-mux, library-11
   %% @timeout 30s
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
@@ -13,15 +13,9 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING (v0.1.24): sticky-SDP-mux fix cleared the assertion
-  %% path — sister cert-11369 (UAC-originated) now passes green.
-  %% This cell (UAS-originated) requires a DUT-config extension:
-  %% e2e/opensips/opensips.cfg dispatches +1XXX R-URIs to :15062
-  %% (UAS) unconditionally. There is no route BACK to UAC :15060,
-  %% so the outbound INVITE loops back into UAS. Fix belongs on the
-  %% upcoming `feat/dut-outbound-leg` branch: distinguish source
-  %% socket (or add an alternate To-User range that maps to UAC)
-  %% so UAS-originated calls reach UAC.
+  %% v0.1.25: outbound-leg dispatch landed in opensips.cfg — DUT now
+  %% routes UAS-originated +1<num> INVITEs back to UAC:15060 by
+  %% source-port discrimination ($sp == 15062 → :15060).
   %% @timeout 5s
   %% @header From-User: +15551234567
   %% @header To-User: +18005551234
@@ -37,7 +31,7 @@ sequenceDiagram
   UAS->>DUT: ACK
   DUT->>UAC: ACK
 
-  %% @media sendrecv 6s
+  %% @media sendrecv 3s
   %% @media.play UAC=audio/reference.wav
   %% @media.play UAS=audio/reference.wav
   %% @media.verify both

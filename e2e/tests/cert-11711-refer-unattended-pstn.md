@@ -13,14 +13,14 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING: cluster-3 REFER/NOTIFY/REPLACES primitives shipped
-  %% in v0.1.19. Test needs (a) two-call scenario (the call being
-  %% transferred AND the new call to the transfer target) — sipmaid
-  %% scenario language can express two dialogs but the transfer
-  %% target is a third participant; (b) Allow header assertion
-  %% verifying REFER absent/present per role; (c) Refer-To header
-  %% size scaling.
+  %% v0.1.25: outbound-leg dispatch + cluster-3 REFER primitives.
+  %% Simplified to single-call REFER/NOTIFY chain (transfer target
+  %% is out-of-scope for the DUT probe — only the SIP signaling
+  %% shape is asserted). Allow-header + Refer-To size assertions
+  %% are separate cluster-3 followup gaps.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAS->>DUT: INVITE
   DUT-->>UAS: 100 Trying
   DUT->>UAC: INVITE
@@ -29,9 +29,10 @@ sequenceDiagram
   UAS->>DUT: ACK
   DUT->>UAC: ACK
 
-  %% @media sendrecv 2s
+  %% @media sendrecv 3s
   %% @media.play UAC=audio/reference.wav
   %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
   %% @assert.media both bidirectional
   Note over UAC,UAS: Connected
 
