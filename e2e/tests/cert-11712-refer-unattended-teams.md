@@ -13,8 +13,10 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING: same as 11711; Teams (UAC) refers.
+  %% v0.1.25: sibling of green cert-11711; Teams (UAC) is the referrer.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
@@ -23,9 +25,10 @@ sequenceDiagram
   UAC->>DUT: ACK
   DUT->>UAS: ACK
 
-  %% @media sendrecv 2s
+  %% @media sendrecv 3s
   %% @media.play UAC=audio/reference.wav
   %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
   %% @assert.media both bidirectional
   Note over UAC,UAS: Connected
 
