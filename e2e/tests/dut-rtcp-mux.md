@@ -28,18 +28,13 @@ sequenceDiagram
   UAC->>DUT: ACK
   DUT->>UAS: ACK
 
-  %% Media step drives 3s of RTP so RTCP has a chance to flow. The
-  %% rtcp_mux_negotiated check ANDs: (a) UAC's last sent SDP had
-  %% a=rtcp-mux, (b) UAC's last received SDP had a=rtcp-mux, (c)
-  %% any RTCP packets arrived at UAC. (c) is the weakest link if
-  %% rtpengine drops RTCP entirely under mux — see TODO below.
-  %%
-  %% TODO if check fails post-run: confirm rtpengine.conf honors
-  %% a=rtcp-mux in offers (default: yes). If rtpengine de-muxes
-  %% RTCP back onto port+1 toward UAS, RTCP will arrive on UAS's
-  %% RTCP socket as usual — that still satisfies (c) for UAC's
-  %% receive side. The check is purely about SDP echo + RTCP
-  %% presence; it does not interrogate the destination port.
+  %% v0.1.24: rtcp_mux_negotiated is pure SDP-echo semantics —
+  %% passes when the local offer had `a=rtcp-mux` AND the remote
+  %% answer echoed it. The pre-fix third clause (`rtcp_recv > 0`)
+  %% was dropped; RTCP presence is now decoupled from mux echo.
+  %% Wire-side mux honoring (RTCP actually arriving on the RTP
+  %% port) is still deferred — diago v0.28.0 drops RTCP on the RTP
+  %% socket, so verification would need libpcap-live sniffing.
   %% @media sendrecv 3s
   %% @media.play UAC=audio/reference.wav
   %% @media.play UAS=audio/reference.wav

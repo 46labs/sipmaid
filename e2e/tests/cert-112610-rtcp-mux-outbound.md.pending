@@ -1,7 +1,7 @@
 ```mermaid
 sequenceDiagram
   %% @name cert-112610-rtcp-mux-outbound
-  %% @description Cert §11.3 112610 · P2 · Both · Auto A/B — Outbound RTCP-mux: offer carries a=rtcp-mux, response echoes it, RTCP arrives on RTP port. Library item #11 `assert_rtcp_mux`. Sister to 11369 (inbound). Same blocker as dut-rtcp-mux.md.pending: cluster-5 #7 scoped check has the LastSentBody/LastReceivedBody ACK-overwrite bug; wire-side mux validation needs libpcap-live integration (deferred).
+  %% @description Cert §11.3 112610 · P2 · Both · Auto A/B — Outbound RTCP-mux: UAS-originated offer carries `a=rtcp-mux`; UAC answer (via DUT) echoes it. Scope is SDP-echo only (`rtcp_mux_negotiated` check). Sister to 11369 (inbound). PENDING blocker: the DUT's OpenSIPS (`e2e/opensips/opensips.cfg`) has no route back to UAC:15060 for UAS-originated calls — see inline comment. Belongs to a future `feat/dut-outbound-leg` branch, not the sticky-SDP fix.
   %% @tags dut, cert, 112610, rtcp-mux, library-11
   %% @timeout 30s
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
@@ -13,10 +13,18 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING: same blockers as dut-rtcp-mux.md.pending — sticky
-  %% SDP-mux state on endpoint needed (currently ACK overwrites
-  %% LastSentBody/LastReceivedBody before evaluation).
+  %% PENDING (v0.1.24): sticky-SDP-mux fix cleared the assertion
+  %% path — sister cert-11369 (UAC-originated) now passes green.
+  %% This cell (UAS-originated) requires a DUT-config extension:
+  %% e2e/opensips/opensips.cfg dispatches +1XXX R-URIs to :15062
+  %% (UAS) unconditionally. There is no route BACK to UAC :15060,
+  %% so the outbound INVITE loops back into UAS. Fix belongs on the
+  %% upcoming `feat/dut-outbound-leg` branch: distinguish source
+  %% socket (or add an alternate To-User range that maps to UAC)
+  %% so UAS-originated calls reach UAC.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   %% @sdp.rtcp-mux true
   UAS->>DUT: INVITE
   DUT-->>UAS: 100 Trying

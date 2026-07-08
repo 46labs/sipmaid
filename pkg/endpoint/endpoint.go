@@ -62,7 +62,28 @@ type Endpoint interface {
 	// NegotiatedSDP returns the SDP body from the most recent SDP exchange
 	// (INVITE offer or 200 OK answer). Unlike LastReceivedBody, this is not
 	// overwritten by subsequent messages (e.g. ACK) that carry no SDP.
+	//
+	// Semantically returns the REMOTE side of the exchange (the peer's
+	// SDP body observed on the receive path). Kept for back-compat with
+	// pre-cluster-5 callers; new code should prefer LocalNegotiatedSDP()
+	// or RemoteNegotiatedSDP() for explicit direction.
 	NegotiatedSDP() []byte
+
+	// LocalNegotiatedSDP returns the SDP body carried on the most recent
+	// SDP-bearing message THIS endpoint sent (offer in a sent INVITE,
+	// answer in a sent 2xx). Sticky: not overwritten by subsequent
+	// SDP-less messages (ACK, in-dialog PRACK without body, etc.).
+	//
+	// Cluster-5 #7 followup: required so rtcp_mux_negotiated and similar
+	// SDP-inspection checks can look at the actual O/A body regardless
+	// of what non-SDP message was sent last.
+	LocalNegotiatedSDP() []byte
+
+	// RemoteNegotiatedSDP returns the SDP body carried on the most recent
+	// SDP-bearing message this endpoint RECEIVED. Sticky, same as
+	// LocalNegotiatedSDP. Equivalent to NegotiatedSDP() but explicit
+	// about direction.
+	RemoteNegotiatedSDP() []byte
 
 	// SetRTPObserver installs an observer that is notified for every RTP
 	// packet read or written. Pass nil to remove the observer.
@@ -114,7 +135,8 @@ type Mock struct {
 	lastBody         []byte
 	lastSentHeaders  map[string]string
 	lastSentBody     []byte
-	negotiatedSDP    []byte
+	negotiatedSDP    []byte // sticky REMOTE-side SDP (see RemoteNegotiatedSDP)
+	localNegSDP      []byte // sticky LOCAL-side SDP (cluster-5 #7 followup)
 	lastReceivedSTIR *types.STIRResult
 	mu               sync.Mutex
 }
@@ -247,15 +269,46 @@ func (m *Mock) SetLastSent(headers map[string]string, body []byte) {
 	m.lastSentBody = body
 }
 
-// NegotiatedSDP returns a defensive copy of the stored negotiated SDP body.
+// NegotiatedSDP returns a defensive copy of the stored REMOTE-side
+// negotiated SDP body. Alias of RemoteNegotiatedSDP for back-compat.
 func (m *Mock) NegotiatedSDP() []byte {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return bytes.Clone(m.negotiatedSDP)
 }
 
-// SetNegotiatedSDP stores the negotiated SDP body for assertion testing.
+// LocalNegotiatedSDP returns the sticky LOCAL-side SDP body.
+func (m *Mock) LocalNegotiatedSDP() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return bytes.Clone(m.localNegSDP)
+}
+
+// RemoteNegotiatedSDP returns the sticky REMOTE-side SDP body.
+func (m *Mock) RemoteNegotiatedSDP() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return bytes.Clone(m.negotiatedSDP)
+}
+
+// SetNegotiatedSDP stores the remote-side negotiated SDP body for
+// assertion testing. Legacy setter — aliases SetRemoteNegotiatedSDP.
 func (m *Mock) SetNegotiatedSDP(sdp []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.negotiatedSDP = sdp
+}
+
+// SetLocalNegotiatedSDP primes the mock's LOCAL sticky SDP body for
+// assertion testing (cluster-5 #7 followup).
+func (m *Mock) SetLocalNegotiatedSDP(sdp []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.localNegSDP = sdp
+}
+
+// SetRemoteNegotiatedSDP primes the mock's REMOTE sticky SDP body.
+func (m *Mock) SetRemoteNegotiatedSDP(sdp []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.negotiatedSDP = sdp

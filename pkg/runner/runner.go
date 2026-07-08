@@ -1275,9 +1275,17 @@ func stepLabel(step types.Step) string {
 // the participant, an empty Stats with the participant name is returned.
 //
 // Cluster 5 #7 (scoped): the returned snapshot is enriched with SDP-
-// derived RTCP-mux indicators read from the endpoint's last sent and
-// received bodies. The runner is the integration point because the
-// Collector is wire-layer only and doesn't see the SDP exchange.
+// derived RTCP-mux indicators read from the endpoint's sticky
+// Local/RemoteNegotiatedSDP fields. The runner is the integration
+// point because the Collector is wire-layer only and doesn't see the
+// SDP exchange.
+//
+// Cluster-5 #7 followup (v0.1.24): the prior implementation read
+// LastSentBody()/LastReceivedBody() — those are overwritten by the
+// ACK that follows the INVITE/200/ACK cycle, causing the mux markers
+// to be lost by the time media-step assertions run. The sticky
+// accessors added in this fix are latched only when an SDP-bearing
+// message goes through, so the O/A body survives ACK.
 func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 	var stats mediapkg.Stats
 	if r.lastMediaCollectors != nil {
@@ -1289,8 +1297,8 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 		stats.Participant = participant
 	}
 	if ep, ok := r.endpoints[participant]; ok {
-		stats.LocalSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.LastSentBody())
-		stats.RemoteSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.LastReceivedBody())
+		stats.LocalSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.LocalNegotiatedSDP())
+		stats.RemoteSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.RemoteNegotiatedSDP())
 	}
 	return stats
 }

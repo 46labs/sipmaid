@@ -145,18 +145,24 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 		}
 
 	case "rtcp_mux_negotiated":
-		// Cluster 5 #7 (scoped): SDP-echo smoke test for RTCP-mux
-		// negotiation. Passes when (a) this endpoint's last sent SDP
-		// included `a=rtcp-mux`, (b) the peer's last received SDP
-		// echoed it, and (c) RTCP packets actually flowed. Does NOT
-		// prove the peer sent RTCP on the RTP port — diago v0.28.0
-		// drops RTCP arriving on the RTP socket, so wire-side mux
-		// validation is deferred (see plan known limitations). For
-		// mediabridge testing this answers "did the peer agree to mux
-		// in SDP and emit RTCP at all," not "did the peer honor mux
-		// on the wire."
+		// Cluster-5 #7 (scoped): SDP-echo smoke test for RTCP-mux
+		// negotiation. Passes when this endpoint's negotiated SDP
+		// offer included `a=rtcp-mux` AND the peer's negotiated SDP
+		// answer echoed it. Does NOT prove the peer sent RTCP on the
+		// RTP port — diago v0.28.0 drops RTCP arriving on the RTP
+		// socket, so wire-side mux validation is deferred.
+		//
+		// v0.1.24: the previous `rtcp_recv > 0` gate was dropped —
+		// default RTCP interval (5s) exceeds typical media windows
+		// (2-3s), so gating on RTCP presence forced every scenario
+		// to use a 6s+ media step. Authors who want to prove RTCP
+		// flowed AS WELL should compose with
+		// `@assert.media X rtcp_present`. The check's contract is
+		// now purely "SDP echo" — cleaner separation.
+		//
+		// rtcp_recv is still reported in Actual for diagnostics.
 		rtcpCount := stats.RTCPRecv.Total()
-		passed := stats.LocalSDPRTCPMux && stats.RemoteSDPRTCPMux && rtcpCount > 0
+		passed := stats.LocalSDPRTCPMux && stats.RemoteSDPRTCPMux
 		return assert.Result{
 			Rule:   rule,
 			Passed: passed,

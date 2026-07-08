@@ -150,12 +150,18 @@ func TestRunnerMediaStep(t *testing.T) {
 
 // TestRunnerMediaCheck_RTCPMuxNegotiated pins cluster-5 #7 (scoped)
 // runner integration: the runner enriches Stats from the endpoint's
-// sent/received bodies (looking for `a=rtcp-mux`) before passing it
-// to EvaluateCheck. With mock endpoints carrying SDP bodies that
-// include the attribute on both sides AND mocked RTCP recv counters
-// would not be present (mocks don't drive RTCP), the check fails
-// because rtcp_recv=0 — which proves the runner DID read the SDP
-// bodies (otherwise local_offered/remote_answered would be false).
+// sticky Local/RemoteNegotiatedSDP fields (looking for `a=rtcp-mux`)
+// before passing it to EvaluateCheck. With mock endpoints carrying
+// SDP bodies that include the attribute on both sides, the check
+// must now PASS — the previous `rtcp_recv > 0` gate was dropped in
+// v0.1.24 (pure SDP-echo semantics).
+//
+// Fixture change (v0.1.24): the pre-fix version primed
+// SetLastSent/SetLastReceived, which the runner used to consult
+// directly. Those are overwritten by ACK on real dialogs, causing
+// the check to false-fail. The runner now reads the sticky sdp
+// accessors, so we prime SetLocalNegotiatedSDP /
+// SetRemoteNegotiatedSDP instead.
 func TestRunnerMediaCheck_RTCPMuxNegotiated(t *testing.T) {
 	td := &types.TestDefinition{
 		Name:    "media-rtcp-mux",
@@ -178,8 +184,8 @@ func TestRunnerMediaCheck_RTCPMuxNegotiated(t *testing.T) {
 	}
 
 	uac := endpoint.NewMock("UAC")
-	uac.SetLastSent(nil, []byte("v=0\r\nm=audio 5000 RTP/AVP 0\r\na=rtcp-mux\r\n"))
-	uac.SetLastReceived(nil, []byte("v=0\r\nm=audio 5002 RTP/AVP 0\r\na=rtcp-mux\r\n"))
+	uac.SetLocalNegotiatedSDP([]byte("v=0\r\nm=audio 5000 RTP/AVP 0\r\na=rtcp-mux\r\n"))
+	uac.SetRemoteNegotiatedSDP([]byte("v=0\r\nm=audio 5002 RTP/AVP 0\r\na=rtcp-mux\r\n"))
 
 	r := New(td, map[string]endpoint.Endpoint{
 		"UAC": uac,
@@ -189,16 +195,14 @@ func TestRunnerMediaCheck_RTCPMuxNegotiated(t *testing.T) {
 
 	require.Len(t, result.Assertions, 1)
 	ar := result.Assertions[0]
-	// Mock endpoints carry no real RTCP, so the check fails with
-	// rtcp_recv=0. That's exactly what we want to verify — the SDP
-	// enrichment ran (otherwise local_offered/remote_answered would
-	// be false too).
-	assert.False(t, ar.Result.Passed)
+	assert.True(t, ar.Result.Passed,
+		"pure SDP-echo semantics: both sides offered rtcp-mux, must pass regardless of RTCP recv")
 	assert.Contains(t, ar.Result.Actual, "local_offered=true",
-		"runner must read LastSentBody and detect a=rtcp-mux")
+		"runner must read LocalNegotiatedSDP and detect a=rtcp-mux")
 	assert.Contains(t, ar.Result.Actual, "remote_answered=true",
-		"runner must read LastReceivedBody and detect a=rtcp-mux")
-	assert.Contains(t, ar.Result.Actual, "rtcp_recv=0")
+		"runner must read RemoteNegotiatedSDP and detect a=rtcp-mux")
+	assert.Contains(t, ar.Result.Actual, "rtcp_recv=0",
+		"rtcp_recv is still reported in Actual for diagnostics")
 }
 
 // TestRunnerMediaCheck_DTMFTelephoneEvent pins cluster-5 #4 single-leg
