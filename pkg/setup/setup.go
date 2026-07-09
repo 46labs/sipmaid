@@ -7,13 +7,18 @@ import (
 	"github.com/46labs/sipmaid/pkg/variables"
 )
 
+type SetupResult struct {
+	Vars           *variables.Variables
+	AsyncJobResult chan error
+}
+
 // Func is the interface for setup/teardown logic that provisions external
 // resources (e.g. SIP trunks) and returns variables for use during test
 // execution.
 type Func interface {
 	// Setup provisions resources using the given params and returns variables
 	// that can be referenced in the test scenario.
-	Setup(ctx context.Context, params json.RawMessage) (*variables.Variables, error)
+	Setup(ctx context.Context, params json.RawMessage) (*SetupResult, error)
 
 	// Teardown cleans up any resources created during Setup.
 	Teardown(ctx context.Context) error
