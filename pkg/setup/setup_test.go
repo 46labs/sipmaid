@@ -3,28 +3,90 @@ package setup
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/46labs/sipmaid/pkg/variables"
+	"github.com/stretchr/testify/require"
 )
 
 type mockSetup struct {
 	setupCalled    bool
 	teardownCalled bool
 	params         json.RawMessage
+	asyncJob       func() error
 }
 
-func (m *mockSetup) Setup(ctx context.Context, params json.RawMessage) (*variables.Variables, error) {
+func handleAsyncJob(res error, asyncJobResult chan error) {
+	if res != nil {
+		asyncJobResult <- res
+	} else {
+		asyncJobResult <- nil
+	}
+}
+
+func (m *mockSetup) Setup(ctx context.Context, params json.RawMessage) (*SetupResult, error) {
 	m.setupCalled = true
 	m.params = params
 	vars := variables.New()
 	vars.Set("trunk_id", "42")
-	return vars, nil
+
+	var asyncJobResult chan error
+	if m.asyncJob != nil {
+		asyncJobResult = make(chan error)
+		go handleAsyncJob(m.asyncJob(), asyncJobResult)
+	}
+
+	return &SetupResult{Vars: vars, AsyncJobResult: asyncJobResult}, nil
 }
 
 func (m *mockSetup) Teardown(ctx context.Context) error {
 	m.teardownCalled = true
 	return nil
+}
+
+func TestSetupWithAsyncJob(t *testing.T) {
+	reg := NewRegistry()
+
+	// no async jobs
+	mockNoAsync := &mockSetup{}
+	NoAsyncSetup := "NoAsync"
+	reg.Register(NoAsyncSetup, mockNoAsync)
+
+	fnNoAsync, _ := reg.Get(NoAsyncSetup)
+	NoAsyncRes, err := fnNoAsync.Setup(t.Context(), nil)
+	require.NoError(t, err, "Setup error")
+	require.True(t, mockNoAsync.setupCalled, "Setup was not called")
+	require.Nil(t, NoAsyncRes.AsyncJobResult)
+
+	// no async errors
+	mockOk := &mockSetup{
+		asyncJob: func() error { return nil },
+	}
+	okSetup := "ok"
+	reg.Register(okSetup, mockOk)
+
+	fnOk, _ := reg.Get(okSetup)
+	okRes, err := fnOk.Setup(t.Context(), nil)
+	require.NoError(t, err, "Setup error")
+	require.True(t, mockOk.setupCalled, "Setup was not called")
+	require.NotNil(t, okRes.AsyncJobResult)
+	require.Nil(t, <-okRes.AsyncJobResult)
+
+	// async error
+	expectedErr := fmt.Errorf("expected async error")
+	mockErr := &mockSetup{
+		asyncJob: func() error { return expectedErr },
+	}
+	errSetup := "err"
+	reg.Register(errSetup, mockErr)
+
+	fnError, _ := reg.Get(errSetup)
+	errRes, err := fnError.Setup(t.Context(), nil)
+	require.NoError(t, err, "Setup error")
+	require.True(t, mockOk.setupCalled, "Setup was not called")
+	require.NotNil(t, errRes.AsyncJobResult)
+	require.True(t, expectedErr.Error() == (<-errRes.AsyncJobResult).Error())
 }
 
 func TestRegistryRegisterAndGet(t *testing.T) {
@@ -53,7 +115,7 @@ func TestRegistrySetupReturnsVariables(t *testing.T) {
 
 	fn, _ := reg.Get("telnyx")
 	params := json.RawMessage(`{"api_key": "secret"}`)
-	vars, err := fn.Setup(context.Background(), params)
+	res, err := fn.Setup(context.Background(), params)
 	if err != nil {
 		t.Fatalf("Setup error: %v", err)
 	}
@@ -63,8 +125,8 @@ func TestRegistrySetupReturnsVariables(t *testing.T) {
 	if string(mock.params) != `{"api_key": "secret"}` {
 		t.Errorf("params = %s", mock.params)
 	}
-	if vars.Get("trunk_id") != "42" {
-		t.Errorf("trunk_id = %q", vars.Get("trunk_id"))
+	if res.Vars.Get("trunk_id") != "42" {
+		t.Errorf("trunk_id = %q", res.Vars.Get("trunk_id"))
 	}
 }
 
@@ -73,8 +135,8 @@ type mockTeardownWithParams struct {
 	baseCalled     bool
 }
 
-func (m *mockTeardownWithParams) Setup(ctx context.Context, params json.RawMessage) (*variables.Variables, error) {
-	return variables.New(), nil
+func (m *mockTeardownWithParams) Setup(ctx context.Context, params json.RawMessage) (*SetupResult, error) {
+	return &SetupResult{Vars: variables.New()}, nil
 }
 
 func (m *mockTeardownWithParams) Teardown(ctx context.Context) error {

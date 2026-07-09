@@ -3,6 +3,7 @@ package sipmaid
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -74,6 +75,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 	}
 
 	hasFailure := false
+	var asyncSetupErr error
 
 	for _, path := range files {
 		data, err := os.ReadFile(path)
@@ -120,13 +122,13 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				}
 				benchSetupFn = fn
 				params := marshalParams(td.Setup.Params)
-				v, err := fn.Setup(ctx, params)
+				res, err := fn.Setup(ctx, params)
 				if err != nil {
 					_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
 					hasFailure = true
 					continue
 				}
-				benchVars = v
+				benchVars = res.Vars
 			}
 			if benchVars != nil {
 				resolveParticipants(td, benchVars)
@@ -215,7 +217,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 		// Run setup if configured.
 		var setupFn setup.Func
-		var vars *variables.Variables
+		var setupResult *setup.SetupResult
 		if td.Setup != nil && td.Setup.Run != "" {
 			fn, ok := cfg.registry.Get(td.Setup.Run)
 			if !ok {
@@ -226,18 +228,17 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			setupFn = fn
 
 			params := marshalParams(td.Setup.Params)
-			v, err := fn.Setup(ctx, params)
+			setupResult, err = fn.Setup(ctx, params)
 			if err != nil {
 				_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
 				hasFailure = true
 				continue
 			}
-			vars = v
 		}
 
 		// Resolve variables into participant configs.
-		if vars != nil {
-			resolveParticipants(td, vars)
+		if setupResult.Vars != nil {
+			resolveParticipants(td, setupResult.Vars)
 		}
 
 		// Inherit MediaDefaults.SendCN onto controlled participants
@@ -309,9 +310,9 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				dep.SetTargetResolver(func(name string) string {
 					return addrMap[name]
 				})
-				if vars != nil {
+				if setupResult.Vars != nil {
 					overrides := make(map[string]string)
-					for k, v := range vars.All() {
+					for k, v := range setupResult.Vars.All() {
 						if after, ok := strings.CutPrefix(k, "host_override:"); ok {
 							overrides[after] = v
 						}
@@ -338,7 +339,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		}
 
 		// Run the test.
-		r := runner.New(td, endpoints, vars)
+		r := runner.New(td, endpoints, setupResult.Vars)
 		result := r.Run(ctx)
 
 		runner.Console(cfg.output, result)
@@ -355,7 +356,11 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			_ = os.WriteFile(filepath.Join("results", td.Name+".md"), []byte(md), 0644)
 		}
 
-		if !result.Passed {
+		if setupResult.AsyncJobResult != nil {
+			asyncSetupErr = <-setupResult.AsyncJobResult
+		}
+
+		if !result.Passed || asyncSetupErr != nil {
 			hasFailure = true
 		}
 
@@ -368,7 +373,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 	}
 
 	if hasFailure {
-		return fmt.Errorf("one or more tests failed")
+		return errors.Join(fmt.Errorf("one or more tests failed"), asyncSetupErr)
 	}
 	return nil
 }
