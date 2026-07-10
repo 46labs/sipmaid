@@ -236,8 +236,9 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			}
 		}
 
-		// Resolve variables into participant configs.
-		if setupResult.Vars != nil {
+		// Resolve variables into participant configs. setupResult is nil
+		// when the scenario has no @setup.run — guard before dereferencing.
+		if setupResult != nil && setupResult.Vars != nil {
 			resolveParticipants(td, setupResult.Vars)
 		}
 
@@ -310,7 +311,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				dep.SetTargetResolver(func(name string) string {
 					return addrMap[name]
 				})
-				if setupResult.Vars != nil {
+				if setupResult != nil && setupResult.Vars != nil {
 					overrides := make(map[string]string)
 					for k, v := range setupResult.Vars.All() {
 						if after, ok := strings.CutPrefix(k, "host_override:"); ok {
@@ -339,7 +340,11 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		}
 
 		// Run the test.
-		r := runner.New(td, endpoints, setupResult.Vars)
+		var setupVars *variables.Variables
+		if setupResult != nil {
+			setupVars = setupResult.Vars
+		}
+		r := runner.New(td, endpoints, setupVars)
 		result := r.Run(ctx)
 
 		runner.Console(cfg.output, result)
@@ -356,7 +361,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			_ = os.WriteFile(filepath.Join("results", td.Name+".md"), []byte(md), 0644)
 		}
 
-		if setupResult.AsyncJobResult != nil {
+		if setupResult != nil && setupResult.AsyncJobResult != nil {
 			asyncSetupErr = <-setupResult.AsyncJobResult
 		}
 
