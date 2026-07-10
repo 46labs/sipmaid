@@ -13,16 +13,24 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING (probed 2026-07-08): SIP shape green — @sdp.direction
-  %% inactive, the @assert.sdp.direction=inactive check, and the
-  %% pre-hold bidirectional media all pass through the DUT (TLS+SDES).
-  %% Blocker is the RESUME re-INVITE: rtpengine's return-path NAT
-  %% mapping does NOT re-arm after inactive→sendrecv, so post-resume
-  %% bidirectional fails with `recv_pkts=0` on one side even at
-  %% 800ms media window. Fix belongs on a follow-up DUT branch —
-  %% likely opensips.cfg needs to re-issue rtpengine_offer on the
-  %% resume re-INVITE with `flags=reset` or similar to force
-  %% rtpengine to re-learn the flow direction.
+  %% PENDING (re-probed 2026-07-08, Branch 5):
+  %% Ported pee's `replace-origin replace-session-connection` flags
+  %% into opensips.cfg's rtpengine_offer + rtpengine_answer on
+  %% re-INVITEs. Hypothesis FALSIFIED: post-resume symptom is
+  %% unchanged (`recv_pkts=0` on one side even with the flags).
+  %% rtpengine's own stats confirm 115 pkts (50 pre-hold + 65
+  %% resume) flow both directions through it — so the drop is
+  %% at the sipmaid endpoint, not at rtpengine.
+  %%
+  %% Next hypothesis: SRTP key rotation on re-INVITE. rtpengine
+  %% rewrites the crypto attribute on the re-offer; diago v0.28.0
+  %% may not rotate its SRTP session to the new keys, so packets
+  %% arrive on the wire but are dropped at the SRTP layer.
+  %% Falsification test: repro without SRTP (transport=udp
+  %% srtp=none) — if bidirectional passes without SRTP, key
+  %% rotation is confirmed. That's a next-branch investigation
+  %% (likely requires a diago upgrade or wrapper).
+  %%
   %% SRTCP-during-hold (cluster-5 #6) and the "no sendonly/
   %% recvonly/c=0.0.0.0" negative-assertion library items also
   %% remain deferred followups.
