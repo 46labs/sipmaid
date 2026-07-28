@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/46labs/sipmaid/pkg/capture"
 	"github.com/46labs/sipmaid/pkg/endpoint"
@@ -30,6 +31,14 @@ type runConfig struct {
 	tags     []string
 	output   io.Writer
 	registry *setup.Registry
+
+	// Benchmark overrides. Non-zero values replace the matching field on a
+	// test's parsed BenchmarkConfig before validation. They tune existing
+	// benchmark tests (mirroring `just e2e bench [cps] [calls]`); they do not
+	// turn a functional test into a benchmark.
+	benchCPS      int
+	benchCalls    int
+	benchDuration time.Duration
 }
 
 // WithTags filters test execution to scenarios matching at least one tag.
@@ -51,6 +60,48 @@ func WithOutput(w io.Writer) RunOption {
 func WithRegistry(r *setup.Registry) RunOption {
 	return func(c *runConfig) {
 		c.registry = r
+	}
+}
+
+// WithBenchmarkCPS overrides the calls-per-second of any benchmark test in
+// this run. A value <= 0 leaves the test file's value unchanged.
+func WithBenchmarkCPS(cps int) RunOption {
+	return func(c *runConfig) {
+		c.benchCPS = cps
+	}
+}
+
+// WithBenchmarkCalls overrides the max call count of any benchmark test in this
+// run. A value <= 0 leaves the test file's value unchanged.
+func WithBenchmarkCalls(calls int) RunOption {
+	return func(c *runConfig) {
+		c.benchCalls = calls
+	}
+}
+
+// WithBenchmarkDuration overrides the duration of any benchmark test in this
+// run. A value <= 0 leaves the test file's value unchanged.
+func WithBenchmarkDuration(d time.Duration) RunOption {
+	return func(c *runConfig) {
+		c.benchDuration = d
+	}
+}
+
+// applyBenchmarkOverrides applies non-zero CLI/API overrides to a parsed test's
+// benchmark config, before validation. It only tunes tests that already carry a
+// benchmark config; it never promotes a functional test to a benchmark.
+func applyBenchmarkOverrides(td *types.TestDefinition, cfg *runConfig) {
+	if td.Benchmark == nil {
+		return
+	}
+	if cfg.benchCPS > 0 {
+		td.Benchmark.CPS = cfg.benchCPS
+	}
+	if cfg.benchCalls > 0 {
+		td.Benchmark.Calls = cfg.benchCalls
+	}
+	if cfg.benchDuration > 0 {
+		td.Benchmark.Duration = cfg.benchDuration
 	}
 }
 
@@ -91,6 +142,10 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			hasFailure = true
 			continue
 		}
+
+		// Apply benchmark overrides before validation so that, e.g., --calls
+		// can satisfy the stop-condition rule in place of @duration.
+		applyBenchmarkOverrides(td, cfg)
 
 		valErrs := validate.Validate(td)
 		if len(valErrs) > 0 {

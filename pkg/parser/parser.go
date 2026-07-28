@@ -495,6 +495,9 @@ func applyConfigAttrs(td *types.TestDefinition, attrs []attribute) {
 		case "concurrency":
 			ensureBenchmark(td)
 			td.Benchmark.Concurrency = atoi(a.value)
+		case "calls":
+			ensureBenchmark(td)
+			td.Benchmark.Calls = atoi(a.value)
 		case "duration":
 			ensureBenchmark(td)
 			if d, err := time.ParseDuration(a.value); err == nil {

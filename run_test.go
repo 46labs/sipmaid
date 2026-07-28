@@ -6,7 +6,29 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/46labs/sipmaid/pkg/types"
 )
+
+// TestApplyBenchmarkOverrides checks that overrides only tune existing
+// benchmark configs and that non-zero values win while zero values are left
+// untouched.
+func TestApplyBenchmarkOverrides(t *testing.T) {
+	// nil benchmark: no-op, must not promote a functional test to a benchmark.
+	td := &types.TestDefinition{}
+	applyBenchmarkOverrides(td, &runConfig{benchCPS: 10})
+	if td.Benchmark != nil {
+		t.Fatal("override must not create a benchmark on a functional test")
+	}
+
+	// existing benchmark: non-zero overrides win, zero leaves the value.
+	td = &types.TestDefinition{Benchmark: &types.BenchmarkConfig{CPS: 5, Calls: 100, Duration: time.Minute}}
+	applyBenchmarkOverrides(td, &runConfig{benchCPS: 10, benchCalls: 500})
+	if td.Benchmark.CPS != 10 || td.Benchmark.Calls != 500 || td.Benchmark.Duration != time.Minute {
+		t.Errorf("unexpected override result: %+v", td.Benchmark)
+	}
+}
 
 // TestRun_NoSetup_DoesNotPanic guards against the setupResult nil-pointer
 // regression introduced by PR #13. When a scenario has no @setup.run

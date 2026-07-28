@@ -629,6 +629,25 @@ func TestParseBenchmarkAnnotations(t *testing.T) {
 	assert.Equal(t, "numbers/dest.csv", td.To.File)
 }
 
+func TestParseBenchmarkCalls(t *testing.T) {
+	input := `sequenceDiagram
+  %% @cps 10
+  %% @concurrency 5
+  %% @calls 500
+  %% @participant.UAC bind=0.0.0.0:0 transport=udp
+  %% @participant.UAS bind=0.0.0.0:0 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.NotNil(t, td.Benchmark)
+	assert.Equal(t, 500, td.Benchmark.Calls)
+}
+
 func TestParseMediaAssertAnnotation(t *testing.T) {
 	input := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp

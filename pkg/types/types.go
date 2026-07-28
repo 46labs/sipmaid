@@ -405,8 +405,12 @@ type GenerateConfig struct {
 
 // BenchmarkConfig holds load and benchmark configuration for a test.
 type BenchmarkConfig struct {
-	CPS            int
-	Concurrency    int
+	CPS         int
+	Concurrency int
+	// Calls caps the number of calls dispatched. 0 means unbounded, in which
+	// case Duration gates the run. When both are set, whichever is reached
+	// first stops dispatch.
+	Calls          int
 	Duration       time.Duration
 	RampUp         *RampConfig
 	CallDuration   *DurationRange
