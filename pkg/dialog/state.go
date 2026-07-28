@@ -114,9 +114,9 @@ const (
 	// dialog event log alongside Subscription state changes.
 	EventReferSent              Event = "refer_sent"
 	EventReferReceived          Event = "refer_received"
-	EventReferAccepted          Event = "refer_accepted"  // 2xx to REFER (observability — does NOT change subscription state per RFC 6665 §4.1.3)
-	EventReferRejected          Event = "refer_rejected"  // 4xx/5xx/6xx to REFER
-	EventReferTimeout           Event = "refer_timeout"   // transaction timeout
+	EventReferAccepted          Event = "refer_accepted" // 2xx to REFER (observability — does NOT change subscription state per RFC 6665 §4.1.3)
+	EventReferRejected          Event = "refer_rejected" // 4xx/5xx/6xx to REFER
+	EventReferTimeout           Event = "refer_timeout"  // transaction timeout
 	EventNotifySent             Event = "notify_sent"
 	EventNotifyReceived         Event = "notify_received"
 	EventNotifyFailed           Event = "notify_failed"   // 4xx/5xx/6xx response to a sent NOTIFY
@@ -135,8 +135,8 @@ const (
 	EventPrackAcked          Event = "prack_acked"          // 200 OK to PRACK
 	EventUpdateSent          Event = "update_sent"
 	EventUpdateReceived      Event = "update_received"
-	EventUpdateAccepted      Event = "update_accepted" // 2xx to UPDATE
-	EventUpdateRejected      Event = "update_rejected" // 4xx-6xx to UPDATE
+	EventUpdateAccepted      Event = "update_accepted"     // 2xx to UPDATE
+	EventUpdateRejected      Event = "update_rejected"     // 4xx-6xx to UPDATE
 	EventPrackRAckMismatch   Event = "prack_rack_mismatch" // inbound PRACK with RAck not matching outstanding RSeq (RFC 3262 §3 → 481)
 
 	// SDP role enforcement event (peer-misbehavior observability).
@@ -997,9 +997,9 @@ var transitions = map[Phase]map[Event]Phase{
 	},
 	PhaseCancelling: {
 		// Resolve the CANCEL/200 race (RFC 3261 §15.1.2).
-		EventCancelConfirmed:  PhaseCancelled, // 487 observed — cancel won
-		EventAnswered:         PhaseAnswering, // UAC: late 2xx beat the CANCEL
-		EventAnswerSent:       PhaseAnswering, // UAS: 2xx already committed before CANCEL arrived
+		EventCancelConfirmed:  PhaseCancelled,  // 487 observed — cancel won
+		EventAnswered:         PhaseAnswering,  // UAC: late 2xx beat the CANCEL
+		EventAnswerSent:       PhaseAnswering,  // UAS: 2xx already committed before CANCEL arrived
 		EventErrorResponse:    PhaseTerminated, // non-487 error
 		EventTransportFailure: PhaseTerminated,
 		// Late provisional responses (100/180/183) in Cancelling are

@@ -2395,10 +2395,10 @@ func parseRAckHeader(req *sip.Request) (rseq, cseq uint32, method string, ok boo
 // reliableProvisionalAllowed reports whether sipmaid should attach
 // RSeq + Require:100rel to an outbound 1xx response. Three gates per
 // RFC 3262 + cluster 2 v9 plan:
-//   1. Local participant has opted in via Reliable100rel=true.
-//   2. Peer's INVITE advertised support — either Supported:100rel or
-//      Require:100rel header.
-//   3. (Caller verifies StatusCode > 100 so 100 Trying is excluded.)
+//  1. Local participant has opted in via Reliable100rel=true.
+//  2. Peer's INVITE advertised support — either Supported:100rel or
+//     Require:100rel header.
+//  3. (Caller verifies StatusCode > 100 so 100 Trying is excluded.)
 //
 // Returns false on any gate failure; sender omits the RSeq/Require
 // headers and the response is non-reliable.

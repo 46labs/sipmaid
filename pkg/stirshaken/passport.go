@@ -95,8 +95,8 @@ func (p PASSporT) GetIssuedAt() (*jwt.NumericDate, error) {
 	}
 	return jwt.NewNumericDate(time.Unix(p.Iat, 0)), nil
 }
-func (p PASSporT) GetIssuer() (string, error)    { return "", nil }
-func (p PASSporT) GetSubject() (string, error)   { return "", nil }
+func (p PASSporT) GetIssuer() (string, error)  { return "", nil }
+func (p PASSporT) GetSubject() (string, error) { return "", nil }
 func (p PASSporT) GetAudience() (jwt.ClaimStrings, error) {
 	return nil, nil
 }

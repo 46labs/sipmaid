@@ -44,13 +44,13 @@ func newRequestWithTags(method, toTag, fromTag string) *sip.Request {
 // gap codex called out.
 func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
 	tests := []struct {
-		name           string
-		role           dialog.Role
-		boundTag       string
-		req            *sip.Request
-		wantMatched    bool
-		wantRetained   bool
-		wantBindToTag  string // expected labelToTag binding after the call
+		name          string
+		role          dialog.Role
+		boundTag      string
+		req           *sip.Request
+		wantMatched   bool
+		wantRetained  bool
+		wantBindToTag string // expected labelToTag binding after the call
 	}{
 		{
 			name:          "UAC role uses From-tag (mismatch retains)",

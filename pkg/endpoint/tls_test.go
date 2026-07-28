@@ -145,4 +145,3 @@ func findIP(t *testing.T, cert *x509.Certificate, want string) net.IP {
 	}
 	return nil
 }
-
