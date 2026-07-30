@@ -196,10 +196,10 @@ func (r *Runner) Run(ctx context.Context) Result {
 		}
 
 		// Evaluate assertions on this step
-		if len(step.Assertions) > 0 {
+		if len(resolvedStep.Assertions) > 0 {
 			headers, body := r.getAssertionContext(step)
 
-			for _, rule := range step.Assertions {
+			for _, rule := range resolvedStep.Assertions {
 				var ar assertpkg.Result
 				switch rule.Domain {
 				case types.AssertHeader:
@@ -1032,12 +1032,27 @@ func cleanupEligible(ds *dialog.State) bool {
 }
 
 // resolveStep resolves {dialog.*} and variable patterns in step headers,
-// body, and structured body content.
+// body, structured body content, and assertion values.
 func (r *Runner) resolveStep(step types.Step) types.Step {
-	if r.dm == nil {
-		return step
-	}
 	resolved := step
+
+	// Assertion values go through variables only — never resolveDialogRefs.
+	// Assertion regexes legitimately contain brace quantifiers like {2,}, and
+	// resolveDialogRefs logs "warning: unresolved variable {2,}" for each one.
+	// Variables.Resolve is whitelist-based (it substitutes only keys present in
+	// the map), so a quantifier passes through untouched.
+	if r.vars != nil && len(step.Assertions) > 0 {
+		rules := make([]types.AssertRule, len(step.Assertions))
+		copy(rules, step.Assertions)
+		for i := range rules {
+			rules[i].Value = r.vars.Resolve(rules[i].Value)
+		}
+		resolved.Assertions = rules
+	}
+
+	if r.dm == nil {
+		return resolved
+	}
 	if len(step.Headers) > 0 {
 		resolved.Headers = make(map[string]string, len(step.Headers))
 		for k, v := range step.Headers {
