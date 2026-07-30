@@ -3872,6 +3872,19 @@ func (d *Diago) Stop() error {
 	if d.client != nil {
 		_ = d.client.Close()
 	}
+	// Close the UserAgent, which is what actually releases the transport
+	// layer and every connection it accepted. sipgo's Server.Close() is a
+	// no-op (server.go: `return nil`) and cancelling the server context only
+	// closes the LISTENER — accepted connections belong to ua.tp and survive
+	// both. Without this, a peer that pools its TCP connections (OpenSIPS
+	// does, for tcp_connection_lifetime) never sees a FIN, believes the
+	// connection is still good, and reuses it for the next scenario. Its
+	// request then lands in a socket whose endpoint is gone and the scenario
+	// times out with no new connection attempt at all — which is why this
+	// looked like a lost INVITE rather than a closed peer.
+	if d.ua != nil {
+		_ = d.ua.Close()
+	}
 	// Wait for the ListenAndServe goroutine to actually return.
 	// sipgo closes the UDP socket on ctx-done, but the close + pool
 	// cleanup are async. Callers (especially integration tests that
