@@ -1228,11 +1228,11 @@ func (d *Diago) Send(ctx context.Context, step types.Step) error {
 	if step.Type == types.StepTypeResponse {
 		return d.sendResponse(ctx, d.currentCall, step)
 	}
-	return d.sendRequest(ctx, step)
+	return d.sendRequestOn(ctx, d.currentCall, step)
 }
 
 // sendRequest constructs and sends a SIP request.
-func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
+func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) error {
 	method := sip.RequestMethod(step.Method)
 
 	// CANCEL takes a dedicated path: per RFC 3261 §9.1 it MUST mirror the
@@ -1270,7 +1270,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// Snapshot the dialog's identity once under State.identityMu so the
 	// request build sees a coherent set of fields even if the response
 	// goroutine writes through CaptureFromResponse concurrently.
-	ds := d.currentCall.dialogs.Active()
+	ds := c.dialogs.Active()
 	id := ds.Identity()
 	// Cluster 2 BLOCKER 4 fix: in-dialog status flips on EITHER full
 	// establishment (2xx + ACK) OR early-dialog identity capture
@@ -1312,7 +1312,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// this dialog name before a new fork group forms (receive side binds
 	// branches as forked responses arrive). Idempotent no-op when none.
 	if method == sip.INVITE && !inDialog {
-		d.currentCall.dialogs.ResetForkGroup(d.currentCall.dialogs.ActiveName())
+		c.dialogs.ResetForkGroup(c.dialogs.ActiveName())
 	}
 	// Codex v3 BLOCKER: reset the per-INVITE-transaction O/A
 	// completion marker at the START of every new INVITE (initial
@@ -1492,8 +1492,8 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	var outboundRole SDPRole
 	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE) {
 		outboundRole = SDPRoleForWithFlags(DirectionOutbound, string(method), 0, ds.OfferState(), ds.InviteOACompleted())
-		if d.currentCall.mediaSess != nil && AutoAttachLocalSDP(string(method), outboundRole) {
-			sdpBody := d.currentCall.mediaSess.LocalSDP()
+		if c.mediaSess != nil && AutoAttachLocalSDP(string(method), outboundRole) {
+			sdpBody := c.mediaSess.LocalSDP()
 			if step.SDP != nil {
 				sdpBody = applySDP(sdpBody, step.SDP)
 			}
@@ -1579,7 +1579,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	}
 
 	// Capture sent headers and body for assertion evaluation.
-	d.captureLastSent(req, nil)
+	d.captureLastSent(c, req, nil)
 
 	// Override destination for hostnames that won't resolve locally (e.g.,
 	// Contact/Record-Route hostnames from the DUT in local dev).
@@ -1591,7 +1591,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	//   automatically (RFC 3261 17.1.1.3). Skip to avoid duplicate on wire.
 	if method == sip.ACK {
 		d.mu.Lock()
-		d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
+		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
 		d.mu.Unlock()
 		d.captureSIPMessage(captureDirectionOutbound, req)
 		// Re-snapshot Established — captureDialogState may have run
@@ -1603,12 +1603,12 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 			// transition fires here — the dialog is on the
 			// terminate-on-error path, not the answer-completion
 			// path.
-			d.initRTP(d.currentCall)
+			d.initRTP(c)
 			return nil
 		}
 		err := d.client.WriteRequest(req)
 		if err == nil {
-			d.initRTP(d.currentCall)
+			d.initRTP(c)
 			// EventAckSent gated on PhaseAnswering — prevents
 			// firing on edge cases like a re-ACK or an ACK after
 			// the dialog already moved past Answering. Cluster 1
@@ -1622,7 +1622,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// For other requests, use a transaction.
 	d.mu.Lock()
-	d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "outbound", Method: string(method)})
+	c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Method: string(method)})
 	d.mu.Unlock()
 	d.captureSIPMessage(captureDirectionOutbound, req)
 
@@ -1638,7 +1638,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// Via branch, From-tag, Call-ID, and CSeq number per RFC 3261 §9.1.
 	if method == sip.INVITE {
 		d.mu.Lock()
-		d.currentCall.pendingInvites[originDialog] = req
+		c.pendingInvites[originDialog] = req
 		d.mu.Unlock()
 	}
 
@@ -1663,7 +1663,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		// Clean up the saved INVITE — there is no transaction to cancel.
 		if method == sip.INVITE {
 			d.mu.Lock()
-			delete(d.currentCall.pendingInvites, originDialog)
+			delete(c.pendingInvites, originDialog)
 			d.mu.Unlock()
 		}
 		if branchID != "" {
@@ -1756,7 +1756,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		}()
 		handle := func(res *sip.Response) {
 			d.mu.Lock()
-			d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
+			c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 			d.mu.Unlock()
 			d.captureSIPMessage(captureDirectionInbound, res)
 
@@ -1770,7 +1770,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 				}
 				if toTag != "" {
 					d.mu.Lock()
-					if b := d.currentCall.dialogs.EnsureBranch(parentName, toTag); b != nil {
+					if b := c.dialogs.EnsureBranch(parentName, toTag); b != nil {
 						respDialog = b
 					}
 					d.mu.Unlock()
@@ -1785,7 +1785,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 				// forked / branch-zero.
 				if toTag != "" {
 					d.mu.Lock()
-					d.currentCall.dialogs.Promote(parentName, toTag)
+					c.dialogs.Promote(parentName, toTag)
 					d.mu.Unlock()
 				}
 			}
@@ -1841,7 +1841,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 			// branch finals make this a (safe) repeated no-op delete.
 			if method == sip.INVITE && res.StatusCode >= 200 {
 				d.mu.Lock()
-				delete(d.currentCall.pendingInvites, originDialog)
+				delete(c.pendingInvites, originDialog)
 				d.mu.Unlock()
 			}
 			fireOnReceived(respDialog, method, res, inDialog)
@@ -1920,7 +1920,7 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 	d.mu.Unlock()
 	d.captureSIPMessage(captureDirectionOutbound, cancel)
 
-	d.captureLastSent(cancel, nil)
+	d.captureLastSent(d.currentCall, cancel, nil)
 	d.applyHostOverride(cancel)
 
 	tx, err := d.client.TransactionRequest(ctx, cancel)
@@ -2951,7 +2951,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	}
 
 	// Capture sent headers and body for assertion evaluation.
-	d.captureLastSent(nil, res)
+	d.captureLastSent(c, nil, res)
 
 	d.mu.Lock()
 	c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Status: step.StatusCode})
@@ -4072,7 +4072,7 @@ func cloneTLSStatePtr(s *tls.ConnectionState) *tls.ConnectionState {
 
 // captureLastSent extracts all headers and body from a sent SIP message
 // for assertion evaluation.
-func (d *Diago) captureLastSent(req *sip.Request, res *sip.Response) {
+func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
 	hdrs := make(map[string]string)
 	var body []byte
 
@@ -4091,8 +4091,8 @@ func (d *Diago) captureLastSent(req *sip.Request, res *sip.Response) {
 	}
 
 	d.mu.Lock()
-	d.currentCall.lastSentHeaders = hdrs
-	d.currentCall.lastSentBody = body
+	c.lastSentHeaders = hdrs
+	c.lastSentBody = body
 	// Sticky LOCAL SDP: latch when the sent body carries an SDP payload.
 	// RFC 4566 §5: SDP MUST begin with `v=0` on its own line — a body
 	// starting with that prefix is treated as SDP. Non-SDP sends
@@ -4100,7 +4100,7 @@ func (d *Diago) captureLastSent(req *sip.Request, res *sip.Response) {
 	// unchanged so downstream inspection (e.g. rtcp_mux_negotiated)
 	// keeps seeing the actual O/A body.
 	if hasSDPShape(body) {
-		d.currentCall.localNegotiatedSDP = body
+		c.localNegotiatedSDP = body
 	}
 	d.mu.Unlock()
 }
