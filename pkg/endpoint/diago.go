@@ -1243,7 +1243,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// silently drop the CANCEL. Intercept here and build from the saved
 	// INVITE *sip.Request indexed by the originating dialog.
 	if method == sip.CANCEL {
-		return d.sendCancel(ctx)
+		return d.sendCancelOn(ctx, d.currentCall)
 	}
 
 	// Our local address.
@@ -1430,6 +1430,12 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Call-ID
 	callID := sip.CallIDHeader(id.CallID)
 	req.AppendHeader(&callID)
+
+	// Register this call under its Call-ID before sending, so the response
+	// goroutine (and any inbound in-dialog request) resolves back to c rather
+	// than falling through to currentCall. Client-created calls are registered
+	// at send; idempotent for the 1:1 path.
+	d.registerCall(id.CallID, c)
 
 	// CSeq — ACK reuses the CSeq of the INVITE it acknowledges (RFC 3261 17.1.1.3).
 	var cseqVal uint32
@@ -1900,12 +1906,12 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 // From (with tag), To (without tag, since CANCEL is pre-answer), Call-ID,
 // and CSeq number. Without these mirrored identifiers the proxy's
 // transaction layer cannot match the CANCEL to the INVITE and drops it.
-func (d *Diago) sendCancel(ctx context.Context) error {
+func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 	d.mu.Lock()
-	originDialog := d.currentCall.dialogs.Active()
+	originDialog := c.dialogs.Active()
 	var invite *sip.Request
 	if originDialog != nil {
-		invite = d.currentCall.pendingInvites[originDialog]
+		invite = c.pendingInvites[originDialog]
 	}
 	d.mu.Unlock()
 
@@ -1916,11 +1922,11 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 	cancel := buildCancelRequest(invite)
 
 	d.mu.Lock()
-	d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "outbound", Method: "CANCEL"})
+	c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Method: "CANCEL"})
 	d.mu.Unlock()
 	d.captureSIPMessage(captureDirectionOutbound, cancel)
 
-	d.captureLastSent(d.currentCall, cancel, nil)
+	d.captureLastSent(c, cancel, nil)
 	d.applyHostOverride(cancel)
 
 	tx, err := d.client.TransactionRequest(ctx, cancel)
@@ -1949,7 +1955,7 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 				return
 			case res := <-txResponses:
 				d.mu.Lock()
-				d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
+				c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 				d.mu.Unlock()
 				d.captureSIPMessage(captureDirectionInbound, res)
 				d.resolveInboundCall(msgCallID(res)).incoming <- incomingMsg{response: res}
