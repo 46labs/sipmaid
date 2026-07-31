@@ -84,10 +84,15 @@ type Diago struct {
 	// buffers, and transaction tables) and the tx-observer map below.
 	mu sync.Mutex
 
-	// currentCall holds per-call state during the concurrent-dialog migration.
-	// One call per endpoint today (1:1); a registry replaces it later. Never
-	// nil after NewDiago. See call.go.
+	// currentCall is the call the runner drives (the functional/1:1 handle).
+	// Never nil after NewDiago. See call.go.
 	currentCall *call
+
+	// calls is the endpoint's Call-ID -> owning call registry, populated as
+	// calls learn their Call-ID. In the 1:1 functional path it holds the one
+	// currentCall; the benchmark holds many. Guarded by callsMu.
+	callsMu sync.Mutex
+	calls   map[string]*call
 
 	// observer is notified for every RTP packet read/written, if set
 	// (the runner-managed media.Collector slot).
@@ -596,7 +601,45 @@ func NewDiago(name string) *Diago {
 		name:        name,
 		txObservers: make(map[string]chan *sip.Response),
 		currentCall: newCall(),
+		calls:       make(map[string]*call),
 	}
+}
+
+// registerCall indexes c under callID so inbound messages carrying that
+// Call-ID resolve to it. No-op for an empty Call-ID; idempotent.
+func (d *Diago) registerCall(callID string, c *call) {
+	if callID == "" {
+		return
+	}
+	d.callsMu.Lock()
+	d.calls[callID] = c
+	d.callsMu.Unlock()
+}
+
+// callByID returns the call registered under callID, if any.
+func (d *Diago) callByID(callID string) (*call, bool) {
+	d.callsMu.Lock()
+	c, ok := d.calls[callID]
+	d.callsMu.Unlock()
+	return c, ok
+}
+
+// removeCall drops the Call-ID -> call mapping.
+func (d *Diago) removeCall(callID string) {
+	d.callsMu.Lock()
+	delete(d.calls, callID)
+	d.callsMu.Unlock()
+}
+
+// resolveInboundCall returns the call that owns an inbound message with the
+// given Call-ID, falling back to currentCall when the Call-ID is not registered
+// (initial inbound message, or the 1:1 functional path). Not yet consulted by
+// the routing paths — those are wired in a following step.
+func (d *Diago) resolveInboundCall(callID string) *call {
+	if c, ok := d.callByID(callID); ok {
+		return c
+	}
+	return d.currentCall
 }
 
 // SetTargetResolver sets a function the runner uses to resolve participant
@@ -3902,10 +3945,26 @@ func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
 		body = req.Body()
 	}
 
+	var callID string
+	if res != nil {
+		if h := res.CallID(); h != nil {
+			callID = h.Value()
+		}
+	}
+	if req != nil {
+		if h := req.CallID(); h != nil {
+			callID = h.Value()
+		}
+	}
+
 	d.mu.Lock()
 	d.currentCall.lastHeaders = hdrs
 	d.currentCall.lastBody = body
 	d.mu.Unlock()
+
+	// Index this call under the message's Call-ID so inbound routing (a
+	// following step) can resolve it. Idempotent for the functional 1:1 path.
+	d.registerCall(callID, d.currentCall)
 }
 
 // LastSentHeaders returns a defensive copy of the headers from the last
