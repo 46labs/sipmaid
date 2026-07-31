@@ -3872,6 +3872,32 @@ func (d *Diago) Stop() error {
 	if d.client != nil {
 		_ = d.client.Close()
 	}
+	// Close the UserAgent, which is what actually releases the transport
+	// layer and every connection it accepted. sipgo's Server.Close() is a
+	// no-op (server.go: `return nil`) and cancelling the server context only
+	// closes the LISTENER — accepted connections belong to ua.tp and survive
+	// both. Without this, a peer that pools its TCP connections (OpenSIPS
+	// does, for tcp_connection_lifetime) never sees a FIN, believes the
+	// connection is still good, and reuses it for the next scenario. Its
+	// request then lands in a socket whose endpoint is gone and the scenario
+	// times out with no new connection attempt at all — which is why this
+	// looked like a lost INVITE rather than a closed peer.
+	//
+	// This logs one `WARN TCP ref went negative ... ref=-1` per teardown, and
+	// that is expected — do not go looking for a leak. Two teardown paths reach
+	// the same connection: the context cancel above unwinds the serve loops,
+	// which TryClose() their connections, and ua.Close() hard-closes them.
+	// TCPConnection.Close() sets refcount to 0, so whichever TryClose() arrives
+	// afterwards decrements to -1. sipgo's ref<0 branch
+	// (sip/transport_tcp.go:260) warns and returns WITHOUT touching the fd, so
+	// the socket is closed exactly once. Silencing it would mean reordering this
+	// teardown to give the connections a single owner — but the cancel also
+	// stops the comfort-noise generator and the ListenAndServe goroutine, so
+	// that is a real change to proven-working teardown in exchange for one
+	// cosmetic log line.
+	if d.ua != nil {
+		_ = d.ua.Close()
+	}
 	// Wait for the ListenAndServe goroutine to actually return.
 	// sipgo closes the UDP socket on ctx-done, but the close + pool
 	// cleanup are async. Callers (especially integration tests that
