@@ -127,7 +127,7 @@ func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
 				Branch: "L",
 			}
 
-			matched, retained, _ := d.matchMsg(incomingMsg{request: tt.req}, step)
+			matched, retained, _ := d.matchMsg(d.currentCall, incomingMsg{request: tt.req}, step)
 			if matched != tt.wantMatched {
 				t.Fatalf("matched=%v want %v", matched, tt.wantMatched)
 			}
@@ -238,7 +238,7 @@ func TestMatchMsgResponseBranchDiscrimination(t *testing.T) {
 				Branch:             tt.stepBranch,
 			}
 
-			matched, retained, _ := d.matchMsg(incomingMsg{response: tt.resp}, step)
+			matched, retained, _ := d.matchMsg(d.currentCall, incomingMsg{response: tt.resp}, step)
 			if matched != tt.wantMatched {
 				t.Fatalf("matched=%v want %v", matched, tt.wantMatched)
 			}
