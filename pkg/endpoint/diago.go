@@ -94,6 +94,10 @@ type Diago struct {
 	callsMu sync.Mutex
 	calls   map[string]*call
 
+	// mediaIP is the local IP media sessions bind to (captured at Start).
+	// OpenCall uses it to create a per-call media session on its own port.
+	mediaIP net.IP
+
 	// observer is notified for every RTP packet read/written, if set
 	// (the runner-managed media.Collector slot).
 	observer RTPObserver
@@ -706,6 +710,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	}
 
 	// Create MediaSession for RTP/RTCP with OS-allocated port.
+	d.mediaIP = net.ParseIP(host)
 	d.currentCall.mediaSess, err = media.NewMediaSession(net.ParseIP(host), 0)
 	if err != nil {
 		return fmt.Errorf("diago %q: create media session: %w", d.name, err)
