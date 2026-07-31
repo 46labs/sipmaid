@@ -14,4 +14,8 @@ type call struct {
 	// Last received message headers and body, for assertion evaluation.
 	lastHeaders map[string]string
 	lastBody    []byte
+
+	// Last sent message headers and body for assertion evaluation.
+	lastSentHeaders map[string]string
+	lastSentBody    []byte
 }

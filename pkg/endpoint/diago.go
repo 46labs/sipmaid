@@ -104,10 +104,6 @@ type Diago struct {
 	// nil after NewDiago. See call.go.
 	currentCall *call
 
-	// Last sent message headers and body for assertion evaluation.
-	lastSentHeaders map[string]string
-	lastSentBody    []byte
-
 	// Negotiated SDP from the most recent INVITE or 200 OK exchange.
 	// Not overwritten by ACK or other messages without SDP.
 	// This is the REMOTE-side body (received). Kept for back-compat.
@@ -3990,7 +3986,7 @@ func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
 func (d *Diago) LastSentHeaders() map[string]string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return maps.Clone(d.lastSentHeaders)
+	return maps.Clone(d.currentCall.lastSentHeaders)
 }
 
 // LastSentBody returns a defensive copy of the body from the last sent
@@ -3998,7 +3994,7 @@ func (d *Diago) LastSentHeaders() map[string]string {
 func (d *Diago) LastSentBody() []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return bytes.Clone(d.lastSentBody)
+	return bytes.Clone(d.currentCall.lastSentBody)
 }
 
 // NegotiatedSDP returns a defensive copy of the REMOTE-side SDP body
@@ -4084,8 +4080,8 @@ func (d *Diago) captureLastSent(req *sip.Request, res *sip.Response) {
 	}
 
 	d.mu.Lock()
-	d.lastSentHeaders = hdrs
-	d.lastSentBody = body
+	d.currentCall.lastSentHeaders = hdrs
+	d.currentCall.lastSentBody = body
 	// Sticky LOCAL SDP: latch when the sent body carries an SDP payload.
 	// RFC 4566 §5: SDP MUST begin with `v=0` on its own line — a body
 	// starting with that prefix is treated as SDP. Non-SDP sends
