@@ -1928,3 +1928,114 @@ func getSent(ep endpoint.Endpoint) []types.Step {
 	}
 	return nil
 }
+
+// Assertion values must go through variable substitution. Before this, an
+// assertion like `Contact format sip:.+@{sbc_domain}` was evaluated with the
+// literal text "{sbc_domain}", which is a valid Go regexp that silently never
+// matches a real header — a test that could only ever fail, with no error.
+func TestResolveStep_ResolvesAssertionValues(t *testing.T) {
+	vars := variables.New()
+	vars.Set("sbc_domain", "leaf-a1b2c3d4.sbc.example.test")
+
+	r := New(&types.TestDefinition{}, nil, vars)
+
+	step := types.Step{
+		Assertions: []types.AssertRule{{
+			Domain:   types.AssertHeader,
+			Subject:  "Contact",
+			Operator: types.AssertFormat,
+			Value:    `sip:.+@{sbc_domain}`,
+		}},
+	}
+
+	got := r.resolveStep(step)
+	want := `sip:.+@leaf-a1b2c3d4.sbc.example.test`
+	if got.Assertions[0].Value != want {
+		t.Errorf("Assertions[0].Value = %q, want %q", got.Assertions[0].Value, want)
+	}
+
+	// The input step must not be mutated — callers still hold it.
+	if step.Assertions[0].Value != `sip:.+@{sbc_domain}` {
+		t.Errorf("input step was mutated: %q", step.Assertions[0].Value)
+	}
+}
+
+// Regex quantifiers are brace-delimited too. Variables.Resolve is
+// whitelist-based (it replaces only keys present in the map), so a quantifier
+// must survive untouched — otherwise every `{2,}` in an assertion would be
+// corrupted by this change.
+func TestResolveStep_LeavesRegexQuantifiersAlone(t *testing.T) {
+	vars := variables.New()
+	vars.Set("sbc_domain", "example.test")
+
+	r := New(&types.TestDefinition{}, nil, vars)
+
+	const pattern = `sip:.+@[A-Za-z][A-Za-z0-9-]*\.[A-Za-z]{2,}`
+	step := types.Step{
+		Assertions: []types.AssertRule{{
+			Domain:   types.AssertHeader,
+			Subject:  "Contact",
+			Operator: types.AssertFormat,
+			Value:    pattern,
+		}},
+	}
+
+	if got := r.resolveStep(step).Assertions[0].Value; got != pattern {
+		t.Errorf("quantifier was corrupted: got %q, want %q", got, pattern)
+	}
+}
+
+// The consuming half: resolveStep substituting the value is useless unless the
+// assertion loop reads the *resolved* step. The loop originally ranged over
+// step.Assertions, so resolved values were computed and thrown away. Both
+// resolveStep tests above pass even with that bug present, because they call
+// resolveStep directly — this one goes through Run(), so it fails if the loop
+// ever reverts to the unresolved step.
+func TestRunnerResolvesAssertionValuesThroughRun(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "assertion-var-eval",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+			{
+				Index: 1, From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
+				Assertions: []types.AssertRule{
+					// Only matches once {sbc_domain} is substituted.
+					{Domain: types.AssertHeader, Subject: "Contact", Operator: types.AssertFormat,
+						Value: `sip:.+@{sbc_domain}`},
+				},
+			},
+		},
+	}
+
+	uac := endpoint.NewMock("UAC")
+	uas := endpoint.NewMock("UAS")
+	uac.SetLastReceived(map[string]string{
+		"Contact": "<sip:dut@leaf-a1b2c3d4.sbc.example.test>",
+	}, nil)
+	uac.QueueResponse(types.Step{StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
+
+	vars := variables.New()
+	vars.Set("sbc_domain", "leaf-a1b2c3d4.sbc.example.test")
+
+	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, vars)
+	result := r.Run(context.Background())
+
+	require.Len(t, result.Assertions, 1)
+	ar := result.Assertions[0]
+	if !ar.Result.Passed {
+		t.Errorf("assertion evaluated unresolved value: %s (rule value %q)",
+			ar.Result.Error, ar.Result.Rule.Value)
+	}
+	// The evaluated rule must carry the substituted value, not the placeholder.
+	if strings.Contains(ar.Result.Rule.Value, "{sbc_domain}") {
+		t.Errorf("assertion loop consumed the unresolved step: rule value = %q", ar.Result.Rule.Value)
+	}
+	if !result.Passed {
+		t.Errorf("expected run to pass, got error: %v", result.Error)
+	}
+}
