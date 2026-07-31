@@ -87,23 +87,23 @@ func (d *Diago) SetCapture(w *capture.Writer) {
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.rtpSess == nil {
+	if d.currentCall.rtpSess == nil {
 		return
 	}
 	// Late SetCapture after RTP init — rebuild the reader/writer pair
 	// so the captureRTPObserver enters the chain. Mirrors
 	// SetRTPObserver's pattern.
-	codec := media.CodecAudioFromSession(d.mediaSess)
+	codec := media.CodecAudioFromSession(d.currentCall.mediaSess)
 	combined := d.buildRTPObserverLocked()
 	if combined != nil {
-		wrapper := &ObservingRTPSession{inner: d.rtpSess, observer: combined}
-		d.rtpRW = wrapper
-		d.rtpReader = media.NewRTPPacketReader(wrapper, codec)
-		d.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
+		wrapper := &ObservingRTPSession{inner: d.currentCall.rtpSess, observer: combined}
+		d.currentCall.rtpRW = wrapper
+		d.currentCall.rtpReader = media.NewRTPPacketReader(wrapper, codec)
+		d.currentCall.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
 	} else {
-		d.rtpRW = d.rtpSess
-		d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
-		d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
+		d.currentCall.rtpRW = d.currentCall.rtpSess
+		d.currentCall.rtpReader = media.NewRTPPacketReaderSession(d.currentCall.rtpSess)
+		d.currentCall.rtpWriter = media.NewRTPPacketWriterSession(d.currentCall.rtpSess)
 	}
 }
 
@@ -191,7 +191,7 @@ func (d *Diago) captureRTP(direction string, pkt *rtp.Packet, ts time.Time) {
 		return
 	}
 	d.mu.Lock()
-	mSess := d.mediaSess
+	mSess := d.currentCall.mediaSess
 	d.mu.Unlock()
 	if mSess == nil || mSess.Laddr.IP == nil || mSess.Raddr.IP == nil {
 		return
@@ -226,7 +226,7 @@ func (d *Diago) captureRTCP(direction string, pkt rtcp.Packet, ts time.Time) {
 		return
 	}
 	d.mu.Lock()
-	mSess := d.mediaSess
+	mSess := d.currentCall.mediaSess
 	d.mu.Unlock()
 	if mSess == nil || mSess.Laddr.IP == nil || mSess.Raddr.IP == nil {
 		return
@@ -300,7 +300,7 @@ type rtcpDispatcher struct {
 func (r *rtcpDispatcher) onRead(pkt rtcp.Packet) {
 	r.d.captureRTCP(captureDirectionInbound, pkt, time.Now())
 	r.d.mu.Lock()
-	fn := r.d.externalRTCPRead
+	fn := r.d.currentCall.externalRTCPRead
 	r.d.mu.Unlock()
 	if fn != nil {
 		fn(pkt)
@@ -310,7 +310,7 @@ func (r *rtcpDispatcher) onRead(pkt rtcp.Packet) {
 func (r *rtcpDispatcher) onWrite(pkt rtcp.Packet) {
 	r.d.captureRTCP(captureDirectionOutbound, pkt, time.Now())
 	r.d.mu.Lock()
-	fn := r.d.externalRTCPWrite
+	fn := r.d.currentCall.externalRTCPWrite
 	r.d.mu.Unlock()
 	if fn != nil {
 		fn(pkt)
@@ -327,7 +327,7 @@ func (r *rtcpDispatcher) onWrite(pkt rtcp.Packet) {
 // runner sets.
 func (d *Diago) SetRTCPHandlers(onRead, onWrite func(rtcp.Packet)) {
 	d.mu.Lock()
-	d.externalRTCPRead = onRead
-	d.externalRTCPWrite = onWrite
+	d.currentCall.externalRTCPRead = onRead
+	d.currentCall.externalRTCPWrite = onWrite
 	d.mu.Unlock()
 }

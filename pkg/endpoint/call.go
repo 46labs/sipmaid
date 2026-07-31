@@ -1,7 +1,9 @@
 package endpoint
 
 import (
+	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo/sip"
+	"github.com/pion/rtcp"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -58,4 +60,22 @@ type call struct {
 	// inviteAckRouting maps (Call-ID, INVITE CSeq, To-tag) to the dialog that
 	// should receive the matching ACK.
 	inviteAckRouting map[inviteAckKey]*dialog.State
+
+	// Media fields — initialized in Start(), used after SDP exchange.
+	mediaSess *media.MediaSession
+	rtpSess   *media.RTPSession
+	rtpReader *media.RTPPacketReader
+	rtpWriter *media.RTPPacketWriter
+	rtpRW     RTPReaderWriter // active read/write path (raw session or observer wrapper)
+
+	// externalRTCPRead / externalRTCPWrite are the runner-provided RTCP
+	// handlers from SetRTCPHandlers. Diago internally owns the
+	// rtpSess.OnReadRTCP / OnWriteRTCP registration so the capture
+	// hook fires alongside the external handler.
+	externalRTCPRead  func(rtcp.Packet)
+	externalRTCPWrite func(rtcp.Packet)
+
+	// Recording state — set by RecordAudio, cleared by StopRecording.
+	recordCancel func()
+	recordFile   string
 }

@@ -94,13 +94,6 @@ type Diago struct {
 	// nil after NewDiago. See call.go.
 	currentCall *call
 
-	// Media fields — initialized in Start(), used after SDP exchange.
-	mediaSess *media.MediaSession
-	rtpSess   *media.RTPSession
-	rtpReader *media.RTPPacketReader
-	rtpWriter *media.RTPPacketWriter
-	rtpRW     RTPReaderWriter // active read/write path (raw session or observer wrapper)
-
 	// observer is notified for every RTP packet read/written, if set
 	// (the runner-managed media.Collector slot).
 	observer RTPObserver
@@ -110,13 +103,6 @@ type Diago struct {
 	// fire frequently); replacement via SetCapture is safe at any time
 	// without racing readers.
 	captureWriter atomic.Pointer[capture.Writer]
-
-	// externalRTCPRead / externalRTCPWrite are the runner-provided RTCP
-	// handlers from SetRTCPHandlers. Diago internally owns the
-	// rtpSess.OnReadRTCP / OnWriteRTCP registration so the capture
-	// hook fires alongside the external handler.
-	externalRTCPRead  func(rtcp.Packet)
-	externalRTCPWrite func(rtcp.Packet)
 
 	// TLS connection state per direction. Separately tracked so callers
 	// inspecting the outbound (client) leg do not observe the inbound
@@ -132,10 +118,6 @@ type Diago struct {
 	stirAttest       string // SHAKEN attestation "A"/"B"/"C", empty = plain RFC 8224
 	stirTrustAnchors *x509.CertPool
 	stirCert         *x509.Certificate // local leaf cert, served via the cert URL for verifiers
-
-	// Recording state — set by RecordAudio, cleared by StopRecording.
-	recordCancel func()
-	recordFile   string
 
 	// pendingMsgs holds inbound messages that matched the current
 	// expectation in shape (status code or method) but were rejected
@@ -650,13 +632,13 @@ func (d *Diago) SetHostOverrides(overrides map[string]string) {
 func (d *Diago) RtpReader() *media.RTPPacketReader {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.rtpReader
+	return d.currentCall.rtpReader
 }
 
 func (d *Diago) RtpWriter() *media.RTPPacketWriter {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.rtpWriter
+	return d.currentCall.rtpWriter
 }
 
 // Name returns the endpoint name.
@@ -692,19 +674,19 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	}
 
 	// Create MediaSession for RTP/RTCP with OS-allocated port.
-	d.mediaSess, err = media.NewMediaSession(net.ParseIP(host), 0)
+	d.currentCall.mediaSess, err = media.NewMediaSession(net.ParseIP(host), 0)
 	if err != nil {
 		return fmt.Errorf("diago %q: create media session: %w", d.name, err)
 	}
 
 	// Configure SDES-SRTP if requested.
 	if cfg.SRTP == "sdes" {
-		d.mediaSess.SecureRTP = 1
+		d.currentCall.mediaSess.SecureRTP = 1
 		crypto := cfg.SRTPCrypto
 		if crypto == "" {
 			crypto = "AES_CM_128_HMAC_SHA1_80"
 		}
-		d.mediaSess.SRTPAlg = srtpAlgFromString(crypto)
+		d.currentCall.mediaSess.SRTPAlg = srtpAlgFromString(crypto)
 	}
 
 	// Determine transport early (needed for TLS config on UA).
@@ -1469,8 +1451,8 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	var outboundRole SDPRole
 	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE) {
 		outboundRole = SDPRoleForWithFlags(DirectionOutbound, string(method), 0, ds.OfferState(), ds.InviteOACompleted())
-		if d.mediaSess != nil && AutoAttachLocalSDP(string(method), outboundRole) {
-			sdpBody := d.mediaSess.LocalSDP()
+		if d.currentCall.mediaSess != nil && AutoAttachLocalSDP(string(method), outboundRole) {
+			sdpBody := d.currentCall.mediaSess.LocalSDP()
 			if step.SDP != nil {
 				sdpBody = applySDP(sdpBody, step.SDP)
 			}
@@ -2734,7 +2716,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	// OfferState transition. Invalid is logged + body suppressed.
 	var sdpBody []byte
 	var responseRole SDPRole
-	if d.mediaSess != nil && respDialog != nil {
+	if d.currentCall.mediaSess != nil && respDialog != nil {
 		responseRole = SDPRoleForWithFlags(DirectionOutbound, string(pt.req.Method), step.StatusCode, respDialog.OfferState(), respDialog.InviteOACompleted())
 		// Codex v8 + v9 BLOCKER: only effectively-reliable 1xx
 		// carry SDP per RFC 3262 §3. "Effectively reliable" means
@@ -2764,7 +2746,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		}
 		switch responseRole {
 		case SDPRoleOffer, SDPRoleAnswer:
-			sdpBody = d.mediaSess.LocalSDP()
+			sdpBody = d.currentCall.mediaSess.LocalSDP()
 			if step.SDP != nil {
 				sdpBody = applySDP(sdpBody, step.SDP)
 			}
@@ -3346,7 +3328,7 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 		//
 		// Race-safe scope (codex v7 BLOCKER): apply RemoteSDP to
 		// INVITE responses (1xx reliable + 2xx) ONLY when initRTP
-		// has not yet armed MonitorBackground (d.rtpSess == nil).
+		// has not yet armed MonitorBackground (d.currentCall.rtpSess == nil).
 		// After the dialog's first ACK, MonitorBackground holds a
 		// reference to Raddr and a concurrent SetRemoteAddr races
 		// the read inside diago-media. Pre-ACK responses (canonical
@@ -3355,7 +3337,7 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 		// post-ACK still skip RemoteSDP — cert wire visibility is
 		// honored via captureLastReceived, but media-session
 		// re-negotiation stays on the canonical INVITE lifecycle.
-		if msg.response.StatusCode > 0 && d.mediaSess != nil && msg.sdpRole != SDPRoleInvalid {
+		if msg.response.StatusCode > 0 && d.currentCall.mediaSess != nil && msg.sdpRole != SDPRoleInvalid {
 			cseqMethod := ""
 			if cseq := msg.response.CSeq(); cseq != nil {
 				cseqMethod = string(cseq.MethodName)
@@ -3365,10 +3347,10 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 				((msg.response.StatusCode >= 200 && msg.response.StatusCode < 300) ||
 					(msg.response.StatusCode > 100 && msg.response.StatusCode < 200))
 			d.mu.Lock()
-			preInitRTP := d.rtpSess == nil
+			preInitRTP := d.currentCall.rtpSess == nil
 			d.mu.Unlock()
 			if isInviteResponse && preInitRTP && len(body) > 0 {
-				if err := d.mediaSess.RemoteSDP(body); err != nil {
+				if err := d.currentCall.mediaSess.RemoteSDP(body); err != nil {
 					log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
 				} else {
 					d.mu.Lock()
@@ -3399,18 +3381,18 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 		// against originDialog at PRE-transition time. Invalid+body
 		// must NOT be applied per RFC 3264. Race-safe scope (same
 		// as the response branch): only apply RemoteSDP while
-		// d.rtpSess is nil (pre-MonitorBackground). Re-INVITE bodies
+		// d.currentCall.rtpSess is nil (pre-MonitorBackground). Re-INVITE bodies
 		// arrive post-ACK with rtpSess armed, so the body is captured
 		// for assertion replay but not pushed to the media session
 		// (avoids racing the long-running MonitorBackground inside
 		// the external diago-media dep).
-		if method == "INVITE" && d.mediaSess != nil && msg.sdpRole != SDPRoleInvalid {
+		if method == "INVITE" && d.currentCall.mediaSess != nil && msg.sdpRole != SDPRoleInvalid {
 			if body := msg.request.Body(); len(body) > 0 {
 				d.mu.Lock()
-				preInitRTP := d.rtpSess == nil
+				preInitRTP := d.currentCall.rtpSess == nil
 				d.mu.Unlock()
 				if preInitRTP {
-					if err := d.mediaSess.RemoteSDP(body); err != nil {
+					if err := d.currentCall.mediaSess.RemoteSDP(body); err != nil {
 						log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
 					} else {
 						d.mu.Lock()
@@ -3632,25 +3614,25 @@ func (d *Diago) matchMsgLocked(msg incomingMsg, step types.Step) (bool, bool, ty
 func (d *Diago) initRTP() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.mediaSess == nil || d.mediaSess.Raddr.IP == nil {
+	if d.currentCall.mediaSess == nil || d.currentCall.mediaSess.Raddr.IP == nil {
 		return
 	}
-	if d.rtpSess != nil {
+	if d.currentCall.rtpSess != nil {
 		return // already initialized
 	}
-	d.rtpSess = media.NewRTPSession(d.mediaSess)
+	d.currentCall.rtpSess = media.NewRTPSession(d.currentCall.mediaSess)
 
-	codec := media.CodecAudioFromSession(d.mediaSess)
+	codec := media.CodecAudioFromSession(d.currentCall.mediaSess)
 	obs := d.buildRTPObserverLocked()
 	if obs != nil {
-		wrapper := &ObservingRTPSession{inner: d.rtpSess, observer: obs}
-		d.rtpRW = wrapper
-		d.rtpReader = media.NewRTPPacketReader(wrapper, codec)
-		d.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
+		wrapper := &ObservingRTPSession{inner: d.currentCall.rtpSess, observer: obs}
+		d.currentCall.rtpRW = wrapper
+		d.currentCall.rtpReader = media.NewRTPPacketReader(wrapper, codec)
+		d.currentCall.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
 	} else {
-		d.rtpRW = d.rtpSess
-		d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
-		d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
+		d.currentCall.rtpRW = d.currentCall.rtpSess
+		d.currentCall.rtpReader = media.NewRTPPacketReaderSession(d.currentCall.rtpSess)
+		d.currentCall.rtpWriter = media.NewRTPPacketWriterSession(d.currentCall.rtpSess)
 	}
 
 	// Diago always owns the rtpSess RTCP callback registration so the
@@ -3659,17 +3641,17 @@ func (d *Diago) initRTP() {
 	// the pion writer goroutine sees the dispatcher from its first
 	// emission.
 	disp := &rtcpDispatcher{d: d}
-	d.rtpSess.OnReadRTCP(func(pkt rtcp.Packet, _ media.RTPReadStats) {
+	d.currentCall.rtpSess.OnReadRTCP(func(pkt rtcp.Packet, _ media.RTPReadStats) {
 		disp.onRead(pkt)
 	})
-	d.rtpSess.OnWriteRTCP(func(pkt rtcp.Packet, _ media.RTPWriteStats) {
+	d.currentCall.rtpSess.OnWriteRTCP(func(pkt rtcp.Packet, _ media.RTPWriteStats) {
 		disp.onWrite(pkt)
 	})
 
-	_ = d.rtpSess.MonitorBackground()
+	_ = d.currentCall.rtpSess.MonitorBackground()
 
 	// Cluster 5 #5: start the comfort-noise generator if enabled.
-	// Held under d.mu so the goroutine sees a stable d.rtpWriter; the
+	// Held under d.mu so the goroutine sees a stable d.currentCall.rtpWriter; the
 	// goroutine itself does NOT hold d.mu while ticking — it acquires
 	// d.sendMu per emit, which is the write-serialization mutex
 	// shared with PlayAudio.
@@ -3712,20 +3694,20 @@ func (d *Diago) SetRTPObserver(obs RTPObserver) {
 	defer d.mu.Unlock()
 	d.observer = obs
 
-	if d.rtpSess == nil {
+	if d.currentCall.rtpSess == nil {
 		return
 	}
-	codec := media.CodecAudioFromSession(d.mediaSess)
+	codec := media.CodecAudioFromSession(d.currentCall.mediaSess)
 	combined := d.buildRTPObserverLocked()
 	if combined != nil {
-		wrapper := &ObservingRTPSession{inner: d.rtpSess, observer: combined}
-		d.rtpRW = wrapper
-		d.rtpReader = media.NewRTPPacketReader(wrapper, codec)
-		d.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
+		wrapper := &ObservingRTPSession{inner: d.currentCall.rtpSess, observer: combined}
+		d.currentCall.rtpRW = wrapper
+		d.currentCall.rtpReader = media.NewRTPPacketReader(wrapper, codec)
+		d.currentCall.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
 	} else {
-		d.rtpRW = d.rtpSess
-		d.rtpReader = media.NewRTPPacketReaderSession(d.rtpSess)
-		d.rtpWriter = media.NewRTPPacketWriterSession(d.rtpSess)
+		d.currentCall.rtpRW = d.currentCall.rtpSess
+		d.currentCall.rtpReader = media.NewRTPPacketReaderSession(d.currentCall.rtpSess)
+		d.currentCall.rtpWriter = media.NewRTPPacketWriterSession(d.currentCall.rtpSess)
 	}
 }
 
@@ -3734,14 +3716,14 @@ func (d *Diago) SetRTPObserver(obs RTPObserver) {
 func (d *Diago) RTPSession() *media.RTPSession {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.rtpSess
+	return d.currentCall.rtpSess
 }
 
 // RTPReady returns true if the RTP session has been initialized (post-ACK).
 func (d *Diago) RTPReady() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.rtpWriter != nil
+	return d.currentCall.rtpWriter != nil
 }
 
 // PlayAudio reads a WAV file and sends it as RTP packets using G.711 ulaw
@@ -3752,7 +3734,7 @@ func (d *Diago) RTPReady() bool {
 // of playback — guaranteeing no CN packet interleaves an audio frame.
 func (d *Diago) PlayAudio(ctx context.Context, file string) error {
 	d.mu.Lock()
-	w := d.rtpWriter
+	w := d.currentCall.rtpWriter
 	d.mu.Unlock()
 	if w == nil {
 		return fmt.Errorf("diago %q: RTP not initialized", d.name)
@@ -3767,8 +3749,8 @@ func (d *Diago) PlayAudio(ctx context.Context, file string) error {
 // in a background goroutine and must be stopped with StopRecording.
 func (d *Diago) RecordAudio(ctx context.Context, file string) error {
 	d.mu.Lock()
-	rw := d.rtpRW
-	mSess := d.mediaSess
+	rw := d.currentCall.rtpRW
+	mSess := d.currentCall.mediaSess
 	d.mu.Unlock()
 	if rw == nil {
 		return fmt.Errorf("diago %q: RTP session not initialized", d.name)
@@ -3777,26 +3759,26 @@ func (d *Diago) RecordAudio(ctx context.Context, file string) error {
 	if err != nil {
 		return err
 	}
-	d.recordCancel = cancel
-	d.recordFile = file
+	d.currentCall.recordCancel = cancel
+	d.currentCall.recordFile = file
 	return nil
 }
 
 // StopRecording stops an active recording, finalizes the WAV file, and returns
 // the output file path.
 func (d *Diago) StopRecording() (string, error) {
-	if d.recordCancel != nil {
-		d.recordCancel()
-		d.recordCancel = nil
+	if d.currentCall.recordCancel != nil {
+		d.currentCall.recordCancel()
+		d.currentCall.recordCancel = nil
 	}
-	return d.recordFile, nil
+	return d.currentCall.recordFile, nil
 }
 
 // Stop shuts down the SIP endpoint and cleans up media resources.
 func (d *Diago) Stop() error {
 	d.mu.Lock()
-	rtpS := d.rtpSess
-	mediaS := d.mediaSess
+	rtpS := d.currentCall.rtpSess
+	mediaS := d.currentCall.mediaSess
 	cnDone := d.cnDone
 	cancelFn := d.cancel
 	// Drain inviteAckRouting so the endpoint does not retain

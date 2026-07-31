@@ -22,7 +22,7 @@ import (
 //     on ctx.Done. Stop() then waits on d.cnDone before tearing down
 //     the RTP session.
 //   - Per tick: acquires d.sendMu, builds an rtp.Packet, and writes
-//     directly via d.rtpSess.Sess.WriteRTP (the underlying
+//     directly via d.currentCall.rtpSess.Sess.WriteRTP (the underlying
 //     MediaSession). PlayAudio holds d.sendMu across its entire
 //     write loop, so CN is starved during active playback and the
 //     first audio frame is delayed by at most one in-flight CN
@@ -104,7 +104,7 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 // no manual duplication of the fan-out logic (codex round 7 M2).
 func (d *Diago) emitCN(ssrc, seq, ts uint32, payload []byte) bool {
 	d.mu.Lock()
-	rtpSess := d.rtpSess
+	rtpSess := d.currentCall.rtpSess
 	composite := d.buildRTPObserverLocked()
 	d.mu.Unlock()
 	if rtpSess == nil || rtpSess.Sess == nil {
