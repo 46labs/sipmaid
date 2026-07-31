@@ -3559,6 +3559,13 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 				Type:   types.StepTypeSend,
 			}
 		}
+
+		// A valid in-dialog request that does not match the CURRENT step is
+		// RETAINED, not dropped, so a later step can claim it. Without this, a
+		// BYE arriving back-to-back with (and ahead of) an expected ACK is
+		// discarded while Expect waits for the ACK, and the later Expect(BYE)
+		// times out. Mirrors the response-side out-of-order stash.
+		return false, true, types.Step{}
 	}
 
 	return false, false, types.Step{}

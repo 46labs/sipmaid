@@ -271,3 +271,38 @@ func TestForkParentNameHelper(t *testing.T) {
 		t.Errorf("branch State: got %q want %q", got, "default")
 	}
 }
+
+// TestMatchMsg_UnmatchedInDialogRequestStashes is a regression for the
+// back-to-back ACK/BYE drop: a BYE arriving before an expected ACK (because
+// the UAS OnAck path delays the ACK) was DISCARDED by matchMsg instead of
+// retained, so the later Expect(BYE) timed out. An in-dialog request that does
+// not match the current step's method must be stashed (retained), mirroring the
+// response side, so a later step can claim it.
+func TestMatchMsg_UnmatchedInDialogRequestStashes(t *testing.T) {
+	d := NewDiago("test")
+	d.currentCall.dialogs = dialog.NewManager()
+	d.currentCall.dialogs.Set("default")
+
+	bye := newRequestWithTags("BYE", "our-tag", "peer-tag")
+
+	// Current step expects an ACK; a BYE arrives. It must NOT match but MUST be
+	// retained for a later step to claim.
+	ackStep := types.Step{Method: "ACK", Type: types.StepTypeSend}
+	matched, retained, _ := d.matchMsg(d.currentCall, incomingMsg{request: bye}, ackStep)
+	if matched {
+		t.Fatal("BYE must not match an ACK step")
+	}
+	if !retained {
+		t.Fatal("unmatched in-dialog BYE must be retained (stashed), not dropped")
+	}
+
+	// A step that expects the BYE matches it and does not retain.
+	byeStep := types.Step{Method: "BYE", Type: types.StepTypeSend}
+	matched, retained, _ = d.matchMsg(d.currentCall, incomingMsg{request: bye}, byeStep)
+	if !matched {
+		t.Fatal("BYE must match a BYE step")
+	}
+	if retained {
+		t.Fatal("a matched BYE must not be retained")
+	}
+}
