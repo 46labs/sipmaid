@@ -976,7 +976,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		if req.IsInvite() {
 			tx.OnCancel(func(cancelReq *sip.Request) {
 				d.mu.Lock()
-				d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
+				d.resolveInboundCall(msgCallID(cancelReq)).msgLog = append(d.resolveInboundCall(msgCallID(cancelReq)).msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
 				d.mu.Unlock()
 				d.captureLastReceived(cancelReq, nil)
 				d.captureSIPMessage(captureDirectionInbound, cancelReq)
@@ -1019,7 +1019,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 							return
 						}
 						d.mu.Lock()
-						d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
+						d.resolveInboundCall(msgCallID(ack)).msgLog = append(d.resolveInboundCall(msgCallID(ack)).msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
 						d.mu.Unlock()
 						d.captureLastReceived(ack, nil)
 						d.captureSIPMessage(captureDirectionInbound, ack)
@@ -1067,7 +1067,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.server.OnAck(func(req *sip.Request, tx sip.ServerTransaction) {
 		d.captureSIPMessage(captureDirectionInbound, req)
 		d.mu.Lock()
-		d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
+		d.resolveInboundCall(msgCallID(req)).msgLog = append(d.resolveInboundCall(msgCallID(req)).msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
 		// Look up the originDialog for this ACK by (Call-ID, CSeq)
 		// — populated at sendResponse 2xx-INVITE time. Pop it out
 		// of the map so the same key can't satisfy a future ACK.
@@ -1243,7 +1243,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// silently drop the CANCEL. Intercept here and build from the saved
 	// INVITE *sip.Request indexed by the originating dialog.
 	if method == sip.CANCEL {
-		return d.sendCancelOn(ctx, d.currentCall)
+		return d.sendCancelOn(ctx, c)
 	}
 
 	// Our local address.
@@ -1442,7 +1442,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	if method == sip.ACK {
 		cseqVal = id.LastInviteCSeq
 	} else {
-		cseqVal = d.nextCSeq()
+		cseqVal = d.nextCSeqOn(c)
 		if method == sip.INVITE {
 			ds.SetLastInviteCSeq(cseqVal)
 		}
@@ -4153,8 +4153,8 @@ func (d *Diago) resolveTarget(name string) string {
 // the active dialog. CSeq read+write goes through State.identityMu;
 // d.mu is no longer used here because the counter belongs to State,
 // not to the endpoint struct.
-func (d *Diago) nextCSeq() uint32 {
-	ds := d.currentCall.dialogs.Active()
+func (d *Diago) nextCSeqOn(c *call) uint32 {
+	ds := c.dialogs.Active()
 	return ds.NextCSeq()
 }
 
