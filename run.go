@@ -211,33 +211,62 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				}
 			}
 
-			callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
-				eps := make(map[string]endpoint.Endpoint)
-				for _, p := range td.Participants {
-					if p.Type == types.ParticipantTypeDUT {
-						continue
-					}
-					ep := endpoint.NewDiago(p.Name)
-					pCfg := p
-					if pCfg.Bind == "" {
-						pCfg.Bind = "0.0.0.0:0"
-					}
-					if err := ep.Start(ctx, pCfg); err != nil {
-						for _, started := range eps {
-							_ = started.Stop()
-						}
-						return nil, err
-					}
-					// Wire target resolver and host overrides (same as functional).
-					ep.SetTargetResolver(func(name string) string {
-						return benchAddrMap[name]
-					})
-					if len(benchHostOverrides) > 0 {
-						ep.SetHostOverrides(benchHostOverrides)
-					}
-					eps[p.Name] = ep
+			// Concurrent-dialog benchmark model: create ONE shared endpoint per
+			// controlled participant, started once on its fixed port. The client
+			// (the participant that sends the initial INVITE) is driven per call
+			// via a Session; every other controlled participant is an autonomous
+			// UAS responder — each inbound INVITE server-creates a Session on
+			// which the participant's side of the test is run. This is what lets
+			// many calls share one socket without rebinding the port per call.
+			clientName := firstInviteSender(td)
+			sharedEps := make(map[string]*endpoint.Diago)
+			startErr := false
+			for _, p := range td.Participants {
+				if p.Type == types.ParticipantTypeDUT {
+					continue
 				}
-				return eps, nil
+				ep := endpoint.NewDiago(p.Name)
+				pCfg := p
+				if pCfg.Bind == "" {
+					pCfg.Bind = "0.0.0.0:0"
+				}
+				if err := ep.Start(ctx, pCfg); err != nil {
+					_, _ = fmt.Fprintf(cfg.output, "✗ %s: start %s: %v\n", td.Name, p.Name, err)
+					startErr = true
+					break
+				}
+				ep.SetTargetResolver(func(name string) string { return benchAddrMap[name] })
+				if len(benchHostOverrides) > 0 {
+					ep.SetHostOverrides(benchHostOverrides)
+				}
+				sharedEps[p.Name] = ep
+			}
+			if startErr {
+				for _, ep := range sharedEps {
+					_ = ep.Stop()
+				}
+				hasFailure = true
+				continue
+			}
+
+			// Server participants: autonomous responder running their side of
+			// the test on each server-created call.
+			for name, ep := range sharedEps {
+				if name == clientName {
+					continue
+				}
+				serverName, serverEp := name, ep
+				serverEp.OnNewCall(func(s *endpoint.Session) {
+					runner.New(td, map[string]endpoint.Endpoint{serverName: s}, variables.New()).Run(ctx)
+				})
+			}
+
+			callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+				clientEp := sharedEps[clientName]
+				if clientEp == nil {
+					return nil, fmt.Errorf("benchmark: no client endpoint %q", clientName)
+				}
+				return map[string]endpoint.Endpoint{clientName: clientEp.OpenCall("default")}, nil
 			}
 
 			var gen runner.NumberGenerator
@@ -259,6 +288,11 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 			if !benchResult.Passed {
 				hasFailure = true
+			}
+
+			// Tear down the shared endpoints (closes the sockets).
+			for _, ep := range sharedEps {
+				_ = ep.Stop()
 			}
 
 			// Run teardown.
@@ -661,6 +695,28 @@ func collectFiles(args []string) ([]string, error) {
 }
 
 // matchesTags returns true if the test has at least one tag in the filter.
+// firstInviteSender returns the participant that sends the initial INVITE — the
+// benchmark's client, driven per call. Falls back to the first Send step's
+// sender, then the first controlled participant.
+func firstInviteSender(td *types.TestDefinition) string {
+	for _, s := range td.Steps {
+		if s.Type == types.StepTypeSend && strings.EqualFold(s.Method, "INVITE") {
+			return s.From
+		}
+	}
+	for _, s := range td.Steps {
+		if s.Type == types.StepTypeSend {
+			return s.From
+		}
+	}
+	for _, p := range td.Participants {
+		if p.Type != types.ParticipantTypeDUT {
+			return p.Name
+		}
+	}
+	return ""
+}
+
 func matchesTags(testTags, filter []string) bool {
 	tagSet := make(map[string]bool, len(testTags))
 	for _, t := range testTags {
