@@ -1082,8 +1082,9 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 					ackToTag, _ = to.Params.Get("tag")
 				}
 				key := inviteAckKey{callID: callID.Value(), cseq: cseq.SeqNo, localTag: ackToTag}
-				ackDialog = d.currentCall.inviteAckRouting[key]
-				delete(d.currentCall.inviteAckRouting, key)
+				ackCall := d.resolveInboundCall(callID.Value())
+				ackDialog = ackCall.inviteAckRouting[key]
+				delete(ackCall.inviteAckRouting, key)
 			}
 		}
 		d.mu.Unlock()
@@ -1099,8 +1100,9 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			transitionOn(ackDialog, dialog.EventAckReceived)
 		}
 
-		d.initRTP(d.currentCall)
-		d.resolveInboundCall(msgCallID(req)).incoming <- incomingMsg{
+		ackOwner := d.resolveInboundCall(msgCallID(req))
+		d.initRTP(ackOwner)
+		ackOwner.incoming <- incomingMsg{
 			request: req,
 			tx:      tx,
 		}
@@ -3977,14 +3979,16 @@ func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
 		}
 	}
 
+	// Store and register against the call that OWNS this Call-ID, not blindly
+	// currentCall — otherwise a non-current session's capture would re-bind its
+	// Call-ID to currentCall and hijack routing. In the 1:1 functional path
+	// this resolves to currentCall (fallback), so behavior is unchanged.
+	c := d.resolveInboundCall(callID)
 	d.mu.Lock()
-	d.currentCall.lastHeaders = hdrs
-	d.currentCall.lastBody = body
+	c.lastHeaders = hdrs
+	c.lastBody = body
 	d.mu.Unlock()
-
-	// Index this call under the message's Call-ID so inbound routing (a
-	// following step) can resolve it. Idempotent for the functional 1:1 path.
-	d.registerCall(callID, d.currentCall)
+	d.registerCall(callID, c)
 }
 
 // LastSentHeaders returns a defensive copy of the headers from the last
