@@ -142,12 +142,9 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	maxCalls := bc.Calls
 	dispatched := 0
 
-	// Main dispatch loop: block on rate limiter, then spawn a worker.
-	for {
-		if maxCalls > 0 && dispatched >= maxCalls {
-			break
-		}
-
+	// Main dispatch loop: block on rate limiter, then spawn a worker. The loop
+	// condition caps dispatch at maxCalls (0 = unbounded, duration-gated).
+	for maxCalls <= 0 || dispatched < maxCalls {
 		if err := limiter.Wait(runCtx); err != nil {
 			// Context expired (duration elapsed) or cancelled.
 			break
