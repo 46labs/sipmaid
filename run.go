@@ -257,6 +257,11 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				}
 				serverName, serverEp := name, ep
 				serverEp.OnNewCall(func(s *endpoint.Session) {
+					// Stop the server-created call when its side completes so it
+					// is deregistered and its RTP port is released — otherwise
+					// server calls accumulate for the endpoint's lifetime and a
+					// long run exhausts ports. The shared socket stays up.
+					defer func() { _ = s.Stop() }()
 					runner.New(td, map[string]endpoint.Endpoint{serverName: s}, variables.New()).Run(ctx)
 				})
 			}
