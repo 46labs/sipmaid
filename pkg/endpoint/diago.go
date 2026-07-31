@@ -92,9 +92,6 @@ type Diago struct {
 	// INVITE and CANCEL still routes correctly to the originating dialog.
 	pendingInvites map[*dialog.State]*sip.Request
 
-	// Message log — every inbound and outbound message for post-test audit.
-	msgLog []LoggedMessage
-
 	// Dialog state managed by dialog.Manager. The active dialog holds
 	// Call-ID, CSeq, tags, route set, remote URI, and established flag.
 	dialogs *dialog.Manager
@@ -824,7 +821,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		d.mu.Lock()
 		originDialog := d.dialogs.Active()
 		d.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
-		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: method})
+		d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		d.mu.Unlock()
 		d.captureSIPMessage(captureDirectionInbound, req)
 
@@ -975,7 +972,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		if req.IsInvite() {
 			tx.OnCancel(func(cancelReq *sip.Request) {
 				d.mu.Lock()
-				d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
+				d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
 				d.mu.Unlock()
 				d.captureLastReceived(cancelReq, nil)
 				d.captureSIPMessage(captureDirectionInbound, cancelReq)
@@ -1018,7 +1015,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 							return
 						}
 						d.mu.Lock()
-						d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
+						d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
 						d.mu.Unlock()
 						d.captureLastReceived(ack, nil)
 						d.captureSIPMessage(captureDirectionInbound, ack)
@@ -1066,7 +1063,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.server.OnAck(func(req *sip.Request, tx sip.ServerTransaction) {
 		d.captureSIPMessage(captureDirectionInbound, req)
 		d.mu.Lock()
-		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
+		d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
 		// Look up the originDialog for this ACK by (Call-ID, CSeq)
 		// — populated at sendResponse 2xx-INVITE time. Pop it out
 		// of the map so the same key can't satisfy a future ACK.
@@ -1588,7 +1585,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	//   automatically (RFC 3261 17.1.1.3). Skip to avoid duplicate on wire.
 	if method == sip.ACK {
 		d.mu.Lock()
-		d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
+		d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
 		d.mu.Unlock()
 		d.captureSIPMessage(captureDirectionOutbound, req)
 		// Re-snapshot Established — captureDialogState may have run
@@ -1619,7 +1616,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 
 	// For other requests, use a transaction.
 	d.mu.Lock()
-	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: string(method)})
+	d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "outbound", Method: string(method)})
 	d.mu.Unlock()
 	d.captureSIPMessage(captureDirectionOutbound, req)
 
@@ -1753,7 +1750,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		}()
 		handle := func(res *sip.Response) {
 			d.mu.Lock()
-			d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
+			d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 			d.mu.Unlock()
 			d.captureSIPMessage(captureDirectionInbound, res)
 
@@ -1913,7 +1910,7 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 	cancel := buildCancelRequest(invite)
 
 	d.mu.Lock()
-	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Method: "CANCEL"})
+	d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "outbound", Method: "CANCEL"})
 	d.mu.Unlock()
 	d.captureSIPMessage(captureDirectionOutbound, cancel)
 
@@ -1946,7 +1943,7 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 				return
 			case res := <-txResponses:
 				d.mu.Lock()
-				d.msgLog = append(d.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
+				d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 				d.mu.Unlock()
 				d.captureSIPMessage(captureDirectionInbound, res)
 				d.incoming <- incomingMsg{response: res}
@@ -2951,7 +2948,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	d.captureLastSent(nil, res)
 
 	d.mu.Lock()
-	d.msgLog = append(d.msgLog, LoggedMessage{Direction: "outbound", Status: step.StatusCode})
+	d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "outbound", Status: step.StatusCode})
 	d.mu.Unlock()
 	d.captureSIPMessage(captureDirectionOutbound, res)
 
@@ -3906,8 +3903,8 @@ func (d *Diago) DialogManager() *dialog.Manager {
 func (d *Diago) MessageLog() []LoggedMessage {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := make([]LoggedMessage, len(d.msgLog))
-	copy(out, d.msgLog)
+	out := make([]LoggedMessage, len(d.currentCall.msgLog))
+	copy(out, d.currentCall.msgLog)
 	return out
 }
 
@@ -3915,8 +3912,8 @@ func (d *Diago) MessageLog() []LoggedMessage {
 func (d *Diago) MarkConsumed(index int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if index >= 0 && index < len(d.msgLog) {
-		d.msgLog[index].Consumed = true
+	if index >= 0 && index < len(d.currentCall.msgLog) {
+		d.currentCall.msgLog[index].Consumed = true
 	}
 }
 

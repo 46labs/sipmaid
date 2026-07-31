@@ -37,4 +37,7 @@ type call struct {
 
 	// Last incoming Identity header verification result.
 	lastReceivedSTIR *types.STIRResult
+
+	// Message log — every inbound and outbound message for post-test audit.
+	msgLog []LoggedMessage
 }
