@@ -77,7 +77,6 @@ type Diago struct {
 	client *sipgo.Client
 	server *sipgo.Server
 
-	incoming        chan incomingMsg
 	resolveTargetFn func(string) string
 	hostOverrides   map[string]string // hostname -> IP for DNS bypass
 
@@ -118,18 +117,6 @@ type Diago struct {
 	stirAttest       string // SHAKEN attestation "A"/"B"/"C", empty = plain RFC 8224
 	stirTrustAnchors *x509.CertPool
 	stirCert         *x509.Certificate // local leaf cert, served via the cert URL for verifiers
-
-	// pendingMsgs holds inbound messages that matched the current
-	// expectation in shape (status code or method) but were rejected
-	// by matchMsg for a finer reason — CSeq method mismatch, Call-ID
-	// scoping, or branch-tag mismatch in a fork group. Preserving them
-	// lets a later step claim the message (e.g. a 200 OK to BYE that
-	// arrives before the 200 OK to INVITE the current step expects, or
-	// an out-of-order branch final). Capped at pendingMsgsLimit; oldest
-	// is dropped on overflow with a log line so a runaway test cannot
-	// accumulate memory. Guarded by d.mu like the rest of Diago's
-	// incoming state.
-	pendingMsgs []incomingMsg
 
 	// txObservers buffers INVITE responses keyed by the request's Via
 	// branch ID. Set up by sendRequest before TransactionRequest fires,
@@ -611,9 +598,8 @@ func (d *Diago) LastReceivedSTIR() *types.STIRResult {
 func NewDiago(name string) *Diago {
 	return &Diago{
 		name:        name,
-		incoming:    make(chan incomingMsg, 100),
 		txObservers: make(map[string]chan *sip.Response),
-		currentCall: &call{},
+		currentCall: newCall(),
 	}
 }
 
@@ -949,12 +935,12 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				// (RFC 3261 §15.1.2) where a late 2xx may beat the
 				// CANCEL.
 				transitionOn(originDialog, dialog.EventCancelReceived)
-				// d.incoming is buffered (100). Non-blocking send is the
+				// d.currentCall.incoming is buffered (100). Non-blocking send is the
 				// safe choice — blocking here would wedge sipgo's
 				// transaction goroutine, breaking subsequent message
 				// dispatch. Drop with a log if the buffer is full.
 				select {
-				case d.incoming <- incomingMsg{request: cancelReq}:
+				case d.currentCall.incoming <- incomingMsg{request: cancelReq}:
 				default:
 					log.Printf("diago %q: dropped CANCEL observation, incoming channel full", d.name)
 				}
@@ -985,7 +971,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 						d.captureLastReceived(ack, nil)
 						d.captureSIPMessage(captureDirectionInbound, ack)
 						select {
-						case d.incoming <- incomingMsg{request: ack}:
+						case d.currentCall.incoming <- incomingMsg{request: ack}:
 						default:
 							log.Printf("diago %q: dropped ACK observation, incoming channel full", d.name)
 						}
@@ -1005,7 +991,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			}()
 		}
 
-		d.incoming <- incomingMsg{
+		d.currentCall.incoming <- incomingMsg{
 			request: req,
 			tx:      tx,
 			sdpRole: inboundRole,
@@ -1061,7 +1047,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}
 
 		d.initRTP()
-		d.incoming <- incomingMsg{
+		d.currentCall.incoming <- incomingMsg{
 			request: req,
 			tx:      tx,
 		}
@@ -1804,7 +1790,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 				d.mu.Unlock()
 			}
 			fireOnReceived(respDialog, method, res, inDialog)
-			d.incoming <- incomingMsg{response: res, sdpRole: respRole}
+			d.currentCall.incoming <- incomingMsg{response: res, sdpRole: respRole}
 		}
 		// finalDrain reads everything still buffered in respChan with no
 		// blocking. Used on the grace-elapsed exit path so a response that
@@ -1911,7 +1897,7 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 				d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 				d.mu.Unlock()
 				d.captureSIPMessage(captureDirectionInbound, res)
-				d.incoming <- incomingMsg{response: res}
+				d.currentCall.incoming <- incomingMsg{response: res}
 			}
 		}
 	}()
@@ -3203,7 +3189,7 @@ func (d *Diago) Expect(ctx context.Context, step types.Step, timeout time.Durati
 
 	for {
 		select {
-		case msg := <-d.incoming:
+		case msg := <-d.currentCall.incoming:
 			matched, stash, result := d.matchMsg(msg, step)
 			if matched {
 				return result, nil
@@ -3570,11 +3556,11 @@ func requestCallIDMatchesStepDialog(d *Diago, req *sip.Request, dialogName strin
 func (d *Diago) stashMessage(msg incomingMsg) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(d.pendingMsgs) >= pendingMsgsLimit {
+	if len(d.currentCall.pendingMsgs) >= pendingMsgsLimit {
 		log.Printf("diago %q: pending-msgs buffer full (cap %d); dropping oldest entry", d.name, pendingMsgsLimit)
-		d.pendingMsgs = d.pendingMsgs[1:]
+		d.currentCall.pendingMsgs = d.currentCall.pendingMsgs[1:]
 	}
-	d.pendingMsgs = append(d.pendingMsgs, msg)
+	d.currentCall.pendingMsgs = append(d.currentCall.pendingMsgs, msg)
 }
 
 // claimFromStash walks the retention buffer for a message satisfying
@@ -3583,10 +3569,10 @@ func (d *Diago) stashMessage(msg incomingMsg) {
 func (d *Diago) claimFromStash(step types.Step) (incomingMsg, types.Step, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for i, msg := range d.pendingMsgs {
+	for i, msg := range d.currentCall.pendingMsgs {
 		matched, _, result := d.matchMsgLocked(msg, step)
 		if matched {
-			d.pendingMsgs = append(d.pendingMsgs[:i], d.pendingMsgs[i+1:]...)
+			d.currentCall.pendingMsgs = append(d.currentCall.pendingMsgs[:i], d.currentCall.pendingMsgs[i+1:]...)
 			return msg, result, true
 		}
 	}

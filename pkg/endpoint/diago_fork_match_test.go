@@ -104,7 +104,7 @@ func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
 			d := NewDiago("test")
 			// Initialize the minimal Diago state matchMsg needs without
 			// going through Start (no socket binding).
-			d.incoming = make(chan incomingMsg, 4)
+			d.currentCall.incoming = make(chan incomingMsg, 4)
 			d.dialogs = dialog.NewManager()
 			d.dialogs.Set("default")
 			parent := d.dialogs.Get("default")
@@ -223,7 +223,7 @@ func TestMatchMsgResponseBranchDiscrimination(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d := NewDiago("test")
-			d.incoming = make(chan incomingMsg, 4)
+			d.currentCall.incoming = make(chan incomingMsg, 4)
 			d.dialogs = dialog.NewManager()
 			d.dialogs.Set("default")
 

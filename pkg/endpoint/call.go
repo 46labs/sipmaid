@@ -78,4 +78,19 @@ type call struct {
 	// Recording state — set by RecordAudio, cleared by StopRecording.
 	recordCancel func()
 	recordFile   string
+
+	// incoming carries observed inbound messages (requests and responses not
+	// routed to a tx observer) to the matcher; pendingMsgs is the out-of-order
+	// stash Expect buffers non-matching messages into (cap pendingMsgsLimit,
+	// drop-oldest). Both guarded by Diago.mu on the stash path.
+	incoming    chan incomingMsg
+	pendingMsgs []incomingMsg
+}
+
+// newCall returns a call with its inbound channel initialized. The buffer size
+// matches the historical endpoint-level incoming channel.
+func newCall() *call {
+	return &call{
+		incoming: make(chan incomingMsg, 100),
+	}
 }
