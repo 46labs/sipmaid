@@ -815,10 +815,17 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// originating dialog — same pattern as Round 8 used for UAC
 		// client-tx events. A later SetDialog must not misroute the
 		// EventAnswerSent / EventByeOKSent transitions.
+		// Resolve the call that owns this inbound request by Call-ID. In the
+		// 1:1 functional path this is currentCall; the registry makes it
+		// per-call once concurrent calls exist. (An initial INVITE with no
+		// registered call server-creates in the benchmark path — added with
+		// the shared-endpoint work; here it falls back to currentCall,
+		// preserving functional behavior.)
+		c := d.resolveInboundCall(msgCallID(req))
 		d.mu.Lock()
-		originDialog := d.currentCall.dialogs.Active()
-		d.currentCall.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
-		d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Method: method})
+		originDialog := c.dialogs.Active()
+		c.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
+		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		d.mu.Unlock()
 		d.captureSIPMessage(captureDirectionInbound, req)
 
