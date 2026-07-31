@@ -142,8 +142,6 @@ type Diago struct {
 	stirAttest       string // SHAKEN attestation "A"/"B"/"C", empty = plain RFC 8224
 	stirTrustAnchors *x509.CertPool
 	stirCert         *x509.Certificate // local leaf cert, served via the cert URL for verifiers
-	// Last incoming Identity header verification result.
-	lastReceivedSTIR *types.STIRResult
 
 	// inviteAckRouting maps (Call-ID, INVITE CSeq number) to the
 	// originDialog captured at the moment the UAS sent the 2xx for
@@ -426,7 +424,7 @@ func (d *Diago) signIdentityHeader(origTN string, destTNs []string) (string, err
 }
 
 // verifyIdentityHeader parses and verifies an Identity header from an
-// incoming INVITE. Stores the result in d.lastReceivedSTIR; non-fatal
+// incoming INVITE. Stores the result in d.currentCall.lastReceivedSTIR; non-fatal
 // errors are returned as a STIRResult with Verified=false and Error set
 // so tests can assert on either success or specific failure modes.
 //
@@ -443,7 +441,7 @@ func (d *Diago) verifyIdentityHeader(req *sip.Request, rawHeader string) {
 
 	finalize := func() {
 		d.mu.Lock()
-		d.lastReceivedSTIR = result
+		d.currentCall.lastReceivedSTIR = result
 		d.mu.Unlock()
 	}
 
@@ -640,10 +638,10 @@ func stirTN(user string) string {
 func (d *Diago) LastReceivedSTIR() *types.STIRResult {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.lastReceivedSTIR == nil {
+	if d.currentCall.lastReceivedSTIR == nil {
 		return nil
 	}
-	cp := *d.lastReceivedSTIR
+	cp := *d.currentCall.lastReceivedSTIR
 	return &cp
 }
 
@@ -893,7 +891,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 					d.verifyIdentityHeader(req, idHdr.Value())
 				} else {
 					d.mu.Lock()
-					d.lastReceivedSTIR = &types.STIRResult{Error: errors.New("no Identity header on INVITE")}
+					d.currentCall.lastReceivedSTIR = &types.STIRResult{Error: errors.New("no Identity header on INVITE")}
 					d.mu.Unlock()
 				}
 			}

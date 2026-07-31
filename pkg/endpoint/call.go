@@ -1,5 +1,7 @@
 package endpoint
 
+import "github.com/46labs/sipmaid/pkg/types"
+
 // call holds the state scoped to a single call/dialog on an endpoint.
 //
 // This is the container the concurrent-dialog migration moves per-call state
@@ -32,4 +34,7 @@ type call struct {
 	// similar SDP-inspection checks can look at the actual O/A body
 	// regardless of what non-SDP message was sent last.
 	localNegotiatedSDP []byte
+
+	// Last incoming Identity header verification result.
+	lastReceivedSTIR *types.STIRResult
 }
