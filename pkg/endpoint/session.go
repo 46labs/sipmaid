@@ -33,10 +33,11 @@ type Session struct {
 
 var _ Endpoint = (*Session)(nil)
 
-// OpenCall creates a new call on the shared endpoint and returns a Session that
-// drives it. name is the initial dialog name (as with SetDialog). The endpoint
-// must already be Started.
-func (d *Diago) OpenCall(name string) *Session {
+// initCall returns fully-initialized per-call state on this endpoint: its own
+// dialog manager, transaction tables, and (if the endpoint has a media IP) a
+// media session on an OS-assigned RTP port. Mirrors the per-call setup Start
+// does for currentCall.
+func (d *Diago) initCall(name string) *call {
 	if name == "" {
 		name = "default"
 	}
@@ -46,13 +47,49 @@ func (d *Diago) OpenCall(name string) *Session {
 	c.pendingTx = make(map[string]pendingTransaction)
 	c.pendingInvites = make(map[*dialog.State]*sip.Request)
 	c.inviteAckRouting = make(map[inviteAckKey]*dialog.State)
-	// Per-call media session on an OS-assigned RTP port, mirroring Start.
 	if d.mediaIP != nil {
 		if ms, err := media.NewMediaSession(d.mediaIP, 0); err == nil {
 			c.mediaSess = ms
 		}
 	}
-	return &Session{d: d, c: c}
+	return c
+}
+
+// OpenCall creates a new client call on the shared endpoint and returns a
+// Session that drives it. name is the initial dialog name (as with SetDialog).
+// The endpoint must already be Started.
+func (d *Diago) OpenCall(name string) *Session {
+	return &Session{d: d, c: d.initCall(name)}
+}
+
+// OnNewCall puts the endpoint in server mode: each inbound initial INVITE for
+// an unregistered Call-ID server-creates a call and invokes fn (in a goroutine)
+// with its Session. Set nil to leave server mode.
+func (d *Diago) OnNewCall(fn func(*Session)) { d.onNewCall = fn }
+
+// serverCreateCall builds and registers a call for an inbound initial INVITE
+// the endpoint has no call for, then invokes the new-call handler with its
+// Session. Returns the new call so the receive path routes the INVITE to it.
+func (d *Diago) serverCreateCall(req *sip.Request) *call {
+	c := d.initCall("default")
+	if h := req.CallID(); h != nil {
+		d.registerCall(h.Value(), c)
+	}
+	if d.onNewCall != nil {
+		go d.onNewCall(&Session{d: d, c: c})
+	}
+	return c
+}
+
+// hasToTag reports whether a request carries a To-tag (i.e. it is in-dialog,
+// not an initial request).
+func hasToTag(req *sip.Request) bool {
+	if to := req.To(); to != nil {
+		if _, ok := to.Params.Get("tag"); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Session) Name() string { return s.d.name }

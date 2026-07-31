@@ -98,6 +98,12 @@ type Diago struct {
 	// OpenCall uses it to create a per-call media session on its own port.
 	mediaIP net.IP
 
+	// onNewCall, when set, puts the endpoint in server mode: each inbound
+	// initial INVITE for an unregistered Call-ID server-creates a call and
+	// invokes this handler (in a goroutine) with its Session. The benchmark
+	// UAS sets it to run an autonomous responder.
+	onNewCall func(*Session)
+
 	// observer is notified for every RTP packet read/written, if set
 	// (the runner-managed media.Collector slot).
 	observer RTPObserver
@@ -826,7 +832,16 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// registered call server-creates in the benchmark path — added with
 		// the shared-endpoint work; here it falls back to currentCall,
 		// preserving functional behavior.)
-		c := d.resolveInboundCall(msgCallID(req))
+		var c *call
+		if oc, ok := d.callByID(msgCallID(req)); ok {
+			c = oc
+		} else if method == "INVITE" && d.onNewCall != nil && !hasToTag(req) {
+			// UAS server mode: an inbound initial INVITE with no registered
+			// call server-creates one and runs the responder for it.
+			c = d.serverCreateCall(req)
+		} else {
+			c = d.currentCall
+		}
 		d.mu.Lock()
 		originDialog := c.dialogs.Active()
 		c.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
