@@ -1,6 +1,11 @@
 package endpoint
 
-import "github.com/46labs/sipmaid/pkg/types"
+import (
+	"github.com/emiago/sipgo/sip"
+
+	"github.com/46labs/sipmaid/pkg/dialog"
+	"github.com/46labs/sipmaid/pkg/types"
+)
 
 // call holds the state scoped to a single call/dialog on an endpoint.
 //
@@ -40,4 +45,17 @@ type call struct {
 
 	// Message log — every inbound and outbound message for post-test audit.
 	msgLog []LoggedMessage
+
+	// Server transactions for received requests we still owe a response to,
+	// keyed by method. Guarded by Diago.mu.
+	pendingTx map[string]pendingTransaction
+
+	// Pending INVITEs indexed by originating dialog (pointer identity), used to
+	// build RFC 3261 §9.1-compliant CANCELs mirroring the INVITE's Via branch,
+	// From-tag, Call-ID, and CSeq.
+	pendingInvites map[*dialog.State]*sip.Request
+
+	// inviteAckRouting maps (Call-ID, INVITE CSeq, To-tag) to the dialog that
+	// should receive the matching ACK.
+	inviteAckRouting map[inviteAckKey]*dialog.State
 }

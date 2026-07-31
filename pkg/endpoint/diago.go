@@ -81,16 +81,9 @@ type Diago struct {
 	resolveTargetFn func(string) string
 	hostOverrides   map[string]string // hostname -> IP for DNS bypass
 
-	// Track server transactions so we can respond to received requests.
-	mu        sync.Mutex
-	pendingTx map[string]pendingTransaction
-
-	// Pending INVITE requests indexed by the dialog that originated them.
-	// Used to construct RFC 3261 §9.1-compliant CANCEL requests that
-	// mirror the INVITE's Via branch, From-tag, Call-ID, and CSeq number.
-	// Keyed by *dialog.State (pointer-identity) so SetDialog between
-	// INVITE and CANCEL still routes correctly to the originating dialog.
-	pendingInvites map[*dialog.State]*sip.Request
+	// mu guards the endpoint's mutable per-call state (currentCall's maps,
+	// buffers, and transaction tables) and the tx-observer map below.
+	mu sync.Mutex
 
 	// Dialog state managed by dialog.Manager. The active dialog holds
 	// Call-ID, CSeq, tags, route set, remote URI, and established flag.
@@ -139,16 +132,6 @@ type Diago struct {
 	stirAttest       string // SHAKEN attestation "A"/"B"/"C", empty = plain RFC 8224
 	stirTrustAnchors *x509.CertPool
 	stirCert         *x509.Certificate // local leaf cert, served via the cert URL for verifiers
-
-	// inviteAckRouting maps (Call-ID, INVITE CSeq number) to the
-	// originDialog captured at the moment the UAS sent the 2xx for
-	// that INVITE. The OnAck handler looks the dialog up here so
-	// the EventAckReceived transition fires on the originating
-	// dialog rather than `dialogs.Active()` (which Round 8 fix
-	// already handled for send-side events; this is the matching
-	// fix for the receive-side ACK on UAS — see cluster 1 FSM
-	// plan v6 HIGH #2).
-	inviteAckRouting map[inviteAckKey]*dialog.State
 
 	// Recording state — set by RecordAudio, cleared by StopRecording.
 	recordCancel func()
@@ -689,9 +672,9 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// has to re-check CarrierProfile (cluster 2 v9 M5).
 	cfg.ApplyCarrierProfile()
 	d.cfg = cfg
-	d.pendingTx = make(map[string]pendingTransaction)
-	d.pendingInvites = make(map[*dialog.State]*sip.Request)
-	d.inviteAckRouting = make(map[inviteAckKey]*dialog.State)
+	d.currentCall.pendingTx = make(map[string]pendingTransaction)
+	d.currentCall.pendingInvites = make(map[*dialog.State]*sip.Request)
+	d.currentCall.inviteAckRouting = make(map[inviteAckKey]*dialog.State)
 	d.dialogs = dialog.NewManager()
 	d.dialogs.Set("default") // Call-ID and CSeq=1 set by dialog.NewState.
 
@@ -820,7 +803,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// EventAnswerSent / EventByeOKSent transitions.
 		d.mu.Lock()
 		originDialog := d.dialogs.Active()
-		d.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
+		d.currentCall.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
 		d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		d.mu.Unlock()
 		d.captureSIPMessage(captureDirectionInbound, req)
@@ -1078,8 +1061,8 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 					ackToTag, _ = to.Params.Get("tag")
 				}
 				key := inviteAckKey{callID: callID.Value(), cseq: cseq.SeqNo, localTag: ackToTag}
-				ackDialog = d.inviteAckRouting[key]
-				delete(d.inviteAckRouting, key)
+				ackDialog = d.currentCall.inviteAckRouting[key]
+				delete(d.currentCall.inviteAckRouting, key)
 			}
 		}
 		d.mu.Unlock()
@@ -1632,7 +1615,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// Via branch, From-tag, Call-ID, and CSeq number per RFC 3261 §9.1.
 	if method == sip.INVITE {
 		d.mu.Lock()
-		d.pendingInvites[originDialog] = req
+		d.currentCall.pendingInvites[originDialog] = req
 		d.mu.Unlock()
 	}
 
@@ -1657,7 +1640,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 		// Clean up the saved INVITE — there is no transaction to cancel.
 		if method == sip.INVITE {
 			d.mu.Lock()
-			delete(d.pendingInvites, originDialog)
+			delete(d.currentCall.pendingInvites, originDialog)
 			d.mu.Unlock()
 		}
 		if branchID != "" {
@@ -1835,7 +1818,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 			// branch finals make this a (safe) repeated no-op delete.
 			if method == sip.INVITE && res.StatusCode >= 200 {
 				d.mu.Lock()
-				delete(d.pendingInvites, originDialog)
+				delete(d.currentCall.pendingInvites, originDialog)
 				d.mu.Unlock()
 			}
 			fireOnReceived(respDialog, method, res, inDialog)
@@ -1899,7 +1882,7 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 	originDialog := d.dialogs.Active()
 	var invite *sip.Request
 	if originDialog != nil {
-		invite = d.pendingInvites[originDialog]
+		invite = d.currentCall.pendingInvites[originDialog]
 	}
 	d.mu.Unlock()
 
@@ -2704,7 +2687,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	// and signal the handler goroutine that it can return.
 	doneCh := pt.done
 	if step.StatusCode >= 200 {
-		delete(d.pendingTx, txKey)
+		delete(d.currentCall.pendingTx, txKey)
 	}
 	d.mu.Unlock()
 
@@ -2986,7 +2969,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 					localTag: sentToTag,
 				}
 				d.mu.Lock()
-				d.inviteAckRouting[ackRoutingKey] = respDialog
+				d.currentCall.inviteAckRouting[ackRoutingKey] = respDialog
 				d.mu.Unlock()
 				ackRoutingPublished = true
 			}
@@ -3125,7 +3108,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		// adding one purely for this rollback would muddy the
 		// state machine.
 		d.mu.Lock()
-		delete(d.inviteAckRouting, ackRoutingKey)
+		delete(d.currentCall.inviteAckRouting, ackRoutingKey)
 		d.mu.Unlock()
 	}
 
@@ -3190,15 +3173,15 @@ func (d *Diago) waitForPendingTx(ctx context.Context, step types.Step) (pendingT
 		var found bool
 		var txKey string
 
-		if len(d.pendingTx) == 1 {
-			for k, v := range d.pendingTx {
+		if len(d.currentCall.pendingTx) == 1 {
+			for k, v := range d.currentCall.pendingTx {
 				pt = v
 				txKey = k
 				found = true
 			}
 		} else {
 			for _, m := range candidates {
-				if v, ok := d.pendingTx[m]; ok {
+				if v, ok := d.currentCall.pendingTx[m]; ok {
 					pt = v
 					txKey = m
 					found = true
@@ -3821,7 +3804,7 @@ func (d *Diago) Stop() error {
 	// (transport failure, test timeout, peer never sends ACK). Per
 	// codex v6 review — keeps the map bounded across endpoint
 	// lifetimes.
-	d.inviteAckRouting = nil
+	d.currentCall.inviteAckRouting = nil
 	d.mu.Unlock()
 
 	// Cancel the endpoint context BEFORE closing the RTP session so
