@@ -99,9 +99,10 @@ type Diago struct {
 	// Call-ID, CSeq, tags, route set, remote URI, and established flag.
 	dialogs *dialog.Manager
 
-	// Last received message headers and body for assertion evaluation.
-	lastHeaders map[string]string
-	lastBody    []byte
+	// currentCall holds per-call state during the concurrent-dialog migration.
+	// One call per endpoint today (1:1); a registry replaces it later. Never
+	// nil after NewDiago. See call.go.
+	currentCall *call
 
 	// Last sent message headers and body for assertion evaluation.
 	lastSentHeaders map[string]string
@@ -670,6 +671,7 @@ func NewDiago(name string) *Diago {
 		name:        name,
 		incoming:    make(chan incomingMsg, 100),
 		txObservers: make(map[string]chan *sip.Response),
+		currentCall: &call{},
 	}
 }
 
@@ -3944,7 +3946,7 @@ func (d *Diago) MarkConsumed(index int) {
 func (d *Diago) LastReceivedHeaders() map[string]string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return maps.Clone(d.lastHeaders)
+	return maps.Clone(d.currentCall.lastHeaders)
 }
 
 // LastReceivedBody returns a defensive copy of the body from the last
@@ -3953,7 +3955,7 @@ func (d *Diago) LastReceivedHeaders() map[string]string {
 func (d *Diago) LastReceivedBody() []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return bytes.Clone(d.lastBody)
+	return bytes.Clone(d.currentCall.lastBody)
 }
 
 // captureLastReceived extracts all headers and body from a received SIP
@@ -3977,8 +3979,8 @@ func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
 	}
 
 	d.mu.Lock()
-	d.lastHeaders = hdrs
-	d.lastBody = body
+	d.currentCall.lastHeaders = hdrs
+	d.currentCall.lastBody = body
 	d.mu.Unlock()
 }
 

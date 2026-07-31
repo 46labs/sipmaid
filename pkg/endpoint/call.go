@@ -1,0 +1,17 @@
+package endpoint
+
+// call holds the state scoped to a single call/dialog on an endpoint.
+//
+// This is the container the concurrent-dialog migration moves per-call state
+// into, one field group at a time. During the migration an endpoint has exactly
+// one current call (Diago.currentCall) and behavior is unchanged; a later phase
+// holds many calls in a registry, resolved per inbound message by identity.
+//
+// Field access is currently serialized by the owning Diago's mu, exactly as it
+// was when these fields lived directly on Diago. Per-call locking arrives with
+// the registry phase, not here.
+type call struct {
+	// Last received message headers and body, for assertion evaluation.
+	lastHeaders map[string]string
+	lastBody    []byte
+}
