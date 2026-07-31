@@ -633,13 +633,20 @@ func (d *Diago) removeCall(callID string) {
 
 // resolveInboundCall returns the call that owns an inbound message with the
 // given Call-ID, falling back to currentCall when the Call-ID is not registered
-// (initial inbound message, or the 1:1 functional path). Not yet consulted by
-// the routing paths — those are wired in a following step.
+// (initial inbound message, or the 1:1 functional path).
 func (d *Diago) resolveInboundCall(callID string) *call {
 	if c, ok := d.callByID(callID); ok {
 		return c
 	}
 	return d.currentCall
+}
+
+// msgCallID returns the Call-ID of a SIP request or response, or "".
+func msgCallID(m interface{ CallID() *sip.CallIDHeader }) string {
+	if c := m.CallID(); c != nil {
+		return c.Value()
+	}
+	return ""
 }
 
 // SetTargetResolver sets a function the runner uses to resolve participant
@@ -979,7 +986,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				// transaction goroutine, breaking subsequent message
 				// dispatch. Drop with a log if the buffer is full.
 				select {
-				case d.currentCall.incoming <- incomingMsg{request: cancelReq}:
+				case d.resolveInboundCall(msgCallID(cancelReq)).incoming <- incomingMsg{request: cancelReq}:
 				default:
 					log.Printf("diago %q: dropped CANCEL observation, incoming channel full", d.name)
 				}
@@ -1010,7 +1017,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 						d.captureLastReceived(ack, nil)
 						d.captureSIPMessage(captureDirectionInbound, ack)
 						select {
-						case d.currentCall.incoming <- incomingMsg{request: ack}:
+						case d.resolveInboundCall(msgCallID(ack)).incoming <- incomingMsg{request: ack}:
 						default:
 							log.Printf("diago %q: dropped ACK observation, incoming channel full", d.name)
 						}
@@ -1030,7 +1037,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			}()
 		}
 
-		d.currentCall.incoming <- incomingMsg{
+		d.resolveInboundCall(msgCallID(req)).incoming <- incomingMsg{
 			request: req,
 			tx:      tx,
 			sdpRole: inboundRole,
@@ -1086,7 +1093,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}
 
 		d.initRTP()
-		d.currentCall.incoming <- incomingMsg{
+		d.resolveInboundCall(msgCallID(req)).incoming <- incomingMsg{
 			request: req,
 			tx:      tx,
 		}
@@ -1829,7 +1836,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 				d.mu.Unlock()
 			}
 			fireOnReceived(respDialog, method, res, inDialog)
-			d.currentCall.incoming <- incomingMsg{response: res, sdpRole: respRole}
+			d.resolveInboundCall(msgCallID(res)).incoming <- incomingMsg{response: res, sdpRole: respRole}
 		}
 		// finalDrain reads everything still buffered in respChan with no
 		// blocking. Used on the grace-elapsed exit path so a response that
@@ -1936,7 +1943,7 @@ func (d *Diago) sendCancel(ctx context.Context) error {
 				d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 				d.mu.Unlock()
 				d.captureSIPMessage(captureDirectionInbound, res)
-				d.currentCall.incoming <- incomingMsg{response: res}
+				d.resolveInboundCall(msgCallID(res)).incoming <- incomingMsg{response: res}
 			}
 		}
 	}()
