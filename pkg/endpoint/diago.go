@@ -84,10 +84,6 @@ type Diago struct {
 	// buffers, and transaction tables) and the tx-observer map below.
 	mu sync.Mutex
 
-	// Dialog state managed by dialog.Manager. The active dialog holds
-	// Call-ID, CSeq, tags, route set, remote URI, and established flag.
-	dialogs *dialog.Manager
-
 	// currentCall holds per-call state during the concurrent-dialog migration.
 	// One call per endpoint today (1:1); a registry replaces it later. Never
 	// nil after NewDiago. See call.go.
@@ -211,7 +207,7 @@ func (d *Diago) observeMessage(msg sip.Message) {
 // the visible parent name (the branch's own Name is "parent#tag"). For
 // a non-branched State, returns ds.Name. Empty when ds is nil. Used by
 // sendResponse/matchMsg to scope @branch operations to the originating
-// dialog rather than a possibly-switched d.dialogs.ActiveName().
+// dialog rather than a possibly-switched d.currentCall.dialogs.ActiveName().
 func forkParentName(ds *dialog.State) string {
 	if ds == nil {
 		return ""
@@ -643,8 +639,8 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.currentCall.pendingTx = make(map[string]pendingTransaction)
 	d.currentCall.pendingInvites = make(map[*dialog.State]*sip.Request)
 	d.currentCall.inviteAckRouting = make(map[inviteAckKey]*dialog.State)
-	d.dialogs = dialog.NewManager()
-	d.dialogs.Set("default") // Call-ID and CSeq=1 set by dialog.NewState.
+	d.currentCall.dialogs = dialog.NewManager()
+	d.currentCall.dialogs.Set("default") // Call-ID and CSeq=1 set by dialog.NewState.
 
 	if err := d.loadSTIRConfig(cfg); err != nil {
 		return fmt.Errorf("diago %q: STIR config: %w", d.name, err)
@@ -770,7 +766,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// client-tx events. A later SetDialog must not misroute the
 		// EventAnswerSent / EventByeOKSent transitions.
 		d.mu.Lock()
-		originDialog := d.dialogs.Active()
+		originDialog := d.currentCall.dialogs.Active()
 		d.currentCall.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
 		d.currentCall.msgLog = append(d.currentCall.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		d.mu.Unlock()
@@ -819,7 +815,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				// branch whose Name is "alias#tag"; resetting by the
 				// branch's Name leaves the alias's stale primaryTag /
 				// labelToTag / branchOrder in place.
-				d.dialogs.ResetForkGroup(d.dialogs.ActiveName())
+				d.currentCall.dialogs.ResetForkGroup(d.currentCall.dialogs.ActiveName())
 				// Capture request-derived identity (Call-ID, peer
 				// From-tag, peer Contact, Record-Route) so a later
 				// UAS-originated in-dialog request (BYE/REFER/re-INVITE)
@@ -1215,7 +1211,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// Snapshot the dialog's identity once under State.identityMu so the
 	// request build sees a coherent set of fields even if the response
 	// goroutine writes through CaptureFromResponse concurrently.
-	ds := d.dialogs.Active()
+	ds := d.currentCall.dialogs.Active()
 	id := ds.Identity()
 	// Cluster 2 BLOCKER 4 fix: in-dialog status flips on EITHER full
 	// establishment (2xx + ACK) OR early-dialog identity capture
@@ -1257,7 +1253,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 	// this dialog name before a new fork group forms (receive side binds
 	// branches as forked responses arrive). Idempotent no-op when none.
 	if method == sip.INVITE && !inDialog {
-		d.dialogs.ResetForkGroup(d.dialogs.ActiveName())
+		d.currentCall.dialogs.ResetForkGroup(d.currentCall.dialogs.ActiveName())
 	}
 	// Codex v3 BLOCKER: reset the per-INVITE-transaction O/A
 	// completion marker at the START of every new INVITE (initial
@@ -1715,7 +1711,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 				}
 				if toTag != "" {
 					d.mu.Lock()
-					if b := d.dialogs.EnsureBranch(parentName, toTag); b != nil {
+					if b := d.currentCall.dialogs.EnsureBranch(parentName, toTag); b != nil {
 						respDialog = b
 					}
 					d.mu.Unlock()
@@ -1730,7 +1726,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 				// forked / branch-zero.
 				if toTag != "" {
 					d.mu.Lock()
-					d.dialogs.Promote(parentName, toTag)
+					d.currentCall.dialogs.Promote(parentName, toTag)
 					d.mu.Unlock()
 				}
 			}
@@ -1847,7 +1843,7 @@ func (d *Diago) sendRequest(ctx context.Context, step types.Step) error {
 // transaction layer cannot match the CANCEL to the INVITE and drops it.
 func (d *Diago) sendCancel(ctx context.Context) error {
 	d.mu.Lock()
-	originDialog := d.dialogs.Active()
+	originDialog := d.currentCall.dialogs.Active()
 	var invite *sip.Request
 	if originDialog != nil {
 		invite = d.currentCall.pendingInvites[originDialog]
@@ -2111,7 +2107,7 @@ func directionIsHeld(body []byte) bool {
 // INVITE and writes them onto the SPECIFIED dialog state so subsequent
 // in-dialog requests (BYE, re-INVITE) include the correct To-tag, Route
 // set, and R-URI. The state must be the dialog that originated the
-// request (captured at send time) — using d.dialogs.Active() here would
+// request (captured at send time) — using d.currentCall.dialogs.Active() here would
 // race with SetDialog calls that occurred between send and response.
 func captureDialogState(ds *dialog.State, req *sip.Request, res *sip.Response) {
 	if ds == nil {
@@ -2673,7 +2669,7 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 	var sentToTag string
 	if step.Branch != "" {
 		parent := forkParentName(pt.dialog)
-		bs, tag := d.dialogs.ResolveOrCreateBranch(parent, step.Branch, func() string {
+		bs, tag := d.currentCall.dialogs.ResolveOrCreateBranch(parent, step.Branch, func() string {
 			return sip.GenerateTagN(16)
 		})
 		if bs != nil {
@@ -2945,11 +2941,11 @@ func (d *Diago) sendResponse(ctx context.Context, step types.Step) error {
 		// Promote the answered branch: rebind the parent name to this
 		// branch State so subsequent in-dialog requests build from it.
 		// Use the transaction's originating dialog (pt.dialog), not
-		// d.dialogs.ActiveName() — see the parent-resolution comment
+		// d.currentCall.dialogs.ActiveName() — see the parent-resolution comment
 		// in the @branch block above. No-op for non-forked /
 		// branch-zero.
 		if step.Branch != "" {
-			d.dialogs.Promote(forkParentName(pt.dialog), respDialog.BranchTag)
+			d.currentCall.dialogs.Promote(forkParentName(pt.dialog), respDialog.BranchTag)
 		}
 		// Fire EventAnswerSent BEFORE Respond. The transition is
 		// semantically "we are about to send the 2xx", which
@@ -3300,9 +3296,9 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 			// back to ActiveName for direct integration-test use.
 			parent := step.Dialog
 			if parent == "" {
-				parent = d.dialogs.ActiveName()
+				parent = d.currentCall.dialogs.ActiveName()
 			}
-			if !d.dialogs.MatchOrBindBranch(parent, step.Branch, toTag) {
+			if !d.currentCall.dialogs.MatchOrBindBranch(parent, step.Branch, toTag) {
 				return false, true, types.Step{}
 			}
 		}
@@ -3434,9 +3430,9 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 		if methodMatches && step.Branch != "" {
 			parent := step.Dialog
 			if parent == "" {
-				parent = d.dialogs.ActiveName()
+				parent = d.currentCall.dialogs.ActiveName()
 			}
-			parentState := d.dialogs.Get(parent)
+			parentState := d.currentCall.dialogs.Get(parent)
 			useFromTag := parentState != nil && parentState.CurrentRole() == dialog.RoleUAC
 			var msgTag string
 			if useFromTag {
@@ -3451,7 +3447,7 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 			if msgTag == "" {
 				return false, true, types.Step{}
 			}
-			if !d.dialogs.MatchOrBindBranch(parent, step.Branch, msgTag) {
+			if !d.currentCall.dialogs.MatchOrBindBranch(parent, step.Branch, msgTag) {
 				return false, true, types.Step{}
 			}
 		}
@@ -3502,10 +3498,10 @@ func cseqMethodFromResponse(resp *sip.Response) string {
 // through). The intent is to scope ONLY when the scenario explicitly
 // asks for it.
 func callIDMatchesStepDialog(d *Diago, resp *sip.Response, dialogName string) bool {
-	if dialogName == "" || resp == nil || d.dialogs == nil {
+	if dialogName == "" || resp == nil || d.currentCall.dialogs == nil {
 		return true
 	}
-	ds := d.dialogs.Get(dialogName)
+	ds := d.currentCall.dialogs.Get(dialogName)
 	if ds == nil {
 		return true
 	}
@@ -3531,10 +3527,10 @@ func callIDMatchesStepDialog(d *Diago, resp *sip.Response, dialogName string) bo
 // or when the named dialog is unknown — scope ONLY when the scenario
 // explicitly asks for it.
 func requestCallIDMatchesStepDialog(d *Diago, req *sip.Request, dialogName string) bool {
-	if dialogName == "" || req == nil || d.dialogs == nil {
+	if dialogName == "" || req == nil || d.currentCall.dialogs == nil {
 		return true
 	}
-	ds := d.dialogs.Get(dialogName)
+	ds := d.currentCall.dialogs.Get(dialogName)
 	if ds == nil {
 		return true
 	}
@@ -3842,12 +3838,12 @@ func (d *Diago) Stop() error {
 
 // SetDialog switches the active dialog by name (creates if new).
 func (d *Diago) SetDialog(name string) {
-	d.dialogs.Set(name)
+	d.currentCall.dialogs.Set(name)
 }
 
 // DialogManager returns the dialog manager for variable resolution.
 func (d *Diago) DialogManager() *dialog.Manager {
-	return d.dialogs
+	return d.currentCall.dialogs
 }
 
 // MessageLog returns all messages seen by this endpoint.
@@ -4069,7 +4065,7 @@ func (d *Diago) resolveTarget(name string) string {
 // d.mu is no longer used here because the counter belongs to State,
 // not to the endpoint struct.
 func (d *Diago) nextCSeq() uint32 {
-	ds := d.dialogs.Active()
+	ds := d.currentCall.dialogs.Active()
 	return ds.NextCSeq()
 }
 

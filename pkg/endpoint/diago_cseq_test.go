@@ -233,13 +233,13 @@ func TestDiagoCSeqParallelDialogsByCallID(t *testing.T) {
 
 	d := NewDiago("UAC")
 	d.currentCall.incoming = make(chan incomingMsg, 8)
-	d.dialogs = dialog.NewManager()
+	d.currentCall.dialogs = dialog.NewManager()
 
 	// Two named dialogs with distinct Call-IDs.
-	d.dialogs.Set("callA")
-	dialogA := d.dialogs.Active()
-	d.dialogs.Set("callB")
-	dialogB := d.dialogs.Active()
+	d.currentCall.dialogs.Set("callA")
+	dialogA := d.currentCall.dialogs.Active()
+	d.currentCall.dialogs.Set("callB")
+	dialogB := d.currentCall.dialogs.Active()
 
 	// Inject responses into the channel in REVERSE order: B first,
 	// then A. Without Call-ID scoping, a "first-fit" matcher would

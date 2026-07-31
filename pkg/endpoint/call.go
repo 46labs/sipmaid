@@ -20,6 +20,11 @@ import (
 // was when these fields lived directly on Diago. Per-call locking arrives with
 // the registry phase, not here.
 type call struct {
+	// dialogs is the per-call dialog state (Call-ID, CSeq, tags, route set,
+	// fork branches). Each call owns its own Manager so concurrent calls do not
+	// collide on dialog names ("default") or parent-name-keyed fork state.
+	dialogs *dialog.Manager
+
 	// Last received message headers and body, for assertion evaluation.
 	lastHeaders map[string]string
 	lastBody    []byte

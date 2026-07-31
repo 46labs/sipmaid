@@ -105,9 +105,9 @@ func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
 			// Initialize the minimal Diago state matchMsg needs without
 			// going through Start (no socket binding).
 			d.currentCall.incoming = make(chan incomingMsg, 4)
-			d.dialogs = dialog.NewManager()
-			d.dialogs.Set("default")
-			parent := d.dialogs.Get("default")
+			d.currentCall.dialogs = dialog.NewManager()
+			d.currentCall.dialogs.Set("default")
+			parent := d.currentCall.dialogs.Get("default")
 			// Drive the parent into a phase consistent with its role
 			// so CurrentRole() returns the expected value (Role is set
 			// on the first Transition out of Init).
@@ -118,7 +118,7 @@ func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
 			}
 
 			if tt.boundTag != "" {
-				d.dialogs.BindBranchLabel("default", "L", tt.boundTag)
+				d.currentCall.dialogs.BindBranchLabel("default", "L", tt.boundTag)
 			}
 
 			step := types.Step{
@@ -134,7 +134,7 @@ func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
 			if retained != tt.wantRetained {
 				t.Fatalf("retained=%v want %v", retained, tt.wantRetained)
 			}
-			gotBind, _ := d.dialogs.BranchTagForLabel("default", "L")
+			gotBind, _ := d.currentCall.dialogs.BranchTagForLabel("default", "L")
 			if gotBind != tt.wantBindToTag {
 				t.Fatalf("labelToTag[L]=%q want %q", gotBind, tt.wantBindToTag)
 			}
@@ -224,11 +224,11 @@ func TestMatchMsgResponseBranchDiscrimination(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d := NewDiago("test")
 			d.currentCall.incoming = make(chan incomingMsg, 4)
-			d.dialogs = dialog.NewManager()
-			d.dialogs.Set("default")
+			d.currentCall.dialogs = dialog.NewManager()
+			d.currentCall.dialogs.Set("default")
 
 			if tt.boundTag != "" {
-				d.dialogs.BindBranchLabel("default", "L", tt.boundTag)
+				d.currentCall.dialogs.BindBranchLabel("default", "L", tt.boundTag)
 			}
 
 			step := types.Step{
@@ -245,7 +245,7 @@ func TestMatchMsgResponseBranchDiscrimination(t *testing.T) {
 			if retained != tt.wantRetained {
 				t.Fatalf("retained=%v want %v", retained, tt.wantRetained)
 			}
-			gotBind, _ := d.dialogs.BranchTagForLabel("default", "L")
+			gotBind, _ := d.currentCall.dialogs.BranchTagForLabel("default", "L")
 			if gotBind != tt.wantBindToTag {
 				t.Fatalf("labelToTag[L]=%q want %q", gotBind, tt.wantBindToTag)
 			}
