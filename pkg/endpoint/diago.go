@@ -104,20 +104,6 @@ type Diago struct {
 	// nil after NewDiago. See call.go.
 	currentCall *call
 
-	// Negotiated SDP from the most recent INVITE or 200 OK exchange.
-	// Not overwritten by ACK or other messages without SDP.
-	// This is the REMOTE-side body (received). Kept for back-compat.
-	negotiatedSDP []byte
-
-	// localNegotiatedSDP is the sticky LOCAL-side counterpart: the SDP
-	// body carried on the most recent SDP-bearing message THIS endpoint
-	// SENT (offer in a sent INVITE, answer in a sent 2xx). Not
-	// overwritten by SDP-less sends (ACK, PRACK without body, etc.).
-	// Cluster-5 #7 followup — required so rtcp_mux_negotiated and
-	// similar SDP-inspection checks can look at the actual O/A body
-	// regardless of what non-SDP message was sent last.
-	localNegotiatedSDP []byte
-
 	// Media fields — initialized in Start(), used after SDP exchange.
 	mediaSess *media.MediaSession
 	rtpSess   *media.RTPSession
@@ -3408,14 +3394,14 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 					log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
 				} else {
 					d.mu.Lock()
-					d.negotiatedSDP = body
+					d.currentCall.negotiatedSDP = body
 					d.mu.Unlock()
 				}
 			} else if len(body) > 0 {
 				// Capture the body for assertion replay without
 				// applying it to the media session.
 				d.mu.Lock()
-				d.negotiatedSDP = body
+				d.currentCall.negotiatedSDP = body
 				d.mu.Unlock()
 			}
 		}
@@ -3450,12 +3436,12 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 						log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
 					} else {
 						d.mu.Lock()
-						d.negotiatedSDP = body
+						d.currentCall.negotiatedSDP = body
 						d.mu.Unlock()
 					}
 				} else {
 					d.mu.Lock()
-					d.negotiatedSDP = body
+					d.currentCall.negotiatedSDP = body
 					d.mu.Unlock()
 				}
 			}
@@ -3470,7 +3456,7 @@ func (d *Diago) matchMsg(msg incomingMsg, step types.Step) (matched bool, stash 
 			// captureLastSent + hasSDPShape.
 			if body := msg.request.Body(); len(body) > 0 {
 				d.mu.Lock()
-				d.negotiatedSDP = body
+				d.currentCall.negotiatedSDP = body
 				d.mu.Unlock()
 			}
 			d.initRTP()
@@ -4003,7 +3989,7 @@ func (d *Diago) LastSentBody() []byte {
 func (d *Diago) NegotiatedSDP() []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return bytes.Clone(d.negotiatedSDP)
+	return bytes.Clone(d.currentCall.negotiatedSDP)
 }
 
 // LocalNegotiatedSDP returns the sticky LOCAL-side SDP body — the
@@ -4012,7 +3998,7 @@ func (d *Diago) NegotiatedSDP() []byte {
 func (d *Diago) LocalNegotiatedSDP() []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return bytes.Clone(d.localNegotiatedSDP)
+	return bytes.Clone(d.currentCall.localNegotiatedSDP)
 }
 
 // RemoteNegotiatedSDP returns the sticky REMOTE-side SDP body — the
@@ -4021,7 +4007,7 @@ func (d *Diago) LocalNegotiatedSDP() []byte {
 func (d *Diago) RemoteNegotiatedSDP() []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return bytes.Clone(d.negotiatedSDP)
+	return bytes.Clone(d.currentCall.negotiatedSDP)
 }
 
 // LastReceivedTransport returns a defensive copy of the transport-layer
@@ -4089,7 +4075,7 @@ func (d *Diago) captureLastSent(req *sip.Request, res *sip.Response) {
 	// unchanged so downstream inspection (e.g. rtcp_mux_negotiated)
 	// keeps seeing the actual O/A body.
 	if hasSDPShape(body) {
-		d.localNegotiatedSDP = body
+		d.currentCall.localNegotiatedSDP = body
 	}
 	d.mu.Unlock()
 }

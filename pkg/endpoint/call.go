@@ -18,4 +18,18 @@ type call struct {
 	// Last sent message headers and body for assertion evaluation.
 	lastSentHeaders map[string]string
 	lastSentBody    []byte
+
+	// Negotiated SDP from the most recent INVITE or 200 OK exchange.
+	// Not overwritten by ACK or other messages without SDP.
+	// This is the REMOTE-side body (received). Kept for back-compat.
+	negotiatedSDP []byte
+
+	// localNegotiatedSDP is the sticky LOCAL-side counterpart: the SDP
+	// body carried on the most recent SDP-bearing message THIS endpoint
+	// SENT (offer in a sent INVITE, answer in a sent 2xx). Not
+	// overwritten by SDP-less sends (ACK, PRACK without body, etc.).
+	// Cluster-5 #7 followup — required so rtcp_mux_negotiated and
+	// similar SDP-inspection checks can look at the actual O/A body
+	// regardless of what non-SDP message was sent last.
+	localNegotiatedSDP []byte
 }
