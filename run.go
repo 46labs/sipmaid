@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/46labs/sipmaid/pkg/capture"
 	"github.com/46labs/sipmaid/pkg/endpoint"
@@ -30,6 +31,14 @@ type runConfig struct {
 	tags     []string
 	output   io.Writer
 	registry *setup.Registry
+
+	// Benchmark overrides. Non-zero values replace the matching field on a
+	// test's parsed BenchmarkConfig before validation. They tune existing
+	// benchmark tests (mirroring `just e2e bench [cps] [calls]`); they do not
+	// turn a functional test into a benchmark.
+	benchCPS      int
+	benchCalls    int
+	benchDuration time.Duration
 }
 
 // WithTags filters test execution to scenarios matching at least one tag.
@@ -51,6 +60,48 @@ func WithOutput(w io.Writer) RunOption {
 func WithRegistry(r *setup.Registry) RunOption {
 	return func(c *runConfig) {
 		c.registry = r
+	}
+}
+
+// WithBenchmarkCPS overrides the calls-per-second of any benchmark test in
+// this run. A value <= 0 leaves the test file's value unchanged.
+func WithBenchmarkCPS(cps int) RunOption {
+	return func(c *runConfig) {
+		c.benchCPS = cps
+	}
+}
+
+// WithBenchmarkCalls overrides the max call count of any benchmark test in this
+// run. A value <= 0 leaves the test file's value unchanged.
+func WithBenchmarkCalls(calls int) RunOption {
+	return func(c *runConfig) {
+		c.benchCalls = calls
+	}
+}
+
+// WithBenchmarkDuration overrides the duration of any benchmark test in this
+// run. A value <= 0 leaves the test file's value unchanged.
+func WithBenchmarkDuration(d time.Duration) RunOption {
+	return func(c *runConfig) {
+		c.benchDuration = d
+	}
+}
+
+// applyBenchmarkOverrides applies non-zero CLI/API overrides to a parsed test's
+// benchmark config, before validation. It only tunes tests that already carry a
+// benchmark config; it never promotes a functional test to a benchmark.
+func applyBenchmarkOverrides(td *types.TestDefinition, cfg *runConfig) {
+	if td.Benchmark == nil {
+		return
+	}
+	if cfg.benchCPS > 0 {
+		td.Benchmark.CPS = cfg.benchCPS
+	}
+	if cfg.benchCalls > 0 {
+		td.Benchmark.Calls = cfg.benchCalls
+	}
+	if cfg.benchDuration > 0 {
+		td.Benchmark.Duration = cfg.benchDuration
 	}
 }
 
@@ -91,6 +142,10 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			hasFailure = true
 			continue
 		}
+
+		// Apply benchmark overrides before validation so that, e.g., --calls
+		// can satisfy the stop-condition rule in place of @duration.
+		applyBenchmarkOverrides(td, cfg)
 
 		valErrs := validate.Validate(td)
 		if len(valErrs) > 0 {
@@ -156,33 +211,67 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				}
 			}
 
-			callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
-				eps := make(map[string]endpoint.Endpoint)
-				for _, p := range td.Participants {
-					if p.Type == types.ParticipantTypeDUT {
-						continue
-					}
-					ep := endpoint.NewDiago(p.Name)
-					pCfg := p
-					if pCfg.Bind == "" {
-						pCfg.Bind = "0.0.0.0:0"
-					}
-					if err := ep.Start(ctx, pCfg); err != nil {
-						for _, started := range eps {
-							_ = started.Stop()
-						}
-						return nil, err
-					}
-					// Wire target resolver and host overrides (same as functional).
-					ep.SetTargetResolver(func(name string) string {
-						return benchAddrMap[name]
-					})
-					if len(benchHostOverrides) > 0 {
-						ep.SetHostOverrides(benchHostOverrides)
-					}
-					eps[p.Name] = ep
+			// Concurrent-dialog benchmark model: create ONE shared endpoint per
+			// controlled participant, started once on its fixed port. The client
+			// (the participant that sends the initial INVITE) is driven per call
+			// via a Session; every other controlled participant is an autonomous
+			// UAS responder — each inbound INVITE server-creates a Session on
+			// which the participant's side of the test is run. This is what lets
+			// many calls share one socket without rebinding the port per call.
+			clientName := firstInviteSender(td)
+			sharedEps := make(map[string]*endpoint.Diago)
+			startErr := false
+			for _, p := range td.Participants {
+				if p.Type == types.ParticipantTypeDUT {
+					continue
 				}
-				return eps, nil
+				ep := endpoint.NewDiago(p.Name)
+				pCfg := p
+				if pCfg.Bind == "" {
+					pCfg.Bind = "0.0.0.0:0"
+				}
+				if err := ep.Start(ctx, pCfg); err != nil {
+					_, _ = fmt.Fprintf(cfg.output, "✗ %s: start %s: %v\n", td.Name, p.Name, err)
+					startErr = true
+					break
+				}
+				ep.SetTargetResolver(func(name string) string { return benchAddrMap[name] })
+				if len(benchHostOverrides) > 0 {
+					ep.SetHostOverrides(benchHostOverrides)
+				}
+				sharedEps[p.Name] = ep
+			}
+			if startErr {
+				for _, ep := range sharedEps {
+					_ = ep.Stop()
+				}
+				hasFailure = true
+				continue
+			}
+
+			// Server participants: autonomous responder running their side of
+			// the test on each server-created call.
+			for name, ep := range sharedEps {
+				if name == clientName {
+					continue
+				}
+				serverName, serverEp := name, ep
+				serverEp.OnNewCall(func(s *endpoint.Session) {
+					// Stop the server-created call when its side completes so it
+					// is deregistered and its RTP port is released — otherwise
+					// server calls accumulate for the endpoint's lifetime and a
+					// long run exhausts ports. The shared socket stays up.
+					defer func() { _ = s.Stop() }()
+					runner.New(td, map[string]endpoint.Endpoint{serverName: s}, variables.New()).Run(ctx)
+				})
+			}
+
+			callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+				clientEp := sharedEps[clientName]
+				if clientEp == nil {
+					return nil, fmt.Errorf("benchmark: no client endpoint %q", clientName)
+				}
+				return map[string]endpoint.Endpoint{clientName: clientEp.OpenCall("default")}, nil
 			}
 
 			var gen runner.NumberGenerator
@@ -204,6 +293,11 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 			if !benchResult.Passed {
 				hasFailure = true
+			}
+
+			// Tear down the shared endpoints (closes the sockets).
+			for _, ep := range sharedEps {
+				_ = ep.Stop()
 			}
 
 			// Run teardown.
@@ -606,6 +700,28 @@ func collectFiles(args []string) ([]string, error) {
 }
 
 // matchesTags returns true if the test has at least one tag in the filter.
+// firstInviteSender returns the participant that sends the initial INVITE — the
+// benchmark's client, driven per call. Falls back to the first Send step's
+// sender, then the first controlled participant.
+func firstInviteSender(td *types.TestDefinition) string {
+	for _, s := range td.Steps {
+		if s.Type == types.StepTypeSend && strings.EqualFold(s.Method, "INVITE") {
+			return s.From
+		}
+	}
+	for _, s := range td.Steps {
+		if s.Type == types.StepTypeSend {
+			return s.From
+		}
+	}
+	for _, p := range td.Participants {
+		if p.Type != types.ParticipantTypeDUT {
+			return p.Name
+		}
+	}
+	return ""
+}
+
 func matchesTags(testTags, filter []string) bool {
 	tagSet := make(map[string]bool, len(testTags))
 	for _, t := range testTags {

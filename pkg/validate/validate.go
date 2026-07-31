@@ -179,10 +179,28 @@ func checkBenchmark(td *types.TestDefinition) []Error {
 	var errs []Error
 
 	// Required numeric fields.
-	if b.CPS <= 0 || b.Concurrency <= 0 || b.Duration <= 0 {
+	if b.CPS <= 0 || b.Concurrency <= 0 {
 		errs = append(errs, Error{
 			Rule:    "benchmark_required",
-			Message: "benchmark requires cps, concurrency, and duration all to be positive",
+			Message: "benchmark requires cps and concurrency to be positive",
+		})
+	}
+
+	// A stop condition is required: a positive duration or a positive call
+	// count. Either bounds the run; a count-only run has no wall-clock deadline.
+	if b.Duration <= 0 && b.Calls <= 0 {
+		errs = append(errs, Error{
+			Rule:    "benchmark_stop_condition",
+			Message: "benchmark requires a stop condition: positive duration or calls",
+		})
+	}
+
+	// Reject negative stop values explicitly. 0 is the documented not-set
+	// value; a negative on one field must not be masked by a positive other.
+	if b.Duration < 0 || b.Calls < 0 {
+		errs = append(errs, Error{
+			Rule:    "benchmark_negative",
+			Message: "benchmark duration and calls must not be negative",
 		})
 	}
 

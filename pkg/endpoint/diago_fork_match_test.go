@@ -44,13 +44,13 @@ func newRequestWithTags(method, toTag, fromTag string) *sip.Request {
 // gap codex called out.
 func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
 	tests := []struct {
-		name           string
-		role           dialog.Role
-		boundTag       string
-		req            *sip.Request
-		wantMatched    bool
-		wantRetained   bool
-		wantBindToTag  string // expected labelToTag binding after the call
+		name          string
+		role          dialog.Role
+		boundTag      string
+		req           *sip.Request
+		wantMatched   bool
+		wantRetained  bool
+		wantBindToTag string // expected labelToTag binding after the call
 	}{
 		{
 			name:          "UAC role uses From-tag (mismatch retains)",
@@ -104,10 +104,10 @@ func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
 			d := NewDiago("test")
 			// Initialize the minimal Diago state matchMsg needs without
 			// going through Start (no socket binding).
-			d.incoming = make(chan incomingMsg, 4)
-			d.dialogs = dialog.NewManager()
-			d.dialogs.Set("default")
-			parent := d.dialogs.Get("default")
+			d.currentCall.incoming = make(chan incomingMsg, 4)
+			d.currentCall.dialogs = dialog.NewManager()
+			d.currentCall.dialogs.Set("default")
+			parent := d.currentCall.dialogs.Get("default")
 			// Drive the parent into a phase consistent with its role
 			// so CurrentRole() returns the expected value (Role is set
 			// on the first Transition out of Init).
@@ -118,7 +118,7 @@ func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
 			}
 
 			if tt.boundTag != "" {
-				d.dialogs.BindBranchLabel("default", "L", tt.boundTag)
+				d.currentCall.dialogs.BindBranchLabel("default", "L", tt.boundTag)
 			}
 
 			step := types.Step{
@@ -127,14 +127,14 @@ func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
 				Branch: "L",
 			}
 
-			matched, retained, _ := d.matchMsg(incomingMsg{request: tt.req}, step)
+			matched, retained, _ := d.matchMsg(d.currentCall, incomingMsg{request: tt.req}, step)
 			if matched != tt.wantMatched {
 				t.Fatalf("matched=%v want %v", matched, tt.wantMatched)
 			}
 			if retained != tt.wantRetained {
 				t.Fatalf("retained=%v want %v", retained, tt.wantRetained)
 			}
-			gotBind, _ := d.dialogs.BranchTagForLabel("default", "L")
+			gotBind, _ := d.currentCall.dialogs.BranchTagForLabel("default", "L")
 			if gotBind != tt.wantBindToTag {
 				t.Fatalf("labelToTag[L]=%q want %q", gotBind, tt.wantBindToTag)
 			}
@@ -223,12 +223,12 @@ func TestMatchMsgResponseBranchDiscrimination(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d := NewDiago("test")
-			d.incoming = make(chan incomingMsg, 4)
-			d.dialogs = dialog.NewManager()
-			d.dialogs.Set("default")
+			d.currentCall.incoming = make(chan incomingMsg, 4)
+			d.currentCall.dialogs = dialog.NewManager()
+			d.currentCall.dialogs.Set("default")
 
 			if tt.boundTag != "" {
-				d.dialogs.BindBranchLabel("default", "L", tt.boundTag)
+				d.currentCall.dialogs.BindBranchLabel("default", "L", tt.boundTag)
 			}
 
 			step := types.Step{
@@ -238,14 +238,14 @@ func TestMatchMsgResponseBranchDiscrimination(t *testing.T) {
 				Branch:             tt.stepBranch,
 			}
 
-			matched, retained, _ := d.matchMsg(incomingMsg{response: tt.resp}, step)
+			matched, retained, _ := d.matchMsg(d.currentCall, incomingMsg{response: tt.resp}, step)
 			if matched != tt.wantMatched {
 				t.Fatalf("matched=%v want %v", matched, tt.wantMatched)
 			}
 			if retained != tt.wantRetained {
 				t.Fatalf("retained=%v want %v", retained, tt.wantRetained)
 			}
-			gotBind, _ := d.dialogs.BranchTagForLabel("default", "L")
+			gotBind, _ := d.currentCall.dialogs.BranchTagForLabel("default", "L")
 			if gotBind != tt.wantBindToTag {
 				t.Fatalf("labelToTag[L]=%q want %q", gotBind, tt.wantBindToTag)
 			}
@@ -269,5 +269,40 @@ func TestForkParentNameHelper(t *testing.T) {
 	branch.BranchTag = "tagB"
 	if got := forkParentName(branch); got != "default" {
 		t.Errorf("branch State: got %q want %q", got, "default")
+	}
+}
+
+// TestMatchMsg_UnmatchedInDialogRequestStashes is a regression for the
+// back-to-back ACK/BYE drop: a BYE arriving before an expected ACK (because
+// the UAS OnAck path delays the ACK) was DISCARDED by matchMsg instead of
+// retained, so the later Expect(BYE) timed out. An in-dialog request that does
+// not match the current step's method must be stashed (retained), mirroring the
+// response side, so a later step can claim it.
+func TestMatchMsg_UnmatchedInDialogRequestStashes(t *testing.T) {
+	d := NewDiago("test")
+	d.currentCall.dialogs = dialog.NewManager()
+	d.currentCall.dialogs.Set("default")
+
+	bye := newRequestWithTags("BYE", "our-tag", "peer-tag")
+
+	// Current step expects an ACK; a BYE arrives. It must NOT match but MUST be
+	// retained for a later step to claim.
+	ackStep := types.Step{Method: "ACK", Type: types.StepTypeSend}
+	matched, retained, _ := d.matchMsg(d.currentCall, incomingMsg{request: bye}, ackStep)
+	if matched {
+		t.Fatal("BYE must not match an ACK step")
+	}
+	if !retained {
+		t.Fatal("unmatched in-dialog BYE must be retained (stashed), not dropped")
+	}
+
+	// A step that expects the BYE matches it and does not retain.
+	byeStep := types.Step{Method: "BYE", Type: types.StepTypeSend}
+	matched, retained, _ = d.matchMsg(d.currentCall, incomingMsg{request: bye}, byeStep)
+	if !matched {
+		t.Fatal("BYE must match a BYE step")
+	}
+	if retained {
+		t.Fatal("a matched BYE must not be retained")
 	}
 }

@@ -12,10 +12,10 @@ import (
 
 func TestParseEventHeader(t *testing.T) {
 	tests := []struct {
-		in       string
-		wantPkg  string
-		wantID   uint32
-		wantOK   bool
+		in      string
+		wantPkg string
+		wantID  uint32
+		wantOK  bool
 	}{
 		{"refer", "refer", 0, true},
 		{"refer;id=42", "refer", 42, true},

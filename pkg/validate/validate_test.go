@@ -185,6 +185,40 @@ func TestBenchmarkRequiresFromTo(t *testing.T) {
 	assert.Contains(t, rules, "benchmark_from_to")
 }
 
+func TestBenchmarkStopCondition(t *testing.T) {
+	base := func(b *types.BenchmarkConfig) *types.TestDefinition {
+		return &types.TestDefinition{
+			Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
+			From:         &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1NXXNXXXXXX"},
+			To:           &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1NXXNXXXXXX"},
+			Benchmark:    b,
+		}
+	}
+
+	// Calls-only (no duration) is a valid stop condition.
+	errs := Validate(base(&types.BenchmarkConfig{CPS: 10, Concurrency: 5, Calls: 500}))
+	for _, e := range errs {
+		assert.NotEqual(t, "benchmark_stop_condition", e.Rule)
+	}
+
+	// Neither duration nor calls: missing stop condition.
+	errs = Validate(base(&types.BenchmarkConfig{CPS: 10, Concurrency: 5}))
+	var rules []string
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "benchmark_stop_condition")
+
+	// A negative on one field is rejected even when the other is positive,
+	// rather than being masked as "unset".
+	errs = Validate(base(&types.BenchmarkConfig{CPS: 10, Concurrency: 5, Calls: 500, Duration: -30 * time.Second}))
+	rules = nil
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "benchmark_negative")
+}
+
 func TestValidPatternChars(t *testing.T) {
 	td := &types.TestDefinition{
 		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},

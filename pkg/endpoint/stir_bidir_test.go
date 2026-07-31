@@ -98,7 +98,7 @@ func TestVerifyFallsThroughToHTTPFetchCert(t *testing.T) {
 
 	d := NewDiago("UAS-bidir")
 	d.stirTrustAnchors = trust
-	d.stirCert = ownCert        // we publish our own
+	d.stirCert = ownCert       // we publish our own
 	d.stirCertURL = ownCertURL // ... at a different URL than the remote caller
 
 	// Sign a PASSporT with SignerA's key and an x5u pointing at the

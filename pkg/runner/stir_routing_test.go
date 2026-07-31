@@ -110,10 +110,10 @@ func TestGetSTIRResultResponseToBYE(t *testing.T) {
 	r := New(&types.TestDefinition{}, endpoints, variables.New())
 
 	cases := []struct {
-		name      string
-		cseq      string
-		wantNil   bool
-		wantOrig  string
+		name     string
+		cseq     string
+		wantNil  bool
+		wantOrig string
 	}{
 		{
 			name:     "CSeq 1 INVITE — surface result",

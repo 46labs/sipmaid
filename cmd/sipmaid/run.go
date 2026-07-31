@@ -2,12 +2,18 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/46labs/sipmaid"
 	"github.com/spf13/cobra"
 )
 
-var runTags string
+var (
+	runTags     string
+	runCPS      int
+	runCalls    int
+	runDuration time.Duration
+)
 
 var runCmd = &cobra.Command{
 	Use:           "run [files/dirs...]",
@@ -20,6 +26,9 @@ var runCmd = &cobra.Command{
 
 func init() {
 	runCmd.Flags().StringVar(&runTags, "tags", "", "comma-separated tags to filter tests")
+	runCmd.Flags().IntVar(&runCPS, "cps", 0, "override benchmark calls-per-second (0 = use test file)")
+	runCmd.Flags().IntVar(&runCalls, "calls", 0, "override benchmark max call count (0 = use test file)")
+	runCmd.Flags().DurationVar(&runDuration, "duration", 0, "override benchmark duration, e.g. 30s (0 = use test file)")
 	rootCmd.AddCommand(runCmd)
 }
 
@@ -29,6 +38,15 @@ func runRun(cmd *cobra.Command, args []string) error {
 	var opts []sipmaid.RunOption
 	if runTags != "" {
 		opts = append(opts, sipmaid.WithTags(sipmaid.ParseTags(runTags)...))
+	}
+	if runCPS > 0 {
+		opts = append(opts, sipmaid.WithBenchmarkCPS(runCPS))
+	}
+	if runCalls > 0 {
+		opts = append(opts, sipmaid.WithBenchmarkCalls(runCalls))
+	}
+	if runDuration > 0 {
+		opts = append(opts, sipmaid.WithBenchmarkDuration(runDuration))
 	}
 	opts = append(opts, sipmaid.WithRegistry(sipmaid.GetRegistry()))
 

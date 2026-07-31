@@ -1,0 +1,101 @@
+package endpoint
+
+import (
+	"github.com/emiago/diago/media"
+	"github.com/emiago/sipgo/sip"
+	"github.com/pion/rtcp"
+
+	"github.com/46labs/sipmaid/pkg/dialog"
+	"github.com/46labs/sipmaid/pkg/types"
+)
+
+// call holds the state scoped to a single call/dialog on an endpoint.
+//
+// This is the container the concurrent-dialog migration moves per-call state
+// into, one field group at a time. During the migration an endpoint has exactly
+// one current call (Diago.currentCall) and behavior is unchanged; a later phase
+// holds many calls in a registry, resolved per inbound message by identity.
+//
+// Field access is currently serialized by the owning Diago's mu, exactly as it
+// was when these fields lived directly on Diago. Per-call locking arrives with
+// the registry phase, not here.
+type call struct {
+	// dialogs is the per-call dialog state (Call-ID, CSeq, tags, route set,
+	// fork branches). Each call owns its own Manager so concurrent calls do not
+	// collide on dialog names ("default") or parent-name-keyed fork state.
+	dialogs *dialog.Manager
+
+	// Last received message headers and body, for assertion evaluation.
+	lastHeaders map[string]string
+	lastBody    []byte
+
+	// Last sent message headers and body for assertion evaluation.
+	lastSentHeaders map[string]string
+	lastSentBody    []byte
+
+	// Negotiated SDP from the most recent INVITE or 200 OK exchange.
+	// Not overwritten by ACK or other messages without SDP.
+	// This is the REMOTE-side body (received). Kept for back-compat.
+	negotiatedSDP []byte
+
+	// localNegotiatedSDP is the sticky LOCAL-side counterpart: the SDP
+	// body carried on the most recent SDP-bearing message THIS endpoint
+	// SENT (offer in a sent INVITE, answer in a sent 2xx). Not
+	// overwritten by SDP-less sends (ACK, PRACK without body, etc.).
+	// Cluster-5 #7 followup — required so rtcp_mux_negotiated and
+	// similar SDP-inspection checks can look at the actual O/A body
+	// regardless of what non-SDP message was sent last.
+	localNegotiatedSDP []byte
+
+	// Last incoming Identity header verification result.
+	lastReceivedSTIR *types.STIRResult
+
+	// Message log — every inbound and outbound message for post-test audit.
+	msgLog []LoggedMessage
+
+	// Server transactions for received requests we still owe a response to,
+	// keyed by method. Guarded by Diago.mu.
+	pendingTx map[string]pendingTransaction
+
+	// Pending INVITEs indexed by originating dialog (pointer identity), used to
+	// build RFC 3261 §9.1-compliant CANCELs mirroring the INVITE's Via branch,
+	// From-tag, Call-ID, and CSeq.
+	pendingInvites map[*dialog.State]*sip.Request
+
+	// inviteAckRouting maps (Call-ID, INVITE CSeq, To-tag) to the dialog that
+	// should receive the matching ACK.
+	inviteAckRouting map[inviteAckKey]*dialog.State
+
+	// Media fields — initialized in Start(), used after SDP exchange.
+	mediaSess *media.MediaSession
+	rtpSess   *media.RTPSession
+	rtpReader *media.RTPPacketReader
+	rtpWriter *media.RTPPacketWriter
+	rtpRW     RTPReaderWriter // active read/write path (raw session or observer wrapper)
+
+	// externalRTCPRead / externalRTCPWrite are the runner-provided RTCP
+	// handlers from SetRTCPHandlers. Diago internally owns the
+	// rtpSess.OnReadRTCP / OnWriteRTCP registration so the capture
+	// hook fires alongside the external handler.
+	externalRTCPRead  func(rtcp.Packet)
+	externalRTCPWrite func(rtcp.Packet)
+
+	// Recording state — set by RecordAudio, cleared by StopRecording.
+	recordCancel func()
+	recordFile   string
+
+	// incoming carries observed inbound messages (requests and responses not
+	// routed to a tx observer) to the matcher; pendingMsgs is the out-of-order
+	// stash Expect buffers non-matching messages into (cap pendingMsgsLimit,
+	// drop-oldest). Both guarded by Diago.mu on the stash path.
+	incoming    chan incomingMsg
+	pendingMsgs []incomingMsg
+}
+
+// newCall returns a call with its inbound channel initialized. The buffer size
+// matches the historical endpoint-level incoming channel.
+func newCall() *call {
+	return &call{
+		incoming: make(chan incomingMsg, 100),
+	}
+}

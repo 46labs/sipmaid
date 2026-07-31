@@ -15,7 +15,6 @@ import (
 	"github.com/46labs/sipmaid/pkg/variables"
 )
 
-
 const defaultPassThreshold = 95.0
 const rampSteps = 20
 
@@ -77,6 +76,13 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 		mediaSamplePct = 0 // negative disables sampling entirely
 	}
 
+	// Defense-in-depth: a benchmark with no stop condition must not spin.
+	// Validation rejects this on the Run()/CLI path; this guards callers that
+	// build a BenchmarkRunner directly (e.g. library consumers).
+	if bc.Duration <= 0 && bc.Calls <= 0 {
+		return NewStatsAggregator(threshold).Result(br.td.Name, cps, concurrency, 0)
+	}
+
 	agg := NewStatsAggregator(threshold)
 
 	// Token-bucket rate limiter.
@@ -117,11 +123,28 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	var inFlight int64
 
 	start := time.Now()
-	runCtx, runCancel := context.WithTimeout(ctx, bc.Duration)
+
+	// Duration gates the dispatch window. When Duration is 0 the run is
+	// count-gated (bc.Calls), so use a plain cancellable context with no
+	// deadline — WithTimeout(ctx, 0) would fire immediately and dispatch
+	// nothing.
+	var runCtx context.Context
+	var runCancel context.CancelFunc
+	if bc.Duration > 0 {
+		runCtx, runCancel = context.WithTimeout(ctx, bc.Duration)
+	} else {
+		runCtx, runCancel = context.WithCancel(ctx)
+	}
 	defer runCancel()
 
-	// Main dispatch loop: block on rate limiter, then spawn a worker.
-	for {
+	// maxCalls caps dispatch; 0 means unbounded (duration-gated). dispatched is
+	// only touched by this single dispatch goroutine, so no atomics needed.
+	maxCalls := bc.Calls
+	dispatched := 0
+
+	// Main dispatch loop: block on rate limiter, then spawn a worker. The loop
+	// condition caps dispatch at maxCalls (0 = unbounded, duration-gated).
+	for maxCalls <= 0 || dispatched < maxCalls {
 		if err := limiter.Wait(runCtx); err != nil {
 			// Context expired (duration elapsed) or cancelled.
 			break
@@ -134,6 +157,7 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 		case <-runCtx.Done():
 			goto done
 		}
+		dispatched++
 
 		// Increment inFlight while still on the dispatch goroutine, so the
 		// count is stable before the worker goroutine starts executing.

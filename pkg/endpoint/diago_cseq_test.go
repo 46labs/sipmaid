@@ -47,7 +47,7 @@ func newResponseWithHeaders(t *testing.T, statusCode int, cseqMethod, callID str
 func pushResponse(t *testing.T, d *Diago, resp *sip.Response) {
 	t.Helper()
 	select {
-	case d.incoming <- incomingMsg{response: resp}:
+	case d.currentCall.incoming <- incomingMsg{response: resp}:
 	case <-time.After(time.Second):
 		t.Fatalf("timed out pushing response into %q's incoming channel", d.name)
 	}
@@ -64,7 +64,7 @@ func TestDiagoCSeqValidation(t *testing.T) {
 	d := NewDiago("UAC")
 	// Bypass the full Start() path — these tests exercise matchMsg
 	// + stash logic directly, no real socket needed.
-	d.incoming = make(chan incomingMsg, 16)
+	d.currentCall.incoming = make(chan incomingMsg, 16)
 
 	step := types.Step{
 		StatusCode:         200,
@@ -87,7 +87,7 @@ func TestDiagoCSeqValidation(t *testing.T) {
 
 	// Stash should now contain the wrong-CSeq response.
 	d.mu.Lock()
-	stashLen := len(d.pendingMsgs)
+	stashLen := len(d.currentCall.pendingMsgs)
 	d.mu.Unlock()
 	if stashLen != 1 {
 		t.Errorf("after match, stash has %d entries, want 1 (the wrong-CSeq message)", stashLen)
@@ -103,7 +103,7 @@ func TestDiagoCSeqStash(t *testing.T) {
 	defer cancel()
 
 	d := NewDiago("UAC")
-	d.incoming = make(chan incomingMsg, 16)
+	d.currentCall.incoming = make(chan incomingMsg, 16)
 
 	// Deliver in the WRONG order: 200/BYE first, then 200/INVITE.
 	pushResponse(t, d, newResponseWithCSeq(t, 200, "BYE"))
@@ -138,7 +138,7 @@ func TestDiagoCSeqStash(t *testing.T) {
 	}
 
 	d.mu.Lock()
-	stashLen := len(d.pendingMsgs)
+	stashLen := len(d.currentCall.pendingMsgs)
 	d.mu.Unlock()
 	if stashLen != 0 {
 		t.Errorf("stash not drained: %d entries remain", stashLen)
@@ -201,7 +201,7 @@ func TestDiagoCSeqOverridePrecedence(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			d := NewDiago("UAC")
-			d.incoming = make(chan incomingMsg, 4)
+			d.currentCall.incoming = make(chan incomingMsg, 4)
 			pushResponse(t, d, newResponseWithCSeq(t, 200, tc.wireCSeq))
 
 			got, err := d.Expect(ctx, tc.step, 500*time.Millisecond)
@@ -232,14 +232,14 @@ func TestDiagoCSeqParallelDialogsByCallID(t *testing.T) {
 	defer cancel()
 
 	d := NewDiago("UAC")
-	d.incoming = make(chan incomingMsg, 8)
-	d.dialogs = dialog.NewManager()
+	d.currentCall.incoming = make(chan incomingMsg, 8)
+	d.currentCall.dialogs = dialog.NewManager()
 
 	// Two named dialogs with distinct Call-IDs.
-	d.dialogs.Set("callA")
-	dialogA := d.dialogs.Active()
-	d.dialogs.Set("callB")
-	dialogB := d.dialogs.Active()
+	d.currentCall.dialogs.Set("callA")
+	dialogA := d.currentCall.dialogs.Active()
+	d.currentCall.dialogs.Set("callB")
+	dialogB := d.currentCall.dialogs.Active()
 
 	// Inject responses into the channel in REVERSE order: B first,
 	// then A. Without Call-ID scoping, a "first-fit" matcher would
@@ -268,7 +268,7 @@ func TestDiagoCSeqParallelDialogsByCallID(t *testing.T) {
 	// must claim it — exercising the stash claim path with Call-ID
 	// matching.
 	d.mu.Lock()
-	stashLen := len(d.pendingMsgs)
+	stashLen := len(d.currentCall.pendingMsgs)
 	d.mu.Unlock()
 	if stashLen != 1 {
 		t.Fatalf("after callA match, stash has %d entries, want 1 (callB's response)", stashLen)
@@ -298,7 +298,7 @@ func TestDiagoCSeqRejectIsSideEffectFree(t *testing.T) {
 	defer cancel()
 
 	d := NewDiago("UAC")
-	d.incoming = make(chan incomingMsg, 4)
+	d.currentCall.incoming = make(chan incomingMsg, 4)
 
 	// Inject a 200 with the wrong CSeq.
 	pushResponse(t, d, newResponseWithCSeq(t, 200, "BYE"))
@@ -323,7 +323,7 @@ func TestDiagoCSeqRejectIsSideEffectFree(t *testing.T) {
 
 	// The rejected message should be in the stash though.
 	d.mu.Lock()
-	stashLen := len(d.pendingMsgs)
+	stashLen := len(d.currentCall.pendingMsgs)
 	d.mu.Unlock()
 	if stashLen != 1 {
 		t.Errorf("stash length = %d, want 1 (rejected message preserved)", stashLen)

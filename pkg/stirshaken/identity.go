@@ -113,8 +113,8 @@ func DecodeIdentityHeader(raw string) (IdentityHeader, error) {
 // Results are cached in-process per the same sync.Map+singleflight
 // pattern Round 7 uses for self-signed certs.
 var (
-	httpCertCache  sync.Map // url -> *x509.Certificate
-	httpCertGroup  singleflight.Group
+	httpCertCache   sync.Map // url -> *x509.Certificate
+	httpCertGroup   singleflight.Group
 	httpFetchClient = &http.Client{}
 )
 

@@ -63,6 +63,31 @@ func TestBenchmarkRunner_Basic(t *testing.T) {
 	t.Logf("Basic: TotalCalls=%d Successful=%d Failed=%d", result.TotalCalls, result.Successful, result.Failed)
 }
 
+// TestBenchmarkRunner_CallsStop verifies count-gated dispatch: with Duration=0
+// and Calls set, the runner dispatches exactly Calls calls (not zero — which
+// would happen if WithTimeout(ctx, 0) fired immediately) and then drains.
+func TestBenchmarkRunner_CallsStop(t *testing.T) {
+	td := minimalTD()
+	td.Benchmark = &types.BenchmarkConfig{
+		CPS:           1000, // high rate so the call cap, not the rate, bounds it
+		Concurrency:   10,
+		Calls:         25, // exact dispatch cap
+		Duration:      0,  // count-gated; must NOT exit immediately
+		PassThreshold: 95.0,
+	}
+
+	br := NewBenchmarkRunner(td, successFactory, nil)
+	// Outer deadline is a safety net; a working count-stop finishes far sooner.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	result := br.Run(ctx)
+
+	if result.TotalCalls != 25 {
+		t.Errorf("expected exactly 25 calls dispatched, got %d", result.TotalCalls)
+	}
+}
+
 // TestBenchmarkRunner_Concurrency verifies that PeakConc never exceeds the
 // configured Concurrency limit (3) even at high CPS (100).
 func TestBenchmarkRunner_Concurrency(t *testing.T) {

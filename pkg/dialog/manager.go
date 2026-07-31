@@ -140,6 +140,78 @@ func (m *Manager) Get(name string) *State {
 	return m.dialogs[name]
 }
 
+// ByMessage resolves the dialog State that owns a message carrying the given
+// Call-ID and peer/local tags. It scans the dialog set rather than consulting a
+// maintained index, so it can never go stale as State identity mutates in place
+// through a dialog's lifecycle (tag minting, request/response capture,
+// promotion). remoteTag is the peer's tag (the From-tag on an inbound request,
+// the To-tag on an inbound response); localTag is our own tag when the message
+// carries it (empty on an early or initial message).
+//
+// Matching: the Call-ID must match. A matching tag raises the score, but a
+// mismatching tag does NOT exclude a candidate — so a new fork response (same
+// Call-ID, a To-tag with no sibling State yet) still resolves to the fork-owning
+// State by Call-ID alone, letting the demux defer branch selection to
+// EnsureBranch. The most specific match (agreeing on the most tags) wins, so an
+// established dialog is preferred over an early-dialog sibling sharing the
+// Call-ID. The candidate set includes fork-root (branch-zero) States pinned in
+// forkRootState after a Promote, which are no longer in the name-keyed map but
+// still own late primary-tag messages.
+//
+// Not yet wired into inbound routing; this is the identity primitive the
+// concurrent-dialog demux (a later phase) builds on.
+func (m *Manager) ByMessage(callID, localTag, remoteTag string) (*State, bool) {
+	if callID == "" {
+		return nil, false
+	}
+
+	// Snapshot the candidate State pointers under m.mu (both the name-keyed
+	// dialogs and pinned fork-root States, deduped), then read each identity
+	// without holding m.mu to keep the map critical section short.
+	m.mu.Lock()
+	seen := make(map[*State]struct{}, len(m.dialogs)+len(m.forkRootState))
+	states := make([]*State, 0, len(m.dialogs)+len(m.forkRootState))
+	for _, s := range m.dialogs {
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			states = append(states, s)
+		}
+	}
+	for _, s := range m.forkRootState {
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			states = append(states, s)
+		}
+	}
+	m.mu.Unlock()
+
+	var best *State
+	bestScore := -1
+	for _, s := range states {
+		id := s.Identity()
+		if id.CallID != callID {
+			continue
+		}
+		score := 0
+		if remoteTag != "" && id.RemoteTag == remoteTag {
+			score += 2
+		}
+		if localTag != "" && id.LocalTag == localTag {
+			score++
+		}
+		// Deterministic tiebreak on equal score: map iteration order is not
+		// stable, so prefer the lexically-smallest dialog name. Ties only arise
+		// for same-Call-ID states with no distinguishing tag yet.
+		if score > bestScore || (score == bestScore && best != nil && s.Name < best.Name) {
+			best, bestScore = s, score
+		}
+	}
+	if best == nil {
+		return nil, false
+	}
+	return best, true
+}
+
 // AllDialogs returns the visible dialog States, excluding forked
 // branch States (ForkParent != ""). Used by cluster 3 M9 per-dialog
 // cleanup iteration: a consultative-transfer scenario can own two

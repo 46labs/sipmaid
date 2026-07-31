@@ -257,7 +257,7 @@ func TestReferBlindTransferHappyPath(t *testing.T) {
 	for _, want := range []dialog.Event{
 		dialog.EventReferSent,
 		dialog.EventNotifyReceived,
-		dialog.EventReferProgress, // from NOTIFY 100 Trying sipfrag
+		dialog.EventReferProgress,  // from NOTIFY 100 Trying sipfrag
 		dialog.EventReferSucceeded, // from NOTIFY 200 OK sipfrag
 		dialog.EventSubscriptionTerminated,
 	} {
@@ -323,7 +323,7 @@ func TestReferBlindTransferFails(t *testing.T) {
 	// NOTIFY 100 (in-progress)
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC", To: "UAS", Method: "NOTIFY", Type: types.StepTypeSend,
-		Headers: map[string]string{"Event": "refer", "Subscription-State": "active"},
+		Headers:        map[string]string{"Event": "refer", "Subscription-State": "active"},
 		StructuredBody: &types.BodyConfig{ContentType: "message/sipfrag;version=2.0", Content: "SIP/2.0 100 Trying"},
 	}); err != nil {
 		t.Fatalf("NOTIFY 100: %v", err)
@@ -341,7 +341,7 @@ func TestReferBlindTransferFails(t *testing.T) {
 	// NOTIFY 503 (transfer rejected; terminate subscription).
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC", To: "UAS", Method: "NOTIFY", Type: types.StepTypeSend,
-		Headers: map[string]string{"Event": "refer", "Subscription-State": "terminated;reason=rejected"},
+		Headers:        map[string]string{"Event": "refer", "Subscription-State": "terminated;reason=rejected"},
 		StructuredBody: &types.BodyConfig{ContentType: "message/sipfrag;version=2.0", Content: "SIP/2.0 503 Service Unavailable"},
 	}); err != nil {
 		t.Fatalf("NOTIFY 503: %v", err)
@@ -412,7 +412,7 @@ func TestReferImmediateTerminatingNotify(t *testing.T) {
 	// First NOTIFY is terminating with sipfrag 200 (synchronous transfer).
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC", To: "UAS", Method: "NOTIFY", Type: types.StepTypeSend,
-		Headers: map[string]string{"Event": "refer", "Subscription-State": "terminated;reason=noresource"},
+		Headers:        map[string]string{"Event": "refer", "Subscription-State": "terminated;reason=noresource"},
 		StructuredBody: &types.BodyConfig{ContentType: "message/sipfrag;version=2.0", Content: "SIP/2.0 200 OK"},
 	}); err != nil {
 		t.Fatalf("NOTIFY: %v", err)
@@ -501,7 +501,7 @@ func TestReferMultipleSubscriptionsDisambiguatedByID(t *testing.T) {
 	// subscription should mutate.
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC", To: "UAS", Method: "NOTIFY", Type: types.StepTypeSend,
-		Headers: map[string]string{"Event": "refer", "Subscription-State": "active"},
+		Headers:        map[string]string{"Event": "refer", "Subscription-State": "active"},
 		StructuredBody: &types.BodyConfig{ContentType: "message/sipfrag;version=2.0", Content: "SIP/2.0 100 Trying"},
 	}); err != nil {
 		t.Fatalf("ambiguous NOTIFY: %v", err)
@@ -597,14 +597,14 @@ func TestReferMultipleSubscriptionsDisambiguatedByID(t *testing.T) {
 // TestReferConsultativeReplacesWireShape proves the attended-transfer
 // wire shape on the harness side end-to-end (RFC 5589 §7):
 //
-//   1. A↔B established (dialog d1 on A)
-//   2. A puts B on hold semantically; A↔C established as a SECOND
-//      independent dialog on A (d2) with a distinct Call-ID
-//   3. A sends REFER on d1 → B with Refer-To carrying the d2 tuple
-//      embedded via {dialog.d2.replaces_uri_escaped}
-//   4. B receives REFER; the Refer-To carries the URI-encoded
-//      Replaces parameter pointing to A's d2 tuple
-//   5. B accepts (202); A receives 202
+//  1. A↔B established (dialog d1 on A)
+//  2. A puts B on hold semantically; A↔C established as a SECOND
+//     independent dialog on A (d2) with a distinct Call-ID
+//  3. A sends REFER on d1 → B with Refer-To carrying the d2 tuple
+//     embedded via {dialog.d2.replaces_uri_escaped}
+//  4. B receives REFER; the Refer-To carries the URI-encoded
+//     Replaces parameter pointing to A's d2 tuple
+//  5. B accepts (202); A receives 202
 //
 // This empirically proves: the multi-dialog manager primitive
 // (AllDialogs + per-dialog identity + Replaces resolver), the
@@ -922,7 +922,7 @@ func TestReferMismatchedNotifyDoesNotMutate(t *testing.T) {
 	// The UAS-side routing must NOT mutate the refer subscription.
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC", To: "UAS", Method: "NOTIFY", Type: types.StepTypeSend,
-		Headers: map[string]string{"Event": "dialog", "Subscription-State": "active"},
+		Headers:        map[string]string{"Event": "dialog", "Subscription-State": "active"},
 		StructuredBody: &types.BodyConfig{ContentType: "message/sipfrag;version=2.0", Content: "SIP/2.0 200 OK"},
 	}); err != nil {
 		t.Fatalf("NOTIFY (wrong event): %v", err)
@@ -955,4 +955,3 @@ func TestReferMismatchedNotifyDoesNotMutate(t *testing.T) {
 		t.Errorf("LastNotifyStatus must remain 0 for mismatched NOTIFY; got %d", sub.LastNotifyStatus)
 	}
 }
-

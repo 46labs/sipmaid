@@ -716,7 +716,7 @@ func TestBranchesCreationOrder(t *testing.T) {
 func TestPromoteRebindsParentNameSurvivesSet(t *testing.T) {
 	m := NewManager()
 	m.Set("call")
-	m.EnsureBranch("call", "p")  // parent adopts "p"
+	m.EnsureBranch("call", "p") // parent adopts "p"
 	b := m.EnsureBranch("call", "answered")
 	b.RemoteTag = "answered"
 

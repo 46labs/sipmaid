@@ -15,6 +15,7 @@ import (
 //   - within one test (uacAddr == uasAddr from back-to-back calls)
 //   - across tests (test1's Diago still bound when test2's allocation
 //     picks the same port number from the kernel pool)
+//
 // The pool prevents both: after a port is dispensed we never hand it
 // back, so subsequent allocations retry until the kernel picks a
 // previously-unseen port. Process-lifetime accumulation is fine —
