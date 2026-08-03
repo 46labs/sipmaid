@@ -31,7 +31,7 @@ func TestBenchmarkIntegration_FullRun(t *testing.T) {
 		},
 	}
 
-	callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+	callFactory := func(from, to string, _ bool) (map[string]endpoint.Endpoint, error) {
 		uac := endpoint.NewMock("UAC")
 		uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
 		return map[string]endpoint.Endpoint{"UAC": uac}, nil
@@ -75,7 +75,7 @@ func TestBenchmarkIntegration_WithRamp(t *testing.T) {
 		},
 	}
 
-	callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+	callFactory := func(from, to string, _ bool) (map[string]endpoint.Endpoint, error) {
 		uac := endpoint.NewMock("UAC")
 		uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
 		return map[string]endpoint.Endpoint{"UAC": uac}, nil
@@ -125,7 +125,7 @@ func TestBenchmarkIntegration_MediaSamplingSemantics(t *testing.T) {
 		},
 	}
 
-	callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+	callFactory := func(from, to string, _ bool) (map[string]endpoint.Endpoint, error) {
 		uac := endpoint.NewMock("UAC")
 		uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
 		// Queue BYE response too in case it's not skipped.
@@ -180,7 +180,7 @@ func TestBenchmarkIntegration_UnsampledSkipsMedia(t *testing.T) {
 		},
 	}
 
-	callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+	callFactory := func(from, to string, _ bool) (map[string]endpoint.Endpoint, error) {
 		uac := endpoint.NewMock("UAC")
 		uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
 		return map[string]endpoint.Endpoint{"UAC": uac}, nil

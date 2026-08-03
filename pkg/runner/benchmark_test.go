@@ -11,7 +11,7 @@ import (
 )
 
 // successFactory always queues a 200 OK response so every call passes.
-func successFactory(from, to string) (map[string]endpoint.Endpoint, error) {
+func successFactory(from, to string, _ bool) (map[string]endpoint.Endpoint, error) {
 	uac := endpoint.NewMock("UAC")
 	uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
 	return map[string]endpoint.Endpoint{"UAC": uac}, nil
@@ -134,7 +134,7 @@ func TestBenchmarkRunner_Concurrency(t *testing.T) {
 func TestBenchmarkRunner_PassThreshold(t *testing.T) {
 	var callCount atomic.Int32
 	// Factory that fails every 3rd call by not queuing a response.
-	thresholdFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+	thresholdFactory := func(from, to string, _ bool) (map[string]endpoint.Endpoint, error) {
 		n := callCount.Add(1)
 		uac := endpoint.NewMock("UAC")
 		if n%3 != 0 {

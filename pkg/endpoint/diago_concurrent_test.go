@@ -70,7 +70,7 @@ func TestConcurrentCalls_SharedEndpoints(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			s := uac.OpenCall("default")
+			s := uac.OpenCall("default", false)
 			defer func() { _ = s.Stop() }()
 
 			if err := s.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {

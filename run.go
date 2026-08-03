@@ -266,12 +266,12 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				})
 			}
 
-			callFactory := func(from, to string) (map[string]endpoint.Endpoint, error) {
+			callFactory := func(from, to string, withMedia bool) (map[string]endpoint.Endpoint, error) {
 				clientEp := sharedEps[clientName]
 				if clientEp == nil {
 					return nil, fmt.Errorf("benchmark: no client endpoint %q", clientName)
 				}
-				return map[string]endpoint.Endpoint{clientName: clientEp.OpenCall("default")}, nil
+				return map[string]endpoint.Endpoint{clientName: clientEp.OpenCall("default", withMedia)}, nil
 			}
 
 			var gen runner.NumberGenerator

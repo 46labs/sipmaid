@@ -20,8 +20,10 @@ const rampSteps = 20
 
 // CallFactory creates ephemeral endpoints for a single benchmark call.
 // from and to are the phone numbers for this call (empty string if no
-// NumberGenerator is configured).
-type CallFactory func(from, to string) (map[string]endpoint.Endpoint, error)
+// NumberGenerator is configured). withMedia is the per-call media-sampling
+// decision: when false the factory opens signaling-only calls (no per-call RTP
+// socket, no SDP offer) so the unsampled bulk does not exhaust ports.
+type CallFactory func(from, to string, withMedia bool) (map[string]endpoint.Endpoint, error)
 
 // NumberGenerator provides from/to number pairs for each call.
 type NumberGenerator interface {
@@ -202,7 +204,7 @@ done:
 func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sampleMedia bool, agg *StatsAggregator) report.CallResult {
 	start := time.Now()
 
-	eps, err := br.callFactory(from, to)
+	eps, err := br.callFactory(from, to, sampleMedia)
 	if err != nil {
 		return report.CallResult{
 			Passed:   false,
@@ -236,10 +238,11 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 		vars.Set("call.duration", dur.String())
 	}
 
-	// Build a TD copy with media assertions conditionally stripped.
+	// Build a TD copy with media RTP work stripped (hold preserved) for
+	// unsampled calls; sampled calls run the full media step.
 	td := br.td
 	if !sampleMedia {
-		td = br.stripMediaSteps(td)
+		td = br.stripMediaWork(td)
 	}
 
 	result := New(td, eps, vars).SkipForeignSteps().Run(ctx)
@@ -334,15 +337,29 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
-// stripMediaSteps returns a shallow copy of the TD with media steps entirely
-// removed. Unsampled benchmark calls skip all media work (no playback,
-// recording, audio comparison, or media-duration waits).
-func (br *BenchmarkRunner) stripMediaSteps(td *types.TestDefinition) *types.TestDefinition {
+// stripMediaWork returns a shallow copy of the TD with the RTP work removed
+// from media steps but their HOLD preserved. Unsampled benchmark calls do no
+// playback, recording, audio comparison, or assertions — but a media step that
+// carries a Duration is neutered to a duration-only step, which executeMedia
+// honors as a plain no-RTP wait (runner.go: the len(plays)==0 && Duration>0
+// branch). Deleting the step entirely would collapse the call's hold, so
+// steady-state concurrency (= CPS × hold) would never build. A media step with
+// no duration has nothing to hold and is dropped.
+func (br *BenchmarkRunner) stripMediaWork(td *types.TestDefinition) *types.TestDefinition {
 	cp := *td
 	cp.Steps = make([]types.Step, 0, len(td.Steps))
 	for _, step := range td.Steps {
 		if step.Type == types.StepTypeMedia {
-			continue // skip entire media step
+			if step.Media != nil && step.Media.Duration > 0 {
+				// Keep only the hold: direction + duration, no play/record/
+				// verify/assertions. executeMedia then just waits it out.
+				step.Media = &types.MediaConfig{
+					Direction: step.Media.Direction,
+					Duration:  step.Media.Duration,
+				}
+				cp.Steps = append(cp.Steps, step)
+			}
+			continue
 		}
 		cp.Steps = append(cp.Steps, step)
 	}

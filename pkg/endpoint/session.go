@@ -37,7 +37,7 @@ var _ Endpoint = (*Session)(nil)
 // dialog manager, transaction tables, and (if the endpoint has a media IP) a
 // media session on an OS-assigned RTP port. Mirrors the per-call setup Start
 // does for currentCall.
-func (d *Diago) initCall(name string) *call {
+func (d *Diago) initCall(name string, withMedia bool) *call {
 	if name == "" {
 		name = "default"
 	}
@@ -47,7 +47,12 @@ func (d *Diago) initCall(name string) *call {
 	c.pendingTx = make(map[string]pendingTransaction)
 	c.pendingInvites = make(map[*dialog.State]*sip.Request)
 	c.inviteAckRouting = make(map[inviteAckKey]*dialog.State)
-	if d.mediaIP != nil {
+	// Media gating: bind an RTP socket only when the call actually carries
+	// media. Signaling-only calls (the benchmark's unsampled bulk) skip it, so
+	// they neither consume an ephemeral port pair nor attach an SDP offer —
+	// which also keeps them out of the DUT's rtpengine path. See the
+	// stress-scaling spec.
+	if d.mediaIP != nil && withMedia {
 		if ms, err := media.NewMediaSession(d.mediaIP, 0); err == nil {
 			c.mediaSess = ms
 		}
@@ -57,9 +62,11 @@ func (d *Diago) initCall(name string) *call {
 
 // OpenCall creates a new client call on the shared endpoint and returns a
 // Session that drives it. name is the initial dialog name (as with SetDialog).
-// The endpoint must already be Started.
-func (d *Diago) OpenCall(name string) *Session {
-	return &Session{d: d, c: d.initCall(name)}
+// withMedia binds a per-call RTP socket and enables SDP offer/answer; pass
+// false for signaling-only calls (the benchmark's unsampled bulk) to skip the
+// media socket and send no-SDP INVITEs. The endpoint must already be Started.
+func (d *Diago) OpenCall(name string, withMedia bool) *Session {
+	return &Session{d: d, c: d.initCall(name, withMedia)}
 }
 
 // OnNewCall puts the endpoint in server mode: each inbound initial INVITE for
@@ -71,7 +78,11 @@ func (d *Diago) OnNewCall(fn func(*Session)) { d.onNewCall = fn }
 // the endpoint has no call for, then invokes the new-call handler with its
 // Session. Returns the new call so the receive path routes the INVITE to it.
 func (d *Diago) serverCreateCall(req *sip.Request) *call {
-	c := d.initCall("default")
+	// Server-side media gating: mirror the client. Bind media only when the
+	// inbound INVITE actually carries an SDP offer; a no-SDP (signaling-only)
+	// INVITE creates a media-less call, so the UAS side stays symmetric with
+	// the UAC's sampling decision without threading a flag.
+	c := d.initCall("default", hasSDPShape(req.Body()))
 	if h := req.CallID(); h != nil {
 		d.registerCall(h.Value(), c)
 	}
