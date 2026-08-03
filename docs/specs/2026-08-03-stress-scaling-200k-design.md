@@ -22,6 +22,12 @@ A tier is "achieved" when, at its target CPS and concurrency, the run holds **�
 
 "Signaling-only" describes the harness (we send no RTP); it does **not** mean rtpengine is out of the path. If the opensips bench route invokes rtpengine on the INVITE SDP, rtpengine allocates a relay session + port pair **per call** regardless of whether RTP flows — so at 200k concurrent, rtpengine's session/port budget becomes the wall before sipmaid does, and one media IP cannot represent 200k relays. **Resolution (decided in Phase 0):** unsampled calls send **no-SDP INVITEs** — a free consequence of media gating, since the harness attaches an offer only when `mediaSess != nil` (diago.go:1513) — and the opensips bench DUT gates its three rtpengine calls (`rtpengine_offer` on initial INVITE and re-INVITE, `rtpengine_answer` on reply) on `has_body("application/sdp")` (opensips.cfg lines 89/134/153). No-SDP calls then bypass rtpengine entirely; functional SDP scenarios and the ≤2000 sampled-media subset keep it, unchanged.
 
+## Media-path caveats (Phase-1 review)
+
+The rtpengine bypass keys entirely on SDP presence, so two edge cases stay in-path and are out of scope for signaling-only stress:
+- **`@body`-hardcoded SDP on an unsampled call.** Media gating suppresses only the *auto-attached* LocalSDP (gated on `mediaSess != nil`); an explicit `@body` SDP still attaches. Such an INVITE carries SDP, so it engages rtpengine and desyncs a media-less UAC from a media-building UAS. The default bench drives media via `@media` steps (handled by `stripMediaWork`), so it does not hit this — but `@body`-SDP scenarios are incompatible with sampling.
+- **Bodyless re-INVITE on a media call.** The re-INVITE `rtpengine_offer` is gated on `has_body`, so a bodyless re-INVITE skips the NAT re-arm. Only relevant to media (sampled) calls that send bodyless re-INVITEs; not the signaling-only path.
+
 ## Constraints
 
 - Evolve the goroutine-per-call Runner in place. **No separate FSM/stress executor** — the decision is gated on evidence (below), not assumed. 200k goroutines ≈ 1.6GB stacks (tolerable); the risk is **per-call timers and heap/object shape**, not goroutine count.
