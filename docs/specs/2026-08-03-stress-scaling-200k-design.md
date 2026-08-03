@@ -20,7 +20,7 @@ A tier is "achieved" when, at its target CPS and concurrency, the run holds **�
 
 ## The rtpengine problem (read first)
 
-"Signaling-only" describes the harness (we send no RTP); it does **not** mean rtpengine is out of the path. If the opensips bench route invokes rtpengine on the INVITE SDP, rtpengine allocates a relay session + port pair **per call** regardless of whether RTP flows — so at 200k concurrent, rtpengine's session/port budget becomes the wall before sipmaid does, and one media IP cannot represent 200k relays. **Resolution (decide in Phase 0):** run the stress flow with **no-SDP INVITEs** (late offer) so opensips does not engage rtpengine, or use a bench-specific opensips route that skips rtpengine. Otherwise rtpengine is a named, expected DUT bound and the target is not reachable on one box.
+"Signaling-only" describes the harness (we send no RTP); it does **not** mean rtpengine is out of the path. If the opensips bench route invokes rtpengine on the INVITE SDP, rtpengine allocates a relay session + port pair **per call** regardless of whether RTP flows — so at 200k concurrent, rtpengine's session/port budget becomes the wall before sipmaid does, and one media IP cannot represent 200k relays. **Resolution (decided in Phase 0):** unsampled calls send **no-SDP INVITEs** — a free consequence of media gating, since the harness attaches an offer only when `mediaSess != nil` (diago.go:1513) — and the opensips bench DUT gates its three rtpengine calls (`rtpengine_offer` on initial INVITE and re-INVITE, `rtpengine_answer` on reply) on `has_body("application/sdp")` (opensips.cfg lines 89/134/153). No-SDP calls then bypass rtpengine entirely; functional SDP scenarios and the ≤2000 sampled-media subset keep it, unchanged.
 
 ## Constraints
 
