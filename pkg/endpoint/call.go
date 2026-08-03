@@ -1,6 +1,8 @@
 package endpoint
 
 import (
+	"sync"
+
 	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo/sip"
 	"github.com/pion/rtcp"
@@ -16,10 +18,24 @@ import (
 // one current call (Diago.currentCall) and behavior is unchanged; a later phase
 // holds many calls in a registry, resolved per inbound message by identity.
 //
-// Field access is currently serialized by the owning Diago's mu, exactly as it
-// was when these fields lived directly on Diago. Per-call locking arrives with
-// the registry phase, not here.
+// Field access is serialized by the per-call mu below, so concurrent calls on
+// one shared endpoint (the benchmark) do not contend on a single endpoint-wide
+// lock. The 1:1 functional path locks its currentCall's mu, which is the same
+// discipline with one call.
 type call struct {
+	// mu guards this call's mutable state (the maps, buffers, SDP, msgLog, and
+	// media handles below). Held only for short field reads/writes — never
+	// across a blocking wait or a nested lock acquisition (callsMu / d.mu).
+	mu sync.Mutex
+
+	// sendMu serializes RTP writes for THIS call across PlayAudio and the
+	// comfort-noise generator (the underlying diago RTPSession.WriteRTP is not
+	// safe for concurrent writers on the same session). It is per-call, not
+	// endpoint-wide, so concurrent calls on a shared endpoint each write to
+	// their own media session without serializing on one lock. PlayAudio holds
+	// it across the whole play loop; CN acquires it per emit.
+	sendMu sync.Mutex
+
 	// dialogs is the per-call dialog state (Call-ID, CSeq, tags, route set,
 	// fork branches). Each call owns its own Manager so concurrent calls do not
 	// collide on dialog names ("default") or parent-name-keyed fork state.
@@ -54,7 +70,7 @@ type call struct {
 	msgLog []LoggedMessage
 
 	// Server transactions for received requests we still owe a response to,
-	// keyed by method. Guarded by Diago.mu.
+	// keyed by method. Guarded by call.mu.
 	pendingTx map[string]pendingTransaction
 
 	// Pending INVITEs indexed by originating dialog (pointer identity), used to
@@ -87,7 +103,7 @@ type call struct {
 	// incoming carries observed inbound messages (requests and responses not
 	// routed to a tx observer) to the matcher; pendingMsgs is the out-of-order
 	// stash Expect buffers non-matching messages into (cap pendingMsgsLimit,
-	// drop-oldest). Both guarded by Diago.mu on the stash path.
+	// drop-oldest). Both guarded by call.mu on the stash path.
 	incoming    chan incomingMsg
 	pendingMsgs []incomingMsg
 }

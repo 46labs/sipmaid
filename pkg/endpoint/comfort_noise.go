@@ -21,9 +21,9 @@ import (
 //   - Stopped by Stop() which cancels d.cancel; CN goroutine selects
 //     on ctx.Done. Stop() then waits on d.cnDone before tearing down
 //     the RTP session.
-//   - Per tick: acquires d.sendMu, builds an rtp.Packet, and writes
+//   - Per tick: acquires the call's sendMu, builds an rtp.Packet, and writes
 //     directly via d.currentCall.rtpSess.Sess.WriteRTP (the underlying
-//     MediaSession). PlayAudio holds d.sendMu across its entire
+//     MediaSession). PlayAudio holds the call's sendMu across its entire
 //     write loop, so CN is starved during active playback and the
 //     first audio frame is delayed by at most one in-flight CN
 //     write — never dropped.
@@ -66,7 +66,7 @@ const (
 
 // startCNLoopLocked spawns the comfort-noise generator goroutine if
 // d.cfg.SendCN is true and the goroutine hasn't already been started.
-// Caller must hold d.mu.
+// Caller must hold currentCall.mu.
 func (d *Diago) startCNLoopLocked(ctx context.Context) {
 	if !d.cfg.SendCN || d.cnDone != nil {
 		return
@@ -103,10 +103,10 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 // observer slot added there (capture, metrics, etc.) flows here too —
 // no manual duplication of the fan-out logic (codex round 7 M2).
 func (d *Diago) emitCN(ssrc, seq, ts uint32, payload []byte) bool {
-	d.mu.Lock()
+	d.currentCall.mu.Lock()
 	rtpSess := d.currentCall.rtpSess
 	composite := d.buildRTPObserverLocked()
-	d.mu.Unlock()
+	d.currentCall.mu.Unlock()
 	if rtpSess == nil || rtpSess.Sess == nil {
 		return false
 	}
@@ -122,9 +122,9 @@ func (d *Diago) emitCN(ssrc, seq, ts uint32, payload []byte) bool {
 		Payload: payload,
 	}
 
-	d.sendMu.Lock()
+	d.currentCall.sendMu.Lock()
 	_ = rtpSess.Sess.WriteRTP(pkt)
-	d.sendMu.Unlock()
+	d.currentCall.sendMu.Unlock()
 
 	if composite != nil {
 		composite.OnRTPWrite(pkt, time.Now())

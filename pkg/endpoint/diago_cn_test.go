@@ -147,7 +147,7 @@ func TestDiago_CN_DoesNotInterleaveAudio(t *testing.T) {
 	// contract). We don't have a WAV fixture here, so call
 	// rtpWriter.WriteSamples directly while holding sendMu — exactly
 	// what PlayAudio would do for each frame.
-	uac.sendMu.Lock()
+	uac.currentCall.sendMu.Lock()
 	w := uac.RtpWriter()
 	const nAudio = 10
 	ulawSilence := make([]byte, 160)
@@ -159,7 +159,7 @@ func TestDiago_CN_DoesNotInterleaveAudio(t *testing.T) {
 		require.NoError(t, err)
 		time.Sleep(20 * time.Millisecond)
 	}
-	uac.sendMu.Unlock()
+	uac.currentCall.sendMu.Unlock()
 
 	// Allow any CN packets that wanted to fire during the burst to
 	// queue and drain into the recorder.

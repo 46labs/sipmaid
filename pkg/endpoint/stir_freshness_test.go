@@ -104,7 +104,7 @@ func TestVerifyIdentityHeaderFreshness(t *testing.T) {
 		d := mkEndpoint("UAS-fresh")
 		hdr := signWithIat(t, "+15551234567", []string{"+18005551234"}, time.Now().Unix())
 		req := makeINVITE("+15551234567", "+18005551234")
-		d.verifyIdentityHeader(req, hdr)
+		d.verifyIdentityHeader(d.currentCall, req, hdr)
 		got := d.LastReceivedSTIR()
 		if got == nil {
 			t.Fatalf("LastReceivedSTIR = nil")
@@ -119,7 +119,7 @@ func TestVerifyIdentityHeaderFreshness(t *testing.T) {
 		staleIat := time.Now().Add(-5 * time.Minute).Unix()
 		hdr := signWithIat(t, "+15551234567", []string{"+18005551234"}, staleIat)
 		req := makeINVITE("+15551234567", "+18005551234")
-		d.verifyIdentityHeader(req, hdr)
+		d.verifyIdentityHeader(d.currentCall, req, hdr)
 		got := d.LastReceivedSTIR()
 		if got == nil {
 			t.Fatalf("LastReceivedSTIR = nil")
@@ -145,7 +145,7 @@ func TestVerifyIdentityHeaderFreshness(t *testing.T) {
 		futureIat := time.Now().Add(5 * time.Minute).Unix()
 		hdr := signWithIat(t, "+15551234567", []string{"+18005551234"}, futureIat)
 		req := makeINVITE("+15551234567", "+18005551234")
-		d.verifyIdentityHeader(req, hdr)
+		d.verifyIdentityHeader(d.currentCall, req, hdr)
 		got := d.LastReceivedSTIR()
 		if got == nil || got.Verified || got.Error == nil {
 			t.Fatalf("expected Verified=false with Error on future iat, got %+v", got)
