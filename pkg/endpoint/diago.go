@@ -837,6 +837,12 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		c.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
 		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		c.mu.Unlock()
+		// Wake any waitForPendingTx blocked for this call (event-driven, not
+		// a poll). Non-blocking: a full buffer already means "re-check".
+		select {
+		case c.pendingTxNotify <- struct{}{}:
+		default:
+		}
 		d.captureSIPMessage(captureDirectionInbound, req)
 
 		// Cluster 2 BLOCKER 1 + HIGH 5 (codex v2): SDP role check on
@@ -3201,12 +3207,12 @@ func (d *Diago) waitForPendingTx(ctx context.Context, c *call, step types.Step) 
 	//      route correctly.
 	candidates := []string{step.Method, step.ExpectedCSeqMethod, "INVITE", "BYE", "CANCEL", "OPTIONS", "REGISTER", "PRACK", "UPDATE", "REFER", "NOTIFY", "INFO", "MESSAGE"}
 
-	// Poll with a short interval; most of the time the transaction will
-	// already be present or arrive within a few milliseconds.
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-
-	deadline := time.After(5 * time.Second)
+	// Event-driven: block on c.pendingTxNotify (signaled when a server
+	// transaction is inserted) rather than polling a 10ms ticker per call —
+	// at high concurrent-setup load a per-call ticker is needless timer-heap
+	// churn. The transaction is usually already present on the first check.
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
 
 	for {
 		c.mu.Lock()
@@ -3237,9 +3243,9 @@ func (d *Diago) waitForPendingTx(ctx context.Context, c *call, step types.Step) 
 		}
 
 		select {
-		case <-ticker.C:
+		case <-c.pendingTxNotify:
 			continue
-		case <-deadline:
+		case <-deadline.C:
 			return pendingTransaction{}, "", fmt.Errorf("diago %q: no pending transaction to respond to (status=%d)", d.name, step.StatusCode)
 		case <-ctx.Done():
 			return pendingTransaction{}, "", ctx.Err()
@@ -3255,7 +3261,12 @@ func (d *Diago) Expect(ctx context.Context, step types.Step, timeout time.Durati
 
 // expectOn waits for a message matching step on call c's inbound queue.
 func (d *Diago) expectOn(ctx context.Context, c *call, step types.Step, timeout time.Duration) (types.Step, error) {
-	deadline := time.After(timeout)
+	// NewTimer + Stop, not time.After: time.After's timer is not reclaimed
+	// until it fires, so a per-call multi-second Expect deadline under high
+	// call churn leaves thousands of live timers on the heap. Stop reclaims
+	// it the moment the match (or ctx cancel) returns.
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
 
 	// Check the CSeq stash first — a prior step may have rejected a
 	// status-matching response whose CSeq did not align with that
@@ -3278,7 +3289,7 @@ func (d *Diago) expectOn(ctx context.Context, c *call, step types.Step, timeout 
 			}
 			// Message didn't match; keep waiting.
 
-		case <-deadline:
+		case <-deadline.C:
 			if step.StatusCode > 0 {
 				return types.Step{}, fmt.Errorf("diago %q: timeout waiting for status %d after %v",
 					d.name, step.StatusCode, timeout)
