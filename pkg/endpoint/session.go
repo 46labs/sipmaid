@@ -113,66 +113,66 @@ func (s *Session) SetDialog(name string)          { s.c.dialogs.Set(name) }
 func (s *Session) DialogManager() *dialog.Manager { return s.c.dialogs }
 
 func (s *Session) MessageLog() []LoggedMessage {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	out := make([]LoggedMessage, len(s.c.msgLog))
 	copy(out, s.c.msgLog)
 	return out
 }
 
 func (s *Session) MarkConsumed(index int) {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	if index >= 0 && index < len(s.c.msgLog) {
 		s.c.msgLog[index].Consumed = true
 	}
 }
 
 func (s *Session) LastReceivedHeaders() map[string]string {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return maps.Clone(s.c.lastHeaders)
 }
 
 func (s *Session) LastReceivedBody() []byte {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return bytes.Clone(s.c.lastBody)
 }
 
 func (s *Session) LastSentHeaders() map[string]string {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return maps.Clone(s.c.lastSentHeaders)
 }
 
 func (s *Session) LastSentBody() []byte {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return bytes.Clone(s.c.lastSentBody)
 }
 
 func (s *Session) NegotiatedSDP() []byte {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return bytes.Clone(s.c.negotiatedSDP)
 }
 
 func (s *Session) LocalNegotiatedSDP() []byte {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return bytes.Clone(s.c.localNegotiatedSDP)
 }
 
 func (s *Session) RemoteNegotiatedSDP() []byte {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return bytes.Clone(s.c.negotiatedSDP)
 }
 
 func (s *Session) LastReceivedSTIR() *types.STIRResult {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return s.c.lastReceivedSTIR
 }
 
@@ -182,34 +182,34 @@ func (s *Session) LastReceivedTransport() TransportContext { return s.d.LastRece
 func (s *Session) LastSentTransport() TransportContext     { return s.d.LastSentTransport() }
 
 func (s *Session) RtpReader() *media.RTPPacketReader {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return s.c.rtpReader
 }
 
 func (s *Session) RtpWriter() *media.RTPPacketWriter {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return s.c.rtpWriter
 }
 
 func (s *Session) PlayAudio(ctx context.Context, file string) error {
-	s.d.mu.Lock()
+	s.c.mu.Lock()
 	w := s.c.rtpWriter
-	s.d.mu.Unlock()
+	s.c.mu.Unlock()
 	if w == nil {
 		return fmt.Errorf("diago %q: RTP not initialized", s.d.name)
 	}
-	s.d.sendMu.Lock()
-	defer s.d.sendMu.Unlock()
+	s.c.sendMu.Lock()
+	defer s.c.sendMu.Unlock()
 	return playWAVToRTP(ctx, file, w)
 }
 
 func (s *Session) RecordAudio(ctx context.Context, file string) error {
-	s.d.mu.Lock()
+	s.c.mu.Lock()
 	rw := s.c.rtpRW
 	mSess := s.c.mediaSess
-	s.d.mu.Unlock()
+	s.c.mu.Unlock()
 	if rw == nil {
 		return fmt.Errorf("diago %q: RTP session not initialized", s.d.name)
 	}
@@ -238,19 +238,19 @@ func (s *Session) SetRTCPHandlers(onRead, onWrite func(rtcp.Packet)) {
 }
 func (s *Session) SetCapture(w *capture.Writer) { s.d.SetCapture(w) }
 func (s *Session) RTPSession() *media.RTPSession {
-	s.d.mu.Lock()
-	defer s.d.mu.Unlock()
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return s.c.rtpSess
 }
 
 // Stop tears down only this call: it deregisters the call's Call-ID and closes
 // the call's media. The shared socket/UserAgent stays up for other sessions.
 func (s *Session) Stop() error {
-	s.d.mu.Lock()
+	s.c.mu.Lock()
 	rtpS := s.c.rtpSess
 	mediaS := s.c.mediaSess
 	s.c.inviteAckRouting = nil
-	s.d.mu.Unlock()
+	s.c.mu.Unlock()
 
 	if id := s.c.dialogs.Active(); id != nil {
 		if cid := id.Identity().CallID; cid != "" {

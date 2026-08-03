@@ -76,6 +76,23 @@ type Runner struct {
 	// LIFO stack of method strings; top is the most recent
 	// unfinalized request. See ExpectedCSeqMethod doc on types.Step.
 	cseqPending map[cseqKey][]string
+
+	// skipForeignSteps marks a role-scoped runner: one that controls only a
+	// subset of the scenario's participants (a single leg of a shared-endpoint
+	// benchmark). Such a runner treats a step whose sender AND receiver are both
+	// uncontrolled as a no-op it should skip, not fail. A full run (all
+	// participants controlled) leaves this false so a both-uncontrolled step —
+	// which then signals an omitted endpoint or a scenario error — still
+	// surfaces as a failure rather than a silent pass.
+	skipForeignSteps bool
+}
+
+// SkipForeignSteps marks this runner as role-scoped (see skipForeignSteps) and
+// returns it for chaining. Used by the shared-endpoint benchmark, where each
+// leg's runner only controls its own participant.
+func (r *Runner) SkipForeignSteps() *Runner {
+	r.skipForeignSteps = true
+	return r
 }
 
 // cseqKey scopes the per-direction request stack by dialog name. The
@@ -195,8 +212,10 @@ func (r *Runner) Run(ctx context.Context) Result {
 			result.Passed = false
 		}
 
-		// Evaluate assertions on this step
-		if len(resolvedStep.Assertions) > 0 {
+		// Evaluate assertions on this step. Skipped steps did not execute for
+		// this role (foreign leg in a shared-endpoint benchmark), so there is no
+		// message context to assert against — skip their assertions too.
+		if len(resolvedStep.Assertions) > 0 && !sr.Skipped {
 			headers, body := r.getAssertionContext(step)
 
 			for _, rule := range resolvedStep.Assertions {
@@ -419,13 +438,32 @@ func (r *Runner) executeStep(ctx context.Context, step types.Step) StepResult {
 
 // executeSend sends a SIP request from the originating endpoint.
 // If the sender is not in the endpoint map (e.g. it is a DUT), it falls
-// through to executeExpect on the receiver instead.
+// through to executeExpect on the receiver instead. When neither endpoint is
+// controlled, the step belongs to a different role and is skipped.
 func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Time) StepResult {
 	label := stepLabel(step)
 
 	ep, ok := r.endpoints[step.From]
 	if !ok {
-		// Sender is a DUT — expect the message to arrive at the receiver.
+		// Sender is not controlled. If neither end is controlled AND this is a
+		// role-scoped benchmark runner, the step belongs to a different role
+		// (the far leg from the UAC runner's view, or the near leg from the
+		// UAS responder's) — skip it, mirroring executeResponse's foreign no-op.
+		// In a full run skipForeignSteps is false, so a both-uncontrolled step
+		// falls through to executeExpect and surfaces as a failure (an omitted
+		// endpoint or scenario error) instead of silently passing.
+		if _, rok := r.endpoints[step.To]; !rok && r.skipForeignSteps {
+			return StepResult{
+				Index:    step.Index,
+				Expected: label,
+				Passed:   true,
+				Skipped:  true,
+				Duration: time.Since(start),
+			}
+		}
+		// Sender is a DUT (receiver controlled) — expect the message to arrive
+		// at the receiver; or a both-uncontrolled step in a full run, which
+		// executeExpect will fail on since there is no controlled receiver.
 		return r.executeExpect(ctx, step, stepTimeout(step), start)
 	}
 
@@ -468,12 +506,21 @@ func (r *Runner) executeResponse(ctx context.Context, step types.Step, start tim
 	}
 
 	// If the receiver is not controlled (e.g. a DUT passthrough), the response
-	// was sent and will propagate through the DUT. Nothing to expect here.
+	// was sent (when the sender is controlled) and will propagate through the
+	// DUT. Nothing to expect here. When neither end is controlled the step is
+	// foreign to this role in a shared-endpoint benchmark; mark it Skipped so
+	// its assertions are not evaluated against a message this role never saw.
 	if _, ok := r.endpoints[step.To]; !ok {
+		_, senderControlled := r.endpoints[step.From]
+		// Sender controlled → historical DUT-passthrough no-op (Skipped=false).
+		// Neither end controlled → foreign to this role: skip (suppress its
+		// assertions) only for a role-scoped benchmark runner; a full run keeps
+		// Skipped=false so any assertions evaluate and surface the gap.
 		return StepResult{
 			Index:    step.Index,
 			Expected: label,
 			Passed:   true,
+			Skipped:  !senderControlled && r.skipForeignSteps,
 			Duration: time.Since(start),
 		}
 	}

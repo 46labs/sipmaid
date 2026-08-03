@@ -242,7 +242,7 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 		td = br.stripMediaSteps(td)
 	}
 
-	result := New(td, eps, vars).Run(ctx)
+	result := New(td, eps, vars).SkipForeignSteps().Run(ctx)
 
 	duration := time.Since(start)
 

@@ -11,3 +11,6 @@ e2e/results/
 
 # sipmaid run output
 results/
+
+# Local Claude Code settings
+.claude/

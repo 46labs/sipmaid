@@ -49,7 +49,7 @@ func TestSIPJWTHeaderCrossCheck(t *testing.T) {
 		d := mkEndpoint()
 		tok := signTokenWithX5U(t, leafKey, certURL, origTN, destTNs)
 		hdr, _ := stirshaken.EncodeIdentityHeader(stirshaken.IdentityHeader{Token: tok, Info: certURL, Alg: "ES256"})
-		d.verifyIdentityHeader(makeINVITE(origTN, destTNs[0]), hdr)
+		d.verifyIdentityHeader(d.currentCall, makeINVITE(origTN, destTNs[0]), hdr)
 		got := d.LastReceivedSTIR()
 		if got == nil || !got.Verified {
 			t.Fatalf("expected Verified=true, got %+v", got)
@@ -75,7 +75,7 @@ func TestSIPJWTHeaderCrossCheck(t *testing.T) {
 		hdr, _ := stirshaken.EncodeIdentityHeader(stirshaken.IdentityHeader{
 			Token: tok, Info: certURL, Alg: "ES256", // Ppt intentionally empty
 		})
-		d.verifyIdentityHeader(makeINVITE(origTN, destTNs[0]), hdr)
+		d.verifyIdentityHeader(d.currentCall, makeINVITE(origTN, destTNs[0]), hdr)
 		got := d.LastReceivedSTIR()
 		if got == nil {
 			t.Fatalf("LastReceivedSTIR = nil")
@@ -97,7 +97,7 @@ func TestSIPJWTHeaderCrossCheck(t *testing.T) {
 			Info:  "https://different.example/wrong.pem",
 			Alg:   "ES256",
 		})
-		d.verifyIdentityHeader(makeINVITE(origTN, destTNs[0]), hdr)
+		d.verifyIdentityHeader(d.currentCall, makeINVITE(origTN, destTNs[0]), hdr)
 		got := d.LastReceivedSTIR()
 		if got == nil {
 			t.Fatalf("LastReceivedSTIR = nil")

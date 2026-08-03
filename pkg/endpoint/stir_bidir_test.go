@@ -119,7 +119,7 @@ func TestVerifyFallsThroughToHTTPFetchCert(t *testing.T) {
 	}
 
 	req := makeINVITE("+15551234567", "+18005551234")
-	d.verifyIdentityHeader(req, hdr)
+	d.verifyIdentityHeader(d.currentCall, req, hdr)
 
 	got := d.LastReceivedSTIR()
 	if got == nil {
@@ -158,7 +158,7 @@ func TestVerifyLocalCertFastPathStillWorks(t *testing.T) {
 	})
 
 	req := makeINVITE("+15551234567", "+18005551234")
-	d.verifyIdentityHeader(req, hdr)
+	d.verifyIdentityHeader(d.currentCall, req, hdr)
 
 	got := d.LastReceivedSTIR()
 	if got == nil || !got.Verified {
@@ -193,7 +193,7 @@ func TestVerifyHTTPFallbackUnreachableURLFails(t *testing.T) {
 	})
 
 	req := makeINVITE("+15551234567", "+18005551234")
-	d.verifyIdentityHeader(req, hdr)
+	d.verifyIdentityHeader(d.currentCall, req, hdr)
 
 	got := d.LastReceivedSTIR()
 	if got == nil {

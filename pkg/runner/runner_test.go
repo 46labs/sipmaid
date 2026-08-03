@@ -78,6 +78,114 @@ func TestRunnerSimpleFlow(t *testing.T) {
 	}
 }
 
+// TestRunnerBenchmarkRoles_SkipForeignSteps proves the shared-endpoint
+// benchmark model: one transit scenario (UAC -> DUT -> UAS) is run twice, once
+// per role, each with only that role's endpoint. Steps that involve neither
+// controlled endpoint (the far leg for the UAC client, the near leg for the UAS
+// responder) must be skipped, not errored. Before the fix, a foreign send step
+// like "DUT->>UAS: INVITE" hit executeExpect on an absent receiver and failed
+// the whole run.
+func TestRunnerBenchmarkRoles_SkipForeignSteps(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "transit-bench",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{Index: 0, From: "UAC", To: "DUT", Method: "INVITE", Type: types.StepTypeSend},
+			{Index: 1, From: "DUT", To: "UAC", StatusCode: 100, Method: "INVITE", Type: types.StepTypeResponse},
+			{Index: 2, From: "DUT", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+			{Index: 3, From: "UAS", To: "DUT", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse},
+			{Index: 4, From: "DUT", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse},
+			{Index: 5, From: "UAC", To: "DUT", Method: "ACK", Type: types.StepTypeSend},
+			{Index: 6, From: "DUT", To: "UAS", Method: "ACK", Type: types.StepTypeSend},
+			{Index: 7, From: "UAC", To: "DUT", Method: "BYE", Type: types.StepTypeSend},
+			{Index: 8, From: "DUT", To: "UAS", Method: "BYE", Type: types.StepTypeSend},
+			{Index: 9, From: "UAS", To: "DUT", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse},
+			{Index: 10, From: "DUT", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse},
+		},
+	}
+
+	t.Run("UAC client role", func(t *testing.T) {
+		uac := endpoint.NewMock("UAC")
+		uac.QueueResponse(types.Step{StatusCode: 100, Method: "INVITE", Type: types.StepTypeResponse})
+		uac.QueueResponse(types.Step{StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
+		uac.QueueResponse(types.Step{StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
+
+		result := New(td, map[string]endpoint.Endpoint{"UAC": uac}, nil).SkipForeignSteps().Run(context.Background())
+
+		require.True(t, result.Passed, "UAC role should pass")
+		// Far-leg steps (2,3,6,8,9) never touch UAC and must be skipped —
+		// sends via executeSend, responses via executeResponse's foreign no-op.
+		for _, i := range []int{2, 3, 6, 8, 9} {
+			assert.True(t, result.Steps[i].Skipped, "step %d should be skipped for UAC role", i)
+			assert.Nil(t, result.Steps[i].Error, "step %d must not error for UAC role", i)
+		}
+	})
+
+	t.Run("UAS responder role", func(t *testing.T) {
+		uas := endpoint.NewMock("UAS")
+		uas.QueueResponse(types.Step{Method: "INVITE", Type: types.StepTypeSend})
+		uas.QueueResponse(types.Step{Method: "ACK", Type: types.StepTypeSend})
+		uas.QueueResponse(types.Step{Method: "BYE", Type: types.StepTypeSend})
+
+		result := New(td, map[string]endpoint.Endpoint{"UAS": uas}, nil).SkipForeignSteps().Run(context.Background())
+
+		require.True(t, result.Passed, "UAS role should pass")
+		// Near-leg send steps (0,5,7) never touch UAS and must be skipped.
+		for _, i := range []int{0, 5, 7} {
+			assert.True(t, result.Steps[i].Skipped, "step %d should be skipped for UAS role", i)
+			assert.Nil(t, result.Steps[i].Error, "step %d must not error for UAS role", i)
+		}
+	})
+}
+
+// TestRunnerSkippedForeignSend_IgnoresAssertions ensures a foreign send step
+// that carries assertions does not fail the role: the step is skipped and its
+// assertions are not evaluated (there is no message context for this role).
+func TestRunnerSkippedForeignSend_IgnoresAssertions(t *testing.T) {
+	td := &types.TestDefinition{
+		Name:    "foreign-send-assert",
+		Timeout: 5 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "DUT", Type: types.ParticipantTypeDUT},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: []types.Step{
+			{
+				Index: 0, From: "DUT", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+				Assertions: []types.AssertRule{
+					{Domain: types.AssertSDP, Subject: "audio", Operator: types.AssertContains, Value: "PCMU"},
+				},
+			},
+		},
+	}
+
+	// Only UAC is controlled; the sole step is foreign to it.
+	result := New(td, map[string]endpoint.Endpoint{"UAC": endpoint.NewMock("UAC")}, nil).SkipForeignSteps().Run(context.Background())
+
+	require.True(t, result.Passed, "foreign send with assertion must not fail the role")
+	assert.True(t, result.Steps[0].Skipped, "foreign send should be skipped")
+	assert.Empty(t, result.Assertions, "skipped foreign send assertions must not be evaluated")
+
+	// Same for a foreign response step (neither end controlled).
+	td.Steps = []types.Step{{
+		Index: 0, From: "UAS", To: "DUT", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
+		Assertions: []types.AssertRule{
+			{Domain: types.AssertHeader, Subject: "Contact", Operator: types.AssertContains, Value: "example.com"},
+		},
+	}}
+	result = New(td, map[string]endpoint.Endpoint{"UAC": endpoint.NewMock("UAC")}, nil).SkipForeignSteps().Run(context.Background())
+
+	require.True(t, result.Passed, "foreign response with assertion must not fail the role")
+	assert.True(t, result.Steps[0].Skipped, "foreign response should be skipped")
+	assert.Empty(t, result.Assertions, "skipped foreign response assertions must not be evaluated")
+}
+
 func TestRunnerStepFailure(t *testing.T) {
 	td := &types.TestDefinition{
 		Name:    "failing-call",

@@ -262,7 +262,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 					// server calls accumulate for the endpoint's lifetime and a
 					// long run exhausts ports. The shared socket stays up.
 					defer func() { _ = s.Stop() }()
-					runner.New(td, map[string]endpoint.Endpoint{serverName: s}, variables.New()).Run(ctx)
+					runner.New(td, map[string]endpoint.Endpoint{serverName: s}, variables.New()).SkipForeignSteps().Run(ctx)
 				})
 			}
 
