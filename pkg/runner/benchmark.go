@@ -123,8 +123,41 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	// semaphore is already acquired on the calling goroutine side), so it
 	// accurately reflects the number of goroutines currently running calls.
 	var inFlight int64
+	// dispatchedTotal mirrors dispatched so the per-second sampler can read it
+	// atomically (dispatched itself is single-goroutine and un-atomic).
+	var dispatchedTotal int64
 
 	start := time.Now()
+
+	// Per-second sampler: snapshot cumulative counters every second so the
+	// report exposes the steady-state window (achieved/successful CPS,
+	// in-flight, transport failures) rather than only an aggregate that may
+	// spike then collapse. series is owned solely by this goroutine until
+	// sampleFinished closes, then by the caller — no lock needed.
+	var series []report.TimeSample
+	sampleDone := make(chan struct{})
+	sampleFinished := make(chan struct{})
+	go func() {
+		defer close(sampleFinished)
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-sampleDone:
+				return
+			case <-t.C:
+				_, succ, fail, xf := agg.Snapshot()
+				series = append(series, report.TimeSample{
+					Elapsed:    time.Since(start), // real elapsed, tick-drop safe
+					Dispatched: int(atomic.LoadInt64(&dispatchedTotal)),
+					Succeeded:  succ,
+					Failed:     fail,
+					XportFail:  xf,
+					InFlight:   int(atomic.LoadInt64(&inFlight)),
+				})
+			}
+		}
+	}()
 
 	// Duration gates the dispatch window. When Duration is 0 the run is
 	// count-gated (bc.Calls), so use a plain cancellable context with no
@@ -160,6 +193,7 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 			goto done
 		}
 		dispatched++
+		atomic.AddInt64(&dispatchedTotal, 1)
 
 		// Increment inFlight while still on the dispatch goroutine, so the
 		// count is stable before the worker goroutine starts executing.
@@ -187,12 +221,40 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	}
 
 done:
+	// Stop the sampler before touching series ourselves, then snapshot.
+	close(sampleDone)
+	<-sampleFinished // sampler has stopped touching series
+
+	snap := func() report.TimeSample {
+		_, succ, fail, xf := agg.Snapshot()
+		return report.TimeSample{
+			Elapsed:    time.Since(start),
+			Dispatched: int(atomic.LoadInt64(&dispatchedTotal)),
+			Succeeded:  succ,
+			Failed:     fail,
+			XportFail:  xf,
+			InFlight:   int(atomic.LoadInt64(&inFlight)),
+		}
+	}
+
+	// Boundary sample at the end of dispatch, BEFORE draining: in-flight is
+	// still at load, so the series has a full-concurrency sample at the window
+	// edge even if the last ticker was coalesced/dropped.
+	series = append(series, snap())
+
 	// Wait for all in-flight workers to finish by filling the semaphore.
 	for i := 0; i < concurrency; i++ {
 		sem <- struct{}{}
 	}
 
-	return agg.Result(br.td.Name, cps, concurrency, time.Since(start))
+	// Post-drain sample: calls that completed during the drain finish after the
+	// last tick, so without this the series tail (and the aggregate-vs-series
+	// reconciliation) would undercount. Its InFlight is ~0, marking the drain.
+	series = append(series, snap())
+
+	res := agg.Result(br.td.Name, cps, concurrency, time.Since(start))
+	res.TimeSeries = series
+	return res
 }
 
 // executeCall creates ephemeral endpoints via the factory, runs the test

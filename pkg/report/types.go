@@ -96,6 +96,11 @@ type BenchmarkResult struct {
 
 	RampProfile []RampPoint
 
+	// TimeSeries is a per-second snapshot of cumulative counters over the run,
+	// exposing the steady-state window: aggregate numbers hide a run that
+	// spikes then collapses.
+	TimeSeries []TimeSample
+
 	// Media sampling results (diagnostic, non-gating).
 	MediaSampled int
 	MediaPassed  int
@@ -106,4 +111,19 @@ type BenchmarkResult struct {
 type RampPoint struct {
 	Elapsed time.Duration
 	CPS     float64
+}
+
+// TimeSample is a ~1-second snapshot of the benchmark's cumulative counters.
+// Elapsed is the ACTUAL wall-clock time since start at the snapshot (not an
+// assumed tick index) — Go's ticker coalesces ticks when the sampler is delayed
+// under load, so rates must be computed over the real interval between samples.
+// Per-second rates (dispatch/success/timeout) are derived at render from
+// consecutive samples; InFlight is the instantaneous in-flight call count.
+type TimeSample struct {
+	Elapsed    time.Duration
+	Dispatched int
+	Succeeded  int
+	Failed     int
+	XportFail  int // transport failures (dial/timeout/refused) — the drop signal
+	InFlight   int
 }

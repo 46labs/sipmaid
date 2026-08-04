@@ -56,5 +56,28 @@ func RenderBenchmark(r BenchmarkResult) string {
 		b.WriteString("\n*Media sampling is diagnostic — failures do not affect the overall pass/fail threshold.*\n")
 	}
 
+	if len(r.TimeSeries) > 0 {
+		b.WriteString("\n## Per-second\n\n")
+		b.WriteString("| t(s) | disp/s | ok/s | xport-fail/s | in-flight |\n")
+		b.WriteString("|------|--------|------|--------------|-----------|\n")
+		var prev TimeSample
+		for _, s := range r.TimeSeries {
+			// Rate over the ACTUAL interval since the previous sample, so a
+			// coalesced tick (multi-second gap) reports a true per-second rate
+			// instead of collapsing several seconds into one inflated row.
+			dt := (s.Elapsed - prev.Elapsed).Seconds()
+			if dt <= 0 {
+				dt = 1
+			}
+			fmt.Fprintf(&b, "| %.0f | %.0f | %.0f | %.0f | %d |\n",
+				s.Elapsed.Seconds(),
+				float64(s.Dispatched-prev.Dispatched)/dt,
+				float64(s.Succeeded-prev.Succeeded)/dt,
+				float64(s.XportFail-prev.XportFail)/dt,
+				s.InFlight)
+			prev = s
+		}
+	}
+
 	return b.String()
 }

@@ -18,6 +18,11 @@ type StatsAggregator struct {
 	mediaSampled int
 	mediaPassed  int
 	mediaFailed  int
+	// Running counters maintained on Record so the per-second sampler's
+	// Snapshot is O(1) rather than rescanning results each tick.
+	nSuccess   int
+	nFailed    int
+	nXportFail int // FailCategoryTransport: dial/refused/timeout — the drop signal
 }
 
 // NewStatsAggregator returns a StatsAggregator with the given pass threshold
@@ -30,7 +35,25 @@ func NewStatsAggregator(threshold float64) *StatsAggregator {
 func (a *StatsAggregator) Record(r report.CallResult) {
 	a.mu.Lock()
 	a.results = append(a.results, r)
+	if r.Passed {
+		a.nSuccess++
+	} else {
+		a.nFailed++
+		if r.Category == report.FailCategoryTransport {
+			a.nXportFail++ // dial/timeout/refused — network-level drop signal
+		}
+	}
 	a.mu.Unlock()
+}
+
+// Snapshot returns the current cumulative counts without finalizing the run.
+// Safe for concurrent use — the per-second sampler calls it each tick.
+// xportFail counts transport failures (dial/timeout/refused), not timeouts
+// specifically — the category does not distinguish them.
+func (a *StatsAggregator) Snapshot() (total, successful, failed, xportFail int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.results), a.nSuccess, a.nFailed, a.nXportFail
 }
 
 // RecordMediaSample records a media sampling result. Safe for concurrent use.
