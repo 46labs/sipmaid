@@ -126,4 +126,11 @@ type TimeSample struct {
 	Failed     int
 	XportFail  int // transport failures (dial/timeout/refused) — the drop signal
 	InFlight   int
+	// Host kernel-net counters (Linux; 0 when unavailable): UDPDrops is
+	// cumulative UDP receive-buffer-overrun drops (snmp Udp:RcvbufErrors — the
+	// "SIP dropped because the socket wasn't read fast enough" signal, NOT
+	// summed with InErrors which counts the same drop again), Conntrack the
+	// instantaneous nf_conntrack table occupancy.
+	UDPDrops  int
+	Conntrack int
 }

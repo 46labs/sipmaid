@@ -56,12 +56,14 @@ func RenderBenchmark(r BenchmarkResult) string {
 		b.WriteString("\n*Media sampling is diagnostic — failures do not affect the overall pass/fail threshold.*\n")
 	}
 
-	if len(r.TimeSeries) > 0 {
+	if len(r.TimeSeries) > 1 {
+		// Index 0 is the t=0 baseline (see the sampler): use it as the initial
+		// delta reference and render from the first real sample onward.
 		b.WriteString("\n## Per-second\n\n")
-		b.WriteString("| t(s) | disp/s | ok/s | xport-fail/s | in-flight |\n")
-		b.WriteString("|------|--------|------|--------------|-----------|\n")
-		var prev TimeSample
-		for _, s := range r.TimeSeries {
+		b.WriteString("| t(s) | disp/s | ok/s | xport-fail/s | in-flight | udp-drop/s | conntrack |\n")
+		b.WriteString("|------|--------|------|--------------|-----------|------------|-----------|\n")
+		prev := r.TimeSeries[0]
+		for _, s := range r.TimeSeries[1:] {
 			// Rate over the ACTUAL interval since the previous sample, so a
 			// coalesced tick (multi-second gap) reports a true per-second rate
 			// instead of collapsing several seconds into one inflated row.
@@ -69,12 +71,14 @@ func RenderBenchmark(r BenchmarkResult) string {
 			if dt <= 0 {
 				dt = 1
 			}
-			fmt.Fprintf(&b, "| %.0f | %.0f | %.0f | %.0f | %d |\n",
+			fmt.Fprintf(&b, "| %.0f | %.0f | %.0f | %.0f | %d | %.0f | %d |\n",
 				s.Elapsed.Seconds(),
 				float64(s.Dispatched-prev.Dispatched)/dt,
 				float64(s.Succeeded-prev.Succeeded)/dt,
 				float64(s.XportFail-prev.XportFail)/dt,
-				s.InFlight)
+				s.InFlight,
+				float64(s.UDPDrops-prev.UDPDrops)/dt,
+				s.Conntrack)
 			prev = s
 		}
 	}

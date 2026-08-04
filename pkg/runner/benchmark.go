@@ -134,7 +134,16 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	// in-flight, transport failures) rather than only an aggregate that may
 	// spike then collapse. series is owned solely by this goroutine until
 	// sampleFinished closes, then by the caller — no lock needed.
-	var series []report.TimeSample
+	//
+	// Seed a t=0 baseline holding the current host-net counters so the first
+	// real sample's per-second deltas of cumulative-since-boot counters (UDP
+	// errors) and levels (conntrack) are correct rather than showing the
+	// boot-total as a spike. The render treats index 0 as the baseline.
+	baseHN := readHostNet()
+	series := []report.TimeSample{{
+		UDPDrops:  baseHN.udpRcvbufErrors,
+		Conntrack: baseHN.conntrack,
+	}}
 	sampleDone := make(chan struct{})
 	sampleFinished := make(chan struct{})
 	go func() {
@@ -147,6 +156,7 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 				return
 			case <-t.C:
 				_, succ, fail, xf := agg.Snapshot()
+				hn := readHostNet()
 				series = append(series, report.TimeSample{
 					Elapsed:    time.Since(start), // real elapsed, tick-drop safe
 					Dispatched: int(atomic.LoadInt64(&dispatchedTotal)),
@@ -154,6 +164,8 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 					Failed:     fail,
 					XportFail:  xf,
 					InFlight:   int(atomic.LoadInt64(&inFlight)),
+					UDPDrops:   hn.udpRcvbufErrors,
+					Conntrack:  hn.conntrack,
 				})
 			}
 		}
@@ -227,6 +239,7 @@ done:
 
 	snap := func() report.TimeSample {
 		_, succ, fail, xf := agg.Snapshot()
+		hn := readHostNet()
 		return report.TimeSample{
 			Elapsed:    time.Since(start),
 			Dispatched: int(atomic.LoadInt64(&dispatchedTotal)),
@@ -234,6 +247,8 @@ done:
 			Failed:     fail,
 			XportFail:  xf,
 			InFlight:   int(atomic.LoadInt64(&inFlight)),
+			UDPDrops:   hn.udpRcvbufErrors,
+			Conntrack:  hn.conntrack,
 		}
 	}
 
