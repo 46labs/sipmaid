@@ -73,7 +73,17 @@ Deferred until measurement proves they bind: full event-loop FSM, custom SIP par
 - **UDP-only stress target.** TCP/TLS outbound-port wall out of scope.
 - **Hold preservation is runner-side** (`stripMediaSteps` preserves duration), not a new DSL wait step.
 - **Attribution requires CPU pinning** (harness vs DUT on separate cores) and a UDP-drop/kernel-net instrumentation set, not just conntrack + per-process CPU.
-- **Pass gate is a per-second steady-state time series**, not an aggregate.
+- **Pass gate is a per-second steady-state time series**, not an aggregate. The
+  per-second series itself (achieved/successful CPS, in-flight, transport
+  failures) ships now and exposes the steady-state window. The *automated*
+  PASS/FAIL verdict drawn from it is a deferred follow-up with an explicit,
+  committed policy — proposed: **≥95% of seconds hold target CPS+concurrency at
+  ≥threshold success with no >2s contiguous gap below target.** Rationale: the
+  throughput signal is inherently jittery (semaphore-gated dispatch, hold-lagged
+  completions), so distinguishing jitter from a real dip is a *policy* choice,
+  not a provably-correct function; any single rule has a counterexample. Until
+  the policy lands, "sustained" is judged from the shipped series by eye or an
+  external script.
 - **"Beat SIPp" is a non-gating baseline**, not a success criterion.
 - **Media gating + timer conversion are Phase 1** (known-structural); sharding/role-plans are Phase 3 (data-gated).
 - **Per-call media isolation stays deferred.**
