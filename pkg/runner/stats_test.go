@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -151,4 +152,99 @@ func TestStatsAggregator_PeakConcurrency(t *testing.T) {
 	if res.PeakConc != 7 {
 		t.Errorf("PeakConc = %d, want 7", res.PeakConc)
 	}
+}
+
+// TestStatsAggregator_FailureDetails covers the diagnostic histogram behind
+// each category count: ranking, deterministic tie-break, empty-detail handling,
+// and the distinct-key cap that keeps a high-cardinality run bounded.
+func TestStatsAggregator_FailureDetails(t *testing.T) {
+	tests := []struct {
+		name    string
+		results []report.CallResult
+		cat     report.FailCategory
+		want    []report.FailDetail
+	}{
+		{
+			name: "ordered by count descending",
+			results: []report.CallResult{
+				{Category: report.FailCategorySIP, Detail: "rare"},
+				{Category: report.FailCategorySIP, Detail: "common"},
+				{Category: report.FailCategorySIP, Detail: "common"},
+				{Category: report.FailCategorySIP, Detail: "common"},
+			},
+			cat: report.FailCategorySIP,
+			want: []report.FailDetail{
+				{Detail: "common", Count: 3},
+				{Detail: "rare", Count: 1},
+			},
+		},
+		{
+			name: "equal counts tie-break on message",
+			results: []report.CallResult{
+				{Category: report.FailCategorySIP, Detail: "zulu"},
+				{Category: report.FailCategorySIP, Detail: "alpha"},
+			},
+			cat: report.FailCategorySIP,
+			want: []report.FailDetail{
+				{Detail: "alpha", Count: 1},
+				{Detail: "zulu", Count: 1},
+			},
+		},
+		{
+			name: "empty details are not tracked",
+			results: []report.CallResult{
+				{Category: report.FailCategorySIP, Detail: ""},
+				{Category: report.FailCategorySIP, Detail: "real"},
+			},
+			cat:  report.FailCategorySIP,
+			want: []report.FailDetail{{Detail: "real", Count: 1}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agg := NewStatsAggregator(100.0)
+			for _, r := range tt.results {
+				r.Passed = false
+				agg.Record(r)
+			}
+			got := agg.Result("t", 1, 1, time.Second).FailureDetails[tt.cat]
+			if len(got) != len(tt.want) {
+				t.Fatalf("got %d details %+v, want %d", len(got), got, len(tt.want))
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("detail[%d] = %+v, want %+v", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+
+	t.Run("distinct keys are capped", func(t *testing.T) {
+		agg := NewStatsAggregator(100.0)
+		// Every message unique — without the cap this grows one entry per call.
+		for i := range maxDistinctDetails * 3 {
+			agg.Record(report.CallResult{
+				Passed:   false,
+				Category: report.FailCategorySIP,
+				Detail:   "unique-" + strconv.Itoa(i),
+			})
+		}
+		res := agg.Result("t", 1, 1, time.Second)
+		if got := len(res.FailureDetails[report.FailCategorySIP]); got != maxDistinctDetails {
+			t.Errorf("tracked %d distinct details, want cap of %d", got, maxDistinctDetails)
+		}
+		// The category total must still count every failed call.
+		if got := res.Failures[report.FailCategorySIP]; got != maxDistinctDetails*3 {
+			t.Errorf("category count = %d, want %d — the cap must not lose calls", got, maxDistinctDetails*3)
+		}
+	})
+
+	t.Run("no failures yields no details map", func(t *testing.T) {
+		agg := NewStatsAggregator(100.0)
+		agg.Record(report.CallResult{Passed: true, Duration: time.Millisecond})
+		if res := agg.Result("t", 1, 1, time.Second); res.FailureDetails != nil {
+			t.Errorf("FailureDetails = %+v, want nil on a clean run", res.FailureDetails)
+		}
+	})
 }

@@ -90,6 +90,7 @@ func (a *StatsAggregator) Result(name string, cpsTarget, concurrency int, durati
 	total := len(results)
 	successful := 0
 	failures := make(map[report.FailCategory]int)
+	detailHist := make(map[report.FailCategory]map[string]int)
 
 	var durations []time.Duration
 	for _, r := range results {
@@ -97,6 +98,7 @@ func (a *StatsAggregator) Result(name string, cpsTarget, concurrency int, durati
 			successful++
 		} else {
 			failures[r.Category]++
+			recordDetail(detailHist, r.Category, r.Detail)
 		}
 		durations = append(durations, r.Duration)
 	}
@@ -130,12 +132,62 @@ func (a *StatsAggregator) Result(name string, cpsTarget, concurrency int, durati
 		CPSAchieved:  cpsAchieved,
 		Concurrency:  concurrency,
 		PeakConc:     peakConc,
-		Latency:      latency,
-		Failures:     failures,
+		Latency:        latency,
+		Failures:       failures,
+		FailureDetails: rankDetails(detailHist),
 		MediaSampled: a.mediaSampled,
 		MediaPassed:  a.mediaPassed,
 		MediaFailed:  a.mediaFailed,
 	}
+}
+
+// maxDistinctDetails bounds how many distinct messages are tracked per failure
+// category. Details are raw error strings and can embed per-call addresses or
+// ports, so an unlucky run could otherwise grow one map entry per call. Past
+// the cap, calls still count toward the category total (report.Failures) and
+// toward already-tracked messages; only new distinct strings are dropped. The
+// cap is well above the handful of failure modes a real run exhibits.
+const maxDistinctDetails = 32
+
+// recordDetail increments the histogram for one failed call, honoring the
+// distinct-key cap. Empty details are ignored — the category count already
+// carries the call.
+func recordDetail(hist map[report.FailCategory]map[string]int, cat report.FailCategory, detail string) {
+	if detail == "" {
+		return
+	}
+	byDetail := hist[cat]
+	if byDetail == nil {
+		byDetail = make(map[string]int)
+		hist[cat] = byDetail
+	}
+	if _, seen := byDetail[detail]; !seen && len(byDetail) >= maxDistinctDetails {
+		return
+	}
+	byDetail[detail]++
+}
+
+// rankDetails flattens the histogram into per-category slices ordered by count
+// descending, then message ascending so equal counts render deterministically.
+func rankDetails(hist map[report.FailCategory]map[string]int) map[report.FailCategory][]report.FailDetail {
+	if len(hist) == 0 {
+		return nil
+	}
+	out := make(map[report.FailCategory][]report.FailDetail, len(hist))
+	for cat, byDetail := range hist {
+		details := make([]report.FailDetail, 0, len(byDetail))
+		for d, n := range byDetail {
+			details = append(details, report.FailDetail{Detail: d, Count: n})
+		}
+		sort.Slice(details, func(i, j int) bool {
+			if details[i].Count != details[j].Count {
+				return details[i].Count > details[j].Count
+			}
+			return details[i].Detail < details[j].Detail
+		})
+		out[cat] = details
+	}
+	return out
 }
 
 // computeLatency returns LatencyStats for the given slice of durations.
