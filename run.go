@@ -1,6 +1,7 @@
 package sipmaid
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -128,7 +129,8 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 	hasFailure := false
 	var asyncSetupErr error
 
-	for _, path := range files {
+	for _, f := range files {
+		path := f.path
 		data, err := os.ReadFile(path)
 		if err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
@@ -138,6 +140,21 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 
 		td, err := parser.Parse(string(data))
 		if err != nil {
+			// A directory of scenarios normally also holds prose markdown (a
+			// README). Carrying no Mermaid content at all makes it not-a-test,
+			// so skip it rather than failing the whole run. Naming the file
+			// explicitly still reports the error — that is a user mistake.
+			//
+			// The skip is narrow and loud on purpose. A scenario whose fence is
+			// mistyped ("```mermai") also fails to parse, and silently dropping
+			// THAT would turn a broken test into a green suite — the same
+			// false-green this branch exists to avoid in the other direction.
+			// isProseMarkdown keeps such a file in the failure path, and the
+			// skip that does happen is printed so it is never invisible.
+			if f.fromDir && errors.Is(err, parser.ErrNoMermaidBlock) && isProseMarkdown(data) {
+				_, _ = fmt.Fprintf(cfg.output, "— %s: skipped (no mermaid block)\n", path)
+				continue
+			}
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
 			hasFailure = true
 			continue
@@ -694,9 +711,27 @@ func callTeardown(ctx context.Context, setupFn setup.Func, td *types.TestDefinit
 	return fn.Teardown(ctx)
 }
 
+// collectedFile is one discovered test file. fromDir records whether it came
+// from expanding a directory argument rather than being named on the command
+// line — the run loop uses that to decide whether a non-scenario `.md` (a
+// README sitting next to the tests) is a skip or a failure.
+type collectedFile struct {
+	path    string
+	fromDir bool
+}
+
+// isProseMarkdown reports whether a file that failed to yield a Mermaid block
+// is plain documentation rather than a scenario someone got wrong. A scenario
+// always names the diagram type, so the absence of "sequenceDiagram" anywhere
+// in the file is the signal: a mistyped fence, a truncated file, or a bad
+// indent all leave that word behind and stay in the failure path.
+func isProseMarkdown(data []byte) bool {
+	return !bytes.Contains(data, []byte("sequenceDiagram"))
+}
+
 // collectFiles expands directories to *.md files and returns all file paths.
-func collectFiles(args []string) ([]string, error) {
-	var files []string
+func collectFiles(args []string) ([]collectedFile, error) {
+	var files []collectedFile
 
 	for _, arg := range args {
 		info, err := os.Stat(arg)
@@ -709,9 +744,11 @@ func collectFiles(args []string) ([]string, error) {
 			if err != nil {
 				return nil, fmt.Errorf("glob failed for %s: %w", arg, err)
 			}
-			files = append(files, matches...)
+			for _, m := range matches {
+				files = append(files, collectedFile{path: m, fromDir: true})
+			}
 		} else {
-			files = append(files, arg)
+			files = append(files, collectedFile{path: arg})
 		}
 	}
 

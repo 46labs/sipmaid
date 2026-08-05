@@ -1,10 +1,12 @@
 package sipmaid
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +30,108 @@ func TestApplyBenchmarkOverrides(t *testing.T) {
 	if td.Benchmark.CPS != 10 || td.Benchmark.Calls != 500 || td.Benchmark.Duration != time.Minute {
 		t.Errorf("unexpected override result: %+v", td.Benchmark)
 	}
+}
+
+// TestCollectFiles_MarksDirectoryDiscovery checks that files expanded from a
+// directory argument are flagged fromDir while explicitly named files are not.
+// The flag is what lets Run skip a prose README sitting next to the scenarios
+// without also swallowing a typo'd path the user typed.
+func TestCollectFiles_MarksDirectoryDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	inDir := filepath.Join(dir, "a.md")
+	if err := os.WriteFile(inDir, []byte("x"), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	named := filepath.Join(t.TempDir(), "b.md")
+	if err := os.WriteFile(named, []byte("x"), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	tests := []struct {
+		name        string
+		args        []string
+		wantPath    string
+		wantFromDir bool
+	}{
+		{name: "directory argument", args: []string{dir}, wantPath: inDir, wantFromDir: true},
+		{name: "explicit file argument", args: []string{named}, wantPath: named, wantFromDir: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := collectFiles(tt.args)
+			if err != nil {
+				t.Fatalf("collectFiles: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("got %d files, want 1: %+v", len(got), got)
+			}
+			if got[0].path != tt.wantPath || got[0].fromDir != tt.wantFromDir {
+				t.Errorf("got %+v, want {path:%s fromDir:%v}", got[0], tt.wantPath, tt.wantFromDir)
+			}
+		})
+	}
+}
+
+// TestRun_ProseMarkdownInDirectory guards the e2e suites: e2e/tests/ and
+// e2e/bench/ each hold a README.md alongside the scenarios, and the runner
+// globs *.md. Before the fromDir skip, that README parsed as a broken test and
+// forced a non-zero exit no matter how the real scenarios did.
+func TestRun_ProseMarkdownInDirectory(t *testing.T) {
+	dir := t.TempDir()
+	readme := filepath.Join(dir, "README.md")
+	if err := os.WriteFile(readme, []byte("# Docs\n\nProse, not a scenario.\n"), 0644); err != nil {
+		t.Fatalf("write readme: %v", err)
+	}
+
+	origCwd, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(origCwd) })
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	t.Run("skipped when discovered via directory", func(t *testing.T) {
+		var out bytes.Buffer
+		if err := Run(context.Background(), []string{dir}, WithOutput(&out)); err != nil {
+			t.Errorf("prose markdown must not fail a directory run: %v", err)
+		}
+		// Skipped, but reported — an invisible skip is how a dropped test hides.
+		if !strings.Contains(out.String(), "skipped (no mermaid block)") {
+			t.Errorf("skip was not reported: %q", out.String())
+		}
+		if strings.Contains(out.String(), "✗") {
+			t.Errorf("README reported as a failure in directory mode: %q", out.String())
+		}
+	})
+
+	t.Run("a mistyped fence still fails the run", func(t *testing.T) {
+		// The skip must not swallow a real scenario someone got wrong: a bad
+		// fence yields the same parse error as prose, but the file plainly
+		// wants to be a test. Silently dropping it is a false-green suite.
+		broken := filepath.Join(dir, "broken.md")
+		if err := os.WriteFile(broken, []byte("```mermai\nsequenceDiagram\n  A->>B: INVITE\n```\n"), 0644); err != nil {
+			t.Fatalf("write broken: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(broken) })
+
+		var out bytes.Buffer
+		if err := Run(context.Background(), []string{dir}, WithOutput(&out)); err == nil {
+			t.Error("a scenario that fails to parse must fail the directory run")
+		}
+		if !strings.Contains(out.String(), "broken.md") {
+			t.Errorf("broken scenario not reported: %q", out.String())
+		}
+	})
+
+	t.Run("reported when named explicitly", func(t *testing.T) {
+		var out bytes.Buffer
+		if err := Run(context.Background(), []string{readme}, WithOutput(&out)); err == nil {
+			t.Error("explicitly naming a non-scenario file must fail")
+		}
+		if !strings.Contains(out.String(), "no mermaid block") {
+			t.Errorf("missing diagnostic for explicit non-scenario file: %q", out.String())
+		}
+	})
 }
 
 // TestRun_NoSetup_DoesNotPanic guards against the setupResult nil-pointer
