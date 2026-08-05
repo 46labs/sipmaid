@@ -6,6 +6,30 @@ import (
 	"strings"
 )
 
+// maxRenderedDetails caps how many distinct messages are printed per failure
+// category. The tail is summarized as a count so a run with many one-off errors
+// stays readable without hiding that the tail exists.
+const maxRenderedDetails = 3
+
+// maxDetailLen truncates a single detail so one long error string cannot blow
+// out the table width. Generous enough to keep the informative head of a
+// transport or SIP error.
+const maxDetailLen = 160
+
+// escapeCell makes an arbitrary error string safe for a markdown table cell:
+// pipes would split the row and newlines would end it.
+func escapeCell(s string) string {
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "|", "\\|")
+	// Count runes, not bytes: a byte-slice cut can land mid-rune and emit a
+	// replacement char.
+	if r := []rune(s); len(r) > maxDetailLen {
+		s = string(r[:maxDetailLen]) + "…"
+	}
+	return s
+}
+
 func RenderBenchmark(r BenchmarkResult) string {
 	var b strings.Builder
 
@@ -33,8 +57,8 @@ func RenderBenchmark(r BenchmarkResult) string {
 
 	if len(r.Failures) > 0 {
 		b.WriteString("\n## Failures\n\n")
-		b.WriteString("| Category | Count |\n")
-		b.WriteString("|----------|-------|\n")
+		b.WriteString("| Category | Count | Detail |\n")
+		b.WriteString("|----------|-------|--------|\n")
 
 		// Sort categories for deterministic output.
 		cats := make([]string, 0, len(r.Failures))
@@ -44,7 +68,26 @@ func RenderBenchmark(r BenchmarkResult) string {
 		sort.Strings(cats)
 
 		for _, cat := range cats {
-			fmt.Fprintf(&b, "| %s | %d |\n", cat, r.Failures[FailCategory(cat)])
+			c := FailCategory(cat)
+			details := r.FailureDetails[c]
+			if len(details) == 0 {
+				fmt.Fprintf(&b, "| %s | %d | — |\n", cat, r.Failures[c])
+				continue
+			}
+			// One row per distinct message, most frequent first. The category
+			// and its total appear once; continuation rows leave them blank so
+			// the grouping reads at a glance.
+			for i, d := range details {
+				if i >= maxRenderedDetails {
+					fmt.Fprintf(&b, "|  |  | …and %d more distinct |\n", len(details)-i)
+					break
+				}
+				if i == 0 {
+					fmt.Fprintf(&b, "| %s | %d | %d × %s |\n", cat, r.Failures[c], d.Count, escapeCell(d.Detail))
+					continue
+				}
+				fmt.Fprintf(&b, "|  |  | %d × %s |\n", d.Count, escapeCell(d.Detail))
+			}
 		}
 	}
 

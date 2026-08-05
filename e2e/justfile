@@ -25,6 +25,37 @@ test pattern='':
         ./e2e/.sipmaid run e2e/tests/{{pattern}}; \
     fi
 
+# Run benchmark scenarios under e2e/bench/. Kept out of `test` because these
+# are load ramps (minutes, not seconds) and the TLS ones are a known-failing
+# regression case — see e2e/bench/README.md.
+bench pattern='':
+    @docker compose -f e2e/compose.yaml ps --status running --quiet \
+        | grep -q . || docker compose -f e2e/compose.yaml up -d --wait
+    @docker compose -f e2e/compose.yaml exec -T opensips \
+        sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null \
+        || (echo "DUT not responding" && exit 1)
+    go build -o e2e/.sipmaid ./cmd/sipmaid
+    @if [ -z "{{pattern}}" ]; then \
+        ./e2e/.sipmaid run e2e/bench/; \
+    else \
+        ./e2e/.sipmaid run e2e/bench/{{pattern}}; \
+    fi
+
+# Run long-running scenarios under e2e/long/. Minutes per scenario, so kept
+# out of `test` — see e2e/long/README.md.
+long pattern='':
+    @docker compose -f e2e/compose.yaml ps --status running --quiet \
+        | grep -q . || docker compose -f e2e/compose.yaml up -d --wait
+    @docker compose -f e2e/compose.yaml exec -T opensips \
+        sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null \
+        || (echo "DUT not responding" && exit 1)
+    go build -o e2e/.sipmaid ./cmd/sipmaid
+    @if [ -z "{{pattern}}" ]; then \
+        ./e2e/.sipmaid run e2e/long/; \
+    else \
+        ./e2e/.sipmaid run e2e/long/{{pattern}}; \
+    fi
+
 # Tear the DUT down explicitly (named volumes too)
 down:
     docker compose -f e2e/compose.yaml down -v

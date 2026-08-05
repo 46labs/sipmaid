@@ -67,6 +67,13 @@ type CallResult struct {
 	Detail   string
 }
 
+// FailDetail is one distinct failure message within a category and the number
+// of calls that hit it.
+type FailDetail struct {
+	Detail string
+	Count  int
+}
+
 // LatencyStats holds latency percentiles.
 type LatencyStats struct {
 	P50 time.Duration
@@ -93,6 +100,12 @@ type BenchmarkResult struct {
 
 	Latency  LatencyStats
 	Failures map[FailCategory]int
+
+	// FailureDetails carries the distinct error messages behind each category
+	// count, most frequent first. The category alone ("sip: 179") says a
+	// benchmark broke but not why, which forces a temporary debug print into
+	// the runner every time a load failure needs diagnosing.
+	FailureDetails map[FailCategory][]FailDetail
 
 	RampProfile []RampPoint
 

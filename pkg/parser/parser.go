@@ -3,6 +3,7 @@
 package parser
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -33,6 +34,11 @@ func Parse(input string) (*types.TestDefinition, error) {
 
 // ---------- extractMermaidBlock ----------
 
+// ErrNoMermaidBlock reports that a file carries no Mermaid content at all — it
+// is prose, not a malformed scenario. Callers that expand a directory use it to
+// skip README-style siblings; a file named explicitly still surfaces the error.
+var ErrNoMermaidBlock = errors.New("no mermaid block found")
+
 // extractMermaidBlock finds the content inside a ```mermaid ... ``` fence.
 // If none is found but the input starts with "sequenceDiagram", it is treated
 // as raw Mermaid content. Otherwise an error is returned.
@@ -47,7 +53,7 @@ func extractMermaidBlock(input string) (string, error) {
 		if strings.HasPrefix(trimmed, "sequenceDiagram") {
 			return trimmed, nil
 		}
-		return "", fmt.Errorf("no mermaid block found")
+		return "", ErrNoMermaidBlock
 	}
 
 	// Move past the fence start line.
