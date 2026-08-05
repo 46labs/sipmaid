@@ -106,12 +106,20 @@ type call struct {
 	// drop-oldest). Both guarded by call.mu on the stash path.
 	incoming    chan incomingMsg
 	pendingMsgs []incomingMsg
+
+	// pendingTxNotify wakes waitForPendingTx when a server transaction is
+	// inserted into pendingTx, replacing a per-call 10ms poll ticker. Buffered
+	// (cap 1) with non-blocking send: a retained signal guarantees no missed
+	// wakeup between the pendingTx check and the wait, and a dropped send is
+	// harmless because the waiter re-checks pendingTx on wake.
+	pendingTxNotify chan struct{}
 }
 
 // newCall returns a call with its inbound channel initialized. The buffer size
 // matches the historical endpoint-level incoming channel.
 func newCall() *call {
 	return &call{
-		incoming: make(chan incomingMsg, 100),
+		incoming:        make(chan incomingMsg, 100),
+		pendingTxNotify: make(chan struct{}, 1),
 	}
 }

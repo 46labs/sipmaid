@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"math/rand/v2"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -20,8 +21,10 @@ const rampSteps = 20
 
 // CallFactory creates ephemeral endpoints for a single benchmark call.
 // from and to are the phone numbers for this call (empty string if no
-// NumberGenerator is configured).
-type CallFactory func(from, to string) (map[string]endpoint.Endpoint, error)
+// NumberGenerator is configured). withMedia is the per-call media-sampling
+// decision: when false the factory opens signaling-only calls (no per-call RTP
+// socket, no SDP offer) so the unsampled bulk does not exhaust ports.
+type CallFactory func(from, to string, withMedia bool) (map[string]endpoint.Endpoint, error)
 
 // NumberGenerator provides from/to number pairs for each call.
 type NumberGenerator interface {
@@ -121,8 +124,55 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	// semaphore is already acquired on the calling goroutine side), so it
 	// accurately reflects the number of goroutines currently running calls.
 	var inFlight int64
+	// dispatchedTotal mirrors dispatched so the per-second sampler can read it
+	// atomically (dispatched itself is single-goroutine and un-atomic).
+	var dispatchedTotal int64
 
 	start := time.Now()
+
+	// Per-second sampler: snapshot cumulative counters every second so the
+	// report exposes the steady-state window (achieved/successful CPS,
+	// in-flight, transport failures) rather than only an aggregate that may
+	// spike then collapse. series is owned solely by this goroutine until
+	// sampleFinished closes, then by the caller — no lock needed.
+	//
+	// Seed a t=0 baseline holding the current host-net counters so the first
+	// real sample's per-second deltas of cumulative-since-boot counters (UDP
+	// errors) and levels (conntrack) are correct rather than showing the
+	// boot-total as a spike. The render treats index 0 as the baseline.
+	baseHN := readHostNet()
+	series := []report.TimeSample{{
+		UDPDrops:  baseHN.udpRcvbufErrors,
+		Conntrack: baseHN.conntrack,
+	}}
+	sampleDone := make(chan struct{})
+	sampleFinished := make(chan struct{})
+	go func() {
+		defer close(sampleFinished)
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-sampleDone:
+				return
+			case <-t.C:
+				_, succ, fail, xf := agg.Snapshot()
+				hn := readHostNet()
+				series = append(series, report.TimeSample{
+					Elapsed:    time.Since(start), // real elapsed, tick-drop safe
+					Dispatched: int(atomic.LoadInt64(&dispatchedTotal)),
+					Succeeded:  succ,
+					Failed:     fail,
+					XportFail:  xf,
+					InFlight:   int(atomic.LoadInt64(&inFlight)),
+					UDPDrops:   hn.udpRcvbufErrors,
+					Conntrack:  hn.conntrack,
+					Goroutines: runtime.NumGoroutine(),
+					RSSMB:      selfRSSMB(),
+				})
+			}
+		}
+	}()
 
 	// Duration gates the dispatch window. When Duration is 0 the run is
 	// count-gated (bc.Calls), so use a plain cancellable context with no
@@ -158,6 +208,7 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 			goto done
 		}
 		dispatched++
+		atomic.AddInt64(&dispatchedTotal, 1)
 
 		// Increment inFlight while still on the dispatch goroutine, so the
 		// count is stable before the worker goroutine starts executing.
@@ -185,12 +236,45 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	}
 
 done:
+	// Stop the sampler before touching series ourselves, then snapshot.
+	close(sampleDone)
+	<-sampleFinished // sampler has stopped touching series
+
+	snap := func() report.TimeSample {
+		_, succ, fail, xf := agg.Snapshot()
+		hn := readHostNet()
+		return report.TimeSample{
+			Elapsed:    time.Since(start),
+			Dispatched: int(atomic.LoadInt64(&dispatchedTotal)),
+			Succeeded:  succ,
+			Failed:     fail,
+			XportFail:  xf,
+			InFlight:   int(atomic.LoadInt64(&inFlight)),
+			UDPDrops:   hn.udpRcvbufErrors,
+			Conntrack:  hn.conntrack,
+			Goroutines: runtime.NumGoroutine(),
+			RSSMB:      selfRSSMB(),
+		}
+	}
+
+	// Boundary sample at the end of dispatch, BEFORE draining: in-flight is
+	// still at load, so the series has a full-concurrency sample at the window
+	// edge even if the last ticker was coalesced/dropped.
+	series = append(series, snap())
+
 	// Wait for all in-flight workers to finish by filling the semaphore.
 	for i := 0; i < concurrency; i++ {
 		sem <- struct{}{}
 	}
 
-	return agg.Result(br.td.Name, cps, concurrency, time.Since(start))
+	// Post-drain sample: calls that completed during the drain finish after the
+	// last tick, so without this the series tail (and the aggregate-vs-series
+	// reconciliation) would undercount. Its InFlight is ~0, marking the drain.
+	series = append(series, snap())
+
+	res := agg.Result(br.td.Name, cps, concurrency, time.Since(start))
+	res.TimeSeries = series
+	return res
 }
 
 // executeCall creates ephemeral endpoints via the factory, runs the test
@@ -202,7 +286,7 @@ done:
 func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sampleMedia bool, agg *StatsAggregator) report.CallResult {
 	start := time.Now()
 
-	eps, err := br.callFactory(from, to)
+	eps, err := br.callFactory(from, to, sampleMedia)
 	if err != nil {
 		return report.CallResult{
 			Passed:   false,
@@ -236,10 +320,11 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 		vars.Set("call.duration", dur.String())
 	}
 
-	// Build a TD copy with media assertions conditionally stripped.
+	// Build a TD copy with media RTP work stripped (hold preserved) for
+	// unsampled calls; sampled calls run the full media step.
 	td := br.td
 	if !sampleMedia {
-		td = br.stripMediaSteps(td)
+		td = br.stripMediaWork(td)
 	}
 
 	result := New(td, eps, vars).SkipForeignSteps().Run(ctx)
@@ -334,15 +419,29 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
-// stripMediaSteps returns a shallow copy of the TD with media steps entirely
-// removed. Unsampled benchmark calls skip all media work (no playback,
-// recording, audio comparison, or media-duration waits).
-func (br *BenchmarkRunner) stripMediaSteps(td *types.TestDefinition) *types.TestDefinition {
+// stripMediaWork returns a shallow copy of the TD with the RTP work removed
+// from media steps but their HOLD preserved. Unsampled benchmark calls do no
+// playback, recording, audio comparison, or assertions — but a media step that
+// carries a Duration is neutered to a duration-only step, which executeMedia
+// honors as a plain no-RTP wait (runner.go: the len(plays)==0 && Duration>0
+// branch). Deleting the step entirely would collapse the call's hold, so
+// steady-state concurrency (= CPS × hold) would never build. A media step with
+// no duration has nothing to hold and is dropped.
+func (br *BenchmarkRunner) stripMediaWork(td *types.TestDefinition) *types.TestDefinition {
 	cp := *td
 	cp.Steps = make([]types.Step, 0, len(td.Steps))
 	for _, step := range td.Steps {
 		if step.Type == types.StepTypeMedia {
-			continue // skip entire media step
+			if step.Media != nil && step.Media.Duration > 0 {
+				// Keep only the hold: direction + duration, no play/record/
+				// verify/assertions. executeMedia then just waits it out.
+				step.Media = &types.MediaConfig{
+					Direction: step.Media.Direction,
+					Duration:  step.Media.Duration,
+				}
+				cp.Steps = append(cp.Steps, step)
+			}
+			continue
 		}
 		cp.Steps = append(cp.Steps, step)
 	}

@@ -96,6 +96,11 @@ type BenchmarkResult struct {
 
 	RampProfile []RampPoint
 
+	// TimeSeries is a per-second snapshot of cumulative counters over the run,
+	// exposing the steady-state window: aggregate numbers hide a run that
+	// spikes then collapses.
+	TimeSeries []TimeSample
+
 	// Media sampling results (diagnostic, non-gating).
 	MediaSampled int
 	MediaPassed  int
@@ -106,4 +111,31 @@ type BenchmarkResult struct {
 type RampPoint struct {
 	Elapsed time.Duration
 	CPS     float64
+}
+
+// TimeSample is a ~1-second snapshot of the benchmark's cumulative counters.
+// Elapsed is the ACTUAL wall-clock time since start at the snapshot (not an
+// assumed tick index) — Go's ticker coalesces ticks when the sampler is delayed
+// under load, so rates must be computed over the real interval between samples.
+// Per-second rates (dispatch/success/timeout) are derived at render from
+// consecutive samples; InFlight is the instantaneous in-flight call count.
+type TimeSample struct {
+	Elapsed    time.Duration
+	Dispatched int
+	Succeeded  int
+	Failed     int
+	XportFail  int // transport failures (dial/timeout/refused) — the drop signal
+	InFlight   int
+	// Host kernel-net counters (Linux; 0 when unavailable): UDPDrops is
+	// cumulative UDP receive-buffer-overrun drops (snmp Udp:RcvbufErrors — the
+	// "SIP dropped because the socket wasn't read fast enough" signal, NOT
+	// summed with InErrors which counts the same drop again), Conntrack the
+	// instantaneous nf_conntrack table occupancy.
+	UDPDrops  int
+	Conntrack int
+	// Harness self-health (for harness-vs-DUT attribution): Goroutines is the
+	// live goroutine count (≈ in-flight calls at the stress target), RSSMB the
+	// resident memory in MiB.
+	Goroutines int
+	RSSMB      int
 }

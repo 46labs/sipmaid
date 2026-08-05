@@ -1,6 +1,29 @@
 package endpoint
 
-import "testing"
+import (
+	"net"
+	"testing"
+)
+
+// TestOpenCall_MediaGating locks in the Phase-1 media-gating decision: an
+// unsampled (withMedia=false) call binds NO per-call RTP socket, which is what
+// keeps the benchmark's signaling-only bulk from exhausting ephemeral ports and
+// from attaching an SDP offer (the SDP-attach path gates on mediaSess != nil).
+// A sampled (withMedia=true) call still binds one.
+func TestOpenCall_MediaGating(t *testing.T) {
+	d := NewDiago("t")
+	d.mediaIP = net.ParseIP("127.0.0.1") // Start normally sets this; set directly for the unit test.
+
+	if s := d.OpenCall("default", false); s.c.mediaSess != nil {
+		t.Error("withMedia=false must not bind a per-call media session")
+	}
+
+	s := d.OpenCall("default", true)
+	if s.c.mediaSess == nil {
+		t.Fatal("withMedia=true must bind a per-call media session")
+	}
+	_ = s.c.mediaSess.Close()
+}
 
 func TestCallRegistry_RegisterResolveRemove(t *testing.T) {
 	d := NewDiago("t")
