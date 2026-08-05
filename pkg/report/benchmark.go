@@ -58,8 +58,9 @@ func RenderBenchmark(r BenchmarkResult) string {
 
 	if len(r.TimeSeries) > 1 {
 		// Index 0 is the t=0 baseline (see the sampler): use it as the initial
-		// delta reference and render from the first real sample onward.
-		b.WriteString("\n## Per-second\n\n")
+		// delta reference and render from the first real sample onward. Two
+		// tables so neither is too wide: load+host, then harness self-health.
+		b.WriteString("\n## Per-second (load + host)\n\n")
 		b.WriteString("| t(s) | disp/s | ok/s | xport-fail/s | in-flight | udp-drop/s | conntrack |\n")
 		b.WriteString("|------|--------|------|--------------|-----------|------------|-----------|\n")
 		prev := r.TimeSeries[0]
@@ -80,6 +81,13 @@ func RenderBenchmark(r BenchmarkResult) string {
 				float64(s.UDPDrops-prev.UDPDrops)/dt,
 				s.Conntrack)
 			prev = s
+		}
+
+		b.WriteString("\n## Per-second (harness)\n\n")
+		b.WriteString("| t(s) | goroutines | rss-mb |\n")
+		b.WriteString("|------|------------|--------|\n")
+		for _, s := range r.TimeSeries[1:] {
+			fmt.Fprintf(&b, "| %.0f | %d | %d |\n", s.Elapsed.Seconds(), s.Goroutines, s.RSSMB)
 		}
 	}
 

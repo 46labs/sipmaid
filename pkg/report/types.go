@@ -133,4 +133,9 @@ type TimeSample struct {
 	// instantaneous nf_conntrack table occupancy.
 	UDPDrops  int
 	Conntrack int
+	// Harness self-health (for harness-vs-DUT attribution): Goroutines is the
+	// live goroutine count (≈ in-flight calls at the stress target), RSSMB the
+	// resident memory in MiB.
+	Goroutines int
+	RSSMB      int
 }

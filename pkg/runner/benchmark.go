@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"math/rand/v2"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -166,6 +167,8 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 					InFlight:   int(atomic.LoadInt64(&inFlight)),
 					UDPDrops:   hn.udpRcvbufErrors,
 					Conntrack:  hn.conntrack,
+					Goroutines: runtime.NumGoroutine(),
+					RSSMB:      selfRSSMB(),
 				})
 			}
 		}
@@ -249,6 +252,8 @@ done:
 			InFlight:   int(atomic.LoadInt64(&inFlight)),
 			UDPDrops:   hn.udpRcvbufErrors,
 			Conntrack:  hn.conntrack,
+			Goroutines: runtime.NumGoroutine(),
+			RSSMB:      selfRSSMB(),
 		}
 	}
 
