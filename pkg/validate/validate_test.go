@@ -219,6 +219,43 @@ func TestBenchmarkStopCondition(t *testing.T) {
 	assert.Contains(t, rules, "benchmark_negative")
 }
 
+func TestBenchmarkTiers(t *testing.T) {
+	base := func(b *types.BenchmarkConfig) *types.TestDefinition {
+		return &types.TestDefinition{
+			Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
+			From:         &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1NXXNXXXXXX"},
+			To:           &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1NXXNXXXXXX"},
+			Benchmark:    b,
+		}
+	}
+	rulesOf := func(errs []Error) []string {
+		var rules []string
+		for _, e := range errs {
+			rules = append(rules, e.Rule)
+		}
+		return rules
+	}
+
+	// Ramp mode: tiers supply cps/duration, so no base cps/concurrency needed.
+	errs := Validate(base(&types.BenchmarkConfig{
+		Tiers: []types.RampTier{{CPS: 1000, Concurrency: 10000, Duration: 60 * time.Second}},
+	}))
+	rules := rulesOf(errs)
+	assert.NotContains(t, rules, "benchmark_required")
+	assert.NotContains(t, rules, "benchmark_stop_condition")
+	assert.NotContains(t, rules, "benchmark_tier")
+
+	// A tier missing duration is rejected.
+	errs = Validate(base(&types.BenchmarkConfig{Tiers: []types.RampTier{{CPS: 1000}}}))
+	assert.Contains(t, rulesOf(errs), "benchmark_tier")
+
+	// A tier with negative concurrency is rejected (not silently run at cps).
+	errs = Validate(base(&types.BenchmarkConfig{
+		Tiers: []types.RampTier{{CPS: 1000, Concurrency: -10000, Duration: 60 * time.Second}},
+	}))
+	assert.Contains(t, rulesOf(errs), "benchmark_tier")
+}
+
 func TestValidPatternChars(t *testing.T) {
 	td := &types.TestDefinition{
 		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},

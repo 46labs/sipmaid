@@ -178,20 +178,36 @@ func checkBenchmark(td *types.TestDefinition) []Error {
 	b := td.Benchmark
 	var errs []Error
 
-	// Required numeric fields.
-	if b.CPS <= 0 || b.Concurrency <= 0 {
-		errs = append(errs, Error{
-			Rule:    "benchmark_required",
-			Message: "benchmark requires cps and concurrency to be positive",
-		})
+	// Required numeric fields. Ramp mode takes CPS/concurrency from each tier,
+	// so the base fields are not required then — but every tier must be valid.
+	if len(b.Tiers) == 0 {
+		if b.CPS <= 0 || b.Concurrency <= 0 {
+			errs = append(errs, Error{
+				Rule:    "benchmark_required",
+				Message: "benchmark requires cps and concurrency to be positive",
+			})
+		}
+	} else {
+		for _, tier := range b.Tiers {
+			// Concurrency 0 means "unset → default to cps"; negative is invalid
+			// (BenchmarkRunner would silently treat it as unset, a different load).
+			if tier.CPS <= 0 || tier.Duration <= 0 || tier.Concurrency < 0 {
+				errs = append(errs, Error{
+					Rule:    "benchmark_tier",
+					Message: "each benchmark tier requires positive cps and duration, and non-negative concurrency",
+				})
+				break
+			}
+		}
 	}
 
 	// A stop condition is required: a positive duration or a positive call
 	// count. Either bounds the run; a count-only run has no wall-clock deadline.
-	if b.Duration <= 0 && b.Calls <= 0 {
+	// In ramp mode each tier carries its own duration, so tiers satisfy this.
+	if b.Duration <= 0 && b.Calls <= 0 && len(b.Tiers) == 0 {
 		errs = append(errs, Error{
 			Rule:    "benchmark_stop_condition",
-			Message: "benchmark requires a stop condition: positive duration or calls",
+			Message: "benchmark requires a stop condition: positive duration, calls, or tiers",
 		})
 	}
 

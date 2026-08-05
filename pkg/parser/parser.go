@@ -512,6 +512,12 @@ func applyConfigAttrs(td *types.TestDefinition, attrs []attribute) {
 		case "pass.threshold":
 			ensureBenchmark(td)
 			td.Benchmark.PassThreshold = atof(a.value)
+		case "tier":
+			ensureBenchmark(td)
+			// Append every @tier, even malformed ones — validation rejects a
+			// tier missing cps/duration rather than silently dropping the line
+			// (which would run fewer tiers than the author wrote).
+			td.Benchmark.Tiers = append(td.Benchmark.Tiers, parseTier(a.value))
 		case "from":
 			td.From = parseGenerateConfig(a.value)
 		case "to":
@@ -1036,6 +1042,38 @@ func parseRamp(value string) *types.RampConfig {
 		To:       to,
 		Duration: d,
 	}
+}
+
+// parseTier parses one `@tier cps=1000 concurrency=10000 duration=60s` line
+// into a RampTier. Missing/invalid cps or duration leave the field zero, which
+// validation rejects (benchmark_tier) — the tier is never silently dropped.
+func parseTier(value string) types.RampTier {
+	var t types.RampTier
+	for _, field := range strings.Fields(value) {
+		k, v, ok := strings.Cut(field, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "cps":
+			// strict parse: a present-but-malformed value stays 0 (not the
+			// lenient atoi's 0-coercion) so validation rejects it.
+			if n, err := strconv.Atoi(v); err == nil {
+				t.CPS = n
+			}
+		case "concurrency":
+			if n, err := strconv.Atoi(v); err == nil {
+				t.Concurrency = n
+			} else {
+				t.Concurrency = -1 // present but malformed → rejected as negative
+			}
+		case "duration":
+			if d, err := time.ParseDuration(v); err == nil {
+				t.Duration = d
+			}
+		}
+	}
+	return t
 }
 
 // ---------- parseDurationRange ----------

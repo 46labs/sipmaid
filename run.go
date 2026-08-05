@@ -285,14 +285,33 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				gen = g
 			}
 
-			br := runner.NewBenchmarkRunner(td, callFactory, gen)
-			benchResult := br.Run(ctx)
+			if len(td.Benchmark.Tiers) > 0 {
+				// Ramp mode: run each tier in sequence over the shared
+				// endpoints, stopping at the first that fails.
+				results := runner.RunRamp(ctx, td, callFactory, gen, td.Benchmark.Tiers, cfg.benchDuration)
+				_, _ = fmt.Fprint(cfg.output, report.RenderRamp(results, len(td.Benchmark.Tiers), ctx.Err() != nil))
+				// An incomplete ramp is a failure: it either hit a wall (a
+				// failing tier stops the loop) or was aborted. ctx.Err() also
+				// catches a cancel INSIDE the final tier, where the result count
+				// still equals the tier count but the last tier was cut short.
+				if len(results) != len(td.Benchmark.Tiers) || ctx.Err() != nil {
+					hasFailure = true
+				}
+				for _, r := range results {
+					if !r.Passed {
+						hasFailure = true
+					}
+				}
+			} else {
+				br := runner.NewBenchmarkRunner(td, callFactory, gen)
+				benchResult := br.Run(ctx)
 
-			md := report.RenderBenchmark(benchResult)
-			_, _ = fmt.Fprint(cfg.output, md)
+				md := report.RenderBenchmark(benchResult)
+				_, _ = fmt.Fprint(cfg.output, md)
 
-			if !benchResult.Passed {
-				hasFailure = true
+				if !benchResult.Passed {
+					hasFailure = true
+				}
 			}
 
 			// Tear down the shared endpoints (closes the sockets).

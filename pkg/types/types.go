@@ -416,13 +416,26 @@ type BenchmarkConfig struct {
 	CallDuration   *DurationRange
 	PassThreshold  float64
 	MediaSamplePct float64
+	// Tiers, when non-empty, runs the benchmark as a ramp: each tier is a fixed
+	// load level executed in sequence (settling between), stopping at the first
+	// tier that fails its threshold. Overrides the single CPS/Concurrency run.
+	Tiers []RampTier
 }
 
-// RampConfig defines a ramp-up profile for benchmark tests.
+// RampConfig defines a ramp-up profile for benchmark tests (a linear CPS climb
+// within a single run — distinct from Tiers, a sequence of fixed levels).
 type RampConfig struct {
 	From     int
 	To       int
 	Duration time.Duration
+}
+
+// RampTier is one load level in a benchmark ramp: dispatch at CPS with the
+// given concurrency cap for Duration, then move to the next tier.
+type RampTier struct {
+	CPS         int
+	Concurrency int
+	Duration    time.Duration
 }
 
 // DurationRange defines a min/max call duration range for benchmark tests.
