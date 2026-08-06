@@ -56,9 +56,27 @@ long pattern='':
         ./e2e/.sipmaid run e2e/long/{{pattern}}; \
     fi
 
+# Run resilience scenarios under e2e/resilience/. These need the adversarial
+# DUT (opensips-recycle, 5070/5071, 10s connection lifetime), which sits behind
+# a compose profile so it never starts for the smoke suite.
+resilience pattern='':
+    docker compose -f e2e/compose.yaml --profile resilience up -d --wait
+    @docker compose -f e2e/compose.yaml exec -T opensips-recycle \
+        sipsak -s sip:healthcheck@127.0.0.1:5070 >/dev/null \
+        || (echo "recycle DUT not responding" && exit 1)
+    go build -o e2e/.sipmaid ./cmd/sipmaid
+    @if [ -z "{{pattern}}" ]; then \
+        ./e2e/.sipmaid run e2e/resilience/; \
+    else \
+        ./e2e/.sipmaid run e2e/resilience/{{pattern}}; \
+    fi
+
 # Tear the DUT down explicitly (named volumes too)
 down:
-    docker compose -f e2e/compose.yaml down -v
+    # --profile resilience so the profiled adversarial DUT is torn down too.
+    # Without it that container keeps running, holds the opensips-certs volume
+    # open, and `down -v` silently leaves the volume behind.
+    docker compose -f e2e/compose.yaml --profile resilience down -v
 
 # Tail logs from both services
 logs:
