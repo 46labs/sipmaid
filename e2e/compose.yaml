@@ -26,11 +26,45 @@ services:
         condition: service_healthy
     volumes:
       - ./opensips/opensips.cfg:/etc/opensips/opensips.cfg:ro
+      - ./opensips/routes.cfg:/etc/opensips/routes.cfg:ro
       - ./opensips/entrypoint.sh:/entrypoint.sh:ro
       - opensips-certs:/etc/opensips/certs
     entrypoint: ["/entrypoint.sh"]
     healthcheck:
       test: ["CMD-SHELL", "sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null 2>&1"]
+      interval: 2s
+      timeout: 1s
+      retries: 15
+    restart: unless-stopped
+
+  # Adversarial DUT for the resilience lane: identical routing, but recycles
+  # TCP/TLS connections every 10s so a scenario can hold a dialog across a
+  # teardown. Listens on 5070/5071 so it never collides with the normal DUT,
+  # and sits behind a profile so `up -d` and the smoke suite never start it.
+  # Bring it up with: docker compose -f e2e/compose.yaml --profile resilience up -d --wait
+  opensips-recycle:
+    build: ./opensips
+    profiles: ["resilience"]
+    network_mode: host
+    user: "0:0"
+    depends_on:
+      rtpengine:
+        condition: service_healthy
+      # Also wait on the normal DUT, which shares the opensips-certs volume.
+      # The entrypoint generates the self-signed keypair when it is missing, so
+      # on a fresh volume two services starting together would race and could
+      # leave a half-written or mismatched cert. Ordering behind a healthy
+      # opensips means the certs already exist by the time this one boots.
+      opensips:
+        condition: service_healthy
+    volumes:
+      - ./opensips/opensips-recycle.cfg:/etc/opensips/opensips.cfg:ro
+      - ./opensips/routes.cfg:/etc/opensips/routes.cfg:ro
+      - ./opensips/entrypoint.sh:/entrypoint.sh:ro
+      - opensips-certs:/etc/opensips/certs
+    entrypoint: ["/entrypoint.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "sipsak -s sip:healthcheck@127.0.0.1:5070 >/dev/null 2>&1"]
       interval: 2s
       timeout: 1s
       retries: 15
