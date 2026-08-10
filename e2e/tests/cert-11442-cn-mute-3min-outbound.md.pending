@@ -20,6 +20,8 @@ sequenceDiagram
   %% mute PSTN) — needs scenario variants or stronger assertion
   %% (cn_generated on the muting side per cycle).
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAS->>DUT: INVITE
   DUT-->>UAS: 100 Trying
   DUT->>UAC: INVITE

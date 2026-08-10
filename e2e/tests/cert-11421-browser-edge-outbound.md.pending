@@ -19,6 +19,8 @@ sequenceDiagram
   %% SIP protocol shape; the real browser leg lives in a separate
   %% live-tenant smoke test outside the e2e DUT suite.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAS->>DUT: INVITE
   DUT-->>UAS: 100 Trying
   DUT->>UAC: INVITE

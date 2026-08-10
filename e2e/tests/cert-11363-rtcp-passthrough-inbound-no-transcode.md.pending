@@ -22,6 +22,8 @@ sequenceDiagram
   %% diago v0.28.0 writeRTCP constraint; that's acceptable for the
   %% trunk-passthrough cell.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE

@@ -19,6 +19,8 @@ sequenceDiagram
   %% responses via @branch annotation; (c) cluster-3 multi-branch
   %% disposition test pattern.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE

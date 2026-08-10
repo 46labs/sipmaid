@@ -16,6 +16,8 @@ sequenceDiagram
 
   %% PENDING: same as 11442; inbound.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE

@@ -21,6 +21,8 @@ sequenceDiagram
   %% RTCP; (c) cluster-5 #2 rtcp_terminated cross-leg check is
   %% shipped and expects SSRCs disjoint between legs.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE

@@ -20,6 +20,8 @@ sequenceDiagram
   %% early-media bidirectional flow doesn't break after the 200 OK
   %% transition.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAS->>DUT: INVITE
   DUT-->>UAS: 100 Trying
   DUT->>UAC: INVITE
