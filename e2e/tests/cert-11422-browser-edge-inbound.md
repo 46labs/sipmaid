@@ -13,16 +13,11 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING (probed 2026-07-08): passes in isolation but fails 3/3
-  %% in the full suite when run after cert-11418 — same TLS
-  %% connection-cache flake pattern (opensips holds a stale TCP
-  %% connection to the just-terminated UAS at :15063; new UAS
-  %% binds :15063 and opensips writes to the stale socket).
-  %% tcp_connection_lifetime=1 in opensips.cfg is already the
-  %% minimum. Fix belongs on a follow-up DUT branch — e.g. per-test
-  %% teardown that force-drops opensips's TLS connection pool, or a
-  %% short inter-test cooldown in the runner.
-  %% Browser UX gates are class D live/manual.
+  %% NOTE: was parked on a TLS connection-cache flake — passed in isolation,
+  %% failed 3/3 in-suite. Root-caused and fixed in v0.1.33/v0.1.34: the DUT
+  %% advertised 0.0.0.0, so sipgo pooled the client connection under a key its
+  %% read-loop cleanup never deleted and kept serving a dead handle. Now passes
+  %% inside a full `just -f e2e/justfile test` run.
   %% @timeout 5s
   %% @header From-User: +15551234567
   %% @header To-User: +18005551234

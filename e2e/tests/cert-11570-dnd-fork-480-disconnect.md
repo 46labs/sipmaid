@@ -13,11 +13,10 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING: needs (a) cluster-3 forking primitives for the N
-  %% provisional ringers; (b) ability to emit a 480 from one fork
-  %% branch after early media — sipmaid supports per-branch
-  %% responses via @branch annotation; (c) cluster-3 multi-branch
-  %% disposition test pattern.
+  %% COVERAGE: the DND fork flow (180 / 183 early media / 480 / ACK) passes end
+  %% to end. This scenario carries NO assertions yet, so it proves the message
+  %% sequence and nothing about content — the cell still wants per-branch
+  %% disposition assertions. Green means the flow works, not that it is covered.
   %% @timeout 5s
   %% @header From-User: +15551234567
   %% @header To-User: +18005551234
