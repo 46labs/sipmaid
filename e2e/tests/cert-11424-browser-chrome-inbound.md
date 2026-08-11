@@ -13,11 +13,9 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING (probed 2026-07-08): same TLS connection-cache flake
-  %% as cert-11422 — passes in isolation, fails when preceded in
-  %% the suite by another TLS+SRTP test on the same ports. Fix
-  %% belongs on a follow-up DUT/runner cooldown branch.
-  %% Chrome UX gates are class D live/manual.
+  %% NOTE: was parked on the same TLS connection-cache flake as cert-11422.
+  %% Root-caused and fixed in v0.1.33/v0.1.34 (DUT advertised 0.0.0.0, so the
+  %% pooled connection was never evicted). Now passes inside a full suite run.
   %% @timeout 5s
   %% @header From-User: +15551234567
   %% @header To-User: +18005551234

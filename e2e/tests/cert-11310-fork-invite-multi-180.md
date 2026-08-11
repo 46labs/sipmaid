@@ -13,15 +13,11 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING: sipmaid cluster-3 has the forking primitive (@branch
-  %% annotation; multi-180 + tag promotion shipped in v0.1.16). Cert
-  %% cell 11310 additionally needs: (a) a 4xx-disposition fork that
-  %% gives up so the answered fork wins (DUT-side; opensips can
-  %% emit a 183+SDP from a non-answering branch); (b) Request-URI
-  %% +E.164 assertion (no assertion operator yet for URI shape —
-  %% needs `@assert.request_uri matches ^sip:\+1[0-9]{10}@`); (c)
-  %% From display-name pass-through assertion. Park until those
-  %% three pieces land.
+  %% COVERAGE: the fork / multi-180 flow passes end to end. It is NOT full
+  %% cert coverage — per cert §11.31 the cell also wants (a) a 4xx-disposition
+  %% fork so the answered branch wins, (b) a Request-URI +E.164 shape assertion
+  %% (no @assert.request_uri operator yet), (c) From display-name pass-through.
+  %% Green here means the message flow is correct, not that the cell is done.
   %% @timeout 5s
   %% @header From-User: +15551234567
   %% @header To-User: +18005551234

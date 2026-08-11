@@ -23,16 +23,31 @@ The `just -f e2e/justfile test` recipe globs `*.md` — so anything with a suffi
 - **`.pending` → `.md`**: run against the DUT; when it goes green end-to-end, rename to `.md`. Verify it stays green across a `just -f e2e/justfile test` full-suite run (order-independence, no flake).
 - **`.md` → `.md.pending`**: only if a real regression is caught and the fix is not immediate. The extension change lets the suite stay green while the bug is triaged.
 
-## Current state (2026-07-03)
+## Current state (2026-08-10)
 
 | Bucket | Count | Notes |
 |---|---|---|
-| `dut-*.md` (framework smoke) | 9 | passing green |
+| `dut-*.md` (framework smoke) | 10 | passing green |
 | `dut-*.md.pending` | 2 | `dut-dtmf-receive` and `dut-rtcp-mux` — the pre-cert-naming drafts. Retained on purpose alongside their `cert-*` cert-ID-mapped counterparts (`cert-11431` and `cert-11369`/`cert-112610` respectively). The `dut-*` variants carry the original exploratory context (DUT-facing framing, blocker breadcrumbs from the cluster-5 gap investigation); the `cert-*` variants carry the cert cell mapping. Both remain part of the coverage record. |
-| `cert-*.md` (supported + passing cert cells) | 0 | promotion candidates to be verified one at a time |
-| `cert-*.md.pending` | 42 | framework supports; needs fixture/cfg/timing/long_running lane |
+| `cert-*.md` (supported + passing cert cells) | 15 here, +1 in `e2e/long/` | `cert-11443` is 3 minutes, so it lives in the long lane rather than the per-commit suite. **Passing ≠ fully asserted** — see below. |
+| `cert-*.md.pending` | 26 | framework supports; needs fixture/cfg/timing/long_running lane |
 | `cert-*.md.stub` | 37 | framework lacks a primitive |
 | **Total cert cells tracked** | **79** | out of 79 in cert §6 (excluding `112000` manual doc gate) |
+
+## Passing is not the same as covered
+
+A `.md` cert cell means the scenario runs green against the DUT. It does **not**
+guarantee the cell asserts everything cert §6 demands of it. Some promoted cells
+prove the message flow and assert little or nothing about content —
+`cert-11570` runs the full DND fork sequence with zero assertions, for instance.
+
+Those carry a `%% COVERAGE:` note naming what is still unasserted. Treat a green
+cert cell as "the flow is correct", and read its COVERAGE note before counting it
+toward certification readiness. A cell with no COVERAGE note asserts its cert
+requirements.
+
+Do not demote a passing cell to `.pending` for this reason — `.pending` means it
+does not pass. Sharpen the assertions instead, then delete the note.
 
 ## Reading a `.stub` or `.pending` file
 

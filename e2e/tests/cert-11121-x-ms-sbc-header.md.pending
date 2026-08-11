@@ -24,6 +24,8 @@ sequenceDiagram
   DUT-->>UAC: 200 OK
   %% @assert.header X-MS-SBC matches ^[^/]+/[^/]+/.+$
 
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE

@@ -21,6 +21,8 @@ sequenceDiagram
   %% documents this asymmetric cell as expressible via
   %% rtcp_absent on trunk + rtcp_present on Teams.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE

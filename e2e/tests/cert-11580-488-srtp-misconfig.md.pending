@@ -22,6 +22,8 @@ sequenceDiagram
   %% step (sipmaid has step-level status code matching natively via
   %% the expected response, so this should just work).
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT-->>UAC: 488 Not Acceptable Here

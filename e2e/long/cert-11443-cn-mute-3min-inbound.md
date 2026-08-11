@@ -14,8 +14,12 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% PENDING: same as 11442; inbound.
+  %% COVERAGE: the 3-minute CN-mute inbound flow passes. Lives in the long lane
+  %% (3m runtime, too slow for the per-commit suite). The outbound twin,
+  %% cert-11442, is still pending — see its own note.
   %% @timeout 5s
+  %% @header From-User: +15551234567
+  %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
