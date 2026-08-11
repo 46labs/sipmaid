@@ -192,8 +192,16 @@ func TestPASSporTTamperedSignatureFails(t *testing.T) {
 		Dest: DestIdentity{TN: []string{"+18005551234"}},
 	}, leafKey, "https://test.example/cert.pem")
 	require.NoError(t, err)
-	// Flip a byte in the signature segment (last segment after the second dot).
-	tampered := tok[:len(tok)-2] + "AA"
+	// Replace a signature char with one guaranteed to differ. A fixed "AA"
+	// overwrite was a no-op when the signature already ended in "AA" (~1/256).
+	sigStart := strings.LastIndex(tok, ".") + 1
+	require.Less(t, sigStart, len(tok), "token must have a signature segment")
+	repl := byte('A')
+	if tok[sigStart] == repl {
+		repl = 'B'
+	}
+	tampered := tok[:sigStart] + string(repl) + tok[sigStart+1:]
+	require.NotEqual(t, tok, tampered, "tamper must actually change the token")
 
 	fetcher := FileFetchCert(func(url string) (*x509.Certificate, bool) { return leaf, true })
 	_, err = Verify(tampered, trust, fetcher)
