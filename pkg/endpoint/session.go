@@ -83,6 +83,14 @@ func (d *Diago) serverCreateCall(req *sip.Request) *call {
 	// INVITE creates a media-less call, so the UAS side stays symmetric with
 	// the UAC's sampling decision without threading a flag.
 	c := d.initCall("default", hasSDPShape(req.Body()))
+	// Seed the call's numbers from the INVITE as received, so a responder driven
+	// off this Session resolves {from}/{to} to its own leg's values.
+	if from := req.From(); from != nil {
+		c.initialFromUser = from.Address.User
+	}
+	if to := req.To(); to != nil {
+		c.initialToUser = to.Address.User
+	}
 	if h := req.CallID(); h != nil {
 		d.registerCall(h.Value(), c)
 	}
@@ -104,6 +112,12 @@ func hasToTag(req *sip.Request) bool {
 }
 
 func (s *Session) Name() string { return s.d.name }
+
+// InitialInviteUsers returns the From/To user parts of the INVITE that
+// server-created this call. Both are empty for a client-created call.
+func (s *Session) InitialInviteUsers() (from, to string) {
+	return s.c.initialFromUser, s.c.initialToUser
+}
 
 // Start is a no-op: the shared endpoint is already started and the session's
 // call was created by OpenCall.

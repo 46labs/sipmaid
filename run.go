@@ -279,7 +279,20 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 					// server calls accumulate for the endpoint's lifetime and a
 					// long run exhausts ports. The shared socket stays up.
 					defer func() { _ = s.Stop() }()
-					runner.New(td, map[string]endpoint.Endpoint{serverName: s}, variables.New()).SkipForeignSteps().Run(ctx)
+					// {from}/{to} come from the INVITE this call was created by, not
+					// from the UAC that placed it: the benchmark tracks no UAC<->UAS
+					// correlation, and a DUT may rewrite the numbers in between. A URI
+					// with no user part is left unset, so it still warns rather than
+					// resolving to "" as if the value were known.
+					vars := variables.New()
+					from, to := s.InitialInviteUsers()
+					if from != "" {
+						vars.Set("from", from)
+					}
+					if to != "" {
+						vars.Set("to", to)
+					}
+					runner.New(td, map[string]endpoint.Endpoint{serverName: s}, vars).SkipForeignSteps().Run(ctx)
 				})
 			}
 
