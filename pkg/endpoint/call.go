@@ -41,6 +41,11 @@ type call struct {
 	// collide on dialog names ("default") or parent-name-keyed fork state.
 	dialogs *dialog.Manager
 
+	// From/To user parts of the INVITE that server-created this call. Written
+	// before the call is published, never mutated, so they read without mu.
+	initialFromUser string
+	initialToUser   string
+
 	// Last received message headers and body, for assertion evaluation.
 	lastHeaders map[string]string
 	lastBody    []byte
