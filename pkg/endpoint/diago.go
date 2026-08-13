@@ -991,11 +991,17 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// ACKs so tests can match them.
 		if req.IsInvite() {
 			tx.OnCancel(func(cancelReq *sip.Request) {
-				cancelCall := d.resolveInboundCall(msgCallID(cancelReq))
+				// Attribute the CANCEL to the call that owns THIS INVITE (c,
+				// captured at receipt), not resolveInboundCall's currentCall
+				// fallback. Endpoints are shared across scenarios, so a stale
+				// INVITE tx firing late would otherwise log the CANCEL against
+				// whatever scenario is now current — a cross-scenario false
+				// positive in the audit.
+				cancelCall := c
 				cancelCall.mu.Lock()
 				cancelCall.msgLog = append(cancelCall.msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
 				cancelCall.mu.Unlock()
-				d.captureLastReceived(cancelReq, nil)
+				d.captureLastReceivedOn(cancelCall, msgCallID(cancelReq), cancelReq, nil)
 				d.captureSIPMessage(captureDirectionInbound, cancelReq)
 				// Fire UAS-side EventCancelReceived at CANCEL receipt
 				// — cluster 1 FSM expansion. Previously this fired
@@ -1010,7 +1016,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				// transaction goroutine, breaking subsequent message
 				// dispatch. Drop with a log if the buffer is full.
 				select {
-				case d.resolveInboundCall(msgCallID(cancelReq)).incoming <- incomingMsg{request: cancelReq}:
+				case cancelCall.incoming <- incomingMsg{request: cancelReq}:
 				default:
 					log.Printf("diago %q: dropped CANCEL observation, incoming channel full", d.name)
 				}
@@ -4000,25 +4006,9 @@ func (d *Diago) LastReceivedBody() []byte {
 }
 
 // captureLastReceived extracts all headers and body from a received SIP
-// message for assertion evaluation.
+// message for assertion evaluation, attributing them to the call that owns the
+// message's Call-ID (currentCall fallback in the 1:1 functional path).
 func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
-	hdrs := make(map[string]string)
-	var body []byte
-
-	if res != nil {
-		for _, h := range res.Headers() {
-			hdrs[h.Name()] = h.Value()
-		}
-		body = res.Body()
-	}
-
-	if req != nil {
-		for _, h := range req.Headers() {
-			hdrs[h.Name()] = h.Value()
-		}
-		body = req.Body()
-	}
-
 	var callID string
 	if res != nil {
 		if h := res.CallID(); h != nil {
@@ -4030,12 +4020,30 @@ func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
 			callID = h.Value()
 		}
 	}
+	d.captureLastReceivedOn(d.resolveInboundCall(callID), callID, req, res)
+}
 
-	// Store and register against the call that OWNS this Call-ID, not blindly
-	// currentCall — otherwise a non-current session's capture would re-bind its
-	// Call-ID to currentCall and hijack routing. In the 1:1 functional path
-	// this resolves to currentCall (fallback), so behavior is unchanged.
-	c := d.resolveInboundCall(callID)
+// captureLastReceivedOn stores the message's headers/body on c and (re)registers
+// callID to it. Callers on a path where the owning call is already known — a
+// late CANCEL observed via a stale INVITE transaction after the call was removed
+// from the registry — must pass it explicitly, so resolveInboundCall's
+// currentCall fallback cannot store the headers on, and re-bind the stale
+// Call-ID to, whatever scenario is now current.
+func (d *Diago) captureLastReceivedOn(c *call, callID string, req *sip.Request, res *sip.Response) {
+	hdrs := make(map[string]string)
+	var body []byte
+	if res != nil {
+		for _, h := range res.Headers() {
+			hdrs[h.Name()] = h.Value()
+		}
+		body = res.Body()
+	}
+	if req != nil {
+		for _, h := range req.Headers() {
+			hdrs[h.Name()] = h.Value()
+		}
+		body = req.Body()
+	}
 	c.mu.Lock()
 	c.lastHeaders = hdrs
 	c.lastBody = body
