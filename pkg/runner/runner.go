@@ -20,6 +20,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
+	"github.com/46labs/sipmaid/pkg/sipmime"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
 	"github.com/emiago/diago/media"
@@ -230,7 +231,11 @@ func (r *Runner) Run(ctx context.Context) Result {
 					}
 					ar = assertpkg.EvaluateAllow(rule, allow)
 				case types.AssertSDP:
-					ar = assertpkg.EvaluateSDP(rule, body)
+					ct := ""
+					if headers != nil {
+						ct = headers["Content-Type"]
+					}
+					ar = assertpkg.EvaluateSDPIn(rule, ct, body)
 				case types.AssertBody:
 					contentType := ""
 					if headers != nil {
@@ -946,12 +951,14 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 
 	// Prefer the negotiated SDP (set during INVITE/200 OK exchange) over
 	// LastReceivedBody which may be an ACK with no body.
+	// Normalized to the SDP part up front: a multipart body would
+	// otherwise be line-scanned across MIME boundaries.
 	body := ep.NegotiatedSDP()
 	if body == nil {
-		body = ep.LastReceivedBody()
+		body = sipmime.SDPFromBody(headerValue(ep.LastReceivedHeaders(), "Content-Type"), ep.LastReceivedBody())
 	}
 	if body == nil {
-		body = ep.LastSentBody()
+		body = sipmime.SDPFromBody(headerValue(ep.LastSentHeaders(), "Content-Type"), ep.LastSentBody())
 	}
 
 	switch key {
@@ -1109,9 +1116,21 @@ func (r *Runner) resolveStep(step types.Step) types.Step {
 	if step.Body != "" {
 		resolved.Body = r.resolveDialogRefs(step.Body)
 	}
-	if step.StructuredBody != nil && step.StructuredBody.Content != "" {
+	if step.StructuredBody != nil && (step.StructuredBody.Content != "" || len(step.StructuredBody.Parts) > 0) {
 		sb := *step.StructuredBody
 		sb.Content = r.resolveDialogRefs(sb.Content)
+		if len(sb.Parts) > 0 {
+			parts := make([]types.BodyPart, len(sb.Parts))
+			for i, p := range sb.Parts {
+				p.Content = r.resolveDialogRefs(p.Content)
+				p.CID = r.resolveDialogRefs(p.CID)
+				p.File = r.resolveDialogRefs(p.File)
+				p.ContentType = r.resolveDialogRefs(p.ContentType)
+				p.Disposition = r.resolveDialogRefs(p.Disposition)
+				parts[i] = p
+			}
+			sb.Parts = parts
+		}
 		resolved.StructuredBody = &sb
 	}
 	return resolved
@@ -1153,6 +1172,14 @@ func (r *Runner) resolveDialogRefs(s string) string {
 		remaining = remaining[idx+endIdx+1:]
 	}
 	return s
+}
+
+// headerValue reads a header from a possibly-nil header map.
+func headerValue(headers map[string]string, name string) string {
+	if headers == nil {
+		return ""
+	}
+	return headers[name]
 }
 
 // getAssertionContext returns the headers and body to evaluate assertions

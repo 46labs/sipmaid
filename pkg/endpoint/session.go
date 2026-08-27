@@ -82,7 +82,7 @@ func (d *Diago) serverCreateCall(req *sip.Request) *call {
 	// inbound INVITE actually carries an SDP offer; a no-SDP (signaling-only)
 	// INVITE creates a media-less call, so the UAS side stays symmetric with
 	// the UAC's sampling decision without threading a flag.
-	c := d.initCall("default", hasSDPShape(req.Body()))
+	c := d.initCall("default", len(sdpFromMessage(req.ContentType(), req.Body())) > 0)
 	// Seed the call's numbers from the INVITE as received, so a responder driven
 	// off this Session resolves {from}/{to} to its own leg's values.
 	if from := req.From(); from != nil {

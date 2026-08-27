@@ -87,6 +87,34 @@ UAC->>UAS: NOTIFY
 %% @body message/sipfrag SIP/2.0 100 Trying
 ```
 
+### Multipart bodies (NG911 location, RFC 5621 / RFC 6442)
+
+Build a body from several parts, one `@body.part` per part in wire
+order. `generated` marks the part filled with the endpoint's runtime SDP
+(real RTP port and codecs); `file=` loads a fixture; `cid=` emits a
+`Content-ID` for a `Geolocation` header to reference.
+
+```mermaid
+%% @header Geolocation: <cid:target123@atlanta.example.com>;inserted-by=endpoint
+%% @body.part application/sdp generated
+%% @body.part application/pidf+xml file=fixtures/pidf-lo.xml cid=target123@atlanta.example.com
+UAC->>DUT: INVITE
+
+DUT->>PSAP: INVITE
+%% @assert.body.parts count 2
+%% @assert.body.part application/sdp count 1
+%% @assert.body.part application/pidf+xml contains civicAddress
+%% @assert.body.part application/pidf+xml header Content-ID equals target123@atlanta.example.com
+%% @assert.sdp.direction sendrecv
+```
+
+Parts are selected by content type, ignoring parameters and case.
+`@assert.sdp.*` descends into the SDP part automatically and fails if a
+body carries zero or more than one, so a DUT emitting a duplicate SDP
+part is caught rather than silently half-checked. A multipart INVITE
+carrying location typically exceeds the UDP MTU, so these scenarios run
+over TCP or TLS (RFC 3261 §18.1.1).
+
 ### Reliable provisionals + UPDATE (PRACK / 100rel / RFC 3311)
 
 Carrier profiles (Teams DR, Webex Calling, Zoom Phone) drive 100rel
@@ -199,6 +227,9 @@ Verify TLS version, cipher suite, and SNI on both client and server paths:
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |
 | `@assert.body` | `contains SIP/2.0 200 OK` | Assert on message body |
+| `@body.part` | `application/sdp generated` | Add a multipart body part |
+| `@assert.body.parts` | `count 2` | Assert total part count |
+| `@assert.body.part` | `application/pidf+xml contains civicAddress` | Assert on a part, selected by content type |
 | `@media` | `sendrecv 3s` | RTP direction and duration |
 | `@media.play` | `audio/reference.wav` | WAV file to play |
 | `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both` |

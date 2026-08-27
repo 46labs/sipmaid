@@ -1,6 +1,7 @@
 package endpoint
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"net"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/emiago/sipgo/sip"
 
+	"github.com/46labs/sipmaid/pkg/sipmime"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -204,7 +206,7 @@ func TestApplyStepPayloadDoesNotTouchBody(t *testing.T) {
 	}
 
 	var resultBody []byte
-	err := applyStepPayload(step,
+	err := applyStepPayload(step, nil,
 		func(b []byte) { resultBody = b },
 		func(name, val string) {},
 		func(name, val string) {},
@@ -227,7 +229,7 @@ func TestApplyStepPayloadNonSDPBodyNotRewritten(t *testing.T) {
 	}
 
 	var resultBody []byte
-	err := applyStepPayload(step,
+	err := applyStepPayload(step, nil,
 		func(b []byte) { resultBody = b },
 		func(name, val string) {},
 		func(name, val string) {},
@@ -254,7 +256,7 @@ func TestApplyStepPayloadStructuredBody(t *testing.T) {
 
 	var resultBody []byte
 	var appended, replaced []string
-	err := applyStepPayload(step,
+	err := applyStepPayload(step, nil,
 		func(b []byte) { resultBody = b },
 		func(name, val string) { appended = append(appended, name+": "+val) },
 		func(name, val string) { replaced = append(replaced, name+": "+val) },
@@ -703,4 +705,126 @@ func TestCloneTLSStatePtr(t *testing.T) {
 			t.Fatalf("original ServerName mutated through copy: got %q", original.ServerName)
 		}
 	})
+}
+
+func TestApplyStepPayloadBuildsMultipart(t *testing.T) {
+	generated := []byte("v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\nm=audio 4000 RTP/AVP 0\r\n")
+	step := types.Step{
+		StructuredBody: &types.BodyConfig{
+			Parts: []types.BodyPart{
+				{ContentType: "application/sdp", Generated: true},
+				{
+					ContentType: "application/pidf+xml",
+					File:        "testdata/pidf-lo.xml",
+					CID:         "target123@atlanta.example.com",
+					Disposition: "by-reference;handling=optional",
+				},
+			},
+		},
+	}
+
+	var body []byte
+	headers := map[string]string{}
+	err := applyStepPayload(step, generated,
+		func(b []byte) { body = b },
+		func(name, val string) { headers[name] = val },
+		func(name, val string) { headers[name] = val },
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	ct := headers["Content-Type"]
+	if !sipmime.IsMultipart(ct) {
+		t.Fatalf("Content-Type = %q, want multipart", ct)
+	}
+
+	parts, err := sipmime.Parse(ct, body)
+	if err != nil {
+		t.Fatalf("parse assembled body: %v", err)
+	}
+	if len(parts) != 2 {
+		t.Fatalf("got %d parts, want 2", len(parts))
+	}
+	if !bytes.Equal(parts[0].Content, generated) {
+		t.Errorf("generated part content = %q, want the runtime SDP", parts[0].Content)
+	}
+	if parts[1].CID != "target123@atlanta.example.com" {
+		t.Errorf("pidf part CID = %q", parts[1].CID)
+	}
+	if !bytes.Contains(parts[1].Content, []byte("civicAddress")) {
+		t.Errorf("pidf part did not load from file: %q", parts[1].Content)
+	}
+	if parts[1].Disposition != "by-reference;handling=optional" {
+		t.Errorf("pidf part disposition = %q", parts[1].Disposition)
+	}
+}
+
+// A generated part with no runtime SDP is an authoring error, not a
+// silently empty part.
+func TestApplyStepPayloadGeneratedPartWithoutSDP(t *testing.T) {
+	step := types.Step{
+		StructuredBody: &types.BodyConfig{
+			Parts: []types.BodyPart{{ContentType: "application/sdp", Generated: true}},
+		},
+	}
+	err := applyStepPayload(step, nil,
+		func(b []byte) {}, func(name, val string) {}, func(name, val string) {},
+	)
+	if err == nil {
+		t.Fatal("expected an error when no SDP was produced for a generated part")
+	}
+}
+
+// A multipart step carrying only PIDF-LO must not report SDP, or the
+// OfferState gate would record an offer that was never sent.
+func TestMultipartWithoutSDPPartYieldsNoSDP(t *testing.T) {
+	step := types.Step{
+		StructuredBody: &types.BodyConfig{
+			Parts: []types.BodyPart{
+				{ContentType: "application/pidf+xml", File: "testdata/pidf-lo.xml"},
+			},
+		},
+	}
+
+	var body []byte
+	var contentType string
+	err := applyStepPayload(step, []byte("v=0\r\n"),
+		func(b []byte) { body = b },
+		func(name, val string) {},
+		func(name, val string) { contentType = val },
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := sipmime.SDPFromBody(contentType, body); got != nil {
+		t.Errorf("SDPFromBody returned %q, want nil for a body with no SDP part", got)
+	}
+}
+
+// A multipart response can carry SDP from a file= part with no
+// generated part at all. The wire body is what decides offer state.
+func TestMultipartSDPFromFilePartIsDetected(t *testing.T) {
+	step := types.Step{
+		StructuredBody: &types.BodyConfig{
+			Parts: []types.BodyPart{
+				{ContentType: "application/sdp", File: "testdata/answer.sdp"},
+				{ContentType: "application/pidf+xml", File: "testdata/pidf-lo.xml"},
+			},
+		},
+	}
+
+	var body []byte
+	var contentType string
+	err := applyStepPayload(step, nil,
+		func(b []byte) { body = b },
+		func(name, val string) {},
+		func(name, val string) { contentType = val },
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := sdpFromBody(contentType, body); len(got) == 0 {
+		t.Error("a file-backed SDP part was not detected as SDP")
+	}
 }
