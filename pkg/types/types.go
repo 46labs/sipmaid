@@ -329,11 +329,17 @@ const (
 	AssertFormat   AssertOp = "format"
 	AssertStable   AssertOp = "stable"
 	AssertRange    AssertOp = "range"
+	// AssertCount compares a cardinality (currently multipart body
+	// part counts) against a decimal Value.
+	AssertCount AssertOp = "count"
 )
 
 // AssertRule defines a single assertion on a SIP message or media stream.
+// Selector narrows to one element within a domain before Subject picks
+// what to compare; domains addressing a single value leave it empty.
 type AssertRule struct {
 	Domain   AssertDomain
+	Selector string
 	Subject  string
 	Operator AssertOp
 	Value    string
@@ -368,11 +374,25 @@ type SDPConfig struct {
 
 // --- Body Config ---
 
-// BodyConfig holds structured body configuration for a step.
+// BodyConfig holds structured body configuration for a step. Parts is
+// mutually exclusive with ContentType/Content/File.
 type BodyConfig struct {
 	ContentType string
 	Content     string
 	File        string
+	Parts       []BodyPart
+}
+
+// BodyPart is one part of a multipart body under construction.
+// Generated marks the part filled with the endpoint's runtime SDP,
+// which no file can supply. At most one per step; zero is legal.
+type BodyPart struct {
+	ContentType string
+	File        string
+	Content     string
+	CID         string
+	Disposition string
+	Generated   bool
 }
 
 // --- Media Assertions ---

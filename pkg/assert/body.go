@@ -5,11 +5,15 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/46labs/sipmaid/pkg/sipmime"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // EvaluateBody evaluates an assertion rule against a message body.
 func EvaluateBody(rule types.AssertRule, contentType, content string) Result {
+	if rule.Subject == "parts" || rule.Selector != "" {
+		return EvaluateBodyPart(rule, contentType, []byte(content))
+	}
 	switch rule.Subject {
 	case "type":
 		return bodyType(rule, contentType)
@@ -23,7 +27,11 @@ func EvaluateBody(rule types.AssertRule, contentType, content string) Result {
 func bodyType(rule types.AssertRule, contentType string) Result {
 	switch rule.Operator {
 	case types.AssertEquals:
-		if contentType == rule.Value {
+		// A bare expected type compares against the base type, so
+		// "equals multipart/mixed" holds against a generated boundary.
+		// Naming a parameter opts into an exact match.
+		if contentType == rule.Value ||
+			(!strings.Contains(rule.Value, ";") && sipmime.BaseType(contentType) == sipmime.BaseType(rule.Value)) {
 			return Result{Rule: rule, Passed: true, Actual: contentType}
 		}
 		return Result{Rule: rule, Passed: false, Actual: contentType, Error: fmt.Sprintf("expected content-type %q, got %q", rule.Value, contentType)}

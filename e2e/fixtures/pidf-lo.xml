@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<presence xmlns="urn:ietf:params:xml:ns:pidf"
+          xmlns:gp="urn:ietf:params:xml:ns:pidf:geopriv10"
+          xmlns:cl="urn:ietf:params:xml:ns:pidf:geopriv10:civicAddr"
+          entity="pres:+15551234567@example.com">
+  <tuple id="sg89ae">
+    <status>
+      <gp:geopriv>
+        <gp:location-info>
+          <cl:civicAddress>
+            <cl:country>US</cl:country>
+            <cl:A1>GA</cl:A1>
+            <cl:A3>Atlanta</cl:A3>
+            <cl:RD>Peachtree</cl:RD>
+            <cl:STS>St</cl:STS>
+            <cl:HNO>1600</cl:HNO>
+            <cl:PC>30309</cl:PC>
+          </cl:civicAddress>
+        </gp:location-info>
+        <gp:usage-rules>
+          <gp:retransmission-allowed>no</gp:retransmission-allowed>
+        </gp:usage-rules>
+        <gp:method>Manual</gp:method>
+      </gp:geopriv>
+    </status>
+    <timestamp>2026-08-27T12:00:00Z</timestamp>
+  </tuple>
+</presence>

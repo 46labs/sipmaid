@@ -1360,3 +1360,100 @@ func TestParseParticipantReliable100rel(t *testing.T) {
 		t.Errorf("UAS CarrierProfile: got %q, want %q", uas.CarrierProfile, "teams")
 	}
 }
+
+func TestParseBodyPartAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  %% @body.part application/sdp generated
+  %% @body.part application/pidf+xml file=fixtures/pidf-lo.xml cid=target123@atlanta.example.com disposition=by-reference;handling=optional
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.NotNil(t, td.Steps[0].StructuredBody)
+	parts := td.Steps[0].StructuredBody.Parts
+	require.Len(t, parts, 2)
+
+	assert.Equal(t, "application/sdp", parts[0].ContentType)
+	assert.True(t, parts[0].Generated)
+	assert.Empty(t, parts[0].File)
+
+	assert.Equal(t, "application/pidf+xml", parts[1].ContentType)
+	assert.False(t, parts[1].Generated)
+	assert.Equal(t, "fixtures/pidf-lo.xml", parts[1].File)
+	assert.Equal(t, "target123@atlanta.example.com", parts[1].CID)
+	assert.Equal(t, "by-reference;handling=optional", parts[1].Disposition)
+}
+
+func TestParseAssertBodyPartAnnotation(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @assert.body.parts count 2
+  %% @assert.body.part application/sdp count 1
+  %% @assert.body.part application/pidf+xml contains <civicAddress
+  %% @assert.body.part application/pidf+xml header Content-ID equals <target123@atlanta.example.com>
+  %% @assert.body.part application/pidf+xml present
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	step := td.Steps[0]
+	require.Len(t, step.Assertions, 5)
+
+	// Whole-body cardinality carries no selector.
+	assert.Equal(t, types.AssertBody, step.Assertions[0].Domain)
+	assert.Equal(t, "parts", step.Assertions[0].Subject)
+	assert.Empty(t, step.Assertions[0].Selector)
+	assert.Equal(t, types.AssertCount, step.Assertions[0].Operator)
+	assert.Equal(t, "2", step.Assertions[0].Value)
+
+	assert.Equal(t, "application/sdp", step.Assertions[1].Selector)
+	assert.Equal(t, types.AssertCount, step.Assertions[1].Operator)
+	assert.Equal(t, "1", step.Assertions[1].Value)
+
+	assert.Equal(t, "application/pidf+xml", step.Assertions[2].Selector)
+	assert.Equal(t, "content", step.Assertions[2].Subject)
+	assert.Equal(t, types.AssertContains, step.Assertions[2].Operator)
+	assert.Equal(t, "<civicAddress", step.Assertions[2].Value)
+
+	assert.Equal(t, "header:Content-ID", step.Assertions[3].Subject)
+	assert.Equal(t, types.AssertEquals, step.Assertions[3].Operator)
+	assert.Equal(t, "<target123@atlanta.example.com>", step.Assertions[3].Value)
+
+	assert.Equal(t, "content", step.Assertions[4].Subject)
+	assert.Equal(t, types.AssertPresent, step.Assertions[4].Operator)
+}
+
+// "body.parts"/"body.part" must not fall through to the generic
+// "body." branch, which would read them as subjects.
+func TestParseAssertBodyPartNotSwallowedByGenericBody(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @assert.body.type equals multipart/mixed
+  %% @assert.body.parts count 2
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	step := td.Steps[0]
+	require.Len(t, step.Assertions, 2)
+	assert.Equal(t, "type", step.Assertions[0].Subject)
+	assert.Equal(t, "multipart/mixed", step.Assertions[0].Value)
+	assert.Equal(t, "parts", step.Assertions[1].Subject)
+	assert.Equal(t, types.AssertCount, step.Assertions[1].Operator)
+}

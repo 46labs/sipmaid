@@ -33,6 +33,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/capture"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
+	"github.com/46labs/sipmaid/pkg/sipmime"
 	"github.com/46labs/sipmaid/pkg/stirshaken"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -854,7 +855,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// returned role is carried on incomingMsg so matchMsg gates
 		// RemoteSDP against the PRE-transition state without racing
 		// the diago-media MonitorBackground goroutine.
-		inboundRole := applyInboundSDPRole(originDialog, DirectionInbound, method, 0, req.Body())
+		inboundRole := applyInboundSDPRole(originDialog, DirectionInbound, method, 0, sdpFromMessage(req.ContentType(), req.Body()))
 
 		// Fire UAS-side FSM events on the originating dialog. These are
 		// the receive-side mirror of the UAC events fired in
@@ -1520,15 +1521,26 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// below) so explicit StructuredBody attaches are observed before
 	// the snapshot/transition decision.
 	var outboundRole SDPRole
+	var generatedSDP []byte
 	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE) {
 		outboundRole = SDPRoleForWithFlags(DirectionOutbound, string(method), 0, ds.OfferState(), ds.InviteOACompleted())
-		if c.mediaSess != nil && AutoAttachLocalSDP(string(method), outboundRole) {
-			sdpBody := c.mediaSess.LocalSDP()
+		parts := bodyParts(step)
+		// PRACK/UPDATE never auto-attach, but a `generated` part is an
+		// explicit opt-in to the same SDP, so produce it whenever the
+		// step asks for one.
+		wantSDP := AutoAttachLocalSDP(string(method), outboundRole) ||
+			(hasGeneratedPart(parts) && (outboundRole == SDPRoleOffer || outboundRole == SDPRoleAnswer))
+		if c.mediaSess != nil && wantSDP {
+			generatedSDP = c.mediaSess.LocalSDP()
 			if step.SDP != nil {
-				sdpBody = applySDP(sdpBody, step.SDP)
+				generatedSDP = applySDP(generatedSDP, step.SDP)
 			}
-			req.SetBody(sdpBody)
-			req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+			// A multipart step routes this SDP into its generated
+			// part instead; attaching it here would be overwritten.
+			if len(parts) == 0 {
+				req.SetBody(generatedSDP)
+				req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+			}
 		} else if outboundRole == SDPRoleInvalid {
 			log.Printf("diago %q: outbound %s in OfferState=%s — RFC 3264 forbids new SDP in this state (warn-only)",
 				d.name, method, ds.OfferState())
@@ -1568,7 +1580,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	}
 
 	// Apply custom headers and structured body.
-	if err := applyStepPayload(step,
+	if err := applyStepPayload(step, generatedSDP,
 		func(b []byte) { req.SetBody(b) },
 		func(name, val string) { req.AppendHeader(sip.NewHeader(name, val)) },
 		func(name, val string) {
@@ -1585,9 +1597,11 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// gates the mutation — a bodyless outbound message must NOT
 	// transition state even when the table classifies it as
 	// Offer/Answer.
+	// Gated on extracted SDP, not body length: a multipart body carrying
+	// only PIDF-LO would otherwise record an offer that was never sent.
 	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE) &&
 		(outboundRole == SDPRoleOffer || outboundRole == SDPRoleAnswer) &&
-		len(req.Body()) > 0 {
+		len(sipmime.SDPFromBody(contentTypeValue(req.ContentType()), req.Body())) > 0 {
 		var snapCSeq uint32
 		if cseq := req.CSeq(); cseq != nil {
 			snapCSeq = cseq.SeqNo
@@ -1843,7 +1857,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			// RemoteSDP against the PRE-transition state — keeping
 			// the RemoteSDP call in the test-goroutine path avoids
 			// racing the diago-media MonitorBackground goroutine.
-			respRole := applyInboundSDPRole(respDialog, DirectionInbound, string(method), res.StatusCode, res.Body())
+			respRole := applyInboundSDPRole(respDialog, DirectionInbound, string(method), res.StatusCode, sdpFromMessage(res.ContentType(), res.Body()))
 			// Cluster 2 BLOCKER 3 (codex v2): transactional OfferState.
 			// On 2xx-6xx final for the transaction that produced an
 			// outbound offer/answer, clear or roll back the snapshot.
@@ -2106,7 +2120,7 @@ func fireOnReceived(ds *dialog.State, origMethod sip.RequestMethod, res *sip.Res
 				// Re-INVITE 2xx: held vs resumed depends on the
 				// negotiated SDP direction in the response (RFC 3264
 				// — answer wins).
-				if directionIsHeld(res.Body()) {
+				if directionIsHeld(sdpFromMessage(res.ContentType(), res.Body())) {
 					transitionOn(ds, dialog.EventHeld)
 				} else {
 					transitionOn(ds, dialog.EventResumed)
@@ -2827,23 +2841,19 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		}
 	}
 
-	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, sdpBody)
-	if len(sdpBody) > 0 && respDialog != nil {
+	// A multipart step routes sdpBody into its generated part in
+	// applyStepPayload, so the response starts bodyless here and the
+	// OfferState transition moves below that call, where the assembled
+	// body can be inspected.
+	parts := bodyParts(step)
+	initialBody := sdpBody
+	if len(parts) > 0 {
+		initialBody = nil
+	}
+
+	res := sip.NewResponseFromRequest(pt.req, step.StatusCode, reason, initialBody)
+	if len(initialBody) > 0 && respDialog != nil {
 		res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
-		// Codex v2 BLOCKER 3 + v3 HIGH 1: transactional OfferState
-		// snapshot on respDialog (branch-scoped). 2xx/reliable-1xx
-		// pair the request CSeq so a later 4xx can roll back.
-		var snapCSeq uint32
-		if cseq := pt.req.CSeq(); cseq != nil {
-			snapCSeq = cseq.SeqNo
-		}
-		respDialog.SnapshotOfferForTransaction(snapCSeq, string(pt.req.Method))
-		respDialog.SetOfferState(nextOfferStateAfter(respDialog.OfferState(), responseRole, DirectionOutbound))
-		// Codex v3 BLOCKER latch: outbound Answer closes the current
-		// INVITE transaction's offer/answer cycle.
-		if responseRole == SDPRoleAnswer {
-			respDialog.SetInviteOACompleted(true)
-		}
 	}
 
 	// Stabilize the To-tag across all responses to this transaction
@@ -2946,7 +2956,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	}
 
 	// Apply custom headers and structured body.
-	if err := applyStepPayload(step,
+	if err := applyStepPayload(step, sdpBody,
 		func(b []byte) { res.SetBody(b) },
 		func(name, val string) { res.AppendHeader(sip.NewHeader(name, val)) },
 		func(name, val string) {
@@ -2955,6 +2965,30 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		},
 	); err != nil {
 		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
+	}
+
+	// OfferState keys on the SDP actually on the wire, not on which
+	// step annotation produced it: a multipart response can carry its
+	// SDP from a file= part, and one carrying no SDP part at all must
+	// not record an answer. The role still gates the transition, so a
+	// non-SDP-role response with an SDP part stays inert.
+	attachedSDP := sdpFromMessage(res.ContentType(), res.Body())
+	if respDialog != nil && len(attachedSDP) > 0 &&
+		(responseRole == SDPRoleOffer || responseRole == SDPRoleAnswer) {
+		// Codex v2 BLOCKER 3 + v3 HIGH 1: transactional OfferState
+		// snapshot on respDialog (branch-scoped). 2xx/reliable-1xx
+		// pair the request CSeq so a later 4xx can roll back.
+		var snapCSeq uint32
+		if cseq := pt.req.CSeq(); cseq != nil {
+			snapCSeq = cseq.SeqNo
+		}
+		respDialog.SnapshotOfferForTransaction(snapCSeq, string(pt.req.Method))
+		respDialog.SetOfferState(nextOfferStateAfter(respDialog.OfferState(), responseRole, DirectionOutbound))
+		// Codex v3 BLOCKER latch: outbound Answer closes the current
+		// INVITE transaction's offer/answer cycle.
+		if responseRole == SDPRoleAnswer {
+			respDialog.SetInviteOACompleted(true)
+		}
 	}
 
 	// Codex v5+v6 BLOCKER: post-applyStepPayload check for an
@@ -2973,7 +3007,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	// guarantees the body we're inspecting came from explicit
 	// StructuredBody (the negative-test path), not from the
 	// canonical answer attach.
-	if respDialog != nil && responseRole == SDPRoleNone && len(res.Body()) > 0 &&
+	if respDialog != nil && responseRole == SDPRoleNone && len(attachedSDP) > 0 &&
 		bodyForbidden(string(pt.req.Method), step.StatusCode, respDialog.OfferState(), respDialog.InviteOACompleted()) {
 		respDialog.LogEvent(dialog.EventSdpRoleViolation)
 		log.Printf("diago %q: outbound %d %s carries SDP body after early O/A closed — RFC 3261 §13.2.1 violation",
@@ -3122,7 +3156,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			// Re-INVITE acceptance — SDP-driven completion. The OFFER
 			// is the incoming re-INVITE body (pt.req.Body()), and
 			// directionIsHeld inspects it for hold attrs.
-			if directionIsHeld(pt.req.Body()) {
+			if directionIsHeld(sdpFromMessage(pt.req.ContentType(), pt.req.Body())) {
 				transitionOn(respDialog, dialog.EventHeld)
 			} else {
 				transitionOn(respDialog, dialog.EventResumed)
@@ -3424,7 +3458,7 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 			if cseq := msg.response.CSeq(); cseq != nil {
 				cseqMethod = string(cseq.MethodName)
 			}
-			body := msg.response.Body()
+			body := sdpFromMessage(msg.response.ContentType(), msg.response.Body())
 			isInviteResponse := cseqMethod == "INVITE" &&
 				((msg.response.StatusCode >= 200 && msg.response.StatusCode < 300) ||
 					(msg.response.StatusCode > 100 && msg.response.StatusCode < 200))
@@ -3469,7 +3503,7 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 		// (avoids racing the long-running MonitorBackground inside
 		// the external diago-media dep).
 		if method == "INVITE" && c.mediaSess != nil && msg.sdpRole != SDPRoleInvalid {
-			if body := msg.request.Body(); len(body) > 0 {
+			if body := sdpFromMessage(msg.request.ContentType(), msg.request.Body()); len(body) > 0 {
 				c.mu.Lock()
 				preInitRTP := c.rtpSess == nil
 				c.mu.Unlock()
@@ -3496,7 +3530,7 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 			// RemoteNegotiatedSDP() surfaces the answer body on the
 			// receiving side. Send side is already handled by
 			// captureLastSent + hasSDPShape.
-			if body := msg.request.Body(); len(body) > 0 {
+			if body := sdpFromMessage(msg.request.ContentType(), msg.request.Body()); len(body) > 0 {
 				c.mu.Lock()
 				c.negotiatedSDP = body
 				c.mu.Unlock()
@@ -4159,8 +4193,8 @@ func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
 	// (ACK with no body, in-dialog REFER, etc.) leave the field
 	// unchanged so downstream inspection (e.g. rtcp_mux_negotiated)
 	// keeps seeing the actual O/A body.
-	if hasSDPShape(body) {
-		c.localNegotiatedSDP = body
+	if sdp := sdpFromBody(hdrs["Content-Type"], body); len(sdp) > 0 {
+		c.localNegotiatedSDP = sdp
 	}
 	c.mu.Unlock()
 }
@@ -4214,6 +4248,80 @@ func (d *Diago) nextCSeqOn(c *call) uint32 {
 
 // resolveBodyContent returns the body content from a BodyConfig, loading from
 // file if Content is empty and File is set.
+// bodyParts returns a step's multipart construction, or nil.
+func bodyParts(step types.Step) []types.BodyPart {
+	if step.StructuredBody == nil {
+		return nil
+	}
+	return step.StructuredBody.Parts
+}
+
+// hasGeneratedPart reports whether a multipart construction includes the
+// part filled with the endpoint's runtime SDP.
+func hasGeneratedPart(parts []types.BodyPart) bool {
+	for _, p := range parts {
+		if p.Generated {
+			return true
+		}
+	}
+	return false
+}
+
+// contentTypeValue renders an optional Content-Type header, empty when absent.
+func contentTypeValue(h *sip.ContentTypeHeader) string {
+	if h == nil {
+		return ""
+	}
+	return h.Value()
+}
+
+// sdpFromBody returns the SDP a message body carries, descending into a
+// multipart body's single application/sdp part. The shape check still
+// applies afterwards, so a bodyless-typed payload cannot be read as an
+// offer just because it arrived without a Content-Type.
+func sdpFromBody(contentType string, body []byte) []byte {
+	sdp := sipmime.SDPFromBody(contentType, body)
+	if !hasSDPShape(sdp) {
+		return nil
+	}
+	return sdp
+}
+
+// sdpFromMessage is sdpFromBody against a sipgo message's Content-Type.
+func sdpFromMessage(ct *sip.ContentTypeHeader, body []byte) []byte {
+	return sdpFromBody(contentTypeValue(ct), body)
+}
+
+// buildMultipartBody assembles a step's parts, filling the generated
+// part from generatedSDP.
+func buildMultipartBody(parts []types.BodyPart, generatedSDP []byte) ([]byte, string, error) {
+	out := make([]sipmime.Part, 0, len(parts))
+	for _, p := range parts {
+		mp := sipmime.Part{
+			ContentType: p.ContentType,
+			CID:         p.CID,
+			Disposition: p.Disposition,
+		}
+		switch {
+		case p.Generated:
+			if len(generatedSDP) == 0 {
+				return nil, "", fmt.Errorf("body part %q is marked generated but no SDP was produced for this step", p.ContentType)
+			}
+			mp.Content = generatedSDP
+		case p.File != "":
+			data, err := os.ReadFile(p.File)
+			if err != nil {
+				return nil, "", fmt.Errorf("read body part file %s: %w", p.File, err)
+			}
+			mp.Content = data
+		default:
+			mp.Content = []byte(p.Content)
+		}
+		out = append(out, mp)
+	}
+	return sipmime.Assemble(out)
+}
+
 func resolveBodyContent(sb *types.BodyConfig) (string, error) {
 	if sb == nil {
 		return "", nil
@@ -4243,13 +4351,25 @@ func resolveBodyContent(sb *types.BodyConfig) (string, error) {
 // Content-Type uses replaceHeader (upsert) because diago has already attached
 // a default Content-Type for INVITE bodies; appending again produces a
 // duplicate header that strict parsers (FreeSWITCH) reject as 400.
-func applyStepPayload(step types.Step, setBody func([]byte), appendHeader, replaceHeader func(string, string)) error {
+func applyStepPayload(step types.Step, generatedSDP []byte, setBody func([]byte), appendHeader, replaceHeader func(string, string)) error {
 	// Apply custom headers (skip pseudo-headers).
 	for name, value := range step.Headers {
 		if name == "From-User" || name == "To-User" {
 			continue
 		}
 		appendHeader(name, value)
+	}
+
+	// Multipart construction replaces the whole body, so it takes
+	// precedence over the flat forms (validate rejects both together).
+	if parts := bodyParts(step); len(parts) > 0 {
+		body, contentType, err := buildMultipartBody(parts, generatedSDP)
+		if err != nil {
+			return err
+		}
+		setBody(body)
+		replaceHeader("Content-Type", contentType)
+		return nil
 	}
 
 	// Apply plain body from step if present.

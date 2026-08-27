@@ -682,6 +682,13 @@ func applyStepAttrs(step *types.Step, attrs []attribute) {
 		case "body.file":
 			ensureStructuredBody(step)
 			step.StructuredBody.File = a.value
+		case "body.part":
+			part, ok := parseBodyPart(a.value)
+			if !ok {
+				continue
+			}
+			ensureStructuredBody(step)
+			step.StructuredBody.Parts = append(step.StructuredBody.Parts, part)
 		case "body.sipfrag":
 			// Cluster 3 M4: NOTIFY message/sipfrag body builder per
 			// RFC 3420 §2 + RFC 5589 §7. Annotation value is the
@@ -867,6 +874,22 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 		}, true
 	}
 
+	// Both must precede the generic "body." prefix below, which would
+	// otherwise swallow them as subjects "parts" and "part".
+	if rest == "body.parts" {
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{
+			Domain:   types.AssertBody,
+			Subject:  "parts",
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
+	if rest == "body.part" {
+		return parseBodyPartAssert(value)
+	}
+
 	// assert.body.SUBJECT
 	if strings.HasPrefix(rest, "body.") {
 		subject := strings.TrimPrefix(rest, "body.")
@@ -983,6 +1006,8 @@ func parseAssertOpValue(value string) (types.AssertOp, string) {
 		return types.AssertStable, rest
 	case types.AssertRange:
 		return types.AssertRange, rest
+	case types.AssertCount:
+		return types.AssertCount, rest
 	}
 
 	// Not a known operator — treat entire value as the assertion value with equals.
@@ -1166,6 +1191,62 @@ func ensureSDP(step *types.Step) {
 	if step.SDP == nil {
 		step.SDP = &types.SDPConfig{}
 	}
+}
+
+// parseBodyPart parses "@body.part CONTENT-TYPE [generated] [file=X]
+// [cid=Y] [disposition=Z]" into one multipart part.
+func parseBodyPart(value string) (types.BodyPart, bool) {
+	fields := strings.Fields(value)
+	if len(fields) == 0 {
+		return types.BodyPart{}, false
+	}
+
+	part := types.BodyPart{ContentType: fields[0]}
+	for _, f := range fields[1:] {
+		k, v, isPair := strings.Cut(f, "=")
+		if !isPair {
+			if f == "generated" {
+				part.Generated = true
+			}
+			continue
+		}
+		switch k {
+		case "file":
+			part.File = v
+		case "cid":
+			part.CID = v
+		case "disposition":
+			part.Disposition = v
+		}
+	}
+	return part, true
+}
+
+// parseBodyPartAssert parses "@assert.body.part SELECTOR [header NAME]
+// OP [VALUE]". Subject is "content", or "header:NAME" for a part header.
+func parseBodyPartAssert(value string) (types.AssertRule, bool) {
+	fields := strings.Fields(value)
+	if len(fields) < 2 {
+		return types.AssertRule{}, false
+	}
+
+	rule := types.AssertRule{
+		Domain:   types.AssertBody,
+		Selector: fields[0],
+		Subject:  "content",
+	}
+
+	opStart := 1
+	if fields[1] == "header" {
+		if len(fields) < 4 {
+			return types.AssertRule{}, false
+		}
+		rule.Subject = "header:" + fields[2]
+		opStart = 3
+	}
+
+	rule.Operator, rule.Value = parseAssertOpValue(strings.Join(fields[opStart:], " "))
+	return rule, true
 }
 
 func ensureStructuredBody(step *types.Step) {

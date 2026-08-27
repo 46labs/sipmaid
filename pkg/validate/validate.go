@@ -5,7 +5,9 @@ package validate
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/generate"
@@ -47,6 +49,18 @@ var validBodyContentOps = map[types.AssertOp]bool{
 	types.AssertEquals:   true,
 	types.AssertMatches:  true,
 	types.AssertContains: true,
+}
+
+// validBodyPartOps is the operator set for @assert.body.part and
+// @assert.body.parts, which add existence and cardinality to the flat
+// body content operators.
+var validBodyPartOps = map[types.AssertOp]bool{
+	types.AssertEquals:   true,
+	types.AssertMatches:  true,
+	types.AssertContains: true,
+	types.AssertPresent:  true,
+	types.AssertAbsent:   true,
+	types.AssertCount:    true,
 }
 
 // validMediaProperties is the set of known property keys for @assert.media.
@@ -403,6 +417,25 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					})
 				}
 			case types.AssertBody:
+				// Part rules reuse subject "content" but carry their own
+				// operator set, so the flat-body checks below do not apply.
+				if a.Selector != "" || a.Subject == "parts" {
+					if !validBodyPartOps[a.Operator] {
+						errs = append(errs, Error{
+							Line:    lineHint,
+							Rule:    "assert_body_part_op",
+							Message: fmt.Sprintf("step %d: operator %q not valid for multipart body assertions", i, a.Operator),
+						})
+					}
+					if a.Subject == "parts" && a.Operator != types.AssertCount {
+						errs = append(errs, Error{
+							Line:    lineHint,
+							Rule:    "assert_body_parts_op",
+							Message: fmt.Sprintf("step %d: @assert.body.parts takes only 'count', got %q", i, a.Operator),
+						})
+					}
+					continue
+				}
 				if a.Subject == "type" && a.Operator != types.AssertEquals {
 					errs = append(errs, Error{
 						Line:    lineHint,
@@ -435,6 +468,8 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 
 		// 5. Dialog ref ordering — collect {dialog.NAME.*} refs in headers and body.
 		errs = append(errs, checkDialogRefs(step, i, lineHint, dialogHasInvite)...)
+		errs = append(errs, checkMultipart(step, i, lineHint)...)
+		errs = append(errs, checkAssertCount(step, i, lineHint)...)
 
 		// Mark this dialog as having seen an INVITE after ref checks.
 		if step.Dialog != "" && step.Method == "INVITE" {
@@ -518,7 +553,96 @@ func checkDialogRefs(step types.Step, stepIdx, lineHint int, dialogHasInvite map
 	check(step.Body)
 	if step.StructuredBody != nil {
 		check(step.StructuredBody.Content)
+		for _, p := range step.StructuredBody.Parts {
+			check(p.Content)
+			check(p.CID)
+		}
 	}
 
+	return errs
+}
+
+// checkMultipart validates @body.part construction on a step.
+func checkMultipart(step types.Step, stepIdx, lineHint int) []Error {
+	if step.StructuredBody == nil || len(step.StructuredBody.Parts) == 0 {
+		return nil
+	}
+	sb := step.StructuredBody
+	var errs []Error
+
+	if sb.ContentType != "" || sb.Content != "" || sb.File != "" {
+		errs = append(errs, Error{
+			Line:    lineHint,
+			Rule:    "body_part_exclusive",
+			Message: fmt.Sprintf("step %d: @body.part cannot be combined with @body.type/@body.content/@body.file", stepIdx),
+		})
+	}
+
+	generated := 0
+	for _, p := range sb.Parts {
+		if p.Generated {
+			generated++
+		}
+		if p.ContentType == "" {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "body_part_type",
+				Message: fmt.Sprintf("step %d: @body.part requires a content type", stepIdx),
+			})
+		}
+		if p.Generated && p.File != "" {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "body_part_source",
+				Message: fmt.Sprintf("step %d: @body.part %q is both generated and file-backed", stepIdx, p.ContentType),
+			})
+		}
+		if !p.Generated && p.File == "" && p.Content == "" {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "body_part_source",
+				Message: fmt.Sprintf("step %d: @body.part %q has no content: set generated or file=", stepIdx, p.ContentType),
+			})
+		}
+		// A templated path is only knowable after setup variables
+		// resolve, which happens well after validation.
+		if p.File != "" && !strings.Contains(p.File, "{") {
+			if _, err := os.Stat(p.File); err != nil {
+				errs = append(errs, Error{
+					Line:    lineHint,
+					Rule:    "body_part_file",
+					Message: fmt.Sprintf("step %d: @body.part file %q: %v", stepIdx, p.File, err),
+				})
+			}
+		}
+	}
+
+	if generated > 1 {
+		errs = append(errs, Error{
+			Line:    lineHint,
+			Rule:    "body_part_generated",
+			Message: fmt.Sprintf("step %d: %d parts marked generated, at most one allowed", stepIdx, generated),
+		})
+	}
+
+	return errs
+}
+
+// checkAssertCount rejects a count assertion whose value is not a
+// non-negative integer, which would otherwise fail at runtime.
+func checkAssertCount(step types.Step, stepIdx, lineHint int) []Error {
+	var errs []Error
+	for _, rule := range step.Assertions {
+		if rule.Operator != types.AssertCount {
+			continue
+		}
+		if n, err := strconv.Atoi(rule.Value); err != nil || n < 0 {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "assert_count_value",
+				Message: fmt.Sprintf("step %d: count assertion needs a non-negative integer, got %q", stepIdx, rule.Value),
+			})
+		}
+	}
 	return errs
 }
