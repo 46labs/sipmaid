@@ -94,7 +94,7 @@ order. `generated` marks the part filled with the endpoint's runtime SDP
 (real RTP port and codecs); `file=` loads a fixture; `cid=` emits a
 `Content-ID` for a `Geolocation` header to reference.
 
-```mermaid
+```
 %% @header Geolocation: <cid:target123@atlanta.example.com>;inserted-by=endpoint
 %% @body.part application/sdp generated
 %% @body.part application/pidf+xml file=fixtures/pidf-lo.xml cid=target123@atlanta.example.com
