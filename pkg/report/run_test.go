@@ -41,6 +41,12 @@ func TestFinalizeNoScenariosIsNotAPass(t *testing.T) {
 	assert.Equal(t, PhaseComplete, r.Phase)
 	assert.False(t, r.Passed, "a run with zero scenarios must not report passed")
 	assert.Equal(t, 0, r.Totals.Selected)
+
+	// jq's .scenarios[] cannot iterate null, and the run that ended before it
+	// produced any scenario is exactly the one being read under pressure.
+	b, err := json.Marshal(r)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"scenarios":[]`)
 }
 
 func TestFinalizeCountsAndVerdict(t *testing.T) {

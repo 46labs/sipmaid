@@ -123,10 +123,16 @@ out with:
 ```bash
 sed -n 's/^SIPMAID_JSON //p' suite.log | jq -r '
   if .phase == "setup" then "SETUP failed: \(.setup_error)"
+  elif .totals.ran == 0 then "NOTHING RAN: \(.errors // ["no scenario matched the tag filter"] | join("; "))"
   else "\(.totals.failed)/\(.totals.ran) failed",
        (.scenarios[] | select(.passed | not) | "• \(.name) — \(.reason)")
   end'
 ```
+
+Three branches, because a run can fail in three shapes: setup died, nothing ran
+(an empty directory, an unreadable path, a tag filter that matched nothing), or
+scenarios ran and some failed. `scenarios` is always an array, never null, so
+`.scenarios[]` is safe on any report.
 
 With a path, the file is indented instead, since a file is read by a person at
 least as often as by a tool.

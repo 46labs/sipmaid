@@ -128,21 +128,15 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		o(cfg)
 	}
 
-	files, err := collectFiles(args)
-	if err != nil {
-		return err
-	}
-	if len(files) == 0 {
-		return fmt.Errorf("no test files found")
-	}
-
-	hasFailure := false
-	var asyncSetupErr error
-
 	// Written from a defer so every path out of this function produces a report,
 	// including a setup death that never reaches a scenario. A report that only
 	// appears once a run has scenarios to describe would be missing on exactly
 	// the failures it was added to explain.
+	//
+	// Registered before the argument checks below for the same reason: an
+	// unreadable path and an empty directory are the two ways a run ends before
+	// it starts, and a consumer that finds no report at all cannot tell those
+	// from a crash.
 	rep := report.RunReport{}
 	runStart := time.Now()
 	defer func() {
@@ -152,6 +146,19 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			_, _ = fmt.Fprintf(cfg.output, "  json report: %s\n", err)
 		}
 	}()
+
+	files, err := collectFiles(args)
+	if err != nil {
+		rep.AddError("%s", err)
+		return err
+	}
+	if len(files) == 0 {
+		rep.AddError("no test files found")
+		return fmt.Errorf("no test files found")
+	}
+
+	hasFailure := false
+	var asyncSetupErr error
 
 	for _, f := range files {
 		path := f.path

@@ -153,6 +153,12 @@ func (r *RunReport) AddError(format string, args ...any) {
 // matches nothing runs cleanly to completion, and calling that a pass is how a
 // typo promotes a release nobody tested.
 func (r *RunReport) Finalize() {
+	// Never null: a consumer iterating .scenarios[] must not have to special-case
+	// a run that ended before it produced any — which is exactly the run whose
+	// report is being read under pressure.
+	if r.Scenarios == nil {
+		r.Scenarios = []ScenarioReport{}
+	}
 	r.Totals.Ran = len(r.Scenarios)
 	r.Totals.Passed, r.Totals.Failed = 0, 0
 	for _, s := range r.Scenarios {

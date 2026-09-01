@@ -428,3 +428,40 @@ func TestRun_JSONReport_StartFailureCountedOnce(t *testing.T) {
 		t.Errorf("reason = %q, want the bind failure", rep.Scenarios[0].Reason)
 	}
 }
+
+// A run that ends before it starts still reports. An unreadable path and an
+// empty directory are the two ways that happens, and a consumer that finds no
+// report at all cannot tell either from a crash.
+func TestRun_JSONReport_EndsBeforeItStarts(t *testing.T) {
+	dir := t.TempDir()
+
+	t.Run("unreadable path", func(t *testing.T) {
+		rep, err := readReport(t, dir, []string{filepath.Join(dir, "nope")})
+		if err == nil {
+			t.Error("a path that cannot be read must fail the run")
+		}
+		if rep.Passed {
+			t.Error("must not report passed")
+		}
+		if len(rep.Errors) == 0 {
+			t.Fatal("the cause must appear in errors[]")
+		}
+		if !strings.Contains(rep.Errors[0], "nope") {
+			t.Errorf("errors[0] = %q, want the offending path", rep.Errors[0])
+		}
+	})
+
+	t.Run("directory with no scenarios", func(t *testing.T) {
+		empty := t.TempDir()
+		rep, err := readReport(t, empty, []string{empty})
+		if err == nil {
+			t.Error("an empty directory must fail the run")
+		}
+		if rep.Passed || rep.Totals.Ran != 0 {
+			t.Errorf("rep = %+v, want a failed run with nothing run", rep)
+		}
+		if len(rep.Errors) == 0 {
+			t.Error("the cause must appear in errors[]")
+		}
+	})
+}
