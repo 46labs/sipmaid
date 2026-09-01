@@ -22,7 +22,7 @@ flowchart LR
   R -->|yes| BR[pkg/runner BenchmarkRunner]
   RUN --> EP[pkg/endpoint]
   BR --> EP
-  EP --> REP[pkg/report markdown]
+  EP --> REP["pkg/report markdown + --json"]
 ```
 
 - `pkg/parser`: Mermaid sequenceDiagram (raw or fenced) into `types.TestDefinition`. `%% @key value` and `Note @key value` annotations carry all config.
@@ -32,7 +32,7 @@ flowchart LR
 - `pkg/dialog`: per-dialog state machine (`Phase` x `Event` table in `state.go`). `@dialog` switches context; `{dialog.name.field}` resolves against it.
 - `pkg/assert`: one evaluator per domain (header, sdp, tls, body). `pkg/media` evaluates RTP/RTCP stream checks against collected stats.
 - `pkg/sipmime`: multipart body assembly and parsing. Named to avoid shadowing the stdlib `mime` it wraps. `SDPFromBody` is the single extraction point every SDP-consuming site funnels through; a multipart body with zero or 2+ SDP parts yields none by design.
-- `pkg/setup`: `Registry` of named `setup.Func` hooks for DUT provisioning. `pkg/variables`: `{var}` substitution. `pkg/generate`: benchmark number generation. `pkg/report`: markdown. `pkg/audio`: PCM cross-correlation.
+- `pkg/setup`: `Registry` of named `setup.Func` hooks for DUT provisioning. `pkg/variables`: `{var}` substitution. `pkg/generate`: benchmark number generation. `pkg/report`: markdown, plus the `--json` run report (`run.go`). `pkg/audio`: PCM cross-correlation.
 
 Two entry points: `cmd/sipmaid` is a thin cobra CLI with no logic; the root
 package `sipmaid` (`sipmaid.go`, `run.go`) is the embeddable API
