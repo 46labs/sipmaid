@@ -130,6 +130,35 @@ UAS->>UAC: 200 PRACK
 UAC->>UAS: UPDATE
 ```
 
+### Delayed offer (RFC 3261 §13.2.1)
+
+`@sdp.mode delayed` sends the request without a session description, so
+the offer arrives in the peer's 2xx and the answer rides the ACK (RFC
+6337 §2.1 pattern 2). `early` is the default and attaches the offer to
+the request, as every other scenario does:
+
+```
+%% @sdp.mode delayed
+UAC->>UAS: INVITE
+UAS->>UAC: 200 OK
+%% @assert.sdp.direction sendrecv
+UAC->>UAS: ACK
+```
+
+The mode suppresses SDP *generation* only. An explicit `@body` or
+file-backed SDP part is still applied, and offer/answer state follows the
+description actually on the wire. Combining `delayed` with
+`@body.part application/sdp generated` is rejected at validation.
+
+To assert that a message carries no body at all — a DUT forwarding the
+bodyless INVITE rather than converting the call to early offer — use an
+empty expected value:
+
+```
+DUT->>UAS: INVITE
+%% @assert.body.content equals
+```
+
 ### Forking
 
 Multi-target INVITE with multiple early dialogs (distinct To-tags),
@@ -224,6 +253,7 @@ Verify TLS version, cipher suite, and SNI on both client and server paths:
 | `@timeout` | `5s` | Max wait for this step |
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
 | `@assert.header` | `Contact contains example.com` | Assert on received header |
+| `@sdp.mode` | `delayed` | `early` (default) or `delayed`: withhold the offer so it rides a later message |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |
 | `@assert.body` | `contains SIP/2.0 200 OK` | Assert on message body |

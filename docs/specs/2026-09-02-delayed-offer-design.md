@@ -219,6 +219,34 @@ sequenceDiagram
   implemented. Unchanged here.
 - Mermaid `par` blocks, so genuinely crossing re-INVITEs (glare) stay
   unauthorable and 491 remains testable only as a scripted response.
+- Media on a two-party (no DUT) scenario. `executeSend` with a
+  controlled sender returns without expecting on the receiver
+  (`runner.go:448`), so a request step between two controlled endpoints
+  never drives the receiver's `matchMsg` and the receiving side applies
+  no `RemoteSDP`. `tests/media-call.md` fails on main for this reason,
+  before any change here. Answer-in-ACK is unaffected because `OnAck`
+  applies the answer directly, but the scenario runner reaches the media
+  step before that handler completes, so two-way audio in a two-party
+  scenario is not assertable. Media proof therefore lives in
+  `TestDelayedOfferINVITE` and in the DUT cell, where the DUT is the
+  sender and the receiver IS expected.
+- Server-side media intent on the shared-endpoint benchmark path.
+  `serverCreateCall` infers it from inbound SDP presence
+  (`session.go:85`) as a stress-scaling optimization, and a delayed-offer
+  INVITE is bodyless by definition, so it is indistinguishable from the
+  benchmark's signaling-only bulk calls. The UAS allocates no media
+  session and emits a bodyless 2xx. Lazy allocation cannot fix it
+  without regressing the optimization: a bulk call's own 2xx would
+  classify as a delayed offer. A fix needs explicit intent on the server
+  endpoint (an `OnNewCall` variant, or an endpoint flag). Made loud
+  rather than silent via a warning in `sendResponse`.
+Asserting body absence is NOT a gap, contrary to an earlier draft of
+this section: `@assert.body.content equals` with an empty expected value
+compares the raw body to `""`. Verified both directions — it passes on a
+bodyless message and fails on an SDP-bearing one with the body in the
+error. The DUT cell uses it on the forwarded INVITE. What remains
+missing is only a negative operator for substring checks, covered by the
+connection-address bullet above.
 - RFC 6337 patterns 3, 4, 5, 6. Already authorable via cluster-2 PRACK and
   UPDATE support.
 
