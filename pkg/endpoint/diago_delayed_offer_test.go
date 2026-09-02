@@ -337,3 +337,123 @@ func TestEarlyOfferACKStaysBodyless(t *testing.T) {
 	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
 	require.NoError(t, err)
 }
+
+// TestInboundInviteSDPAppliedWithoutExpect pins the receive-handler SDP
+// application. The UAS never calls Expect on the INVITE — mirroring the
+// runner, which sends from a controlled endpoint and returns — so the
+// only path that can reach its media session is the receive handler. It
+// must still learn the remote address and arm RTP on the ACK.
+//
+// Before this, matchMsg was the only place applying an inbound offer, so
+// this flow left the UAS with no remote address and initRTP bailed:
+// tests/media-call.md failed for exactly this reason.
+func TestInboundInviteSDPAppliedWithoutExpect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
+	uas := NewDiago("UAS")
+	uas.SetTargetResolver(func(name string) string {
+		if name == "UAC" {
+			return uacAddr
+		}
+		return ""
+	})
+	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
+	defer func() { _ = uas.Stop() }()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(name string) string {
+		if name == "UAS" {
+			return uasAddr
+		}
+		return ""
+	})
+	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}))
+	defer func() { _ = uac.Stop() }()
+
+	// Early offer, and deliberately NO uas.Expect for the INVITE.
+	require.NoError(t, uac.Send(ctx, types.Step{
+		From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+	}))
+
+	// The UAS answers from its pending transaction, which is published by
+	// the same handler that applies the offer.
+	require.NoError(t, uas.Send(ctx, types.Step{
+		From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
+	}))
+	_, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err, "UAC expect 200")
+
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
+
+	require.Eventually(t, func() bool {
+		return uas.RTPReady() && len(uas.RemoteNegotiatedSDP()) > 0
+	}, 5*time.Second, 20*time.Millisecond,
+		"UAS never armed RTP from an INVITE it did not Expect: rtpReady=%v remoteSDP=%d bytes",
+		uas.RTPReady(), len(uas.RemoteNegotiatedSDP()))
+
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "BYE", Type: types.StepTypeSend}))
+	_, err = uas.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uas.Send(ctx, types.Step{
+		From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
+	}))
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+}
+
+// TestRejectedInboundOfferIsNotLatched covers the negotiated-state gate:
+// an offer the media session refuses must not surface through
+// RemoteNegotiatedSDP, or media assertions would pass on an offer that
+// was never accepted.
+func TestRejectedInboundOfferIsNotLatched(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
+	uas := NewDiago("UAS")
+	uas.SetTargetResolver(func(name string) string {
+		if name == "UAC" {
+			return uacAddr
+		}
+		return ""
+	})
+	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
+	defer func() { _ = uas.Stop() }()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(name string) string {
+		if name == "UAS" {
+			return uasAddr
+		}
+		return ""
+	})
+	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}))
+	defer func() { _ = uac.Stop() }()
+
+	// An SDP-typed body the media session cannot use: no media line, so
+	// there is nothing to negotiate.
+	require.NoError(t, uac.Send(ctx, types.Step{
+		From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+		StructuredBody: &types.BodyConfig{
+			ContentType: "application/sdp",
+			Content:     "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n",
+		},
+	}))
+	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err, "UAS expect INVITE")
+
+	assert.Empty(t, uas.RemoteNegotiatedSDP(),
+		"an offer the media session rejected must not be latched as negotiated state")
+
+	require.NoError(t, uas.Send(ctx, types.Step{
+		From: "UAS", To: "UAC", StatusCode: 488, Method: "Not Acceptable Here", Type: types.StepTypeResponse,
+	}))
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 488, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+}

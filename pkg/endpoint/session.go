@@ -221,9 +221,13 @@ func (s *Session) RtpWriter() *media.RTPPacketWriter {
 func (s *Session) PlayAudio(ctx context.Context, file string) error {
 	s.c.mu.Lock()
 	w := s.c.rtpWriter
+	mediaOff := s.c.mediaSess == nil
 	s.c.mu.Unlock()
+	if mediaOff {
+		return fmt.Errorf("diago %q: %w", s.d.name, ErrMediaDisabled)
+	}
 	if w == nil {
-		return fmt.Errorf("diago %q: RTP not initialized", s.d.name)
+		return fmt.Errorf("diago %q: %w", s.d.name, ErrRTPNotInitialized)
 	}
 	s.c.sendMu.Lock()
 	defer s.c.sendMu.Unlock()
@@ -235,8 +239,11 @@ func (s *Session) RecordAudio(ctx context.Context, file string) error {
 	rw := s.c.rtpRW
 	mSess := s.c.mediaSess
 	s.c.mu.Unlock()
+	if mSess == nil {
+		return fmt.Errorf("diago %q: %w", s.d.name, ErrMediaDisabled)
+	}
 	if rw == nil {
-		return fmt.Errorf("diago %q: RTP session not initialized", s.d.name)
+		return fmt.Errorf("diago %q: %w", s.d.name, ErrRTPNotInitialized)
 	}
 	cancel, err := startRecordRTP(ctx, file, rw, mSess)
 	if err != nil {

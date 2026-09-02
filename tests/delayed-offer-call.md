@@ -22,14 +22,19 @@ sequenceDiagram
   %% @assert.sdp.direction sendrecv
   %% @assert.sdp.codec contains PCMU
 
-  %% The answer rides the ACK. Nothing is asserted on it here: a request
-  %% step between two controlled endpoints is not expected on the
-  %% receiver, so the runner neither evaluates assertions on this step
-  %% nor drives the UAS receive path in time to observe it. The answer
-  %% and the resulting two-way RTP are covered by
-  %% TestDelayedOfferINVITE (pkg/endpoint) and, against a DUT, by
-  %% e2e/tests/dut-delayed-offer.md.pending.
+  %% The answer rides the ACK.
   UAC->>UAS: ACK
+
+  %% Audio in both directions is the end-to-end proof: it needs the UAC
+  %% to have applied the offer from the 200 and the UAS to have applied
+  %% the answer from the ACK. Before answer-in-ACK support the UAS armed
+  %% no RTP session at all.
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/reference.wav
+  %% @media.play UAS=audio/reference.wav
+  %% @media.verify both
+  %% @assert.media both bidirectional
+  Note over UAC,UAS: RTP Media
 
   UAC->>UAS: BYE
   UAS->>UAC: 200 OK
