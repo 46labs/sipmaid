@@ -38,8 +38,10 @@ Two consequences:
 
 1. `mediaSess` is allocated at endpoint start (`diago.go:711`) and INVITE
    auto-attaches `LocalSDP()` whenever the role is Offer or Answer, so an
-   INVITE always carries a session description. `applyStepPayload` never
-   sets an empty body, so no annotation can strip it.
+   INVITE carries a session description unless the step supplies an
+   explicit non-SDP body or a multipart body with other than exactly one
+   SDP part. `applyStepPayload` never sets an empty body, so no annotation
+   can strip it.
 2. An inbound ACK carrying an answer is latched into `negotiatedSDP` for
    assertion replay only. `RemoteSDP()` is never called with it, so
    `initRTP` returns early on `Raddr.IP == nil` (`diago.go:3739`) and the
@@ -93,8 +95,20 @@ delayed-offer rows of the table take effect on the next message.
   4xx-6xx final keyed on `(cseq, method)` (`state.go:645`, `:661`); an ACK
   draws no response, so a snapshot taken there would stay valid
   indefinitely.
-- Attach only when the role is `SDPRoleAnswer`, which for an outbound ACK
-  is exactly the `OfferRemote` row of the existing table.
+- Attach only when the role is `SDPRoleAnswer` **and** the dialog carries a
+  delayed-offer latch (below). Role alone is not a safe gate.
+
+The latch, `dialog.State.DelayedOfferOut`, is set when an outbound INVITE
+declared `@sdp.mode delayed` and is reset at the start of each INVITE
+transaction alongside `inviteOACompleted`. It exists because
+`SDPRoleAnswer` on an outbound ACK is reachable today without any delayed
+offer: `sipmime.SDPFromBody` returns nil when a multipart body holds other
+than exactly one SDP part (`sipmime.go:194`), so
+`e2e/tests/ng911-duplicate-sdp-part.md` (two SDP parts, currently green)
+stays at `OfferNone` after its INVITE and moves to `OfferRemote` when the
+PSAP's 200 arrives. Gating on role alone would start attaching an answer
+to that scenario's ACK, changing the wire shape of a passing cell. The
+same holds for an INVITE carrying an explicit non-SDP body.
 - Body is `mediaSess.LocalSDP()`. By ACK time the peer's offer from the
   2xx has already been applied via `RemoteSDP()` (`diago.go:3468`), so
   `LocalSDP()` yields the answer. This is the same generator the
@@ -106,10 +120,25 @@ delayed-offer rows of the table take effect on the next message.
 
 ### 3. Answer-in-ACK, receive side
 
-In `OnAck` (`diago.go:1088`), before `d.initRTP(ackOwner)`:
+In `OnAck` (`diago.go:1088`), before `d.initRTP(ackOwner)`, with the body
+extracted via `sdpFromMessage`:
 
 - `applyInboundSDPRole(ackDialog, DirectionInbound, "ACK", 0, body)`.
-- On `SDPRoleAnswer`, `mediaSess.RemoteSDP(body)`.
+- On `SDPRoleAnswer`, `mediaSess.RemoteSDP(body)` and latch
+  `c.negotiatedSDP`. The latch has to happen here, not only in `matchMsg`:
+  `executeSend` sends from a controlled endpoint and returns without
+  calling `executeExpect` on the receiver (`runner.go:448-489`), so a
+  request step between two controlled endpoints never drives the
+  receiver's `matchMsg`, and `RemoteNegotiatedSDP()` would stay empty on
+  the answering side.
+- Clear the dialog's pending offer snapshot for the INVITE CSeq.
+  `ClearOfferSnapshot` and `RollbackOfferIfPending` are called only from
+  the response-receipt path (`diago.go:1877`), so a UAS that snapshots
+  while sending a 2xx (`diago.go:2985`) never clears it. That is
+  pre-existing on the early-offer path as well: the stale
+  `(cseq, "INVITE")` snapshot can later be applied to an unrelated
+  outbound transaction that reuses the number. Closing it here costs one
+  call in code this phase already edits.
 
 Ordering is the fix, not an optimization. `initRTP` bails on
 `Raddr.IP == nil`, which is the delayed-offer answerer's state, so the
@@ -144,7 +173,8 @@ sequenceDiagram
 |---|---|
 | Existing scenarios | `@sdp.mode` absent means `Mode==""` means `early`. Both suppression sites are reached only on `delayed`. |
 | Outbound ACK in an early-offer call | The UAC's `OfferState` is `OfferNone` at ACK time (its offer was answered by the 200), so the table returns `SDPRoleNone` and no body is attached. Unchanged. |
-| Outbound ACK, one behavior change | `OfferRemote` at ACK time is reachable today by one shape: a multipart INVITE whose parts include no SDP (`diago.go:1540` writes the generated body only when `len(parts)==0`), leaving `OfferNone`, followed by a peer 2xx carrying an offer. Such a call owes an answer and currently sends none. After this change it sends the answer in the ACK. No scenario or Go test uses that shape: both ng911 scenarios declare `@body.part application/sdp generated`. |
+| Outbound ACK reaching `OfferRemote` without a delayed offer | Reachable today: a multipart INVITE with other than exactly one SDP part, or an explicit non-SDP body, leaves `OfferNone` (`sipmime.go:194`), and a peer 2xx with SDP then moves the dialog to `OfferRemote`. `e2e/tests/ng911-duplicate-sdp-part.md` is a live instance. The `DelayedOfferOut` latch keeps the ACK bodyless for all of them. Unchanged. |
+| Inbound ACK carrying SDP while `OfferLocal` | Applied to the media session where today it is ignored. Requires a peer that sends an answer in the ACK, which no controlled endpoint does today, and requires the local side to have offered in its 2xx. The apply is the RFC-correct handling of that shape and is race-safe (pre-`initRTP`). Behavior change confined to a message shape nothing in the tree emits. |
 | Inbound ACK in an early-offer call | The UAS answered in its 200, so its `OfferState` is `OfferNone` and an ACK body classifies as `SDPRoleNone`. `RemoteSDP` is not called. Unchanged, including the case where a DUT or carrier sends a stray ACK body. |
 | Role table and dialog state | Untouched. |
 | Existing SDP annotations | `@sdp.direction`, `@sdp.codec`, `@sdp.crypto`, `@sdp.rtcp-mux` keep their current semantics; `Mode` is an additional field on the same struct. |
@@ -179,7 +209,7 @@ sequenceDiagram
 
 - Bodyless re-INVITE and any mid-dialog renegotiation. `matchMsg` applies
   `RemoteSDP` to INVITE responses only while `c.rtpSess == nil`
-  (`diago.go:3456`), so an offer arriving in a re-INVITE 200 is never
+  (`diago.go:3462`, `:3468`), so an offer arriving in a re-INVITE 200 is never
   applied to the media session. Closing that needs a race-safe path around
   the diago-media race documented at `diago.go:3445`. Separate work.
 - SDP connection-address assertions (`assert.sdp.connection`) and a
@@ -198,8 +228,13 @@ Each phase: implement, run the gates, `codex exec review --uncommitted`,
 reconcile, summarize, user approval, one signed commit.
 
 1. `@sdp.mode` annotation end to end: `types.SDPConfig.Mode`, parser,
-   validate, both wire suppression sites, unit tests.
-2. Answer-in-ACK send and receive, plus `TestDelayedOfferINVITE`.
+   validate, both wire suppression sites, the `DelayedOfferOut` latch on
+   `dialog.State` set at INVITE send, unit tests. The latch ships here
+   because its setter sits in the code this phase edits; phase 2 consumes
+   it.
+2. Answer-in-ACK send (`AutoAttachLocalSDP`, both gates, no snapshot) and
+   receive (`OnAck` role, `RemoteSDP`, `negotiatedSDP` latch, snapshot
+   clear), plus `TestDelayedOfferINVITE`.
 3. Scenarios (`tests/delayed-offer-call.md`,
    `e2e/tests/dut-delayed-offer.md.pending`) and the AGENTS.md annotation
    table refresh.
@@ -223,10 +258,20 @@ reconcile, summarize, user approval, one signed commit.
   `SDPRoleInvalid` (which classifies bodies that are present and
   forbidden), so an author who suppresses a required answer gets no
   warning. Recorded rather than fixed here.
-- Codex spec review (2026-09-02, `codex exec -s read-only`) raised six
-  items. Accepted: the `AutoAttachLocalSDP` extension, the ACK snapshot
-  exclusion, the `matchMsg` / `Expect` dependency, the multipart-INVITE
-  compatibility row, and the `AllowIllegal` correction above. Partly
-  accepted: broader validation of explicit SDP bodies, resolved as the
-  precedence rule instead of more rejections, since state follows the
-  wire in every case.
+- The outbound ACK answer is gated on an explicit per-dialog latch rather
+  than on `OfferState` alone. Role-only gating is RFC-correct in the
+  abstract but not backwards compatible: it changes the ACK of at least
+  one green e2e cell whose INVITE carries two SDP parts.
+- Codex spec review round 1 (2026-09-02, `codex exec -s read-only`) raised
+  six items. Accepted: the `AutoAttachLocalSDP` extension, the ACK
+  snapshot exclusion, the `matchMsg` / `Expect` dependency, the
+  multipart-INVITE compatibility row, and the `AllowIllegal` correction
+  above. Partly accepted: broader validation of explicit SDP bodies,
+  resolved as the precedence rule instead of more rejections, since state
+  follows the wire in every case.
+- Codex spec review round 2 raised four items, all accepted: the
+  `negotiatedSDP` latch in `OnAck` (verified against
+  `runner.go:448-489`), the uncleared 2xx-send snapshot, the overbroad
+  "INVITE always carries SDP" claim, and one line reference. The third
+  item was rated Low but is what forced the `DelayedOfferOut` latch, so
+  it landed as a design change rather than a wording fix.
