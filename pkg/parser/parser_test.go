@@ -1457,3 +1457,75 @@ func TestParseAssertBodyPartNotSwallowedByGenericBody(t *testing.T) {
 	assert.Equal(t, "parts", step.Assertions[1].Subject)
 	assert.Equal(t, types.AssertCount, step.Assertions[1].Operator)
 }
+
+func TestParseSDPModeAnnotation(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		wantMode string
+		wantSDP  bool
+		wantWarn string
+	}{
+		{name: "delayed", value: "delayed", wantMode: "delayed", wantSDP: true},
+		{name: "early", value: "early", wantMode: "early", wantSDP: true},
+		{name: "case insensitive", value: "DELAYED", wantMode: "delayed", wantSDP: true},
+		{name: "padded", value: "  delayed  ", wantMode: "delayed", wantSDP: true},
+		{
+			name:     "unknown value warns and leaves the default",
+			value:    "late",
+			wantSDP:  false,
+			wantWarn: `unrecognized @sdp.mode value "late"; expected early|delayed`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  %% @sdp.mode ` + tc.value + `
+  UAC->>UAS: INVITE
+`
+			td, err := Parse(input)
+			require.NoError(t, err)
+			require.Len(t, td.Steps, 1)
+
+			if !tc.wantSDP {
+				assert.Nil(t, td.Steps[0].SDP)
+				assert.Contains(t, td.Warnings, tc.wantWarn)
+				return
+			}
+			require.NotNil(t, td.Steps[0].SDP)
+			assert.Equal(t, tc.wantMode, td.Steps[0].SDP.Mode)
+			assert.Equal(t, tc.wantMode == "delayed", td.Steps[0].SDP.DelayedSDP())
+			assert.Empty(t, td.Warnings)
+		})
+	}
+}
+
+// @sdp.mode must not disturb the sibling @sdp.* subjects, which shape
+// the description rather than deciding whether one is generated.
+func TestParseSDPModeWithOtherSDPAttrs(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  %% @sdp.mode delayed
+  %% @sdp.direction inactive
+  %% @sdp.codec PCMU
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.NotNil(t, td.Steps[0].SDP)
+	assert.Equal(t, "delayed", td.Steps[0].SDP.Mode)
+	assert.Equal(t, "inactive", td.Steps[0].SDP.Direction)
+	assert.Equal(t, []string{"PCMU"}, td.Steps[0].SDP.Codecs)
+}

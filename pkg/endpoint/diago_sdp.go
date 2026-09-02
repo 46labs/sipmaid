@@ -285,6 +285,12 @@ func bodyForbidden(method string, statusCode int, offer dialog.OfferState, invit
 //
 //   - INVITE: auto-attaches on Offer or Answer (canonical INVITE
 //     carries SDP).
+//   - ACK: auto-attaches on Answer only — the delayed-offer flow of
+//     RFC 3261 §13.2.1 (offer in the 2xx, answer in the ACK). The
+//     CALLER additionally requires dialog.State.DelayedOfferOut: an
+//     outbound ACK classifies as Answer whenever the dialog sits at
+//     OfferRemote, which is reachable without any delayed offer having
+//     been sent. See the gate in sendRequest.
 //   - PRACK/UPDATE: never auto-attaches. Canonical PRACK is bodyless
 //     (RFC 3262 §3 — PRACK exists to acknowledge a reliable 18x);
 //     canonical UPDATE can be bodyless (session-timer refresh, RFC
@@ -297,6 +303,9 @@ func bodyForbidden(method string, statusCode int, offer dialog.OfferState, invit
 func AutoAttachLocalSDP(method string, role SDPRole) bool {
 	if role != SDPRoleOffer && role != SDPRoleAnswer {
 		return false
+	}
+	if strings.EqualFold(method, "ACK") {
+		return role == SDPRoleAnswer
 	}
 	return strings.EqualFold(method, "INVITE")
 }

@@ -1126,6 +1126,49 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}
 
 		ackOwner := d.resolveInboundCall(msgCallID(req))
+
+		// Delayed-offer answer (RFC 3261 §13.2.1): when the 2xx carried
+		// the offer, the answer rides this ACK. Role classification and
+		// RemoteSDP must both run BEFORE initRTP:
+		//
+		//   - initRTP returns early while mediaSess.Raddr.IP is nil,
+		//     which is exactly this side's state after a bodyless
+		//     INVITE, so without the apply no RTP session ever arms.
+		//   - MonitorBackground is started BY initRTP, so applying here
+		//     has no concurrent reader of Raddr — this is the race-safe
+		//     window for SetRemoteAddr.
+		//
+		// negotiatedSDP is latched here rather than left to matchMsg:
+		// executeSend sends from a controlled endpoint and returns
+		// without expecting on the receiver, so a request step between
+		// two controlled endpoints never drives the receiver's matchMsg
+		// and RemoteNegotiatedSDP would stay empty on the answering side.
+		if ackDialog != nil {
+			if body := sdpFromMessage(req.ContentType(), req.Body()); len(body) > 0 {
+				role := applyInboundSDPRole(ackDialog, DirectionInbound, "ACK", 0, body)
+				if role == SDPRoleAnswer && ackOwner.mediaSess != nil {
+					if err := ackOwner.mediaSess.RemoteSDP(body); err != nil {
+						log.Printf("diago %q: parse remote SDP from ACK: %v", d.name, err)
+					} else {
+						ackOwner.mu.Lock()
+						ackOwner.negotiatedSDP = body
+						ackOwner.mu.Unlock()
+					}
+				}
+			}
+			// The offer/answer cycle for this INVITE is closed, so the
+			// snapshot taken when the 2xx went out (diago.go sendResponse)
+			// is spent. Nothing else clears it: ClearOfferSnapshot and
+			// RollbackOfferIfPending are only reached on the
+			// response-RECEIPT path, so a UAS that snapshots while
+			// sending a 2xx would otherwise keep a valid
+			// (cseq, "INVITE") snapshot indefinitely — available to roll
+			// back an unrelated later transaction that reuses the number.
+			if cseq := req.CSeq(); cseq != nil {
+				ackDialog.ClearOfferSnapshot(cseq.SeqNo, string(sip.INVITE))
+			}
+		}
+
 		d.initRTP(ackOwner)
 		ackOwner.incoming <- incomingMsg{
 			request: req,
@@ -1346,6 +1389,10 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// delayed-offer 2xx (until the cycle closes again).
 	if method == sip.INVITE {
 		ds.SetInviteOACompleted(false)
+		// Same transaction lifetime: the latch describes the INVITE
+		// opening here, so an early-offer re-INVITE later on the same
+		// dialog does not inherit a delayed-offer ACK.
+		ds.SetDelayedOfferOut(step.SDP.DelayedSDP())
 	}
 
 	// Resolve the target address. For in-dialog requests with a captured
@@ -1522,7 +1569,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// the snapshot/transition decision.
 	var outboundRole SDPRole
 	var generatedSDP []byte
-	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE) {
+	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE || method == sip.ACK) {
 		outboundRole = SDPRoleForWithFlags(DirectionOutbound, string(method), 0, ds.OfferState(), ds.InviteOACompleted())
 		parts := bodyParts(step)
 		// PRACK/UPDATE never auto-attach, but a `generated` part is an
@@ -1530,6 +1577,25 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		// step asks for one.
 		wantSDP := AutoAttachLocalSDP(string(method), outboundRole) ||
 			(hasGeneratedPart(parts) && (outboundRole == SDPRoleOffer || outboundRole == SDPRoleAnswer))
+		// The ACK answer additionally requires the delayed-offer latch.
+		// SDPRoleAnswer on an outbound ACK is reachable without any
+		// delayed offer — an INVITE whose body holds other than exactly
+		// one SDP part leaves OfferNone (sipmime.SDPFromBody yields
+		// nothing), and the peer's 2xx then moves the dialog to
+		// OfferRemote. Those calls must keep the bodyless ACK they send
+		// today, so role alone is not a sufficient gate.
+		if method == sip.ACK && !ds.DelayedOfferOut() {
+			wantSDP = false
+		}
+		// `@sdp.mode delayed` suppresses SDP GENERATION only (RFC 3261
+		// §13.2.1). An explicit body from applyStepPayload below still
+		// lands, and the OfferState transition keys on the SDP actually
+		// on the wire, so a suppressed description leaves the dialog in
+		// OfferNone and the delayed-offer rows of the role table take
+		// over on the next message.
+		if step.SDP.DelayedSDP() {
+			wantSDP = false
+		}
 		if c.mediaSess != nil && wantSDP {
 			generatedSDP = c.mediaSess.LocalSDP()
 			if step.SDP != nil {
@@ -1599,14 +1665,21 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Offer/Answer.
 	// Gated on extracted SDP, not body length: a multipart body carrying
 	// only PIDF-LO would otherwise record an offer that was never sent.
-	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE) &&
+	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE || method == sip.ACK) &&
 		(outboundRole == SDPRoleOffer || outboundRole == SDPRoleAnswer) &&
 		len(sipmime.SDPFromBody(contentTypeValue(req.ContentType()), req.Body())) > 0 {
-		var snapCSeq uint32
-		if cseq := req.CSeq(); cseq != nil {
-			snapCSeq = cseq.SeqNo
+		// ACK is deliberately excluded from the snapshot: the snapshot
+		// exists so a 4xx-6xx final can roll OfferState back, keyed on
+		// (cseq, method). An ACK draws no response, so a snapshot taken
+		// here would stay valid indefinitely and could later be applied
+		// to an unrelated transaction that reuses the number.
+		if method != sip.ACK {
+			var snapCSeq uint32
+			if cseq := req.CSeq(); cseq != nil {
+				snapCSeq = cseq.SeqNo
+			}
+			ds.SnapshotOfferForTransaction(snapCSeq, string(method))
 		}
-		ds.SnapshotOfferForTransaction(snapCSeq, string(method))
 		ds.SetOfferState(nextOfferStateAfter(ds.OfferState(), outboundRole, DirectionOutbound))
 		if outboundRole == SDPRoleAnswer {
 			ds.SetInviteOACompleted(true)
@@ -2831,6 +2904,13 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		}
 		switch responseRole {
 		case SDPRoleOffer, SDPRoleAnswer:
+			// `@sdp.mode delayed` suppresses generation here too, so a
+			// bodyless 2xx is authorable. The role is left intact: only
+			// the body is withheld, and the transition below keys on the
+			// SDP actually attached.
+			if step.SDP.DelayedSDP() {
+				break
+			}
 			sdpBody = c.mediaSess.LocalSDP()
 			if step.SDP != nil {
 				sdpBody = applySDP(sdpBody, step.SDP)
@@ -2839,6 +2919,19 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			log.Printf("diago %q: outbound %d %s in OfferState=%s — RFC 3264 violation (warn-only, body suppressed)",
 				d.name, step.StatusCode, pt.req.Method, respDialog.OfferState())
 		}
+	} else if respDialog != nil && c.mediaSess == nil && pt.req != nil &&
+		pt.req.Method == sip.INVITE && step.StatusCode >= 200 && step.StatusCode < 300 &&
+		len(sdpFromMessage(pt.req.ContentType(), pt.req.Body())) == 0 {
+		// A 2xx answering a bodyless INVITE on a call with no media
+		// session cannot carry the delayed offer, so the exchange dies
+		// here rather than at the ACK. serverCreateCall infers media
+		// intent from inbound SDP presence (session.go), which a
+		// delayed-offer INVITE cannot signal: bodyless is exactly what
+		// the benchmark's signaling-only bulk calls look like. Loud
+		// rather than silent — the shape is indistinguishable on the
+		// wire, so only explicit server-side intent can fix it.
+		log.Printf("diago %q: %d to a bodyless INVITE on a media-less call — no delayed offer generated (server-created calls infer media intent from inbound SDP)",
+			d.name, step.StatusCode)
 	}
 
 	// A multipart step routes sdpBody into its generated part in

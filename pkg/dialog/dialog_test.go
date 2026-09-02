@@ -1491,3 +1491,63 @@ func TestEnsureBranchInheritsOfferState(t *testing.T) {
 	assert.Equal(t, OfferLocal, sib.OfferState(), "sibling inherits parent OfferState")
 	assert.True(t, sib.InviteOACompleted(), "sibling inherits parent inviteOACompleted")
 }
+
+func TestDelayedOfferOutLatch(t *testing.T) {
+	s := NewState("original")
+	if s.DelayedOfferOut() {
+		t.Fatal("new dialog must default to early offer")
+	}
+	s.SetDelayedOfferOut(true)
+	if !s.DelayedOfferOut() {
+		t.Fatal("latch not recorded")
+	}
+	// The latch is per-INVITE-transaction, so clearing must be possible
+	// without touching OfferState.
+	s.SetOfferState(OfferRemote)
+	s.SetDelayedOfferOut(false)
+	if s.DelayedOfferOut() {
+		t.Fatal("latch not cleared")
+	}
+	if got := s.OfferState(); got != OfferRemote {
+		t.Fatalf("OfferState changed by latch write: got %v", got)
+	}
+}
+
+// A forked sibling must inherit the delayed-offer latch from the seed
+// for the same reason it inherits OfferState: each branch answers the
+// offer in its own 2xx, and its ACK carries that answer only when the
+// branch knows the parent INVITE went out without a description.
+func TestEnsureBranchInheritsDelayedOfferLatch(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	parent := m.Get("call")
+	parent.SetDelayedOfferOut(true)
+
+	// First tag adopts the parent, which snapshots the seed.
+	assert.Same(t, parent, m.EnsureBranch("call", "tagA"))
+
+	b := m.EnsureBranch("call", "tagB")
+	require.NotNil(t, b)
+	assert.True(t, b.DelayedOfferOut(), "sibling branch lost the delayed-offer latch")
+
+	// The seed is immutable: clearing the latch on branch-zero after
+	// binding must not retroactively change a late sibling.
+	parent.SetDelayedOfferOut(false)
+	c := m.EnsureBranch("call", "tagC")
+	require.NotNil(t, c)
+	assert.True(t, c.DelayedOfferOut(), "late sibling must inherit the seed, not live branch-zero")
+}
+
+// The mirror case: an early-offer fork must not acquire the latch.
+func TestEnsureBranchEarlyOfferHasNoLatch(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	parent := m.Get("call")
+	parent.SetOfferState(OfferLocal)
+
+	assert.Same(t, parent, m.EnsureBranch("call", "tagA"))
+	b := m.EnsureBranch("call", "tagB")
+	require.NotNil(t, b)
+	assert.False(t, b.DelayedOfferOut())
+	assert.Equal(t, OfferLocal, b.OfferState(), "branch still inherits OfferState")
+}

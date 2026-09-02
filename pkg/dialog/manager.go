@@ -87,6 +87,11 @@ type forkRootSeed struct {
 	// — corrupting role decisions on the answer path.
 	offer             OfferState
 	inviteOACompleted bool
+	// Same inheritance argument for the delayed-offer latch: a sibling
+	// branch answering a delayed offer in its ACK needs to know the
+	// parent INVITE carried no session description. Without it the
+	// branch's ACK goes out bodyless and the offer is never answered.
+	delayedOfferOut bool
 }
 
 func NewManager() *Manager {
@@ -321,6 +326,7 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 			established:       idp.Established,
 			offer:             p.OfferState(),
 			inviteOACompleted: p.InviteOACompleted(),
+			delayedOfferOut:   p.DelayedOfferOut(),
 		}
 		return p
 	}
@@ -360,6 +366,7 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 			established:       idp.Established,
 			offer:             p.OfferState(),
 			inviteOACompleted: p.InviteOACompleted(),
+			delayedOfferOut:   p.DelayedOfferOut(),
 		}
 	}
 	b := NewState(key)
@@ -404,6 +411,7 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 	// (e.g. OfferLocal when the parent's INVITE carried an offer).
 	b.SetOfferState(seed.offer)
 	b.SetInviteOACompleted(seed.inviteOACompleted)
+	b.SetDelayedOfferOut(seed.delayedOfferOut)
 	m.dialogs[key] = b
 	m.branchOrder[parent] = append(m.branchOrder[parent], key)
 	return b
