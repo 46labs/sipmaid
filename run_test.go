@@ -3,6 +3,9 @@ package sipmaid
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/46labs/sipmaid/pkg/report"
+	"github.com/46labs/sipmaid/pkg/setup"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -179,4 +184,284 @@ func TestRun_NoSetup_DoesNotPanic(t *testing.T) {
 	// Any error is acceptable — the assertion under test is "does not panic."
 	// A panic in Run will fail the test via the standard testing panic recovery.
 	_ = Run(ctx, []string{path}, WithOutput(io.Discard))
+}
+
+// --- JSON run report ---------------------------------------------------------
+
+// failingSetup is a setup hook that always fails, and — like pee's — returns
+// the identical cached error to every scenario that asks. That repeat is what
+// the report has to collapse.
+type failingSetup struct{ calls int }
+
+func (f *failingSetup) Setup(context.Context, json.RawMessage) (*setup.SetupResult, error) {
+	f.calls++
+	return nil, errors.New("auth: token exchange: status 401")
+}
+func (f *failingSetup) Teardown(context.Context) error { return nil }
+
+// jsonScenario builds a minimal two-participant scenario on unused ports.
+func jsonScenario(name, setupRun string, ports [2]int) string {
+	s := "```mermaid\n" +
+		"sequenceDiagram\n" +
+		"  %% @name " + name + "\n" +
+		"  %% @timeout 2s\n"
+	if setupRun != "" {
+		s += "  %% @setup.run " + setupRun + "\n"
+	}
+	s += fmt.Sprintf("  %%%% @participant.A bind=127.0.0.1:%d transport=udp\n", ports[0]) +
+		fmt.Sprintf("  %%%% @participant.B bind=127.0.0.1:%d transport=udp\n", ports[1]) +
+		"  participant A\n" +
+		"  participant B\n" +
+		"  %% @timeout 200ms\n" +
+		"  A->>B: INVITE\n" +
+		"  B-->>A: 200 OK\n" +
+		"  A->>B: ACK\n" +
+		"```\n"
+	return s
+}
+
+// readReport runs in dir and returns the report parsed off the output stream.
+func readReport(t *testing.T, dir string, args []string, opts ...RunOption) (report.RunReport, error) {
+	t.Helper()
+	origCwd, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(origCwd) })
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	var out bytes.Buffer
+	opts = append(opts, WithOutput(&out), WithJSON("-"))
+	runErr := Run(context.Background(), args, opts...)
+
+	var line string
+	for _, l := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(l, report.StdoutPrefix) {
+			line = strings.TrimPrefix(l, report.StdoutPrefix)
+		}
+	}
+	if line == "" {
+		t.Fatalf("no %q line in output:\n%s", report.StdoutPrefix, out.String())
+	}
+	var rep report.RunReport
+	if err := json.Unmarshal([]byte(line), &rep); err != nil {
+		t.Fatalf("report is not valid JSON: %v\nline: %s", err, line)
+	}
+	return rep, runErr
+}
+
+// The failure this format exists for. Setup dies, no scenario runs, and the
+// report still names the cause — once, not once per aborted scenario.
+func TestRun_JSONReport_SetupDeath(t *testing.T) {
+	dir := t.TempDir()
+	for i, name := range []string{"a", "b", "c"} {
+		p := filepath.Join(dir, name+".md")
+		port := 16200 + i*2
+		if err := os.WriteFile(p, []byte(jsonScenario(name, "test.fail", [2]int{port, port + 1})), 0644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	reg := setup.NewRegistry()
+	hook := &failingSetup{}
+	reg.Register("test.fail", hook)
+
+	rep, err := readReport(t, dir, []string{dir}, WithRegistry(reg))
+	if err == nil {
+		t.Error("a setup death must fail the run")
+	}
+
+	if rep.Phase != report.PhaseSetup {
+		t.Errorf("phase = %q, want %q", rep.Phase, report.PhaseSetup)
+	}
+	if rep.Passed {
+		t.Error("a setup death must not report passed")
+	}
+	if rep.Totals.Selected != 3 || rep.Totals.Ran != 0 {
+		t.Errorf("totals = %+v, want selected 3 / ran 0", rep.Totals)
+	}
+	// The hook was asked three times and failed three times; the report says it
+	// once. That collapse is the difference between a usable alert and 40 lines
+	// of the same string.
+	if hook.calls != 3 {
+		t.Errorf("setup called %d times, want 3", hook.calls)
+	}
+	if !strings.Contains(rep.SetupError, "status 401") {
+		t.Errorf("setup_error = %q, want the hook's error", rep.SetupError)
+	}
+	if len(rep.Scenarios) != 0 {
+		t.Errorf("a setup death has no scenario results, got %d", len(rep.Scenarios))
+	}
+}
+
+// A tag filter that matches nothing runs cleanly and returns nil. The report is
+// the only thing that can say the suite tested nothing.
+func TestRun_JSONReport_TagMatchedNothing(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.md")
+	if err := os.WriteFile(p, []byte(jsonScenario("a", "", [2]int{16220, 16221})), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	rep, err := readReport(t, dir, []string{dir}, WithTags("nosuchtag"))
+	if err != nil {
+		t.Errorf("a tag matching nothing exits 0 today: %v", err)
+	}
+
+	if rep.Totals.Selected != 0 || rep.Totals.Ran != 0 {
+		t.Errorf("totals = %+v, want all zero", rep.Totals)
+	}
+	if rep.Passed {
+		t.Error("a run that tested nothing must not report passed")
+	}
+}
+
+// A scenario that runs and fails carries a reason, and the run-level counts add up.
+func TestRun_JSONReport_ScenarioFailure(t *testing.T) {
+	dir := t.TempDir()
+	// B never answers, so the 200 OK step times out on the wire.
+	p := filepath.Join(dir, "timeout.md")
+	if err := os.WriteFile(p, []byte(jsonScenario("timeout-scenario", "", [2]int{16230, 16231})), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	rep, _ := readReport(t, dir, []string{p})
+
+	if rep.Phase != report.PhaseComplete {
+		t.Errorf("phase = %q, want %q", rep.Phase, report.PhaseComplete)
+	}
+	if len(rep.Scenarios) != 1 {
+		t.Fatalf("scenarios = %d, want 1", len(rep.Scenarios))
+	}
+	s := rep.Scenarios[0]
+	if s.Name != "timeout-scenario" || s.File != p {
+		t.Errorf("scenario identity = %q / %q", s.Name, s.File)
+	}
+	if s.Passed {
+		t.Skip("scenario unexpectedly passed on this host; nothing to assert about a reason")
+	}
+	if s.Reason == "" {
+		t.Error("a failed scenario must carry a reason")
+	}
+	if rep.Totals.Ran != 1 || rep.Totals.Failed != 1 {
+		t.Errorf("totals = %+v, want ran 1 / failed 1", rep.Totals)
+	}
+}
+
+// A file that will not parse is a run-level error, not a scenario verdict.
+func TestRun_JSONReport_ParseError(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "broken.md")
+	if err := os.WriteFile(broken, []byte("```mermai\nsequenceDiagram\n  A->>B: INVITE\n```\n"), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	rep, err := readReport(t, dir, []string{dir})
+	if err == nil {
+		t.Error("a scenario that fails to parse must fail the run")
+	}
+	if len(rep.Errors) == 0 {
+		t.Error("parse failure must appear in errors[]")
+	}
+	if rep.Passed {
+		t.Error("a run with a parse error must not report passed")
+	}
+}
+
+// Without --json nothing is emitted: the report must not leak into the console
+// output of every existing caller.
+func TestRun_JSONReport_OffByDefault(t *testing.T) {
+	dir := t.TempDir()
+	readme := filepath.Join(dir, "README.md")
+	if err := os.WriteFile(readme, []byte("# Docs\n\nProse.\n"), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	origCwd, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(origCwd) })
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	var out bytes.Buffer
+	_ = Run(context.Background(), []string{dir}, WithOutput(&out))
+	if strings.Contains(out.String(), report.StdoutPrefix) {
+		t.Errorf("JSON report emitted without --json: %q", out.String())
+	}
+}
+
+// Both endpoints fail to bind, but the scenario is one scenario. The start loop
+// keeps going after a failure, so without a guard the run reports the same
+// scenario twice and every count downstream is wrong.
+func TestRun_JSONReport_StartFailureCountedOnce(t *testing.T) {
+	// 203.0.113.0/24 is TEST-NET-3 (RFC 5737): never assignable on a host, so
+	// both binds fail on any machine this runs on.
+	scenario := "```mermaid\n" +
+		"sequenceDiagram\n" +
+		"  %% @name bind-fail\n" +
+		"  %% @timeout 2s\n" +
+		"  %% @participant.A bind=203.0.113.7:16400 transport=udp\n" +
+		"  %% @participant.B bind=203.0.113.7:16401 transport=udp\n" +
+		"  participant A\n" +
+		"  participant B\n" +
+		"  %% @timeout 200ms\n" +
+		"  A->>B: INVITE\n" +
+		"  B-->>A: 200 OK\n" +
+		"  A->>B: ACK\n" +
+		"```\n"
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bad.md")
+	if err := os.WriteFile(path, []byte(scenario), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	rep, err := readReport(t, dir, []string{path})
+	if err == nil {
+		t.Error("a scenario whose endpoints will not start must fail the run")
+	}
+	if len(rep.Scenarios) != 1 {
+		t.Fatalf("scenarios = %d, want 1 (one per scenario, not one per endpoint)", len(rep.Scenarios))
+	}
+	if rep.Totals.Ran != 1 || rep.Totals.Failed != 1 {
+		t.Errorf("totals = %+v, want ran 1 / failed 1", rep.Totals)
+	}
+	if !strings.Contains(rep.Scenarios[0].Reason, "failed to start") {
+		t.Errorf("reason = %q, want the bind failure", rep.Scenarios[0].Reason)
+	}
+}
+
+// A run that ends before it starts still reports. An unreadable path and an
+// empty directory are the two ways that happens, and a consumer that finds no
+// report at all cannot tell either from a crash.
+func TestRun_JSONReport_EndsBeforeItStarts(t *testing.T) {
+	dir := t.TempDir()
+
+	t.Run("unreadable path", func(t *testing.T) {
+		rep, err := readReport(t, dir, []string{filepath.Join(dir, "nope")})
+		if err == nil {
+			t.Error("a path that cannot be read must fail the run")
+		}
+		if rep.Passed {
+			t.Error("must not report passed")
+		}
+		if len(rep.Errors) == 0 {
+			t.Fatal("the cause must appear in errors[]")
+		}
+		if !strings.Contains(rep.Errors[0], "nope") {
+			t.Errorf("errors[0] = %q, want the offending path", rep.Errors[0])
+		}
+	})
+
+	t.Run("directory with no scenarios", func(t *testing.T) {
+		empty := t.TempDir()
+		rep, err := readReport(t, empty, []string{empty})
+		if err == nil {
+			t.Error("an empty directory must fail the run")
+		}
+		if rep.Passed || rep.Totals.Ran != 0 {
+			t.Errorf("rep = %+v, want a failed run with nothing run", rep)
+		}
+		if len(rep.Errors) == 0 {
+			t.Error("the cause must appear in errors[]")
+		}
+	})
 }

@@ -56,7 +56,86 @@ sipmaid run tests/
 
 # Filter by tags
 sipmaid run --tags smoke tests/
+
+# Machine-readable run report, for CI and alerting
+sipmaid run --json report.json tests/
+sipmaid run --json - tests/          # one prefixed line on stdout
 ```
+
+### Machine-readable output
+
+`--json` writes a **run** report, not a list of scenario results. That
+distinction matters: a suite whose `@setup.run` hook fails produces no scenario
+results at all, and that is the most common way a suite fails in CI. Such a run
+still yields a complete report:
+
+```json
+{
+  "phase": "setup",
+  "passed": false,
+  "duration_ms": 41200,
+  "totals": {"selected": 40, "ran": 0, "passed": 0, "failed": 0, "skipped": 0},
+  "setup_error": "setup \"pee.provision\" failed: auth: token exchange: status 401",
+  "scenarios": []
+}
+```
+
+A completed run reports each scenario with a rendered `reason`, so a consumer
+never has to work out which step or assertion broke first:
+
+```json
+{
+  "phase": "complete",
+  "passed": false,
+  "totals": {"selected": 40, "ran": 40, "passed": 38, "failed": 2, "skipped": 0},
+  "scenarios": [
+    {
+      "name": "refer-ringback",
+      "file": "tests/refer-ringback.md",
+      "passed": false,
+      "duration_ms": 5341,
+      "reason": "assert header.status: expected 200, got 480",
+      "failed_step": {"index": 4, "dialog": "uac", "label": "200 OK", "error": "assertion failed"},
+      "failed_assertions": [
+        {"step_index": 4, "dialog": "uac", "domain": "header", "subject": "status",
+         "operator": "==", "expected": "200", "actual": "480"}
+      ]
+    }
+  ]
+}
+```
+
+| Field | Why it is there |
+|-------|-----------------|
+| `phase` | `setup` if no scenario ran because setup failed, else `complete`. Tells the two failures apart that a consumer most needs to distinguish. |
+| `passed` | True only if a scenario ran, every scenario passed, and no setup or run-level error occurred. A tag filter that matches nothing is **not** a pass. |
+| `totals.selected` vs `.ran` | `selected` counts scenarios past the tag filter. `selected > 0` with `ran == 0` is a setup death; `selected == 0` is a tag filter that matched nothing. |
+| `setup_error` | Recorded once, however many scenarios it aborted. A hook that caches its first failure returns it to every later scenario. |
+| `errors` | Run-level faults that are not a verdict: an unreadable file, a parse error, a validation error, a failed teardown. |
+| `reason` | One line naming the failure. A failed assertion wins over the step that carried it; the step is the fallback for a timeout or transport failure, which produces no assertion. |
+
+Durations are milliseconds, never Go's nanoseconds.
+
+With `--json -` the report is a single line prefixed `SIPMAID_JSON `, because
+the human output shares stdout — a container has no second stream. Cut it back
+out with:
+
+```bash
+sed -n 's/^SIPMAID_JSON //p' suite.log | jq -r '
+  if .phase == "setup" then "SETUP failed: \(.setup_error)"
+  elif .totals.ran == 0 then "NOTHING RAN: \(.errors // ["no scenario matched the tag filter"] | join("; "))"
+  else "\(.totals.failed)/\(.totals.ran) failed",
+       (.scenarios[] | select(.passed | not) | "• \(.name) — \(.reason)")
+  end'
+```
+
+Three branches, because a run can fail in three shapes: setup died, nothing ran
+(an empty directory, an unreadable path, a tag filter that matched nothing), or
+scenarios ran and some failed. `scenarios` is always an array, never null, so
+`.scenarios[]` is safe on any report.
+
+With a path, the file is indented instead, since a file is read by a person at
+least as often as by a tool.
 
 ## Features
 

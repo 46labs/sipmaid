@@ -707,11 +707,19 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	}
 
 	// Create MediaSession for RTP/RTCP with OS-allocated port.
+	//
+	// Assigned via a local, NOT straight into the field: diago returns a
+	// non-nil half-built session alongside its error, and its Close() then
+	// dereferences the socket it never opened. Stop() guards on `mediaSess !=
+	// nil`, so storing the failed value turns a bind error into a panic — and
+	// a bind error is a routine outcome here, not a corner case (two overlapping
+	// hostNetwork runs collide on the fixed node ports by design).
 	d.mediaIP = net.ParseIP(host)
-	d.currentCall.mediaSess, err = media.NewMediaSession(net.ParseIP(host), 0)
+	mediaSess, err := media.NewMediaSession(net.ParseIP(host), 0)
 	if err != nil {
 		return fmt.Errorf("diago %q: create media session: %w", d.name, err)
 	}
+	d.currentCall.mediaSess = mediaSess
 
 	// Configure SDES-SRTP if requested.
 	if cfg.SRTP == "sdes" {

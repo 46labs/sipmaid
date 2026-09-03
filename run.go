@@ -32,6 +32,7 @@ type runConfig struct {
 	tags     []string
 	output   io.Writer
 	registry *setup.Registry
+	jsonPath string
 
 	// Benchmark overrides. Non-zero values replace the matching field on a
 	// test's parsed BenchmarkConfig before validation. They tune existing
@@ -53,6 +54,15 @@ func WithTags(tags ...string) RunOption {
 func WithOutput(w io.Writer) RunOption {
 	return func(c *runConfig) {
 		c.output = w
+	}
+}
+
+// WithJSON enables the machine-readable run report and sets where it goes. An
+// empty path (the default) disables it; "-" writes one prefixed line to the
+// output writer. See report.RunReport.
+func WithJSON(path string) RunOption {
+	return func(c *runConfig) {
+		c.jsonPath = path
 	}
 }
 
@@ -118,11 +128,32 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		o(cfg)
 	}
 
+	// Written from a defer so every path out of this function produces a report,
+	// including a setup death that never reaches a scenario. A report that only
+	// appears once a run has scenarios to describe would be missing on exactly
+	// the failures it was added to explain.
+	//
+	// Registered before the argument checks below for the same reason: an
+	// unreadable path and an empty directory are the two ways a run ends before
+	// it starts, and a consumer that finds no report at all cannot tell those
+	// from a crash.
+	rep := report.RunReport{}
+	runStart := time.Now()
+	defer func() {
+		rep.DurationMS = time.Since(runStart).Milliseconds()
+		rep.Finalize()
+		if err := report.WriteJSON(cfg.jsonPath, rep, cfg.output); err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "  json report: %s\n", err)
+		}
+	}()
+
 	files, err := collectFiles(args)
 	if err != nil {
+		rep.AddError("%s", err)
 		return err
 	}
 	if len(files) == 0 {
+		rep.AddError("no test files found")
 		return fmt.Errorf("no test files found")
 	}
 
@@ -134,6 +165,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
+			rep.AddError("%s: %s", path, err)
 			hasFailure = true
 			continue
 		}
@@ -153,9 +185,11 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			// skip that does happen is printed so it is never invisible.
 			if f.fromDir && errors.Is(err, parser.ErrNoMermaidBlock) && isProseMarkdown(data) {
 				_, _ = fmt.Fprintf(cfg.output, "— %s: skipped (no mermaid block)\n", path)
+				rep.Totals.Skipped++
 				continue
 			}
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
+			rep.AddError("%s: %s", path, err)
 			hasFailure = true
 			continue
 		}
@@ -168,6 +202,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		if len(valErrs) > 0 {
 			for _, e := range valErrs {
 				_, _ = fmt.Fprintf(cfg.output, "  validation: %s\n", e)
+				rep.AddError("%s: validation: %s", path, e)
 			}
 			hasFailure = true
 			continue
@@ -180,6 +215,9 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		if len(cfg.tags) > 0 && !matchesTags(td.Tags, cfg.tags) {
 			continue
 		}
+		// Counted here, past the filter: Selected means "meant to run", so
+		// Selected > Ran is a run that was cut short rather than one narrowed.
+		rep.Totals.Selected++
 
 		if td.Benchmark != nil {
 			// Run setup (same as functional path).
@@ -189,6 +227,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				fn, ok := cfg.registry.Get(td.Setup.Run)
 				if !ok {
 					_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
+					rep.AddSetupError(fmt.Errorf("setup function %q not registered", td.Setup.Run))
 					hasFailure = true
 					continue
 				}
@@ -197,6 +236,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				res, err := fn.Setup(ctx, params)
 				if err != nil {
 					_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
+					rep.AddSetupError(fmt.Errorf("setup %q failed: %w", td.Setup.Run, err))
 					hasFailure = true
 					continue
 				}
@@ -249,6 +289,8 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				}
 				if err := ep.Start(ctx, pCfg); err != nil {
 					_, _ = fmt.Fprintf(cfg.output, "✗ %s: start %s: %v\n", td.Name, p.Name, err)
+					rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
+						path, td.Name, fmt.Sprintf("start %s: %v", p.Name, err)))
 					startErr = true
 					break
 				}
@@ -309,6 +351,8 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				g, err := generate.NewGenerator(td.From, td.To)
 				if err != nil {
 					_, _ = fmt.Fprintf(cfg.output, "✗ %s: number generator: %v\n", td.Name, err)
+					rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
+						path, td.Name, fmt.Sprintf("number generator: %v", err)))
 					hasFailure = true
 					continue
 				}
@@ -331,6 +375,14 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 					if !r.Passed {
 						hasFailure = true
 					}
+					rep.Scenarios = append(rep.Scenarios, report.SummarizeBenchmark(path, r))
+				}
+				// A ramp that stopped early ran fewer tiers than it has, and
+				// every tier it DID run passed — so without this the report
+				// would show all-green for a run that hit a wall.
+				if len(results) != len(td.Benchmark.Tiers) {
+					rep.AddError("%s: ramp stopped after %d of %d tiers",
+						path, len(results), len(td.Benchmark.Tiers))
 				}
 			} else {
 				br := runner.NewBenchmarkRunner(td, callFactory, gen)
@@ -339,6 +391,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 				md := report.RenderBenchmark(benchResult)
 				_, _ = fmt.Fprint(cfg.output, md)
 
+				rep.Scenarios = append(rep.Scenarios, report.SummarizeBenchmark(path, benchResult))
 				if !benchResult.Passed {
 					hasFailure = true
 				}
@@ -365,6 +418,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			fn, ok := cfg.registry.Get(td.Setup.Run)
 			if !ok {
 				_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
+				rep.AddSetupError(fmt.Errorf("setup function %q not registered", td.Setup.Run))
 				hasFailure = true
 				continue
 			}
@@ -374,6 +428,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			setupResult, err = fn.Setup(ctx, params)
 			if err != nil {
 				_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
+				rep.AddSetupError(fmt.Errorf("setup %q failed: %w", td.Setup.Run, err))
 				hasFailure = true
 				continue
 			}
@@ -446,6 +501,13 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			}
 			if err := ep.Start(ctx, p); err != nil {
 				_, _ = fmt.Fprintf(cfg.output, "✗ %s: failed to start %s: %s\n", path, p.Name, err)
+				// Only the first: this loop keeps going after a failure, so a
+				// scenario whose two endpoints both fail to bind would otherwise
+				// appear twice and inflate the run's scenario count.
+				if !startFailed {
+					rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
+						path, td.Name, fmt.Sprintf("failed to start %s: %s", p.Name, err)))
+				}
 				hasFailure = true
 				startFailed = true
 				continue
@@ -504,9 +566,27 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 			_ = os.WriteFile(filepath.Join("results", td.Name+".md"), []byte(md), 0644)
 		}
 
+		// scenarioAsyncErr is scoped to this iteration. asyncSetupErr outlives the
+		// loop and is only assigned when a scenario actually has an async job, so
+		// reading it here would attribute one scenario's async failure to every
+		// later scenario that has no async job of its own.
+		var scenarioAsyncErr error
 		if setupResult != nil && setupResult.AsyncJobResult != nil {
-			asyncSetupErr = <-setupResult.AsyncJobResult
+			scenarioAsyncErr = <-setupResult.AsyncJobResult
+			asyncSetupErr = scenarioAsyncErr
 		}
+
+		// Built after the async wait so a scenario failed by its async setup job
+		// is reported as failed, not as a pass with an unrelated run-level error.
+		sr := report.SummarizeFunctional(path, fr)
+		if scenarioAsyncErr != nil {
+			sr.Passed = false
+			if sr.Reason == "" {
+				sr.Reason = fmt.Sprintf("async setup job failed: %s", scenarioAsyncErr)
+			}
+			rep.AddSetupError(scenarioAsyncErr)
+		}
+		rep.Scenarios = append(rep.Scenarios, sr)
 
 		if !result.Passed || asyncSetupErr != nil {
 			hasFailure = true
@@ -516,6 +596,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		closeCaptureWriters()
 		if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
+			rep.AddError("%s: teardown: %s", path, err)
 			hasFailure = true
 		}
 	}
