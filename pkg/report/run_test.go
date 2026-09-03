@@ -274,3 +274,167 @@ func TestWriteJSON(t *testing.T) {
 		assert.Equal(t, r.SetupError, got.SetupError)
 	})
 }
+
+// With "-" the report is one log line, which a log driver splits into invalid
+// JSON if a scenario can put a whole SDP body in it.
+func TestSummarizeFunctionalBoundsFreeFormStrings(t *testing.T) {
+	// compareString sets Actual to the whole part, so this is realistic.
+	body := "v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\n" + strings.Repeat("a=rtpmap:0 PCMU/8000\r\n", 200)
+
+	fr := FunctionalResult{
+		Name:  "multipart",
+		Steps: []StepResult{{Index: 1, Dialog: "uac", Label: "200 OK", Error: "assertion failed\n" + body}},
+		Assertions: []AssertionResult{{StepIndex: 1, Dialog: "uac", Result: assertpkg.Result{
+			Rule:   types.AssertRule{Domain: types.AssertBody, Selector: "application/sdp", Subject: "content", Operator: types.AssertContains, Value: body},
+			Actual: body,
+			Error:  "application/sdp part content does not contain " + body,
+		}}},
+	}
+	s := SummarizeFunctional("tests/multipart.md", fr)
+
+	require.Len(t, s.FailedAssertions, 1)
+	for name, got := range map[string]string{
+		"reason":             s.Reason,
+		"assertion.actual":   s.FailedAssertions[0].Actual,
+		"assertion.expected": s.FailedAssertions[0].Expected,
+		"assertion.error":    s.FailedAssertions[0].Error,
+		"step.error":         s.FailedStep.Error,
+	} {
+		assert.NotContains(t, got, "\n", "%s must be one line", name)
+		assert.LessOrEqual(t, len([]rune(got)), 2*maxDetailLen+64, "%s must be bounded", name)
+	}
+
+	b, err := json.Marshal(s)
+	require.NoError(t, err)
+	assert.Less(t, len(b), 2048, "one scenario must not be able to blow the log line: %d bytes", len(b))
+}
+
+// Two SDP bodies share their first line, so cutting there would render
+// "expected v=0, got v=0" — bounded, and useless.
+func TestSummarizeFunctionalKeepsTheDifferenceVisible(t *testing.T) {
+	want := "v=0\r\nm=audio 10000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+	got := "v=0\r\nm=audio 10000 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\n"
+
+	s := SummarizeFunctional("tests/sdp.md", FunctionalResult{
+		Name: "codec",
+		Assertions: []AssertionResult{{StepIndex: 1, Result: assertpkg.Result{
+			Rule:   types.AssertRule{Domain: types.AssertBody, Subject: "content", Operator: types.AssertEquals, Value: want},
+			Actual: got,
+		}}},
+	})
+
+	require.Len(t, s.FailedAssertions, 1)
+	a := s.FailedAssertions[0]
+	assert.NotEqual(t, a.Expected, a.Actual, "the two bodies differ; the report must not collapse them to the same string")
+	assert.Contains(t, a.Expected, "PCMU/8000")
+	assert.Contains(t, a.Actual, "PCMA/8000")
+	assert.Contains(t, s.Reason, "PCMA/8000", "the reason must carry the value that was actually wrong")
+	assert.NotContains(t, s.Reason, "\n")
+}
+
+// Two bodies sharing a prefix longer than the cap bound to the same excerpt,
+// and "expected X, got X" reads as a broken harness rather than a mismatch.
+func TestSummarizeFunctionalNamesADifferenceItCannotShow(t *testing.T) {
+	prefix := "v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\n" + strings.Repeat("a=rtpmap:0 PCMU/8000\r\n", 20)
+
+	s := SummarizeFunctional("tests/sdp.md", FunctionalResult{
+		Name: "long-prefix",
+		Assertions: []AssertionResult{{StepIndex: 1, Result: assertpkg.Result{
+			Rule:   types.AssertRule{Domain: types.AssertBody, Subject: "content", Operator: types.AssertEquals, Value: prefix + "a=sendrecv\r\n"},
+			Actual: prefix + "a=inactive\r\n",
+		}}}})
+
+	require.Len(t, s.FailedAssertions, 1)
+	a := s.FailedAssertions[0]
+	require.Greater(t, len([]rune(prefix)), maxDetailLen, "the shared prefix must exceed the cap for this case to exist")
+	assert.NotEqual(t, a.Expected, a.Actual, "a mismatch must not be reported as two identical values")
+	assert.Contains(t, a.Actual, "differs beyond this excerpt")
+	assert.Contains(t, s.Reason, "differs beyond this excerpt")
+
+	// The guard must not fire on an equal pair.
+	same := SummarizeFunctional("t.md", FunctionalResult{
+		Name: "same",
+		Assertions: []AssertionResult{{StepIndex: 1, Result: assertpkg.Result{
+			Rule:   types.AssertRule{Domain: types.AssertHeader, Subject: "status", Operator: types.AssertEquals, Value: "200"},
+			Actual: "200",
+		}}}})
+	assert.NotContains(t, same.FailedAssertions[0].Actual, "differs beyond")
+
+	// Difference is inside the excerpt, erased by normalizing.
+	ws := SummarizeFunctional("t.md", FunctionalResult{
+		Name: "whitespace",
+		Assertions: []AssertionResult{{StepIndex: 1, Result: assertpkg.Result{
+			Rule:   types.AssertRule{Domain: types.AssertBody, Subject: "content", Operator: types.AssertEquals, Value: "a b"},
+			Actual: "a  b",
+		}}},
+	})
+	assert.Contains(t, ws.FailedAssertions[0].Actual, "differs only in whitespace")
+	assert.NotContains(t, ws.FailedAssertions[0].Actual, "beyond this excerpt")
+}
+
+// A provisioning hook can wrap a whole HTTP response body into setup_error.
+func TestAddSetupErrorAndAddErrorAreBounded(t *testing.T) {
+	r := RunReport{}
+	r.AddSetupError(errors.New("provision failed: 500\n" + strings.Repeat("body ", 400)))
+	r.AddError("%s: teardown: %s", "tests/x.md", "reset\n"+strings.Repeat("z", 400))
+	r.Finalize()
+
+	assert.NotContains(t, r.SetupError, "\n")
+	assert.LessOrEqual(t, len([]rune(r.SetupError)), maxDetailLen+1)
+	require.Len(t, r.Errors, 1)
+	assert.NotContains(t, r.Errors[0], "\n")
+	assert.LessOrEqual(t, len([]rune(r.Errors[0])), maxDetailLen+1)
+
+	b, err := json.Marshal(r)
+	require.NoError(t, err)
+	assert.Less(t, len(b), 1024, "a report of one huge setup error must stay small: %d bytes", len(b))
+}
+
+// SetupError is Finalize's "setup died" sentinel, so it must survive an error
+// whose first line is blank.
+func TestAddSetupErrorSurvivesBlankFirstLines(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "leading newline", err: errors.New("\n\nauth: token exchange: status 401"), want: "auth: token exchange: status 401"},
+		{name: "leading blank line", err: errors.New("   \nprovision: no capacity"), want: "provision: no capacity"},
+		{name: "nothing printable", err: errors.New(" \n\t "), want: "setup failed with an empty error"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := RunReport{Totals: RunTotals{Selected: 3}}
+			r.AddSetupError(tt.err)
+			r.Finalize()
+
+			assert.Equal(t, tt.want, r.SetupError)
+			assert.Equal(t, PhaseSetup, r.Phase, "an empty setup error must not reclassify the run as complete")
+			assert.False(t, r.Passed)
+		})
+	}
+}
+
+// The cap must not be what decides two faults are the same fault.
+func TestAddErrorDedupesBeforeBounding(t *testing.T) {
+	dir := "tests/" + strings.Repeat("nested/", 30)
+	r := RunReport{}
+	r.AddError("%s: validation: %s", dir+"a.md", "no steps")
+	r.AddError("%s: validation: %s", dir+"b.md", "no steps")
+	r.AddError("%s: validation: %s", dir+"b.md", "no steps")
+	r.Finalize()
+
+	require.Greater(t, len(dir), maxDetailLen, "the shared prefix must exceed the cap for this case to exist")
+	assert.Len(t, r.Errors, 2, "two distinct files are two faults; only the exact repeat collapses")
+	for _, e := range r.Errors {
+		assert.LessOrEqual(t, len([]rune(e)), maxDetailLen+1)
+	}
+}
+
+// A caller-supplied reason obeys the same bound as a derived one.
+func TestScenarioFailureBoundsReason(t *testing.T) {
+	s := ScenarioFailure("t.md", "x", "failed to start UAC: bind\n"+strings.Repeat("y", 500))
+	assert.NotContains(t, s.Reason, "\n")
+	assert.LessOrEqual(t, len([]rune(s.Reason)), maxDetailLen+1)
+}

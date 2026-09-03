@@ -118,8 +118,8 @@ func applyBenchmarkOverrides(td *types.TestDefinition, cfg *runConfig) {
 
 // Run executes sipmaid test scenarios from the given file paths or
 // directories. Directories are expanded to *.md files. Returns an error if
-// any test fails.
-func Run(ctx context.Context, args []string, opts ...RunOption) error {
+// any test fails. The result is named for the cancellation check below.
+func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 	cfg := &runConfig{
 		output:   os.Stdout,
 		registry: registry,
@@ -140,10 +140,21 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 	rep := report.RunReport{}
 	runStart := time.Now()
 	defer func() {
+		// A cancelled run is not a green run, wherever the cancel landed —
+		// including after the last scenario passed, where the loop sets no
+		// failure at all. Report and return value move together.
+		if ctx.Err() != nil {
+			rep.AddError("run cancelled: %s", ctx.Err())
+			if err == nil {
+				err = fmt.Errorf("run cancelled: %w", ctx.Err())
+			}
+		}
 		rep.DurationMS = time.Since(runStart).Milliseconds()
 		rep.Finalize()
-		if err := report.WriteJSON(cfg.jsonPath, rep, cfg.output); err != nil {
-			_, _ = fmt.Fprintf(cfg.output, "  json report: %s\n", err)
+		// Not folded into err: whether an unwritable report fails the run is a
+		// separate decision.
+		if writeErr := report.WriteJSON(cfg.jsonPath, rep, cfg.output); writeErr != nil {
+			_, _ = fmt.Fprintf(cfg.output, "  json report: %s\n", writeErr)
 		}
 	}()
 
@@ -582,7 +593,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) error {
 		if scenarioAsyncErr != nil {
 			sr.Passed = false
 			if sr.Reason == "" {
-				sr.Reason = fmt.Sprintf("async setup job failed: %s", scenarioAsyncErr)
+				sr.Reason = report.OneLine(fmt.Sprintf("async setup job failed: %s", scenarioAsyncErr))
 			}
 			rep.AddSetupError(scenarioAsyncErr)
 		}
