@@ -223,6 +223,12 @@ func jsonScenario(name, setupRun string, ports [2]int) string {
 // readReport runs in dir and returns the report parsed off the output stream.
 func readReport(t *testing.T, dir string, args []string, opts ...RunOption) (report.RunReport, error) {
 	t.Helper()
+	return readReportCtx(t, context.Background(), dir, args, opts...)
+}
+
+// readReportCtx is readReport with a caller-supplied context.
+func readReportCtx(t *testing.T, ctx context.Context, dir string, args []string, opts ...RunOption) (report.RunReport, error) {
+	t.Helper()
 	origCwd, _ := os.Getwd()
 	t.Cleanup(func() { _ = os.Chdir(origCwd) })
 	if err := os.Chdir(dir); err != nil {
@@ -231,7 +237,7 @@ func readReport(t *testing.T, dir string, args []string, opts ...RunOption) (rep
 
 	var out bytes.Buffer
 	opts = append(opts, WithOutput(&out), WithJSON("-"))
-	runErr := Run(context.Background(), args, opts...)
+	runErr := Run(ctx, args, opts...)
 
 	var line string
 	for _, l := range strings.Split(out.String(), "\n") {
@@ -464,4 +470,75 @@ func TestRun_JSONReport_EndsBeforeItStarts(t *testing.T) {
 			t.Error("the cause must appear in errors[]")
 		}
 	})
+}
+
+// A cancelled run must never read as green. Exercised on paths that start no
+// endpoints — that is where the interesting case lives (a cancel the loop never
+// notices), and sipgo v1.3.0's ListenAndServe races with its own shutdown when
+// handed an already-cancelled context.
+func TestRun_JSONReport_CancelledRunIsRecorded(t *testing.T) {
+	cancelled := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+
+	hasCancelEntry := func(t *testing.T, rep report.RunReport) {
+		t.Helper()
+		for _, e := range rep.Errors {
+			if strings.Contains(e, "run cancelled") {
+				return
+			}
+		}
+		t.Errorf("errors = %q, want a run-cancelled entry", rep.Errors)
+	}
+
+	// Nothing failed, so only the defer knows the run was aborted. A prose-only
+	// directory is a clean run today (TestRun_ProseMarkdownInDirectory).
+	t.Run("clean run, cancelled", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Docs\n\nProse.\n"), 0644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		rep, err := readReportCtx(t, cancelled(), dir, []string{dir})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want it to wrap context.Canceled", err)
+		}
+		if rep.Passed {
+			t.Error("a cancelled run must not report passed")
+		}
+		hasCancelEntry(t, rep)
+	})
+
+	// A cause the loop already has outranks the cancel.
+	t.Run("cancel does not overwrite an earlier failure", func(t *testing.T) {
+		rep, err := readReportCtx(t, cancelled(), t.TempDir(), []string{t.TempDir()})
+		if err == nil {
+			t.Fatal("a cancelled run must fail the run")
+		}
+		if !strings.Contains(err.Error(), "no test files") {
+			t.Errorf("err = %v, want the earlier cause preserved", err)
+		}
+		if rep.Passed {
+			t.Error("must not report passed")
+		}
+		hasCancelEntry(t, rep)
+	})
+}
+
+// The entry must not creep into every report.
+func TestRun_JSONReport_UncancelledRunHasNoCancelEntry(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.md")
+	if err := os.WriteFile(p, []byte(jsonScenario("a", "", [2]int{16250, 16251})), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	rep, _ := readReport(t, dir, []string{p})
+	for _, e := range rep.Errors {
+		if strings.Contains(e, "run cancelled") {
+			t.Errorf("errors = %q, want no cancel entry", rep.Errors)
+		}
+	}
 }

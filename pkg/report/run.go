@@ -131,10 +131,17 @@ func (r *RunReport) AddSetupError(err error) {
 	if err == nil || r.SetupError != "" {
 		return
 	}
-	r.SetupError = err.Error()
+	// Never empty: Finalize reads this field as the "setup died" sentinel.
+	if msg := OneLine(err.Error()); msg != "" {
+		r.SetupError = msg
+	} else {
+		r.SetupError = "setup failed with an empty error"
+	}
 }
 
 // AddError records a run-level fault, skipping one already recorded verbatim.
+// Capped in Finalize, not here: two faults differing only past the cap dedupe
+// to one if capped first.
 func (r *RunReport) AddError(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	for _, e := range r.Errors {
@@ -158,6 +165,10 @@ func (r *RunReport) Finalize() {
 	// report is being read under pressure.
 	if r.Scenarios == nil {
 		r.Scenarios = []ScenarioReport{}
+	}
+	// Capped here so AddError could dedupe on the full strings. Idempotent.
+	for i, e := range r.Errors {
+		r.Errors[i] = OneLine(e)
 	}
 	r.Totals.Ran = len(r.Scenarios)
 	r.Totals.Passed, r.Totals.Failed = 0, 0
@@ -223,15 +234,28 @@ func SummarizeFunctional(file string, fr FunctionalResult) ScenarioReport {
 		if a.Result.Passed {
 			continue
 		}
+		// Capped: a body assertion's Actual is the whole part, and with "-" the
+		// report is one log line that a log driver splits into invalid JSON.
+		expFlat, actFlat := flatten(a.Result.Rule.Value), flatten(a.Result.Actual)
+		expected, actual := OneLine(expFlat), OneLine(actFlat)
+		// Two values can bound to the same excerpt; "expected X, got X" would
+		// read as a broken harness rather than the mismatch it is.
+		if expected == actual && a.Result.Rule.Value != a.Result.Actual {
+			if expFlat == actFlat {
+				actual += " (differs only in whitespace)"
+			} else {
+				actual += " (differs beyond this excerpt)"
+			}
+		}
 		s.FailedAssertions = append(s.FailedAssertions, AssertionReport{
 			StepIndex: a.StepIndex,
 			Dialog:    a.Dialog,
 			Domain:    string(a.Result.Rule.Domain),
 			Subject:   a.Result.Rule.Subject,
 			Operator:  string(a.Result.Rule.Operator),
-			Expected:  a.Result.Rule.Value,
-			Actual:    a.Result.Actual,
-			Error:     a.Result.Error,
+			Expected:  expected,
+			Actual:    actual,
+			Error:     flattenLine(a.Result.Error),
 		})
 	}
 	for _, st := range fr.Steps {
@@ -242,7 +266,7 @@ func SummarizeFunctional(file string, fr FunctionalResult) ScenarioReport {
 			Index:  st.Index,
 			Dialog: st.Dialog,
 			Label:  st.Label,
-			Error:  st.Error,
+			Error:  OneLine(st.Error),
 		}
 		break
 	}
@@ -278,12 +302,12 @@ func functionalReason(s ScenarioReport, runErr error) string {
 			where = s.FailedStep.Dialog + " " + label
 		}
 		if s.FailedStep.Error != "" {
-			return fmt.Sprintf("step %d (%s): %s", s.FailedStep.Index, where, firstLine(s.FailedStep.Error))
+			return fmt.Sprintf("step %d (%s): %s", s.FailedStep.Index, where, OneLine(s.FailedStep.Error))
 		}
 		return fmt.Sprintf("step %d (%s) failed", s.FailedStep.Index, where)
 	}
 	if runErr != nil {
-		return firstLine(runErr.Error())
+		return OneLine(runErr.Error())
 	}
 	return "failed with no recorded step or assertion error"
 }
@@ -348,7 +372,7 @@ func benchmarkReason(br BenchmarkResult) string {
 		// The top category's most common message, which is the difference
 		// between "transport: 22" and knowing the far end refused the connection.
 		if d := br.FailureDetails[FailCategory(c)]; len(d) > 0 && len(parts) == 0 {
-			part += " — " + firstLine(d[0].Detail)
+			part += " — " + OneLine(d[0].Detail)
 		}
 		parts = append(parts, part)
 	}
@@ -361,17 +385,32 @@ func benchmarkReason(br BenchmarkResult) string {
 // — an endpoint that would not start, a number generator that would not build.
 // It has no steps and no assertions, so the caller supplies the reason.
 func ScenarioFailure(file, name, reason string) ScenarioReport {
-	return ScenarioReport{Name: name, File: file, Passed: false, Reason: reason}
+	return ScenarioReport{Name: name, File: file, Passed: false, Reason: OneLine(reason)}
 }
 
-// firstLine keeps a reason to one line and one screen. A wrapped Go error can
-// carry an embedded SIP message; the head of it identifies the fault, and the
-// full text is in the console output and the markdown report either way.
-func firstLine(s string) string {
-	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
-		s = s[:i]
-	}
+// flatten collapses a data value onto one line, uncapped. Cutting at the first
+// newline would render two mismatched SDP bodies as `expected v=0, got v=0`.
+func flatten(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// flattenLine is flatten plus the bound.
+func flattenLine(s string) string {
+	return OneLine(flatten(s))
+}
+
+// OneLine bounds a message — an error or a step failure — to its first
+// non-blank line. A wrapped error can carry a whole embedded SIP message; the
+// head identifies the fault and the full text stays in the markdown report.
+func OneLine(s string) string {
+	// Non-blank, because fmt.Errorf("\n%s", out) would reduce to "".
 	s = strings.TrimSpace(s)
+	for _, line := range strings.Split(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			s = line
+			break
+		}
+	}
 	if r := []rune(s); len(r) > maxDetailLen {
 		s = string(r[:maxDetailLen]) + "…"
 	}
