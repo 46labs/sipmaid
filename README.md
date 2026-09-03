@@ -8,7 +8,7 @@ Define a test as a Mermaid sequence diagram in a `.md` file. Each arrow is a SIP
 
 ```mermaid
 sequenceDiagram
-  %% @name cert-11340
+  %% @name tls-1-2-only
   %% @timeout 30s
   %% @participant.UAC bind=0.0.0.0:5060 transport=tls
   %% @participant.DUT type=passthrough target=10.0.0.1:5061 transport=tls
@@ -75,8 +75,8 @@ UAC->>DUT: REFER
 ### Transfer (REFER + NOTIFY + REPLACES)
 
 Blind and consultative transfers per RFC 5589. NOTIFY-driven subscription
-state machine tracks transferee progress via `message/sipfrag`. Supports
-the Profile T (Transferor) cert path:
+state machine tracks transferee progress via `message/sipfrag`, covering
+the transferor role:
 
 ```
 UAS->>UAC: REFER
@@ -130,11 +130,40 @@ UAS->>UAC: 200 PRACK
 UAC->>UAS: UPDATE
 ```
 
+### Delayed offer (RFC 3261 §13.2.1)
+
+`@sdp.mode delayed` sends the request without a session description, so
+the offer arrives in the peer's 2xx and the answer rides the ACK (RFC
+6337 §2.1 pattern 2). `early` is the default and attaches the offer to
+the request, as every other scenario does:
+
+```
+%% @sdp.mode delayed
+UAC->>UAS: INVITE
+UAS->>UAC: 200 OK
+%% @assert.sdp.direction sendrecv
+UAC->>UAS: ACK
+```
+
+The mode suppresses SDP *generation* only. An explicit `@body` or
+file-backed SDP part is still applied, and offer/answer state follows the
+description actually on the wire. Combining `delayed` with
+`@body.part application/sdp generated` is rejected at validation.
+
+To assert that a message carries no body at all — a DUT forwarding the
+bodyless INVITE rather than converting the call to early offer — use an
+empty expected value:
+
+```
+DUT->>UAS: INVITE
+%% @assert.body.content equals
+```
+
 ### Forking
 
 Multi-target INVITE with multiple early dialogs (distinct To-tags),
-per-branch response routing. Required for cert §11.8 simring,
-delegates, and group call pickup tests:
+per-branch response routing. Drives simultaneous-ring, delegate, and
+group-pickup flows:
 
 ```
 UAS->>UAC: 180 Ringing
@@ -224,6 +253,7 @@ Verify TLS version, cipher suite, and SNI on both client and server paths:
 | `@timeout` | `5s` | Max wait for this step |
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
 | `@assert.header` | `Contact contains example.com` | Assert on received header |
+| `@sdp.mode` | `delayed` | `early` (default) or `delayed`: withhold the offer so it rides a later message |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |
 | `@assert.body` | `contains SIP/2.0 200 OK` | Assert on message body |

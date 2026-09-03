@@ -169,3 +169,23 @@ func TestMediaConfigAssertions(t *testing.T) {
 	assert.Equal(t, "PROXY", mc.Assertions[0].Participant)
 	assert.Contains(t, mc.Assertions[1].Checks, "bidirectional")
 }
+
+func TestSDPConfigDelayedSDP(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  *SDPConfig
+		want bool
+	}{
+		{name: "nil config is early", cfg: nil, want: false},
+		{name: "empty mode is early", cfg: &SDPConfig{}, want: false},
+		{name: "explicit early", cfg: &SDPConfig{Mode: SDPModeEarly}, want: false},
+		{name: "delayed", cfg: &SDPConfig{Mode: SDPModeDelayed}, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.cfg.DelayedSDP(); got != tc.want {
+				t.Errorf("DelayedSDP() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

@@ -199,7 +199,7 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 				from, to := extractNoteParticipants(line)
 				step.From = from
 				step.To = to
-				applyStepAttrs(&step, pending)
+				applyStepAttrs(&step, pending, &td.Warnings)
 				if currentDialog != "" {
 					step.Dialog = currentDialog
 				}
@@ -247,7 +247,7 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		// Check for message arrow.
 		if step, ok := parseMessage(line); ok {
 			step.Index = stepIdx
-			applyStepAttrs(&step, pending)
+			applyStepAttrs(&step, pending, &td.Warnings)
 			if currentDialog != "" {
 				step.Dialog = currentDialog
 			}
@@ -270,7 +270,7 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 			step.Dialog = currentDialog
 		}
 		if hasMediaAttrs(pending) {
-			applyStepAttrs(&step, pending)
+			applyStepAttrs(&step, pending, &td.Warnings)
 			// Remove consumed media attrs from pending.
 			var remaining []attribute
 			for _, a := range pending {
@@ -650,8 +650,9 @@ func applyCSeqOverride(step *types.Step, raw string, warnings *[]string) {
 
 // ---------- applyStepAttrs ----------
 
-// applyStepAttrs applies per-step attributes to a step.
-func applyStepAttrs(step *types.Step, attrs []attribute) {
+// applyStepAttrs applies per-step attributes to a step. Unrecognized
+// values append to warnings rather than failing the parse.
+func applyStepAttrs(step *types.Step, attrs []attribute, warnings *[]string) {
 	for _, a := range attrs {
 		switch a.key {
 		case "timeout":
@@ -715,6 +716,17 @@ func applyStepAttrs(step *types.Step, attrs []attribute) {
 				c := strings.TrimSpace(p)
 				if c != "" {
 					step.SDP.Codecs = append(step.SDP.Codecs, c)
+				}
+			}
+		case "sdp.mode":
+			mode := strings.ToLower(strings.TrimSpace(a.value))
+			switch mode {
+			case types.SDPModeEarly, types.SDPModeDelayed:
+				ensureSDP(step)
+				step.SDP.Mode = mode
+			default:
+				if warnings != nil {
+					*warnings = append(*warnings, fmt.Sprintf("unrecognized @sdp.mode value %q; expected early|delayed", a.value))
 				}
 			}
 		case "sdp.crypto":

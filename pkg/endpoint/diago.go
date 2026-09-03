@@ -835,15 +835,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}
 		c.mu.Lock()
 		originDialog := c.dialogs.Active()
-		c.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
-		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Method: method})
 		c.mu.Unlock()
-		// Wake any waitForPendingTx blocked for this call (event-driven, not
-		// a poll). Non-blocking: a full buffer already means "re-check".
-		select {
-		case c.pendingTxNotify <- struct{}{}:
-		default:
-		}
 		d.captureSIPMessage(captureDirectionInbound, req)
 
 		// Cluster 2 BLOCKER 1 + HIGH 5 (codex v2): SDP role check on
@@ -856,6 +848,95 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// RemoteSDP against the PRE-transition state without racing
 		// the diago-media MonitorBackground goroutine.
 		inboundRole := applyInboundSDPRole(originDialog, DirectionInbound, method, 0, sdpFromMessage(req.ContentType(), req.Body()))
+
+		// Apply an inbound INVITE offer to the media session here, in the
+		// receive handler, rather than in matchMsg. matchMsg only runs for
+		// messages a step Expects, and the runner does not expect a request
+		// on the receiving side when both endpoints are controlled
+		// (executeSend sends and returns), so a two-party media scenario
+		// left the receiver with no remote address and initRTP armed
+		// nothing on the ACK. Doing it here covers every inbound INVITE,
+		// and it is the ONLY writer for inbound INVITE requests (the
+		// corresponding matchMsg call is gone), so SetRemoteAddr has one
+		// writer rather than two goroutines.
+		//
+		// This MUST complete before pendingTx is published below: once the
+		// transaction is visible, a step goroutine can send the final
+		// response and the peer's ACK can reach OnAck → initRTP, which
+		// returns permanently when the remote address is still unset.
+		// Publishing first left early-offer two-party media failing
+		// intermittently.
+		if req.Method == sip.INVITE && c.mediaSess != nil && inboundRole != SDPRoleInvalid {
+			if body := sdpFromMessage(req.ContentType(), req.Body()); len(body) > 0 {
+				c.mu.Lock()
+				preInitRTP := c.rtpSess == nil
+				c.mu.Unlock()
+				// Apply to the media session for an INITIAL INVITE only
+				// (no To-tag). A peer can send an in-dialog re-INVITE
+				// immediately after its ACK, and sipgo dispatches the two
+				// on separate goroutines, so this handler can still see
+				// rtpSess == nil while OnAck is inside initRTP. Applying
+				// there would race MonitorBackground on the MediaSession
+				// and could arm RTP from the renegotiation offer instead
+				// of the completed initial exchange.
+				//
+				// Re-INVITE bodies are still LATCHED below: they are not
+				// applied to the media session (they never were
+				// post-ACK), but NegotiatedSDP must track the newest
+				// body or media assertions for codec/SRTP/crypto would
+				// evaluate the initial offer after a renegotiation.
+				applyToSession := preInitRTP && !hasToTag(req)
+				// Latch as negotiated state only when the offer was
+				// accepted. A malformed or no-common-codec offer that
+				// RemoteSDP rejected must not surface through
+				// NegotiatedSDP, or media assertions (srtp,
+				// rtcp_mux_negotiated) would pass on an offer the media
+				// session never took. Post-init bodies are captured for
+				// assertion replay as before, since no apply is attempted.
+				applied := !applyToSession
+				if applyToSession {
+					c.mediaMu.Lock()
+					err := c.mediaSess.RemoteSDP(body)
+					c.mediaMu.Unlock()
+					if err != nil {
+						// Deliberately NOT resetting the media
+						// session here. RemoteSDP is not
+						// transactional in diago v0.28 — it can set
+						// Raddr before returning an error — but the
+						// error does not reliably mean "unusable":
+						// an RTP/SAVP offer returns "no context is
+						// created" while the session remains
+						// perfectly usable once the SRTP context is
+						// built, which is how SDES-SRTP calls work
+						// today (TestDiagoSDESSRTP arms RTP after
+						// exactly this error). Discarding Raddr
+						// breaks them. The negotiated-state gate
+						// below is the part that matters: a body the
+						// session refused must not be reported as
+						// negotiated.
+						log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
+					} else {
+						applied = true
+					}
+				}
+				if applied {
+					c.mu.Lock()
+					c.negotiatedSDP = body
+					c.mu.Unlock()
+				}
+			}
+		}
+
+		c.mu.Lock()
+		c.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
+		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Method: method})
+		c.mu.Unlock()
+		// Wake any waitForPendingTx blocked for this call (event-driven, not
+		// a poll). Non-blocking: a full buffer already means "re-check".
+		select {
+		case c.pendingTxNotify <- struct{}{}:
+		default:
+		}
 
 		// Fire UAS-side FSM events on the originating dialog. These are
 		// the receive-side mirror of the UAC events fired in
@@ -1126,6 +1207,52 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}
 
 		ackOwner := d.resolveInboundCall(msgCallID(req))
+
+		// Delayed-offer answer (RFC 3261 §13.2.1): when the 2xx carried
+		// the offer, the answer rides this ACK. Role classification and
+		// RemoteSDP must both run BEFORE initRTP:
+		//
+		//   - initRTP returns early while mediaSess.Raddr.IP is nil,
+		//     which is exactly this side's state after a bodyless
+		//     INVITE, so without the apply no RTP session ever arms.
+		//   - MonitorBackground is started BY initRTP, so applying here
+		//     has no concurrent reader of Raddr — this is the race-safe
+		//     window for SetRemoteAddr.
+		//
+		// negotiatedSDP is latched here rather than left to matchMsg:
+		// executeSend sends from a controlled endpoint and returns
+		// without expecting on the receiver, so a request step between
+		// two controlled endpoints never drives the receiver's matchMsg
+		// and RemoteNegotiatedSDP would stay empty on the answering side.
+		if ackDialog != nil {
+			if body := sdpFromMessage(req.ContentType(), req.Body()); len(body) > 0 {
+				role := applyInboundSDPRole(ackDialog, DirectionInbound, "ACK", 0, body)
+				if role == SDPRoleAnswer && ackOwner.mediaSess != nil {
+					ackOwner.mediaMu.Lock()
+					err := ackOwner.mediaSess.RemoteSDP(body)
+					ackOwner.mediaMu.Unlock()
+					if err != nil {
+						log.Printf("diago %q: parse remote SDP from ACK: %v", d.name, err)
+					} else {
+						ackOwner.mu.Lock()
+						ackOwner.negotiatedSDP = body
+						ackOwner.mu.Unlock()
+					}
+				}
+			}
+			// The offer/answer cycle for this INVITE is closed, so the
+			// snapshot taken when the 2xx went out (diago.go sendResponse)
+			// is spent. Nothing else clears it: ClearOfferSnapshot and
+			// RollbackOfferIfPending are only reached on the
+			// response-RECEIPT path, so a UAS that snapshots while
+			// sending a 2xx would otherwise keep a valid
+			// (cseq, "INVITE") snapshot indefinitely — available to roll
+			// back an unrelated later transaction that reuses the number.
+			if cseq := req.CSeq(); cseq != nil {
+				ackDialog.ClearOfferSnapshot(cseq.SeqNo, string(sip.INVITE))
+			}
+		}
+
 		d.initRTP(ackOwner)
 		ackOwner.incoming <- incomingMsg{
 			request: req,
@@ -1346,6 +1473,10 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// delayed-offer 2xx (until the cycle closes again).
 	if method == sip.INVITE {
 		ds.SetInviteOACompleted(false)
+		// Same transaction lifetime: the latch describes the INVITE
+		// opening here, so an early-offer re-INVITE later on the same
+		// dialog does not inherit a delayed-offer ACK.
+		ds.SetDelayedOfferOut(step.SDP.DelayedSDP())
 	}
 
 	// Resolve the target address. For in-dialog requests with a captured
@@ -1522,7 +1653,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// the snapshot/transition decision.
 	var outboundRole SDPRole
 	var generatedSDP []byte
-	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE) {
+	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE || method == sip.ACK) {
 		outboundRole = SDPRoleForWithFlags(DirectionOutbound, string(method), 0, ds.OfferState(), ds.InviteOACompleted())
 		parts := bodyParts(step)
 		// PRACK/UPDATE never auto-attach, but a `generated` part is an
@@ -1530,8 +1661,29 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		// step asks for one.
 		wantSDP := AutoAttachLocalSDP(string(method), outboundRole) ||
 			(hasGeneratedPart(parts) && (outboundRole == SDPRoleOffer || outboundRole == SDPRoleAnswer))
+		// The ACK answer additionally requires the delayed-offer latch.
+		// SDPRoleAnswer on an outbound ACK is reachable without any
+		// delayed offer — an INVITE whose body holds other than exactly
+		// one SDP part leaves OfferNone (sipmime.SDPFromBody yields
+		// nothing), and the peer's 2xx then moves the dialog to
+		// OfferRemote. Those calls must keep the bodyless ACK they send
+		// today, so role alone is not a sufficient gate.
+		if method == sip.ACK && !ds.DelayedOfferOut() {
+			wantSDP = false
+		}
+		// `@sdp.mode delayed` suppresses SDP GENERATION only (RFC 3261
+		// §13.2.1). An explicit body from applyStepPayload below still
+		// lands, and the OfferState transition keys on the SDP actually
+		// on the wire, so a suppressed description leaves the dialog in
+		// OfferNone and the delayed-offer rows of the role table take
+		// over on the next message.
+		if step.SDP.DelayedSDP() {
+			wantSDP = false
+		}
 		if c.mediaSess != nil && wantSDP {
+			c.mediaMu.Lock()
 			generatedSDP = c.mediaSess.LocalSDP()
+			c.mediaMu.Unlock()
 			if step.SDP != nil {
 				generatedSDP = applySDP(generatedSDP, step.SDP)
 			}
@@ -1599,14 +1751,21 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Offer/Answer.
 	// Gated on extracted SDP, not body length: a multipart body carrying
 	// only PIDF-LO would otherwise record an offer that was never sent.
-	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE) &&
+	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE || method == sip.ACK) &&
 		(outboundRole == SDPRoleOffer || outboundRole == SDPRoleAnswer) &&
 		len(sipmime.SDPFromBody(contentTypeValue(req.ContentType()), req.Body())) > 0 {
-		var snapCSeq uint32
-		if cseq := req.CSeq(); cseq != nil {
-			snapCSeq = cseq.SeqNo
+		// ACK is deliberately excluded from the snapshot: the snapshot
+		// exists so a 4xx-6xx final can roll OfferState back, keyed on
+		// (cseq, method). An ACK draws no response, so a snapshot taken
+		// here would stay valid indefinitely and could later be applied
+		// to an unrelated transaction that reuses the number.
+		if method != sip.ACK {
+			var snapCSeq uint32
+			if cseq := req.CSeq(); cseq != nil {
+				snapCSeq = cseq.SeqNo
+			}
+			ds.SnapshotOfferForTransaction(snapCSeq, string(method))
 		}
-		ds.SnapshotOfferForTransaction(snapCSeq, string(method))
 		ds.SetOfferState(nextOfferStateAfter(ds.OfferState(), outboundRole, DirectionOutbound))
 		if outboundRole == SDPRoleAnswer {
 			ds.SetInviteOACompleted(true)
@@ -2831,7 +2990,16 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		}
 		switch responseRole {
 		case SDPRoleOffer, SDPRoleAnswer:
+			// `@sdp.mode delayed` suppresses generation here too, so a
+			// bodyless 2xx is authorable. The role is left intact: only
+			// the body is withheld, and the transition below keys on the
+			// SDP actually attached.
+			if step.SDP.DelayedSDP() {
+				break
+			}
+			c.mediaMu.Lock()
 			sdpBody = c.mediaSess.LocalSDP()
+			c.mediaMu.Unlock()
 			if step.SDP != nil {
 				sdpBody = applySDP(sdpBody, step.SDP)
 			}
@@ -2839,6 +3007,19 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			log.Printf("diago %q: outbound %d %s in OfferState=%s — RFC 3264 violation (warn-only, body suppressed)",
 				d.name, step.StatusCode, pt.req.Method, respDialog.OfferState())
 		}
+	} else if respDialog != nil && c.mediaSess == nil && pt.req != nil &&
+		pt.req.Method == sip.INVITE && step.StatusCode >= 200 && step.StatusCode < 300 &&
+		len(sdpFromMessage(pt.req.ContentType(), pt.req.Body())) == 0 {
+		// A 2xx answering a bodyless INVITE on a call with no media
+		// session cannot carry the delayed offer, so the exchange dies
+		// here rather than at the ACK. serverCreateCall infers media
+		// intent from inbound SDP presence (session.go), which a
+		// delayed-offer INVITE cannot signal: bodyless is exactly what
+		// the benchmark's signaling-only bulk calls look like. Loud
+		// rather than silent — the shape is indistinguishable on the
+		// wire, so only explicit server-side intent can fix it.
+		log.Printf("diago %q: %d to a bodyless INVITE on a media-less call — no delayed offer generated (server-created calls infer media intent from inbound SDP)",
+			d.name, step.StatusCode)
 	}
 
 	// A multipart step routes sdpBody into its generated part in
@@ -3466,7 +3647,10 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 			preInitRTP := c.rtpSess == nil
 			c.mu.Unlock()
 			if isInviteResponse && preInitRTP && len(body) > 0 {
-				if err := c.mediaSess.RemoteSDP(body); err != nil {
+				c.mediaMu.Lock()
+				err := c.mediaSess.RemoteSDP(body)
+				c.mediaMu.Unlock()
+				if err != nil {
 					log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
 				} else {
 					c.mu.Lock()
@@ -3492,36 +3676,11 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 	if msg.request != nil {
 		method := string(msg.request.Method)
 
-		// Cluster 2 BLOCKER 1 (codex v2): RemoteSDP application gated
-		// on msg.sdpRole — the role decision made in blockingHandler
-		// against originDialog at PRE-transition time. Invalid+body
-		// must NOT be applied per RFC 3264. Race-safe scope (same
-		// as the response branch): only apply RemoteSDP while
-		// c.rtpSess is nil (pre-MonitorBackground). Re-INVITE bodies
-		// arrive post-ACK with rtpSess armed, so the body is captured
-		// for assertion replay but not pushed to the media session
-		// (avoids racing the long-running MonitorBackground inside
-		// the external diago-media dep).
-		if method == "INVITE" && c.mediaSess != nil && msg.sdpRole != SDPRoleInvalid {
-			if body := sdpFromMessage(msg.request.ContentType(), msg.request.Body()); len(body) > 0 {
-				c.mu.Lock()
-				preInitRTP := c.rtpSess == nil
-				c.mu.Unlock()
-				if preInitRTP {
-					if err := c.mediaSess.RemoteSDP(body); err != nil {
-						log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
-					} else {
-						c.mu.Lock()
-						c.negotiatedSDP = body
-						c.mu.Unlock()
-					}
-				} else {
-					c.mu.Lock()
-					c.negotiatedSDP = body
-					c.mu.Unlock()
-				}
-			}
-		}
+		// An inbound INVITE's SDP is handled entirely in blockingHandler
+		// now — applied to the media session and latched as negotiated
+		// state there. matchMsg only runs for messages a step Expects, so
+		// duplicating either action here would both race SetRemoteAddr and
+		// re-latch a body the media session may have rejected.
 
 		// Initialize RTP after receiving ACK.
 		if method == "ACK" {
@@ -3868,9 +4027,13 @@ func (d *Diago) RTPReady() bool {
 func (d *Diago) PlayAudio(ctx context.Context, file string) error {
 	d.currentCall.mu.Lock()
 	w := d.currentCall.rtpWriter
+	mediaOff := d.currentCall.mediaSess == nil
 	d.currentCall.mu.Unlock()
+	if mediaOff {
+		return fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
+	}
 	if w == nil {
-		return fmt.Errorf("diago %q: RTP not initialized", d.name)
+		return fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
 	}
 
 	d.currentCall.sendMu.Lock()
@@ -3885,8 +4048,11 @@ func (d *Diago) RecordAudio(ctx context.Context, file string) error {
 	rw := d.currentCall.rtpRW
 	mSess := d.currentCall.mediaSess
 	d.currentCall.mu.Unlock()
+	if mSess == nil {
+		return fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
+	}
 	if rw == nil {
-		return fmt.Errorf("diago %q: RTP session not initialized", d.name)
+		return fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
 	}
 	cancel, err := startRecordRTP(ctx, file, rw, mSess)
 	if err != nil {

@@ -730,3 +730,56 @@ func TestTLSAssertionBadOperator(t *testing.T) {
 	}
 	assert.True(t, found, "expected tls_invalid_operator error, got: %v", errs)
 }
+
+func TestSDPModeDelayedWithGeneratedPart(t *testing.T) {
+	tests := []struct {
+		name     string
+		mode     string
+		parts    []types.BodyPart
+		wantRule bool
+	}{
+		{
+			name:     "delayed plus generated SDP part is a contradiction",
+			mode:     types.SDPModeDelayed,
+			parts:    []types.BodyPart{{ContentType: "application/sdp", Generated: true}},
+			wantRule: true,
+		},
+		{
+			name:     "delayed plus a non-SDP part is legal",
+			mode:     types.SDPModeDelayed,
+			parts:    []types.BodyPart{{ContentType: "application/pidf+xml", Content: "<presence/>"}},
+			wantRule: false,
+		},
+		{
+			name:     "early plus generated SDP part is the canonical shape",
+			mode:     types.SDPModeEarly,
+			parts:    []types.BodyPart{{ContentType: "application/sdp", Generated: true}},
+			wantRule: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}},
+				Steps: []types.Step{{
+					From:           "UAC",
+					To:             "UAS",
+					Method:         "INVITE",
+					Type:           types.StepTypeSend,
+					SDP:            &types.SDPConfig{Mode: tc.mode},
+					StructuredBody: &types.BodyConfig{Parts: tc.parts},
+				}},
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tc.wantRule {
+				assert.Contains(t, rules, "sdp_mode_generated_part")
+			} else {
+				assert.NotContains(t, rules, "sdp_mode_generated_part")
+			}
+		})
+	}
+}

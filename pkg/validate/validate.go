@@ -625,6 +625,18 @@ func checkMultipart(step types.Step, stepIdx, lineHint int) []Error {
 		})
 	}
 
+	// A generated part IS the session description, so it contradicts the
+	// suppression @sdp.mode delayed asks for. Other part types coexist
+	// with delayed mode: a bodyless-offer INVITE carrying only PIDF-LO is
+	// a real shape.
+	if generated > 0 && step.SDP.DelayedSDP() {
+		errs = append(errs, Error{
+			Line:    lineHint,
+			Rule:    "sdp_mode_generated_part",
+			Message: fmt.Sprintf("step %d: @sdp.mode delayed cannot be combined with a generated SDP part", stepIdx),
+		})
+	}
+
 	return errs
 }
 

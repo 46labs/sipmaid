@@ -251,6 +251,13 @@ type State struct {
 	// (out-of-dialog or in-dialog re-INVITE).
 	inviteOACompleted bool
 
+	// delayedOfferOut records that the outbound INVITE of the current
+	// INVITE transaction deliberately carried no session description
+	// (`@sdp.mode delayed`), so the peer's offer arrives in a response
+	// and the answer rides the ACK (RFC 3261 §13.2.1, RFC 6337 §2.1
+	// pattern 2). Reset alongside inviteOACompleted.
+	delayedOfferOut bool
+
 	// Role is the dialog-lifetime identity (UAC = this endpoint
 	// initiated, UAS = this endpoint accepted). Set on first
 	// Transition out of Init. Exported for backwards-compatible
@@ -718,6 +725,30 @@ func (s *State) InviteOACompleted() bool {
 	s.identityMu.RLock()
 	defer s.identityMu.RUnlock()
 	return s.inviteOACompleted
+}
+
+// SetDelayedOfferOut records that this dialog's outbound INVITE
+// deliberately carried no session description (`@sdp.mode delayed`), so
+// the peer's offer arrives in a response and the answer rides the ACK.
+// Reset at the START of each INVITE transaction.
+//
+// The outbound-ACK answer gates on this latch rather than on OfferState
+// alone: OfferState reaches OfferRemote without any delayed offer when an
+// INVITE carries a body whose SDP part count is not exactly one
+// (sipmime.SDPFromBody yields nothing there), and those calls must keep
+// the bodyless ACK they send today.
+func (s *State) SetDelayedOfferOut(v bool) {
+	s.identityMu.Lock()
+	s.delayedOfferOut = v
+	s.identityMu.Unlock()
+}
+
+// DelayedOfferOut reports whether this dialog sent a delayed-offer
+// INVITE in the current INVITE transaction.
+func (s *State) DelayedOfferOut() bool {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	return s.delayedOfferOut
 }
 
 // NextOutboundRSeq returns the next RSeq value for an outbound

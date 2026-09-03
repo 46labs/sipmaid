@@ -749,10 +749,22 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	}
 
 	// Start all recordings before playback so we capture every packet.
+	//
+	// An endpoint arms its RTP session when the ACK lands, which happens in
+	// its receive handler — concurrently with the runner moving on to this
+	// step. A media step placed directly after an ACK step therefore races
+	// that handler and used to fail outright on the first attempt, so retry
+	// briefly instead of demanding the endpoint already be armed.
 	for i := range recordings {
 		recordings[i].file = fmt.Sprintf("/tmp/sipmaid-recording-%d-%d-%s.wav",
 			time.Now().UnixNano(), step.Index, recordings[i].name)
-		if err := recordings[i].ep.RecordAudio(ctx, recordings[i].file); err != nil {
+		err := recordings[i].ep.RecordAudio(ctx, recordings[i].file)
+		if errors.Is(err, endpoint.ErrRTPNotInitialized) {
+			err = retryUntil(ctx, mediaArmTimeout, mediaArmPoll, isRTPNotReady, func() error {
+				return recordings[i].ep.RecordAudio(ctx, recordings[i].file)
+			})
+		}
+		if err != nil {
 			sr.Error = fmt.Errorf("start recording on %q: %w", recordings[i].name, err)
 			sr.Duration = time.Since(start)
 			return sr
@@ -805,10 +817,47 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 					repeat = mc.PlayCount
 				}
 
-				for range repeat {
-					if err := p.ep.PlayAudio(playCtx, p.file); err != nil && playCtx.Err() == nil {
+				for i := range repeat {
+					err := p.ep.PlayAudio(playCtx, p.file)
+					// Same arming race as the recording start above: a
+					// playback endpoint arms its RTP session in its own
+					// receive handler when the ACK lands. A playback-only
+					// endpoint (e.g. @media.play UAS=... with
+					// @media.verify uac) is not in `recordings`, so it gets
+					// no readiness wait there — retry the first attempt
+					// here so a valid one-way media step does not fail on
+					// timing alone. Only the first iteration can race;
+					// later repeats follow a successful play.
+					//
+					// Readiness errors ONLY. Retrying a missing WAV or a
+					// bad path cannot help, and would burn the retry window
+					// before reporting the real cause.
+					if i == 0 && errors.Is(err, endpoint.ErrRTPNotInitialized) && playCtx.Err() == nil {
+						err = retryUntil(playCtx, mediaArmTimeout, mediaArmPoll, isRTPNotReady, func() error {
+							return p.ep.PlayAudio(playCtx, p.file)
+						})
+					}
+					// playCtx.Err() != nil normally means a sibling play
+					// failed and cancelPlays fired, so this goroutine's
+					// error is noise — as is the intentional mediaCtx
+					// deadline when a WAV outlasts the media window. A
+					// readiness error that never cleared is NOT noise: the
+					// window can expire inside the retry, and swallowing it
+					// there would report a step that played nothing as
+					// passed. Gate on the surviving error, not on whether a
+					// retry happened.
+					if err != nil && (playCtx.Err() == nil || errors.Is(err, endpoint.ErrRTPNotInitialized)) {
 						errCh <- fmt.Errorf("playback on %q: %w", p.name, err)
 						cancelPlays()
+						// One error per play job. errCh is sized
+						// len(plays) and is not drained until
+						// wg.Wait, so a job that reported once and
+						// looped (@media.playCount > 1) would block
+						// on its second send and wedge the run past
+						// the test timeout. Readiness errors make
+						// this reachable because they bypass the
+						// cancelled-context suppression above.
+						break
 					}
 
 					// echo mode check is disabled for repeated plays
@@ -1462,4 +1511,54 @@ func (r *Runner) mediaParticipants(step types.Step) []string {
 		out = append(out, name)
 	}
 	return out
+}
+
+// Media steps can be reached before the peer's receive handler has armed
+// its RTP session (it arms on ACK receipt, concurrently with the runner
+// advancing). These bound the retry window for that arming.
+const (
+	mediaArmTimeout = 2 * time.Second
+	mediaArmPoll    = 10 * time.Millisecond
+)
+
+// retryUntil calls fn until it returns nil, returns an error retryable
+// reports as permanent, the context is done, or the timeout elapses,
+// waiting poll between attempts. It returns fn's last error so the caller
+// reports the real cause rather than "timed out".
+//
+// The retryable predicate matters as much as the timeout: an endpoint can
+// clear its readiness error and then fail permanently (a missing or
+// corrupt WAV). Continuing to retry that would burn the window and let the
+// call site's cancellation guard suppress a real failure.
+func retryUntil(ctx context.Context, timeout, poll time.Duration, retryable func(error) bool, fn func() error) error {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+
+	var lastErr error
+	for {
+		select {
+		case <-ctx.Done():
+			if lastErr != nil {
+				return lastErr
+			}
+			return ctx.Err()
+		case <-deadline.C:
+			return lastErr
+		case <-ticker.C:
+			if lastErr = fn(); lastErr == nil {
+				return nil
+			}
+			if retryable != nil && !retryable(lastErr) {
+				return lastErr
+			}
+		}
+	}
+}
+
+// isRTPNotReady reports whether err is the endpoint's readiness condition,
+// the only error worth retrying while media arms.
+func isRTPNotReady(err error) bool {
+	return errors.Is(err, endpoint.ErrRTPNotInitialized)
 }

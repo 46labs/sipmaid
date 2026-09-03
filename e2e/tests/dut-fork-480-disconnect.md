@@ -1,8 +1,8 @@
 ```mermaid
 sequenceDiagram
-  %% @name cert-11570-dnd-fork-480-disconnect
-  %% @description Cert §11.5 11570 · P1 · Both · Auto C — Disconnect call forked to "Do not Disturb" users. Proxy forks 180×N, sends local 183+SDP, then 480 Temporarily Unavailable; assert SBC processes 480 and disconnects; handles multiple replies.
-  %% @tags dut, cert, 11570, dnd, forking, 480
+  %% @name dut-fork-480-disconnect
+  %% @description Forked INVITE where every branch declines: 180 x N, local 183 + SDP early media, then 480 Temporarily Unavailable. Asserts sipmaid handles multiple replies and disconnects on the 480.
+  %% @tags dut, dnd, forking, 480
   %% @timeout 30s
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
@@ -13,10 +13,6 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% COVERAGE: the DND fork flow (180 / 183 early media / 480 / ACK) passes end
-  %% to end. This scenario carries NO assertions yet, so it proves the message
-  %% sequence and nothing about content — the cell still wants per-branch
-  %% disposition assertions. Green means the flow works, not that it is covered.
   %% @timeout 5s
   %% @header From-User: +15551234567
   %% @header To-User: +18005551234

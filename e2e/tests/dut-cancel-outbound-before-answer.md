@@ -1,8 +1,8 @@
 ```mermaid
 sequenceDiagram
-  %% @name cert-11520-cancel-outbound-before-answer
-  %% @description Cert §11.5 11520 · P1 · Both · Auto A — Teams cancels outbound before answer. SBC receives/processes CANCEL, replies 200, sends 487 to trunk.
-  %% @tags dut, cert, 11520, cancel, library-26
+  %% @name dut-cancel-outbound-before-answer
+  %% @description Callee side cancels an outbound call before answer: sipmaid processes CANCEL, replies 200, and relays 487 to the trunk.
+  %% @tags dut, cancel, library-26
   %% @timeout 30s
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp

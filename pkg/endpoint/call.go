@@ -1,6 +1,7 @@
 package endpoint
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/emiago/diago/media"
@@ -10,6 +11,21 @@ import (
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 )
+
+// ErrRTPNotInitialized reports that an endpoint has no armed RTP session
+// yet. It is a readiness condition, not a configuration error: an endpoint
+// arms its session in its own receive handler when the ACK lands, so a
+// caller that reaches media before that handler runs can retry. Callers
+// MUST distinguish it from real playback/recording failures (a missing
+// file, a bad path) which retrying cannot fix.
+var ErrRTPNotInitialized = errors.New("RTP session not initialized")
+
+// ErrMediaDisabled reports that a call was created without a media session
+// at all — OpenCall(name, false) for the benchmark's signaling-only bulk,
+// or a server-created call for an INVITE that carried no SDP. Such a call
+// can NEVER arm RTP, so callers must not treat it as a readiness condition
+// and retry: it is a permanent property of the call.
+var ErrMediaDisabled = errors.New("call has no media session")
 
 // call holds the state scoped to a single call/dialog on an endpoint.
 //
@@ -35,6 +51,19 @@ type call struct {
 	// their own media session without serializing on one lock. PlayAudio holds
 	// it across the whole play loop; CN acquires it per emit.
 	sendMu sync.Mutex
+
+	// mediaMu serializes offer/answer access to mediaSess for THIS call.
+	// diago's MediaSession guards none of its own fields, so LocalSDP and
+	// RemoteSDP race when one runs in a sipgo receive goroutine and the
+	// other in the step goroutine (LocalSDP writes the very fields
+	// RemoteSDP reads). sipmaid owns this lock rather than depending on a
+	// fork of the dep. Held only across the dep call itself.
+	//
+	// It does NOT cover MonitorBackground, which diago starts inside
+	// initRTP and which reads Raddr for the session's lifetime — that one
+	// stays out of reach, which is why RemoteSDP is still gated on
+	// rtpSess == nil.
+	mediaMu sync.Mutex
 
 	// dialogs is the per-call dialog state (Call-ID, CSeq, tags, route set,
 	// fork branches). Each call owns its own Manager so concurrent calls do not

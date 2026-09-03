@@ -1,8 +1,8 @@
 ```mermaid
 sequenceDiagram
-  %% @name cert-11540-bye-teams-inbound-connected
-  %% @description Cert §11.5 11540 · P1 · Both · Auto C — Teams disconnects inbound connected call. Clean BYE.
-  %% @tags dut, cert, 11540, bye
+  %% @name dut-bye-inbound-connected
+  %% @description Caller disconnects a connected inbound call: clean BYE through the DUT with a 200 in reply.
+  %% @tags dut, bye
   %% @timeout 30s
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
@@ -13,7 +13,8 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% v0.1.25: sibling of 11530; Teams (UAC) is the disconnecting party.
+  %% v0.1.25: protocol-only path — UX gates (call log entry, Teams
+  %% agent state) remain class C live/manual and out of DUT scope.
   %% @timeout 5s
   %% @header From-User: +15551234567
   %% @header To-User: +18005551234
@@ -30,10 +31,11 @@ sequenceDiagram
   %% @media.play UAS=audio/reference.wav
   %% @media.verify both
   %% @assert.media both bidirectional
-  Note over UAC,UAS: Connected
+  Note over UAC,UAS: Connected media
 
-  UAC->>DUT: BYE
-  DUT->>UAS: BYE
-  UAS->>DUT: 200 OK
-  DUT->>UAC: 200 OK
+  %% PSTN (UAS) disconnects
+  UAS->>DUT: BYE
+  DUT->>UAC: BYE
+  UAC->>DUT: 200 OK
+  DUT->>UAS: 200 OK
 ```

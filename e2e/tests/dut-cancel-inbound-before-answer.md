@@ -1,8 +1,8 @@
 ```mermaid
 sequenceDiagram
-  %% @name cert-11510-cancel-inbound-before-answer
-  %% @description Cert §11.5 11510 · P1 · Both · Auto A — PSTN cancels inbound before answer. Library item #26 `assert_clean_cancel_flow`: SBC sends CANCEL, gets 200, processes 487, sends ACK. UX no-toast → live.
-  %% @tags dut, cert, 11510, cancel, library-26
+  %% @name dut-cancel-inbound-before-answer
+  %% @description Caller cancels an inbound call before answer: CANCEL, 200 to CANCEL, 487 to the INVITE, ACK.
+  %% @tags dut, cancel, library-26
   %% @timeout 30s
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp

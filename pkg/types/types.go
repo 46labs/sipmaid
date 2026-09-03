@@ -370,6 +370,30 @@ type SDPConfig struct {
 	Codecs    []string
 	Crypto    string
 	RTCPMux   *bool
+
+	// Mode selects early- or delayed-offer for the step, via
+	// `@sdp.mode`. SDPModeDelayed suppresses the auto-generated session
+	// description so the offer rides a later message (RFC 3261 §13.2.1,
+	// RFC 6337 §2.1 pattern 2). Empty means SDPModeEarly.
+	//
+	// Suppression covers SDP *generation* only: an explicit body from
+	// @body / @body.file / a file-backed part is still applied, and
+	// OfferState follows the SDP actually on the wire.
+	Mode string
+}
+
+// SDP offer modes for SDPConfig.Mode.
+const (
+	// SDPModeEarly attaches the session description to the request that
+	// opens the offer/answer cycle. The default.
+	SDPModeEarly = "early"
+	// SDPModeDelayed sends the message without a session description.
+	SDPModeDelayed = "delayed"
+)
+
+// DelayedSDP reports whether the step opted into delayed-offer mode.
+func (s *SDPConfig) DelayedSDP() bool {
+	return s != nil && s.Mode == SDPModeDelayed
 }
 
 // --- Body Config ---
