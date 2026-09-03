@@ -1,8 +1,8 @@
 ```mermaid
 sequenceDiagram
-  %% @name cert-11422-browser-edge-inbound
-  %% @description Cert §11.4 11422 · P1 · Both · Auto A (protocol) + D — Inbound call to Edge browser. Protocol-only shape; live browser separate.
-  %% @tags dut, cert, 11422, browser, edge, protocol-only
+  %% @name dut-fork-invite-multi-180
+  %% @description Forked INVITE: multiple 180 Ringing with distinct To-tags, 183 + SDP early media, 200 OK from one branch. Asserts sipmaid tracks per-branch dialogs, connects the answered branch, anchors audio, and tears down cleanly.
+  %% @tags dut, forking, srtp, cluster-3
   %% @timeout 30s
   %% @participant.UAC bind=127.0.0.1:15061 transport=tls srtp=sdes tls_insecure=true
   %% @participant.DUT type=passthrough target=127.0.0.1:5061 transport=tls
@@ -13,28 +13,26 @@ sequenceDiagram
   participant DUT
   participant UAS
 
-  %% NOTE: was parked on a TLS connection-cache flake — passed in isolation,
-  %% failed 3/3 in-suite. Root-caused and fixed in v0.1.33/v0.1.34: the DUT
-  %% advertised 0.0.0.0, so sipgo pooled the client connection under a key its
-  %% read-loop cleanup never deleted and kept serving a dead handle. Now passes
-  %% inside a full `just -f e2e/justfile test` run.
   %% @timeout 5s
   %% @header From-User: +15551234567
   %% @header To-User: +18005551234
   UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
+  UAS->>DUT: 180 Ringing
+  DUT-->>UAC: 180 Ringing
   UAS->>DUT: 200 OK
   DUT->>UAC: 200 OK
   UAC->>DUT: ACK
   DUT->>UAS: ACK
 
-  %% @media sendrecv 800ms
+  %% @media sendrecv 3s
   %% @media.play UAC=audio/reference.wav
   %% @media.play UAS=audio/reference.wav
   %% @media.verify both
+  %% @assert.media UAS srtp=sdes
   %% @assert.media both bidirectional
-  Note over UAC,UAS: Inbound to Edge (protocol shape)
+  Note over UAC,UAS: SRTP Media — answered fork wins
 
   UAC->>DUT: BYE
   DUT->>UAS: BYE

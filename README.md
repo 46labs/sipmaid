@@ -8,7 +8,7 @@ Define a test as a Mermaid sequence diagram in a `.md` file. Each arrow is a SIP
 
 ```mermaid
 sequenceDiagram
-  %% @name cert-11340
+  %% @name tls-1-2-only
   %% @timeout 30s
   %% @participant.UAC bind=0.0.0.0:5060 transport=tls
   %% @participant.DUT type=passthrough target=10.0.0.1:5061 transport=tls
@@ -75,8 +75,8 @@ UAC->>DUT: REFER
 ### Transfer (REFER + NOTIFY + REPLACES)
 
 Blind and consultative transfers per RFC 5589. NOTIFY-driven subscription
-state machine tracks transferee progress via `message/sipfrag`. Supports
-the Profile T (Transferor) cert path:
+state machine tracks transferee progress via `message/sipfrag`, covering
+the transferor role:
 
 ```
 UAS->>UAC: REFER
@@ -162,8 +162,8 @@ DUT->>UAS: INVITE
 ### Forking
 
 Multi-target INVITE with multiple early dialogs (distinct To-tags),
-per-branch response routing. Required for cert §11.8 simring,
-delegates, and group call pickup tests:
+per-branch response routing. Drives simultaneous-ring, delegate, and
+group-pickup flows:
 
 ```
 UAS->>UAC: 180 Ringing
