@@ -27,8 +27,8 @@ The `just -f e2e/justfile test` recipe globs `*.md` — so anything with a suffi
 
 | Bucket | Count | Notes |
 |---|---|---|
-| `dut-*.md` (framework smoke) | 10 | passing green |
-| `dut-*.md.pending` | 3 | `dut-delayed-offer` — the framework drives RFC 6337 pattern 2 (bodyless INVITE, offer in the 2xx, answer in the ACK) as of the `@sdp.mode delayed` work; the opensips DUT rejects a bodyless INVITE, so this cell cannot go green here. Tracked by [46labs/pee#706](https://github.com/46labs/pee/issues/706). Also `dut-dtmf-receive` and `dut-rtcp-mux` — the pre-cert-naming drafts. Retained on purpose alongside their `cert-*` cert-ID-mapped counterparts (`cert-11431` and `cert-11369`/`cert-112610` respectively). The `dut-*` variants carry the original exploratory context (DUT-facing framing, blocker breadcrumbs from the cluster-5 gap investigation); the `cert-*` variants carry the cert cell mapping. Both remain part of the coverage record. |
+| `dut-*.md` (framework smoke) | 11 | passing green |
+| `dut-*.md.pending` | 2 | `dut-dtmf-receive` and `dut-rtcp-mux` — the pre-cert-naming drafts. Retained on purpose alongside their `cert-*` cert-ID-mapped counterparts (`cert-11431` and `cert-11369`/`cert-112610` respectively). The `dut-*` variants carry the original exploratory context (DUT-facing framing, blocker breadcrumbs from the cluster-5 gap investigation); the `cert-*` variants carry the cert cell mapping. Both remain part of the coverage record. |
 | `cert-*.md` (supported + passing cert cells) | 15 here, +1 in `e2e/long/` | `cert-11443` is 3 minutes, so it lives in the long lane rather than the per-commit suite. **Passing ≠ fully asserted** — see below. |
 | `cert-*.md.pending` | 26 | framework supports; needs fixture/cfg/timing/long_running lane |
 | `cert-*.md.stub` | 37 | framework lacks a primitive |

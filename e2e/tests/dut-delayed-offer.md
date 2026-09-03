@@ -1,7 +1,7 @@
 ```mermaid
 sequenceDiagram
   %% @name dut-delayed-offer
-  %% @description Delayed offer through the DUT (RFC 3261 13.2.1, RFC 6337 2.1 pattern 2): bodyless INVITE in, offer in the 200, answer in the ACK, media anchored both ways.
+  %% @description Delayed offer through the DUT (RFC 3261 13.2.1): bodyless INVITE in, offer in the 200, answer in the ACK, media anchored both ways.
   %% @tags dut, signaling, media, delayed-offer
   %% @timeout 30s
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
