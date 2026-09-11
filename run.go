@@ -769,6 +769,8 @@ func resolveParticipants(td *types.TestDefinition, vars *variables.Variables) {
 	for i := range td.Participants {
 		p := &td.Participants[i]
 		p.Bind = vars.Resolve(p.Bind)
+		p.AdvertiseSIP = vars.Resolve(p.AdvertiseSIP)
+		p.AdvertiseMedia = vars.Resolve(p.AdvertiseMedia)
 		p.Target = vars.Resolve(p.Target)
 		p.TLSServerName = vars.Resolve(p.TLSServerName)
 		p.SRTPCrypto = vars.Resolve(p.SRTPCrypto)

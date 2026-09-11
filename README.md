@@ -10,9 +10,9 @@ Define a test as a Mermaid sequence diagram in a `.md` file. Each arrow is a SIP
 sequenceDiagram
   %% @name tls-1-2-only
   %% @timeout 30s
-  %% @participant.UAC bind=0.0.0.0:5060 transport=tls
+  %% @participant.UAC bind=10.0.0.2:5060 transport=tls
   %% @participant.DUT type=passthrough target=10.0.0.1:5061 transport=tls
-  %% @participant.UAS bind=0.0.0.0:5062 transport=tls
+  %% @participant.UAS bind=10.0.0.2:5062 transport=tls
 
   participant UAC
   participant DUT
@@ -319,10 +319,40 @@ Verify TLS version, cipher suite, and SNI on both client and server paths:
 | `@description` | `A basic call` | Human-readable description |
 | `@tags` | `smoke, media` | Comma-separated, for `--tags` filtering |
 | `@timeout` | `30s` | Overall test deadline |
-| `@participant.<name>` | `bind=0.0.0.0:5060 transport=tls` | Endpoint config |
+| `@participant.<name>` | `bind=10.0.0.2:5060 transport=tls` | Endpoint config (see below) |
 | `@media.codec` | `PCMU` | Default codec |
 | `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
 | `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook |
+
+### Bind and advertised addresses
+
+`bind=` is the address the socket binds. Behind 1:1 NAT the endpoint cannot
+bind the address peers must reach it on, so two attributes override what goes
+on the wire:
+
+| Attribute | Value | Drives |
+|-----------|-------|--------|
+| `bind` | `host:port` | The socket. The default for both attributes below |
+| `advertise_sip` | `host[:port]` | Via, Contact, From, and the TLS certificate SAN. Port defaults to the bind port |
+| `advertise_media` | `ip` | The SDP `c=` and `o=` lines. Defaults to the `advertise_sip` host when that is an address, so media follows signaling |
+
+```
+%% @participant.UAC bind=10.0.1.7:15060 advertise_sip=52.1.2.3 advertise_media=52.1.2.3
+```
+
+An EC2 Elastic IP is the usual case: bind the private address, advertise the
+public one. Setting `advertise_sip` alone is enough when it is an address —
+media follows it,
+because an endpoint whose signaling is reached at a public address is behind
+NAT for media too. Set `advertise_media` only to send media somewhere else — or when
+`advertise_sip` is a hostname, which cannot go in a connection line, and which
+is refused without it rather than quietly leaving media on the bind address. A wildcard bind is the other: `bind=0.0.0.0:5060` reaches every
+interface but names none, so `advertise_sip` is **required** with it —
+validation and startup both refuse a wildcard bind that advertises nothing
+rather than put `0.0.0.0` in a Contact. `advertise_media` then defaults to the
+advertised SIP host. Both accept `{var}` placeholders
+resolved from setup variables, so the address can come from the environment
+rather than the scenario file.
 
 ### Per-step annotations
 

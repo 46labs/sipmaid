@@ -69,8 +69,24 @@ type TestDefinition struct {
 
 // Participant represents a SIP endpoint or device under test in a scenario.
 type Participant struct {
-	Name          string
-	Bind          string
+	Name string
+	Bind string
+
+	// AdvertiseSIP is the address this endpoint puts in Via, Contact, and
+	// From on outbound messages, and in the sipgo client/user-agent
+	// hostname. Format host[:port]; the port defaults to the Bind port.
+	// Empty means advertise the Bind host, so an endpoint that is not
+	// behind NAT needs no setting. Required behind 1:1 NAT (an EC2
+	// Elastic IP), where the instance cannot bind its public address.
+	AdvertiseSIP string
+
+	// AdvertiseMedia is the IP this endpoint puts in the SDP c= and o=
+	// lines. Empty means follow AdvertiseSIP when that is an address (an
+	// endpoint NATed for signaling is NATed for media too), else the Bind
+	// host. Set it to split signaling and media on purpose — a SIP-only
+	// VIP fronting an endpoint that takes RTP directly, for instance.
+	AdvertiseMedia string
+
 	Transport     string
 	Type          ParticipantType
 	Target        string
