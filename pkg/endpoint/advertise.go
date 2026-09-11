@@ -27,6 +27,11 @@ func (d *Diago) resolveAdvertised(cfg types.Participant, bindHost string, bindPo
 		}
 		d.advHost = host
 		d.advPort = port
+	} else if isUnspecifiedHost(bindHost) {
+		// A wildcard bind reaches every interface but names none, so there is
+		// nothing to advertise: the peer would be told to reach us at 0.0.0.0.
+		// Fail here rather than emit an unroutable Via, Contact and c=.
+		return fmt.Errorf("diago %q: bind %q is a wildcard address, which cannot be advertised — set advertise_sip (and advertise_media) to the address peers reach this endpoint on", d.name, cfg.Bind)
 	}
 
 	if v := strings.TrimSpace(cfg.AdvertiseMedia); v != "" {
@@ -35,9 +40,34 @@ func (d *Diago) resolveAdvertised(cfg types.Participant, bindHost string, bindPo
 			return fmt.Errorf("diago %q: invalid advertise_media %q: %w", d.name, v, err)
 		}
 		d.advMediaIP = ip
+		return nil
 	}
 
+	// No advertise_media: the bind host normally serves, but a wildcard is no
+	// more usable in an SDP connection line than in a Contact. Fall back to
+	// the advertised SIP host when that is an address; a hostname cannot go
+	// in c=, so the scenario has to say which IP carries media.
+	if d.advMediaIP != nil && !d.advMediaIP.IsUnspecified() {
+		return nil
+	}
+	if ip := net.ParseIP(d.advHost); ip != nil && !ip.IsUnspecified() {
+		d.advMediaIP = ip
+		return nil
+	}
+	if isUnspecifiedHost(bindHost) {
+		return fmt.Errorf("diago %q: bind %q is a wildcard address and advertise_sip %q is not an IP, so there is no address for the SDP connection line — set advertise_media", d.name, cfg.Bind, d.advHost)
+	}
 	return nil
+}
+
+// isUnspecifiedHost reports whether host names every interface rather than one
+// address: "0.0.0.0", "::", or an empty host (":5060").
+func isUnspecifiedHost(host string) bool {
+	if strings.TrimSpace(host) == "" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
 }
 
 // advertiseSDPOrigin rewrites the SDP o= line to the advertised media IP.

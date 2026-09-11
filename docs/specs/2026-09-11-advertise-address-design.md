@@ -105,9 +105,22 @@ delivered it; the callback discarded it). No assumption about dual-stack, so a
 host with IPv6 disabled — where the same listener reports `0.0.0.0:port` —
 works unchanged.
 
-A wildcard bind still advertises literal `0.0.0.0` unless `advertise_sip` is
-set. Deriving a routable local IP automatically is out of scope; the attributes
-are the supported answer.
+Making a wildcard bind start also made an unreachable code path reachable: it
+would advertise the literal wildcard. Probe of `bind=0.0.0.0:0` with no
+attributes, before this was closed:
+
+```
+Via:     SIP/2.0/UDP 0.0.0.0:56507;branch=...
+Contact: <sip:uac@0.0.0.0:56507>
+c=IN IP4 0.0.0.0
+o=- ... IN IP6 ::
+```
+
+So a wildcard bind now **requires** `advertise_sip`; `Start` and `validate`
+both refuse it otherwise, and `advertise_media` defaults to the advertised SIP
+host (never the wildcard) when that is an address. Deriving a routable local IP
+automatically stays out of scope — naming the address is the supported answer,
+and a hard error at start beats an unroutable Contact on the wire.
 
 ### Out of scope
 

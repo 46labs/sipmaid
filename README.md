@@ -342,8 +342,10 @@ on the wire:
 
 An EC2 Elastic IP is the usual case: bind the private address, advertise the
 public one. A wildcard bind is the other: `bind=0.0.0.0:5060` reaches every
-interface but advertises `0.0.0.0`, which no peer can route to, so pair it with
-`advertise_sip` and `advertise_media`. Both accept `{var}` placeholders
+interface but names none, so `advertise_sip` is **required** with it —
+validation and startup both refuse a wildcard bind that advertises nothing
+rather than put `0.0.0.0` in a Contact. `advertise_media` then defaults to the
+advertised SIP host. Both accept `{var}` placeholders
 resolved from setup variables, so the address can come from the environment
 rather than the scenario file.
 

@@ -5,6 +5,7 @@ package validate
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"regexp"
 	"strconv"
@@ -178,6 +179,29 @@ func checkAdvertiseAddrs(td *types.TestDefinition) []Error {
 				})
 			}
 		}
+		// A wildcard bind names no address, so it cannot be advertised: the
+		// endpoint would put 0.0.0.0 in Via, Contact and the SDP c= line.
+		// Mirrors the checks Diago.Start makes — both of them, so a scenario
+		// can never pass validation and then fail at bind time.
+		if p.Type != types.ParticipantTypeDUT && !strings.Contains(p.Bind, "{") && isWildcardBind(p.Bind) {
+			switch {
+			case p.AdvertiseSIP == "":
+				errs = append(errs, Error{
+					Rule:    "advertise_required",
+					Message: fmt.Sprintf("participant %q binds wildcard %s, which cannot be advertised — set advertise_sip (and advertise_media)", p.Name, p.Bind),
+				})
+			case p.AdvertiseMedia == "" && !strings.Contains(p.AdvertiseSIP, "{"):
+				// advertise_media falls back to the advertised SIP host, which
+				// only works when that is an address: a hostname cannot go in
+				// an SDP connection line.
+				if host, _, err := types.SplitAdvertiseSIP(p.AdvertiseSIP, 5060); err == nil && net.ParseIP(host) == nil {
+					errs = append(errs, Error{
+						Rule:    "advertise_required",
+						Message: fmt.Sprintf("participant %q binds wildcard %s and advertises the hostname %q, leaving no address for the SDP connection line — set advertise_media", p.Name, p.Bind, host),
+					})
+				}
+			}
+		}
 		if p.AdvertiseMedia != "" && !strings.Contains(p.AdvertiseMedia, "{") {
 			if _, err := types.ParseAdvertiseMedia(p.AdvertiseMedia); err != nil {
 				errs = append(errs, Error{
@@ -188,6 +212,23 @@ func checkAdvertiseAddrs(td *types.TestDefinition) []Error {
 		}
 	}
 	return errs
+}
+
+// isWildcardBind reports whether a bind address names every interface rather
+// than one address: "0.0.0.0:5060", "[::]:5060", or ":5060".
+func isWildcardBind(bind string) bool {
+	if bind == "" {
+		return false // no bind at all is a separate rule
+	}
+	host, _, err := net.SplitHostPort(bind)
+	if err != nil {
+		return false // malformed; bind parsing reports it
+	}
+	if strings.TrimSpace(host) == "" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
 }
 
 // checkPatterns validates from/to random number patterns.
