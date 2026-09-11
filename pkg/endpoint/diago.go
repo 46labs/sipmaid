@@ -1311,12 +1311,20 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	d.ctx = srvCtx
 	d.listenDone = make(chan struct{})
 
+	// listenAddr captures the address the listener reported, which is the key
+	// sipgo's transport pool registers it under. It is NOT always cfg.Bind: a
+	// wildcard bind opens a dual-stack socket whose local address reads
+	// "[::]:port", so a pool lookup on the literal "0.0.0.0:port" never
+	// matches. Written by the ready callback (sipgo's goroutine), read after
+	// listenReady closes.
 	listenReady := make(chan struct{})
+	var listenAddr atomic.Pointer[string]
 	srvCtx = context.WithValue(srvCtx, sipgo.ListenReadyCtxKey, //nolint:staticcheck // sipgo defines key as string
 		sipgo.ListenReadyFuncCtxValue(func(network string, addr string) {
 			select {
 			case <-listenReady:
 			default:
+				listenAddr.Store(&addr)
 				close(listenReady)
 			}
 		}),
@@ -1367,10 +1375,29 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// polling TransportLayer().GetConnection until the listener
 	// appears in the pool; yield the scheduler between attempts so
 	// the ServeUDP goroutine gets to run.
+	poolAddr := cfg.Bind
+	if a := listenAddr.Load(); a != nil && *a != "" {
+		poolAddr = *a
+	}
+
+	// An ephemeral bind ("host:0", which run.go defaults benchmark endpoints
+	// to) leaves advPort at 0, and sipgo omits a zero port when it serializes
+	// a URI or Via (uri.go:85, headers.go:932). The peer then reads the
+	// absent port as 5060 and addresses its responses and in-dialog requests
+	// there. Adopt the port the listener actually got. Only when no port is
+	// known yet: an explicit advertise_sip port, or a fixed bind port, is
+	// already in advPort and must win.
+	if d.advPort == 0 {
+		if _, portStr, perr := net.SplitHostPort(poolAddr); perr == nil {
+			if port, cerr := strconv.Atoi(portStr); cerr == nil {
+				d.advPort = port
+			}
+		}
+	}
 	if transport != "tls" {
 		waitDeadline := time.Now().Add(2 * time.Second)
 		for {
-			if _, gerr := d.server.TransportLayer().GetConnection(transport, cfg.Bind); gerr == nil {
+			if _, gerr := d.server.TransportLayer().GetConnection(transport, poolAddr); gerr == nil {
 				break
 			}
 			if time.Now().After(waitDeadline) {
@@ -1391,7 +1418,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	//   stays at cfg.Bind so the peer knows where to reach this endpoint for
 	//   in-dialog requests (BYE, re-INVITE). The DUT uses the 'n' flag
 	//   (ignore port) for TLS trunk identification.
-	clientAddr := cfg.Bind
+	clientAddr := poolAddr
 	if transport == "tls" {
 		clientAddr = host + ":0"
 	}
