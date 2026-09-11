@@ -332,16 +332,21 @@ on the wire:
 
 | Attribute | Value | Drives |
 |-----------|-------|--------|
-| `bind` | `host:port` | The socket. Also the default for both attributes below |
+| `bind` | `host:port` | The socket. The default for both attributes below |
 | `advertise_sip` | `host[:port]` | Via, Contact, From, and the TLS certificate SAN. Port defaults to the bind port |
-| `advertise_media` | `ip` | The SDP `c=` and `o=` lines |
+| `advertise_media` | `ip` | The SDP `c=` and `o=` lines. Defaults to the `advertise_sip` host when that is an address, so media follows signaling |
 
 ```
 %% @participant.UAC bind=10.0.1.7:15060 advertise_sip=52.1.2.3 advertise_media=52.1.2.3
 ```
 
 An EC2 Elastic IP is the usual case: bind the private address, advertise the
-public one. A wildcard bind is the other: `bind=0.0.0.0:5060` reaches every
+public one. Setting `advertise_sip` alone is enough when it is an address —
+media follows it,
+because an endpoint whose signaling is reached at a public address is behind
+NAT for media too. Set `advertise_media` only to send media somewhere else — or when
+`advertise_sip` is a hostname, which cannot go in a connection line, and which
+is refused without it rather than quietly leaving media on the bind address. A wildcard bind is the other: `bind=0.0.0.0:5060` reaches every
 interface but names none, so `advertise_sip` is **required** with it —
 validation and startup both refuse a wildcard bind that advertises nothing
 rather than put `0.0.0.0` in a Contact. `advertise_media` then defaults to the

@@ -171,7 +171,7 @@ func checkBindConflicts(td *types.TestDefinition) []Error {
 func checkAdvertiseAddrs(td *types.TestDefinition) []Error {
 	var errs []Error
 	for _, p := range td.Participants {
-		if p.AdvertiseSIP != "" && !strings.Contains(p.AdvertiseSIP, "{") {
+		if p.AdvertiseSIP != "" && !types.WellFormedPlaceholder(p.AdvertiseSIP) {
 			if _, _, err := types.SplitAdvertiseSIP(p.AdvertiseSIP, 5060); err != nil {
 				errs = append(errs, Error{
 					Rule:    "advertise_sip",
@@ -181,28 +181,30 @@ func checkAdvertiseAddrs(td *types.TestDefinition) []Error {
 		}
 		// A wildcard bind names no address, so it cannot be advertised: the
 		// endpoint would put 0.0.0.0 in Via, Contact and the SDP c= line.
-		// Mirrors the checks Diago.Start makes — both of them, so a scenario
-		// can never pass validation and then fail at bind time.
-		if p.Type != types.ParticipantTypeDUT && !strings.Contains(p.Bind, "{") && isWildcardBind(p.Bind) {
-			switch {
-			case p.AdvertiseSIP == "":
+		// Mirrors the refusal Diago.Start makes, so a scenario fails before
+		// any traffic rather than at bind time.
+		if p.Type != types.ParticipantTypeDUT && p.AdvertiseSIP == "" &&
+			!types.WellFormedPlaceholder(p.Bind) && isWildcardBind(p.Bind) {
+			errs = append(errs, Error{
+				Rule:    "advertise_required",
+				Message: fmt.Sprintf("participant %q binds wildcard %s, which cannot be advertised — set advertise_sip (and advertise_media)", p.Name, p.Bind),
+			})
+		}
+		// Media follows the advertised SIP host, which only works when that
+		// host is an address: a hostname cannot go in an SDP connection line,
+		// and falling back to the bind address would advertise signaling and
+		// media at different places. Independent of the bind, so it is NOT
+		// gated on the bind being resolved.
+		if p.Type != types.ParticipantTypeDUT && p.AdvertiseSIP != "" &&
+			p.AdvertiseMedia == "" && !types.WellFormedPlaceholder(p.AdvertiseSIP) {
+			if host, _, err := types.SplitAdvertiseSIP(p.AdvertiseSIP, 5060); err == nil && net.ParseIP(host) == nil {
 				errs = append(errs, Error{
 					Rule:    "advertise_required",
-					Message: fmt.Sprintf("participant %q binds wildcard %s, which cannot be advertised — set advertise_sip (and advertise_media)", p.Name, p.Bind),
+					Message: fmt.Sprintf("participant %q advertises the hostname %q, leaving no address for the SDP connection line — set advertise_media", p.Name, host),
 				})
-			case p.AdvertiseMedia == "" && !strings.Contains(p.AdvertiseSIP, "{"):
-				// advertise_media falls back to the advertised SIP host, which
-				// only works when that is an address: a hostname cannot go in
-				// an SDP connection line.
-				if host, _, err := types.SplitAdvertiseSIP(p.AdvertiseSIP, 5060); err == nil && net.ParseIP(host) == nil {
-					errs = append(errs, Error{
-						Rule:    "advertise_required",
-						Message: fmt.Sprintf("participant %q binds wildcard %s and advertises the hostname %q, leaving no address for the SDP connection line — set advertise_media", p.Name, p.Bind, host),
-					})
-				}
 			}
 		}
-		if p.AdvertiseMedia != "" && !strings.Contains(p.AdvertiseMedia, "{") {
+		if p.AdvertiseMedia != "" && !types.WellFormedPlaceholder(p.AdvertiseMedia) {
 			if _, err := types.ParseAdvertiseMedia(p.AdvertiseMedia); err != nil {
 				errs = append(errs, Error{
 					Rule:    "advertise_media",
@@ -218,7 +220,12 @@ func checkAdvertiseAddrs(td *types.TestDefinition) []Error {
 // than one address: "0.0.0.0:5060", "[::]:5060", or ":5060".
 func isWildcardBind(bind string) bool {
 	if bind == "" {
-		return false // no bind at all is a separate rule
+		// Not a wildcard: an absent bind is not this rule's business. It
+		// reaches Start, which refuses it — the benchmark path substitutes
+		// run.go's 0.0.0.0:0 default and the functional path cannot split an
+		// empty address. Requiring a bind here would reject scenarios the
+		// rest of the suite treats as structurally valid.
+		return false
 	}
 	host, _, err := net.SplitHostPort(bind)
 	if err != nil {

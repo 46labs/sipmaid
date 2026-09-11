@@ -63,3 +63,39 @@ func TestEphemeralBindAdvertisesRealPort(t *testing.T) {
 	assert.NotEqual(t, "0", portStr)
 	assert.NotEqual(t, "5060", portStr)
 }
+
+// TestStartRefusesWildcardBind exercises the real Start, not the model in
+// TestAdvertiseValidateStartAgreement: an endpoint that binds a wildcard and
+// advertises nothing must fail to start rather than advertise 0.0.0.0, and it
+// must do so before it binds a socket, so the address stays free.
+func TestStartRefusesWildcardBind(t *testing.T) {
+	for _, bind := range []string{"0.0.0.0:15078", "[::]:15078", ":15078"} {
+		t.Run(bind, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			d := NewDiago("UAC")
+			err := d.Start(ctx, types.Participant{Name: "UAC", Bind: bind, Transport: "udp"})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "cannot be advertised")
+			t.Cleanup(func() { _ = d.Stop() })
+
+			// The refusal precedes the listener, so the port is still free.
+			c, lerr := net.ListenUDP("udp", &net.UDPAddr{Port: 15078})
+			require.NoError(t, lerr, "Start bound the port before refusing")
+			_ = c.Close()
+		})
+	}
+
+	// The same bind with advertise_sip set starts.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	d := NewDiago("UAC")
+	require.NoError(t, d.Start(ctx, types.Participant{
+		Name: "UAC", Bind: "0.0.0.0:15079", AdvertiseSIP: "127.0.0.1:15079", Transport: "udp",
+	}))
+	t.Cleanup(func() { _ = d.Stop() })
+	assert.Equal(t, "127.0.0.1", d.advHost)
+	assert.Equal(t, 15079, d.advPort)
+	assert.Equal(t, "127.0.0.1", d.advMediaIP.String())
+}

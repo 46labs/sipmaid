@@ -26,6 +26,21 @@ func TestSplitAdvertiseSIP(t *testing.T) {
 		{name: "empty host", in: ":5061", wantErr: "empty host"},
 		{name: "unresolved placeholder", in: "{public_ip}", wantErr: "unresolved variable placeholder"},
 		{name: "unresolved placeholder with port", in: "{public_ip}:5060", wantErr: "unresolved variable placeholder"},
+		{name: "IPv4 wildcard names no host", in: "0.0.0.0", wantErr: "names no host to advertise"},
+		{name: "IPv4 wildcard with a port", in: "0.0.0.0:5060", wantErr: "names no host to advertise"},
+		{name: "IPv6 wildcard names no host", in: "::", wantErr: "names no host to advertise"},
+		{name: "bracketed IPv6 wildcard", in: "[::]:5060", wantErr: "names no host to advertise"},
+		{name: "surrounding whitespace is trimmed", in: " 52.1.2.3 ", wantHost: "52.1.2.3", wantPort: 5060},
+		{name: "whitespace only is an empty host", in: "   ", wantErr: "empty host"},
+		{name: "punctuation is not a host", in: "!", wantErr: "must start with a letter"},
+		{name: "punctuation inside a label", in: "sbc!.example.com", wantErr: "not allowed in a hostname"},
+		{name: "an all-numeric host is neither hostname nor IP", in: "0.0.0.0.", wantErr: "must start with a letter"},
+		{name: "an out-of-range dotted quad is not a host", in: "999.1.1.1", wantErr: "must start with a letter"},
+		{name: "a numeric last label is not a hostname", in: "sbc.123", wantErr: "must start with a letter"},
+		{name: "a label may not start with a hyphen", in: "-bad.example.com", wantErr: "starts or ends with a hyphen"},
+		{name: "an empty label is rejected", in: "bad..example.com", wantErr: "empty or oversized label"},
+		{name: "a rooted FQDN is allowed", in: "sbc.example.com.", wantHost: "sbc.example.com.", wantPort: 5060},
+		{name: "an underscore is not allowed in a hostname", in: "sip_proxy.example.com", wantErr: "not allowed in a hostname"},
 	}
 
 	for _, tt := range tests {
@@ -56,6 +71,10 @@ func TestParseAdvertiseMedia(t *testing.T) {
 		{name: "with a port", in: "52.1.2.4:16000", wantErr: "bare IP address"},
 		{name: "IPv6", in: "2001:db8::1", wantIP: "2001:db8::1"},
 		{name: "unresolved placeholder", in: "{public_ip}", wantErr: "unresolved variable placeholder"},
+		{name: "IPv4 wildcard", in: "0.0.0.0", wantErr: "names no host to advertise"},
+		{name: "IPv6 wildcard", in: "::", wantErr: "names no host to advertise"},
+		{name: "surrounding whitespace is trimmed", in: " 52.1.2.4 ", wantIP: "52.1.2.4"},
+		{name: "whitespace only", in: "   ", wantErr: "bare IP address"},
 	}
 
 	for _, tt := range tests {
@@ -68,6 +87,31 @@ func TestParseAdvertiseMedia(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantIP, ip.String())
+		})
+	}
+}
+
+// TestWellFormedPlaceholder pins what validation defers on. A value carrying a
+// {name} a setup hook could resolve is deferred; stray braces are not, because
+// nothing will ever replace them and the author should hear that up front.
+func TestWellFormedPlaceholder(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		want bool
+	}{
+		{"{public_ip}", true},
+		{"{public_ip}:5060", true},
+		{"host.{domain}", true},
+		{"{", false},
+		{"}", false},
+		{"{}", false},
+		{"{{", false},
+		{"52.1.2.3", false},
+		{"", false},
+		{"a{b{c}d", true},
+	} {
+		t.Run(tt.in, func(t *testing.T) {
+			assert.Equal(t, tt.want, WellFormedPlaceholder(tt.in))
 		})
 	}
 }

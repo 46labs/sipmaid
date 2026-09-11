@@ -18,23 +18,26 @@ import (
 func (d *Diago) resolveAdvertised(cfg types.Participant, bindHost string, bindPort int) error {
 	d.advHost = bindHost
 	d.advPort = bindPort
-	d.advMediaIP = net.ParseIP(bindHost)
 
-	if v := strings.TrimSpace(cfg.AdvertiseSIP); v != "" {
+	if v := cfg.AdvertiseSIP; v != "" {
 		host, port, err := types.SplitAdvertiseSIP(v, bindPort)
 		if err != nil {
 			return fmt.Errorf("diago %q: invalid advertise_sip %q: %w", d.name, v, err)
 		}
 		d.advHost = host
 		d.advPort = port
-	} else if isUnspecifiedHost(bindHost) {
-		// A wildcard bind reaches every interface but names none, so there is
-		// nothing to advertise: the peer would be told to reach us at 0.0.0.0.
-		// Fail here rather than emit an unroutable Via, Contact and c=.
+	}
+
+	// The SIP half first, and unconditionally: a wildcard bind reaches every
+	// interface but names none, so with nothing advertised the peer would be
+	// told to reach this endpoint at 0.0.0.0 (or at an empty host, for a bind
+	// written ":5060"). Refuse regardless of what media advertises.
+	if isUnspecifiedHost(d.advHost) {
 		return fmt.Errorf("diago %q: bind %q is a wildcard address, which cannot be advertised — set advertise_sip (and advertise_media) to the address peers reach this endpoint on", d.name, cfg.Bind)
 	}
 
-	if v := strings.TrimSpace(cfg.AdvertiseMedia); v != "" {
+	// Then the media half.
+	if v := cfg.AdvertiseMedia; v != "" {
 		ip, err := types.ParseAdvertiseMedia(v)
 		if err != nil {
 			return fmt.Errorf("diago %q: invalid advertise_media %q: %w", d.name, v, err)
@@ -43,20 +46,30 @@ func (d *Diago) resolveAdvertised(cfg types.Participant, bindHost string, bindPo
 		return nil
 	}
 
-	// No advertise_media: the bind host normally serves, but a wildcard is no
-	// more usable in an SDP connection line than in a Contact. Fall back to
-	// the advertised SIP host when that is an address; a hostname cannot go
-	// in c=, so the scenario has to say which IP carries media.
-	if d.advMediaIP != nil && !d.advMediaIP.IsUnspecified() {
-		return nil
-	}
-	if ip := net.ParseIP(d.advHost); ip != nil && !ip.IsUnspecified() {
+	// No advertise_media: media follows the advertised SIP address. An
+	// endpoint that says peers reach its signaling at a public address is
+	// behind NAT for media too, and defaulting c= to the bind address there
+	// puts a private address in the SDP while Contact says public — RTP goes
+	// nowhere and the run reads as a DUT media fault. advertise_media splits
+	// them on purpose.
+	if ip := net.ParseIP(d.advHost); ip != nil {
 		d.advMediaIP = ip
 		return nil
 	}
-	if isUnspecifiedHost(bindHost) {
-		return fmt.Errorf("diago %q: bind %q is a wildcard address and advertise_sip %q is not an IP, so there is no address for the SDP connection line — set advertise_media", d.name, cfg.Bind, d.advHost)
+
+	// advertise_sip is a hostname, so there is no advertised address for
+	// media to follow. Leaving it on the bind host is the same silent failure
+	// the rule above exists to prevent — signaling at the name, media at the
+	// private address — so say so instead. A name that does resolve to the
+	// bind address is expressible as advertise_media=<bind ip>.
+	if cfg.AdvertiseSIP != "" {
+		return fmt.Errorf("diago %q: advertise_sip %q is a hostname, so media would stay on the bind address while signaling advertises the name — set advertise_media to the address peers send RTP to", d.name, d.advHost)
 	}
+
+	// Nothing was advertised and the bind host is a name, so there is no
+	// address to put in c= either. Left as it always was: the media session
+	// reports it when Start builds it.
+	d.advMediaIP = net.ParseIP(bindHost)
 	return nil
 }
 
@@ -117,4 +130,18 @@ func sdpAddrType(ip net.IP) string {
 		return "IP6"
 	}
 	return "IP4"
+}
+
+// bindMediaIP returns the IP the RTP socket binds for a given bind host. An
+// empty host is the wildcard, the same as "0.0.0.0": diago rejects a nil local
+// address, so the two spellings must resolve to the same thing. A hostname
+// yields nil, as before.
+func bindMediaIP(host string) net.IP {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip
+	}
+	if strings.TrimSpace(host) == "" {
+		return net.IPv4zero
+	}
+	return nil
 }

@@ -718,6 +718,12 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	if err != nil {
 		return fmt.Errorf("diago %q: invalid port %q: %w", d.name, portStr, err)
 	}
+	// Range-check here: an out-of-range port reaches ListenAndServe, whose
+	// failure surfaces five seconds later as "timeout waiting for server to
+	// start" and says nothing about the port.
+	if portInt < 0 || portInt > 65535 {
+		return fmt.Errorf("diago %q: bind port %d out of range", d.name, portInt)
+	}
 
 	// Resolve the advertised addresses once. An endpoint behind 1:1 NAT (an
 	// EC2 Elastic IP) cannot bind its public address, so what it binds and
@@ -735,8 +741,11 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// nil`, so storing the failed value turns a bind error into a panic — and
 	// a bind error is a routine outcome here, not a corner case (two overlapping
 	// hostNetwork runs collide on the fixed node ports by design).
-	d.mediaIP = net.ParseIP(host)
-	mediaSess, err := media.NewMediaSession(net.ParseIP(host), 0)
+	// An empty bind host (":5060") means the wildcard, the same as
+	// "0.0.0.0:5060" — but net.ParseIP("") is nil and diago rejects a nil
+	// local address, so the two spellings of one intent behaved differently.
+	d.mediaIP = bindMediaIP(host)
+	mediaSess, err := media.NewMediaSession(d.mediaIP, 0)
 	if err != nil {
 		return fmt.Errorf("diago %q: create media session: %w", d.name, err)
 	}

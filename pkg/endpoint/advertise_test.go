@@ -37,16 +37,53 @@ func TestResolveAdvertised(t *testing.T) {
 			bindPort:  15060,
 			wantHost:  "52.1.2.3",
 			wantPort:  15060,
-			wantMedia: "10.0.1.7",
+			wantMedia: "52.1.2.3", // media follows the advertised host
 		},
 		{
 			name:      "advertise_sip host:port overrides both",
-			cfg:       types.Participant{AdvertiseSIP: "sbc.example.com:5061"},
+			cfg:       types.Participant{AdvertiseSIP: "sbc.example.com:5061", AdvertiseMedia: "10.0.1.7"},
 			bindHost:  "10.0.1.7",
 			bindPort:  15060,
 			wantHost:  "sbc.example.com",
 			wantPort:  5061,
 			wantMedia: "10.0.1.7",
+		},
+		{
+			// The canonical 1:1 NAT shape: the host CAN bind its private
+			// address. Media must follow the advertised address, or the SDP
+			// hands the peer a private c= while Contact says public.
+			name:      "media follows the advertised SIP host when none is given",
+			cfg:       types.Participant{Bind: "192.168.1.5:15060", AdvertiseSIP: "203.0.113.9:15060"},
+			bindHost:  "192.168.1.5",
+			bindPort:  15060,
+			wantHost:  "203.0.113.9",
+			wantPort:  15060,
+			wantMedia: "203.0.113.9",
+		},
+		{
+			// Leaving media on the bind host here is the same silent failure
+			// the media-follows-signaling rule prevents, so it is refused.
+			name:       "a hostname advertise_sip needs advertise_media",
+			cfg:        types.Participant{Bind: "192.168.1.5:15060", AdvertiseSIP: "sbc.example.com"},
+			bindHost:   "192.168.1.5",
+			bindPort:   15060,
+			wantErrLog: "is a hostname, so media would stay on the bind address",
+		},
+		{
+			name:      "a hostname advertise_sip with advertise_media is fine",
+			cfg:       types.Participant{Bind: "192.168.1.5:15060", AdvertiseSIP: "sbc.example.com", AdvertiseMedia: "203.0.113.9"},
+			bindHost:  "192.168.1.5",
+			bindPort:  15060,
+			wantHost:  "sbc.example.com",
+			wantPort:  15060,
+			wantMedia: "203.0.113.9",
+		},
+		{
+			name:       "a wildcard bind is refused even when media is advertised",
+			cfg:        types.Participant{Bind: ":15060", AdvertiseMedia: "52.1.2.4"},
+			bindHost:   "",
+			bindPort:   15060,
+			wantErrLog: "wildcard address, which cannot be advertised",
 		},
 		{
 			name:      "advertise_media is independent of advertise_sip",
@@ -64,7 +101,7 @@ func TestResolveAdvertised(t *testing.T) {
 			bindPort:  5060,
 			wantHost:  "2001:db8::1",
 			wantPort:  5060,
-			wantMedia: "::1",
+			wantMedia: "2001:db8::1",
 		},
 		{
 			name:      "bracketed IPv6 advertise_sip with port",
@@ -73,7 +110,7 @@ func TestResolveAdvertised(t *testing.T) {
 			bindPort:  5060,
 			wantHost:  "2001:db8::1",
 			wantPort:  5061,
-			wantMedia: "::1",
+			wantMedia: "2001:db8::1",
 		},
 		{
 			name:      "a wildcard bind advertises the advertise_sip host",
@@ -119,7 +156,7 @@ func TestResolveAdvertised(t *testing.T) {
 			cfg:        types.Participant{Bind: "0.0.0.0:15060", AdvertiseSIP: "sbc.example.com"},
 			bindHost:   "0.0.0.0",
 			bindPort:   15060,
-			wantErrLog: "no address for the SDP connection line",
+			wantErrLog: "is a hostname, so media would stay on the bind address",
 		},
 		{
 			name:       "non-numeric advertise_sip port is rejected",

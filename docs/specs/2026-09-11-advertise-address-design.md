@@ -37,7 +37,43 @@ Both attributes are parsed by `types.SplitAdvertiseSIP` and
 endpoint so the two cannot drift on what they accept. Both reject a value that
 still contains a `{var}` placeholder: `Variables.Resolve` leaves an unknown key
 untouched, and a missing setup variable must fail the start rather than put
-braces in a Via header. `advertise_media` accepts either family.
+braces in a Via header. `advertise_media` accepts either family. Both parsers reject a wildcard value
+(`0.0.0.0`, `::`): an address that names no host is no more advertisable when
+typed into an attribute than when inherited from a wildcard bind, and rejecting
+it in the shared parser keeps validation and start in agreement structurally
+rather than by duplicated checks. The parsers also trim surrounding whitespace
+and require a non-IP host to be a valid hostname: the value reaches Via,
+Contact and From verbatim and sipgo serializes it without inspection, so
+`advertise_sip=!` would otherwise put `Via: SIP/2.0/UDP !:5060` on the wire.
+
+Two bind spellings of one intent had opposite outcomes: `:5060` and
+`0.0.0.0:5060` are both the wildcard, but `net.ParseIP("")` is nil and diago
+refuses a nil media address, so the former failed at start with "local addr
+must be set". An empty bind host now resolves to the IPv4 wildcard for the
+media socket. An out-of-range bind port is also reported as such rather than
+surfacing five seconds later as "timeout waiting for server to start".
+
+Media follows the advertised SIP address when `advertise_media` is unset. The
+first cut defaulted it to the bind host, which broke the canonical NAT shape —
+a host that CAN bind its private address and advertises a public one got
+`Contact: <sip:uac@203.0.113.9:15060>` alongside `c=IN IP4 127.0.0.1`, so RTP
+went nowhere and the run read as a DUT media fault. A hostname `advertise_sip` cannot go in a
+connection line, and leaving media on the bind host there is the same silent
+failure in a different spelling — signaling at the name, media at the private
+address — so it is refused until `advertise_media` names the address peers send
+RTP to.
+
+This default is a judgment call between two real topologies. It is right for
+1:1 NAT, where the wrong choice fails silently — RTP to a private address,
+surfacing as a DUT media fault. It is wrong for a SIP-only VIP fronting an
+endpoint that takes RTP directly on its bind address, where media must stay
+put. That case is expressible (`advertise_media=<bind ip>`) and the NAT case
+would not be if the default went the other way, so the silent-failure case
+wins the default.
+
+The SIP half is refused before the media half is considered: a wildcard bind
+with `advertise_media` set but no `advertise_sip` would otherwise advertise an
+empty Contact host.
 
 `Diago.Start` splits `cfg.Bind` once, then resolves three fields on the
 endpoint:
@@ -46,7 +82,7 @@ endpoint:
 |---|---|---|
 | `advHost` | `advertise_sip` host part | bind host |
 | `advPort` | `advertise_sip` port part | bind port |
-| `advMediaIP` | `advertise_media` | bind host |
+| `advMediaIP` | `advertise_media` | the `advHost` address, else the bind host |
 
 Every site that today re-splits `d.cfg.Bind` for an advertised value reads
 these fields instead. `net.SplitHostPort(d.cfg.Bind)` survives only where the
@@ -117,10 +153,31 @@ o=- ... IN IP6 ::
 ```
 
 So a wildcard bind now **requires** `advertise_sip`; `Start` and `validate`
-both refuse it otherwise, and `advertise_media` defaults to the advertised SIP
+both refuse it otherwise (an absent `bind` is not validated — requiring one
+would reject scenarios the suite treats as structurally valid — so `Start`
+alone is its backstop), and `advertise_media` defaults to the advertised SIP
 host (never the wildcard) when that is an address. Deriving a routable local IP
 automatically stays out of scope — naming the address is the supported answer,
 and a hard error at start beats an unroutable Contact on the wire.
+
+### Where validation stops
+
+The line is whether an address names a host, not whether it is reachable from
+anywhere in particular:
+
+- Refused: a wildcard (`0.0.0.0`, `::`, an empty host), a value that is neither
+  an IP nor a valid hostname, and an all-numeric host that `net.ParseIP`
+  rejects — RFC 3261's `toplabel = ALPHA / ALPHA *( alphanum / "-" ) alphanum`
+  is what separates a hostname from an IPv4 address, so `0.0.0.0.` and
+  `999.1.1.1` are neither.
+- Accepted: anything that names a host, reachable or not. `127.0.0.1`, `10.x`
+  and link-local addresses are what the e2e suite and every local run
+  advertise, and reserved test domains (`.test`, `.invalid`, `.example`) are
+  legitimate in scenarios. Policing IANA special-purpose ranges or DNS
+  resolvability would reject the tool's own normal usage.
+- Hostname labels are held to DNS limits (63 octets per label, 253 total),
+  which the RFC 3261 grammar does not itself impose. A longer label cannot
+  resolve, so the stricter rule costs nothing real.
 
 ### Out of scope
 

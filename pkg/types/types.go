@@ -81,9 +81,10 @@ type Participant struct {
 	AdvertiseSIP string
 
 	// AdvertiseMedia is the IP this endpoint puts in the SDP c= and o=
-	// lines. Empty means advertise the Bind host. Separate from
-	// AdvertiseSIP because signaling and media can traverse different
-	// addresses.
+	// lines. Empty means follow AdvertiseSIP when that is an address (an
+	// endpoint NATed for signaling is NATed for media too), else the Bind
+	// host. Set it to split signaling and media on purpose — a SIP-only
+	// VIP fronting an endpoint that takes RTP directly, for instance.
 	AdvertiseMedia string
 
 	Transport     string

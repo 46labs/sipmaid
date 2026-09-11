@@ -796,7 +796,12 @@ func TestAdvertiseAddrs(t *testing.T) {
 		},
 		{
 			name: "valid host only",
-			p:    types.Participant{Name: "UAC", Bind: "10.0.1.7:15060", AdvertiseSIP: "sbc.example.com"},
+			p:    types.Participant{Name: "UAC", Bind: "10.0.1.7:15060", AdvertiseSIP: "sbc.example.com", AdvertiseMedia: "52.1.2.4"},
+		},
+		{
+			name:      "a hostname advertise_sip alone leaves no SDP address",
+			p:         types.Participant{Name: "UAC", Bind: "10.0.1.7:15060", AdvertiseSIP: "sbc.example.com"},
+			wantRules: []string{"advertise_required"},
 		},
 		{
 			name: "unresolved placeholders are not validated",
