@@ -1529,3 +1529,42 @@ func TestParseSDPModeWithOtherSDPAttrs(t *testing.T) {
 	assert.Equal(t, "inactive", td.Steps[0].SDP.Direction)
 	assert.Equal(t, []string{"PCMU"}, td.Steps[0].SDP.Codecs)
 }
+
+func TestParseAdvertiseParticipant(t *testing.T) {
+	input := `sequenceDiagram
+  %% @name advertise-call
+  %% @participant.UAC bind=10.0.1.7:15060 advertise_sip=52.1.2.3:5060 advertise_media=52.1.2.4 transport=udp
+  %% @participant.UAS bind=10.0.1.7:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	uac := findParticipant(td, "UAC")
+	if uac == nil {
+		t.Fatal("UAC not found")
+	}
+	if uac.Bind != "10.0.1.7:15060" {
+		t.Errorf("UAC bind: got %q", uac.Bind)
+	}
+	if uac.AdvertiseSIP != "52.1.2.3:5060" {
+		t.Errorf("UAC advertise_sip: got %q", uac.AdvertiseSIP)
+	}
+	if uac.AdvertiseMedia != "52.1.2.4" {
+		t.Errorf("UAC advertise_media: got %q", uac.AdvertiseMedia)
+	}
+
+	uas := findParticipant(td, "UAS")
+	if uas == nil {
+		t.Fatal("UAS not found")
+	}
+	if uas.AdvertiseSIP != "" || uas.AdvertiseMedia != "" {
+		t.Errorf("UAS advertise_*: expected empty, got %q / %q", uas.AdvertiseSIP, uas.AdvertiseMedia)
+	}
+}

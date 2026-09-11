@@ -54,6 +54,7 @@ func (d *Diago) initCall(name string, withMedia bool) *call {
 	// stress-scaling spec.
 	if d.mediaIP != nil && withMedia {
 		if ms, err := media.NewMediaSession(d.mediaIP, 0); err == nil {
+			ms.ExternalIP = d.advMediaIP
 			c.mediaSess = ms
 		}
 	}

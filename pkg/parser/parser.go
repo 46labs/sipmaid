@@ -574,6 +574,10 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 		switch k {
 		case "bind":
 			p.Bind = v
+		case "advertise_sip":
+			p.AdvertiseSIP = v
+		case "advertise_media":
+			p.AdvertiseMedia = v
 		case "transport":
 			p.Transport = v
 		case "type":

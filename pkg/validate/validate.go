@@ -98,6 +98,7 @@ func Validate(td *types.TestDefinition) []Error {
 
 	errs = append(errs, checkPassthrough(td)...)
 	errs = append(errs, checkBindConflicts(td)...)
+	errs = append(errs, checkAdvertiseAddrs(td)...)
 	errs = append(errs, checkPatterns(td)...)
 	errs = append(errs, checkBenchmark(td)...)
 	errs = append(errs, checkSetupParams(td)...)
@@ -157,6 +158,33 @@ func checkBindConflicts(td *types.TestDefinition) []Error {
 			})
 		} else {
 			seen[p.Bind] = p.Name
+		}
+	}
+	return errs
+}
+
+// checkAdvertiseAddrs validates the advertised-address attributes against the
+// same parsers the endpoint uses at start, so a scenario fails validation
+// rather than at bind time. Values still carrying a {var} placeholder are
+// skipped: validation runs before setup resolves them.
+func checkAdvertiseAddrs(td *types.TestDefinition) []Error {
+	var errs []Error
+	for _, p := range td.Participants {
+		if p.AdvertiseSIP != "" && !strings.Contains(p.AdvertiseSIP, "{") {
+			if _, _, err := types.SplitAdvertiseSIP(p.AdvertiseSIP, 5060); err != nil {
+				errs = append(errs, Error{
+					Rule:    "advertise_sip",
+					Message: fmt.Sprintf("participant %q: invalid advertise_sip %q: %v", p.Name, p.AdvertiseSIP, err),
+				})
+			}
+		}
+		if p.AdvertiseMedia != "" && !strings.Contains(p.AdvertiseMedia, "{") {
+			if _, err := types.ParseAdvertiseMedia(p.AdvertiseMedia); err != nil {
+				errs = append(errs, Error{
+					Rule:    "advertise_media",
+					Message: fmt.Sprintf("participant %q: invalid advertise_media %q: %v", p.Name, p.AdvertiseMedia, err),
+				})
+			}
 		}
 	}
 	return errs

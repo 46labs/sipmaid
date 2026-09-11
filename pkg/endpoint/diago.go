@@ -99,6 +99,19 @@ type Diago struct {
 	// OpenCall uses it to create a per-call media session on its own port.
 	mediaIP net.IP
 
+	// advHost and advPort are the address this endpoint ADVERTISES in Via,
+	// Contact, and From, and as the sipgo client/user-agent hostname. They
+	// come from cfg.AdvertiseSIP and fall back to the bind host and port,
+	// so they equal the bind address unless a scenario splits them. Every
+	// advertised value reads these; net.SplitHostPort(d.cfg.Bind) remains
+	// only where the real socket address is meant.
+	advHost string
+	advPort int
+
+	// advMediaIP is the IP advertised in the SDP c= and o= lines. From
+	// cfg.AdvertiseMedia, falling back to the bind host (= mediaIP).
+	advMediaIP net.IP
+
 	// onNewCall, when set, puts the endpoint in server mode: each inbound
 	// initial INVITE for an unregistered Call-ID server-creates a call and
 	// invokes this handler (in a goroutine) with its Session. The benchmark
@@ -706,6 +719,14 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		return fmt.Errorf("diago %q: invalid port %q: %w", d.name, portStr, err)
 	}
 
+	// Resolve the advertised addresses once. An endpoint behind 1:1 NAT (an
+	// EC2 Elastic IP) cannot bind its public address, so what it binds and
+	// what it must put on the wire are different addresses; with no
+	// advertise_* attributes both collapse to the bind address.
+	if err := d.resolveAdvertised(cfg, host, portInt); err != nil {
+		return err
+	}
+
 	// Create MediaSession for RTP/RTCP with OS-allocated port.
 	//
 	// Assigned via a local, NOT straight into the field: diago returns a
@@ -719,6 +740,10 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	if err != nil {
 		return fmt.Errorf("diago %q: create media session: %w", d.name, err)
 	}
+	// The socket bound the bind IP above; the SDP must carry the advertised
+	// one. ExternalIP drives the c= line (diago media_session.go); the o=
+	// line is rewritten in advertiseSDPOrigin on the way out.
+	mediaSess.ExternalIP = d.advMediaIP
 	d.currentCall.mediaSess = mediaSess
 
 	// Configure SDES-SRTP if requested.
@@ -738,7 +763,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	}
 
 	// Create UserAgent
-	uaOpts := []sipgo.UserAgentOption{sipgo.WithUserAgentHostname(host)}
+	uaOpts := []sipgo.UserAgentOption{sipgo.WithUserAgentHostname(d.advHost)}
 	if transport == "tls" {
 		// Outbound config — used by the SIP client when this endpoint dials
 		// a remote TLS peer. Its VerifyConnection writes to lastSentTLSState
@@ -771,7 +796,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// must be ready to terminate TLS on inbound connections. Role-based
 		// gating by name was removed in Round 6 in favor of always-on
 		// listener parity with UDP/TCP.
-		cert, err := generateSelfSignedCert(host)
+		cert, err := generateSelfSignedCert(d.advHost)
 		if err != nil {
 			return fmt.Errorf("diago %q: generate self-signed cert: %w", d.name, err)
 		}
@@ -1371,8 +1396,8 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		clientAddr = host + ":0"
 	}
 	d.client, err = sipgo.NewClient(d.ua,
-		sipgo.WithClientHostname(host),
-		sipgo.WithClientPort(portInt),
+		sipgo.WithClientHostname(d.advHost),
+		sipgo.WithClientPort(d.advPort),
 		sipgo.WithClientConnectionAddr(clientAddr),
 	)
 	if err != nil {
@@ -1406,9 +1431,9 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		return d.sendCancelOn(ctx, c)
 	}
 
-	// Our local address.
-	localHost, localPortStr, _ := net.SplitHostPort(d.cfg.Bind)
-	localPort, _ := strconv.Atoi(localPortStr)
+	// The address we advertise to the peer. Equals the bind address unless
+	// the participant set advertise_sip (1:1 NAT).
+	localHost, localPort := d.advHost, d.advPort
 
 	// Determine SIP users for From/To/R-URI. Step headers can override:
 	//   @header From-User: +15551234567
@@ -1692,6 +1717,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			c.mediaMu.Lock()
 			generatedSDP = c.mediaSess.LocalSDP()
 			c.mediaMu.Unlock()
+			generatedSDP = d.advertiseSDPOrigin(generatedSDP)
 			if step.SDP != nil {
 				generatedSDP = applySDP(generatedSDP, step.SDP)
 			}
@@ -3008,6 +3034,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			c.mediaMu.Lock()
 			sdpBody = c.mediaSess.LocalSDP()
 			c.mediaMu.Unlock()
+			sdpBody = d.advertiseSDPOrigin(sdpBody)
 			if step.SDP != nil {
 				sdpBody = applySDP(sdpBody, step.SDP)
 			}
@@ -3064,14 +3091,12 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	// Add Contact header on 2xx responses so the remote side knows where to
 	// send in-dialog requests (BYE). Required by RFC 3261 13.3.1.4.
 	if step.StatusCode >= 200 && step.StatusCode < 300 {
-		localHost, localPortStr, _ := net.SplitHostPort(d.cfg.Bind)
-		localPort, _ := strconv.Atoi(localPortStr)
 		res.AppendHeader(&sip.ContactHeader{
 			Address: sip.Uri{
 				Scheme: "sip",
 				User:   strings.ToLower(d.name),
-				Host:   localHost,
-				Port:   localPort,
+				Host:   d.advHost,
+				Port:   d.advPort,
 			},
 		})
 	}
@@ -3116,14 +3141,12 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			// in-dialog requests (PRACK). Only add for 18x/19x that
 			// will carry a To-tag.
 			if step.StatusCode >= 180 {
-				localHost, localPortStr, _ := net.SplitHostPort(d.cfg.Bind)
-				localPort, _ := strconv.Atoi(localPortStr)
 				res.AppendHeader(&sip.ContactHeader{
 					Address: sip.Uri{
 						Scheme: "sip",
 						User:   strings.ToLower(d.name),
-						Host:   localHost,
-						Port:   localPort,
+						Host:   d.advHost,
+						Port:   d.advPort,
 					},
 				})
 			}

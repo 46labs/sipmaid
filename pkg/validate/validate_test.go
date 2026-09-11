@@ -783,3 +783,67 @@ func TestSDPModeDelayedWithGeneratedPart(t *testing.T) {
 		})
 	}
 }
+
+func TestAdvertiseAddrs(t *testing.T) {
+	tests := []struct {
+		name      string
+		p         types.Participant
+		wantRules []string
+	}{
+		{
+			name: "valid host and port",
+			p:    types.Participant{Name: "UAC", Bind: "10.0.1.7:15060", AdvertiseSIP: "52.1.2.3:5060", AdvertiseMedia: "52.1.2.4"},
+		},
+		{
+			name: "valid host only",
+			p:    types.Participant{Name: "UAC", Bind: "10.0.1.7:15060", AdvertiseSIP: "sbc.example.com"},
+		},
+		{
+			name: "unresolved placeholders are not validated",
+			p:    types.Participant{Name: "UAC", Bind: "10.0.1.7:15060", AdvertiseSIP: "{public_ip}", AdvertiseMedia: "{public_ip}"},
+		},
+		{
+			name: "bracketed IPv6 host without a port",
+			p:    types.Participant{Name: "UAC", Bind: "[::1]:15060", AdvertiseSIP: "[2001:db8::1]"},
+		},
+		{
+			name: "IPv6 advertise_media",
+			p:    types.Participant{Name: "UAC", Bind: "[::1]:15060", AdvertiseMedia: "2001:db8::1"},
+		},
+		{
+			name:      "non-numeric port",
+			p:         types.Participant{Name: "UAC", Bind: "10.0.1.7:15060", AdvertiseSIP: "52.1.2.3:sip"},
+			wantRules: []string{"advertise_sip"},
+		},
+		{
+			name:      "advertise_media with a port",
+			p:         types.Participant{Name: "UAC", Bind: "10.0.1.7:15060", AdvertiseMedia: "52.1.2.4:16000"},
+			wantRules: []string{"advertise_media"},
+		},
+		{
+			name:      "advertise_media hostname",
+			p:         types.Participant{Name: "UAC", Bind: "10.0.1.7:15060", AdvertiseMedia: "media.example.com"},
+			wantRules: []string{"advertise_media"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{tt.p},
+				Steps:        []types.Step{{Index: 1, From: "UAC", To: "UAC", Method: "INVITE", Type: types.StepTypeSend}},
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			for _, want := range tt.wantRules {
+				assert.Contains(t, rules, want)
+			}
+			if len(tt.wantRules) == 0 {
+				assert.NotContains(t, rules, "advertise_sip")
+				assert.NotContains(t, rules, "advertise_media")
+			}
+		})
+	}
+}
