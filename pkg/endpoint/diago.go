@@ -985,6 +985,11 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 						}
 					} else {
 						applied = true
+						// The peer's telephone-event type goes in before
+						// anything can start RTP: startWebRTC's handshake
+						// goroutine ends in initRTP, and re-INVITE bodies
+						// (never applied) must not touch a live codec list.
+						applyPeerTelephoneEvent(c, body)
 						// We answer: controlled agent, DTLS client.
 						// Checks start now so the offerer's STUN finds
 						// us as soon as the answer reaches it.
@@ -995,7 +1000,6 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 					c.mu.Lock()
 					c.negotiatedSDP = body
 					c.mu.Unlock()
-					applyPeerTelephoneEvent(c, body)
 				}
 			}
 		}

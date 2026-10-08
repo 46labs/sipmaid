@@ -811,6 +811,20 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		}
 	}
 
+	// discardRecordings stops every recorder started for this step and
+	// removes its file. Every error return past this point goes through it,
+	// or a failed step leaves open WAVs behind in /tmp.
+	discardRecordings := func() {
+		for _, rj := range recordings {
+			if rj.file == "" {
+				continue
+			}
+			if recPath, err := rj.ep.StopRecording(); err == nil && recPath != "" {
+				_ = os.Remove(recPath)
+			}
+			_ = os.Remove(rj.file)
+		}
+	}
 	for i := range recordings {
 		recordings[i].file = fmt.Sprintf("/tmp/sipmaid-recording-%d-%d-%s.wav",
 			time.Now().UnixNano(), step.Index, recordings[i].name)
@@ -821,6 +835,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			})
 		}
 		if err != nil {
+			discardRecordings()
 			sr.Error = fmt.Errorf("start recording on %q: %w", recordings[i].name, err)
 			sr.Duration = time.Since(start)
 			return sr
@@ -934,6 +949,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		close(errCh)
 		for err := range errCh {
 			if err != nil {
+				discardRecordings()
 				sr.Error = err
 				sr.Duration = time.Since(start)
 				return sr
@@ -955,13 +971,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			continue
 		}
 		if err := ep.SendDTMF(ctx, digits); err != nil {
-			// Recordings are already running: stop and discard them, or
-			// their files stay open and behind.
-			for _, rj := range recordings {
-				if recPath, serr := rj.ep.StopRecording(); serr == nil && recPath != "" {
-					_ = os.Remove(recPath)
-				}
-			}
+			discardRecordings()
 			sr.Error = fmt.Errorf("dtmf on %q: %w", name, err)
 			sr.Duration = time.Since(start)
 			return sr
@@ -983,6 +993,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	for _, rj := range recordings {
 		recPath, err := rj.ep.StopRecording()
 		if err != nil {
+			discardRecordings()
 			sr.Error = fmt.Errorf("stop recording on %q: %w", rj.name, err)
 			sr.Duration = time.Since(start)
 			return sr
