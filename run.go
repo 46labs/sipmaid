@@ -776,6 +776,7 @@ func resolveParticipants(td *types.TestDefinition, vars *variables.Variables) {
 		p.SRTPCrypto = vars.Resolve(p.SRTPCrypto)
 		p.Transport = vars.Resolve(p.Transport)
 		p.SRTP = vars.Resolve(p.SRTP)
+		p.Origin = vars.Resolve(p.Origin)
 	}
 }
 

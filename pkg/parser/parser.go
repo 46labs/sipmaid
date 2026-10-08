@@ -593,6 +593,8 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			p.TLSInsecure = strings.ToLower(v) == "true"
 		case "tls_server_name":
 			p.TLSServerName = v
+		case "origin":
+			p.Origin = v
 		case "srtp":
 			p.SRTP = v
 		case "srtp_crypto":

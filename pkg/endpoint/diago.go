@@ -15,6 +15,7 @@ import (
 	"maps"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"runtime"
 	"strconv"
@@ -26,6 +27,7 @@ import (
 	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
+	"github.com/gobwas/ws"
 	"github.com/pion/rtcp"
 	"github.com/pion/srtp/v3"
 	"golang.org/x/sync/singleflight"
@@ -773,7 +775,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 
 	// Create UserAgent
 	uaOpts := []sipgo.UserAgentOption{sipgo.WithUserAgentHostname(d.advHost)}
-	if transport == "tls" {
+	if isSecureTransport(transport) {
 		// Outbound config — used by the SIP client when this endpoint dials
 		// a remote TLS peer. Its VerifyConnection writes to lastSentTLSState
 		// because, semantically, this is the handshake "we sent" the
@@ -823,7 +825,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		uaOpts = append(uaOpts, sipgo.WithUserAgenTLSConfig(outboundCfg))
 		d.inboundTLSConfig = inboundCfg
 	}
-	d.ua, err = sipgo.NewUA(uaOpts...)
+	d.ua, err = newUserAgent(transport, cfg.Origin, uaOpts...)
 	if err != nil {
 		return fmt.Errorf("diago %q: create UA: %w", d.name, err)
 	}
@@ -1339,15 +1341,21 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}),
 	)
 
-	if transport == "tls" {
+	if isSecureTransport(transport) {
 		// TLS listener on every TLS-configured endpoint, regardless of
 		// whether this endpoint primarily dials or accepts. This matches
 		// UDP/TCP behavior (the else branch below also listens unconditionally)
 		// and is required because in SIP a "UAC" can still receive in-dialog
 		// requests (BYE, re-INVITE) on its bind port.
+		//
+		// sipgo names the WSS listener "ws" plus a TLS config.
+		network := "tcp"
+		if transport == "wss" {
+			network = "ws"
+		}
 		go func() {
 			defer close(d.listenDone)
-			if err := d.server.ListenAndServeTLS(srvCtx, "tcp", cfg.Bind, d.inboundTLSConfig); err != nil {
+			if err := d.server.ListenAndServeTLS(srvCtx, network, cfg.Bind, d.inboundTLSConfig); err != nil {
 				if srvCtx.Err() == nil {
 					log.Printf("diago %q: TLS ListenAndServeTLS error: %v", d.name, err)
 				}
@@ -1403,7 +1411,11 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			}
 		}
 	}
-	if transport != "tls" {
+	// Only the UDP and TCP listeners register themselves in the pool. The TLS
+	// and WebSocket transports add entries on Accept (sipgo transport_ws.go
+	// initConnection), so an endpoint that has accepted nothing would wait
+	// out the deadline and fail Start.
+	if !isSecureTransport(transport) && !isWebSocketTransport(transport) {
 		waitDeadline := time.Now().Add(2 * time.Second)
 		for {
 			if _, gerr := d.server.TransportLayer().GetConnection(transport, poolAddr); gerr == nil {
@@ -1428,7 +1440,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	//   in-dialog requests (BYE, re-INVITE). The DUT uses the 'n' flag
 	//   (ignore port) for TLS trunk identification.
 	clientAddr := poolAddr
-	if transport == "tls" {
+	if isSecureTransport(transport) || isWebSocketTransport(transport) {
 		clientAddr = host + ":0"
 	}
 	d.client, err = sipgo.NewClient(d.ua,
@@ -1645,10 +1657,11 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Contact header
 	req.AppendHeader(&sip.ContactHeader{
 		Address: sip.Uri{
-			Scheme: "sip",
-			User:   strings.ToLower(d.name),
-			Host:   localHost,
-			Port:   localPort,
+			Scheme:    "sip",
+			User:      strings.ToLower(d.name),
+			Host:      localHost,
+			Port:      localPort,
+			UriParams: d.contactURIParams(),
 		},
 	})
 
@@ -1879,6 +1892,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			d.initRTP(c)
 			return nil
 		}
+		d.pinTransport(req)
 		err := d.client.WriteRequest(req)
 		if err == nil {
 			d.initRTP(c)
@@ -1931,6 +1945,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		d.txObserversMu.Unlock()
 	}
 
+	d.pinTransport(req)
 	tx, err := d.client.TransactionRequest(ctx, req)
 	if err != nil {
 		// Clean up the saved INVITE — there is no transaction to cancel.
@@ -3129,10 +3144,11 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	if step.StatusCode >= 200 && step.StatusCode < 300 {
 		res.AppendHeader(&sip.ContactHeader{
 			Address: sip.Uri{
-				Scheme: "sip",
-				User:   strings.ToLower(d.name),
-				Host:   d.advHost,
-				Port:   d.advPort,
+				Scheme:    "sip",
+				User:      strings.ToLower(d.name),
+				Host:      d.advHost,
+				Port:      d.advPort,
+				UriParams: d.contactURIParams(),
 			},
 		})
 	}
@@ -3179,10 +3195,11 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			if step.StatusCode >= 180 {
 				res.AppendHeader(&sip.ContactHeader{
 					Address: sip.Uri{
-						Scheme: "sip",
-						User:   strings.ToLower(d.name),
-						Host:   d.advHost,
-						Port:   d.advPort,
+						Scheme:    "sip",
+						User:      strings.ToLower(d.name),
+						Host:      d.advHost,
+						Port:      d.advPort,
+						UriParams: d.contactURIParams(),
 					},
 				})
 			}
@@ -4852,6 +4869,60 @@ var (
 // for an endpoint's inbound listener. Every TLS-capable Diago endpoint
 // gets one regardless of expected client/server role — UAC endpoints can
 // still receive inbound TLS connections for in-dialog requests.
+// isSecureTransport reports whether the transport runs over TLS: tls, or wss
+// (SIP over secure WebSocket, RFC 7118).
+func isSecureTransport(transport string) bool {
+	return transport == "tls" || transport == "wss"
+}
+
+// isWebSocketTransport reports whether the transport is ws or wss.
+func isWebSocketTransport(transport string) bool {
+	return transport == "ws" || transport == "wss"
+}
+
+// wsDialerMu serialises every sipgo.NewUA call, because the WebSocket
+// transports take a copy of the package value ws.DefaultDialer inside it.
+var wsDialerMu sync.Mutex
+
+// newUserAgent builds the sipgo UA. On wss with an Origin, the HTTP Origin
+// header rides on ws.DefaultDialer for the duration of the call: sipgo's
+// TransportWS.init copies that value by struct (transport_ws.go:55), the wss
+// dial upgrades with the copy, and no public hook reaches the copy. The value
+// is restored before the mutex is released, so endpoints with other origins
+// cannot cross.
+func newUserAgent(transport, origin string, opts ...sipgo.UserAgentOption) (*sipgo.UserAgent, error) {
+	wsDialerMu.Lock()
+	defer wsDialerMu.Unlock()
+	if transport == "wss" && origin != "" {
+		prev := ws.DefaultDialer.Header
+		ws.DefaultDialer.Header = ws.HandshakeHeaderHTTP(http.Header{"Origin": {origin}})
+		defer func() { ws.DefaultDialer.Header = prev }()
+	}
+	return sipgo.NewUA(opts...)
+}
+
+// contactURIParams returns the URI parameters for this endpoint's Contact.
+// RFC 7118 §5.2 puts transport=ws in the Contact for both ws and wss.
+func (d *Diago) contactURIParams() sip.HeaderParams {
+	if !isWebSocketTransport(strings.ToLower(d.cfg.Transport)) {
+		return nil
+	}
+	params := sip.NewParams()
+	params.Add("transport", "ws")
+	return params
+}
+
+// pinTransport fixes the wire transport of an outbound request on a
+// WebSocket endpoint. sipgo derives it from the R-URI or Route transport
+// parameter when one is present (sip/request.go:131-147), and RFC 7118 puts
+// transport=ws in Contact and Record-Route for wss as well, so an in-dialog
+// request would otherwise leave over plain ws.
+func (d *Diago) pinTransport(req *sip.Request) {
+	if t := strings.ToLower(d.cfg.Transport); isWebSocketTransport(t) {
+		req.SetTransport(strings.ToUpper(t))
+	}
+}
+
 func generateSelfSignedCert(host string) (tls.Certificate, error) {
 	if v, ok := certCache.Load(host); ok {
 		return v.(tls.Certificate), nil

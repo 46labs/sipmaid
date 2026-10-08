@@ -309,6 +309,21 @@ Verify TLS version, cipher suite, and SNI on both client and server paths:
 %% @assert.tls.sni equals sbc.example.com
 ```
 
+### SIP over WebSocket
+
+`transport=wss` makes an endpoint a browser-style client (RFC 7118): Via
+`WSS`, Contact `;transport=ws`, subprotocol `sip`, and the same TLS state
+capture as `transport=tls`, so `@assert.tls.*` applies. `origin=` sets the
+HTTP Origin on the upgrade request, which a proxy such as OpenSIPS
+`proto_wss` can require; it is accepted on `wss` only. Every endpoint also
+listens, so a proxy may open a new connection back for in-dialog requests.
+`transport=ws` is the plain variant.
+
+```
+%% @participant.UAC bind=127.0.0.1:15064 transport=wss tls_insecure=true origin=https://portal.test
+%% @participant.DUT type=passthrough target=127.0.0.1:5063 transport=wss
+```
+
 ## Test syntax
 
 ### Test-level annotations

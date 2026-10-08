@@ -87,14 +87,21 @@ type Participant struct {
 	// VIP fronting an endpoint that takes RTP directly, for instance.
 	AdvertiseMedia string
 
+	// Transport is one of udp (default), tcp, tls, ws, wss.
 	Transport     string
 	Type          ParticipantType
 	Target        string
 	Alias         string
 	TLSInsecure   bool
 	TLSServerName string
-	SRTP          string // "sdes" or "" (empty = no SRTP)
-	SRTPCrypto    string // e.g. "AES_CM_128_HMAC_SHA1_80"
+
+	// Origin is the HTTP Origin header on the WebSocket upgrade request, as a
+	// browser sends it. Only `wss` honours it (sipgo's plain ws dial drops
+	// the header when the client binds a local address).
+	Origin string
+
+	SRTP       string // "sdes" or "" (empty = no SRTP)
+	SRTPCrypto string // e.g. "AES_CM_128_HMAC_SHA1_80"
 
 	// STIR/SHAKEN identity assertion (RFC 8224 / 8225 / 8226, ATIS-1000074).
 	// All fields are optional. Setting STIRCertFile + STIRKeyFile enables

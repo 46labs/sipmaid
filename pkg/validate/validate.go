@@ -98,6 +98,7 @@ func Validate(td *types.TestDefinition) []Error {
 	transportByName := buildTransportMap(td)
 
 	errs = append(errs, checkPassthrough(td)...)
+	errs = append(errs, checkTransports(td)...)
 	errs = append(errs, checkBindConflicts(td)...)
 	errs = append(errs, checkAdvertiseAddrs(td)...)
 	errs = append(errs, checkPatterns(td)...)
@@ -115,6 +116,42 @@ func buildParticipantSet(td *types.TestDefinition) map[string]bool {
 		m[p.Name] = true
 	}
 	return m
+}
+
+// isTLSTransport reports whether a transport name carries TLS state the
+// @assert.tls rules can read: tls, or wss (SIP over secure WebSocket).
+func isTLSTransport(transport string) bool {
+	return transport == "tls" || transport == "wss"
+}
+
+// checkTransports rejects an unknown transport, and `origin=` on anything
+// but wss: sipgo's plain ws dial drops the header once the client binds a
+// local address, which it always does, so the attribute would be silent.
+// A placeholder transport is skipped: validation runs before setup resolves
+// it, as for the advertise checks.
+func checkTransports(td *types.TestDefinition) []Error {
+	var errs []Error
+	for _, p := range td.Participants {
+		if types.WellFormedPlaceholder(p.Transport) {
+			continue
+		}
+		transport := strings.ToLower(p.Transport)
+		switch transport {
+		case "", "udp", "tcp", "tls", "ws", "wss":
+		default:
+			errs = append(errs, Error{
+				Rule:    "transport_unknown",
+				Message: fmt.Sprintf("participant %q: unknown transport %q (udp, tcp, tls, ws, wss)", p.Name, p.Transport),
+			})
+		}
+		if p.Origin != "" && transport != "wss" {
+			errs = append(errs, Error{
+				Rule:    "origin_requires_wss",
+				Message: fmt.Sprintf("participant %q: origin= needs transport=wss, got %q", p.Name, p.Transport),
+			})
+		}
+	}
+	return errs
 }
 
 // buildTransportMap returns a map from participant name to transport string.
@@ -555,9 +592,7 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 		// 6. TLS assertions on non-TLS participants, and subject/operator validation.
 		for _, a := range step.Assertions {
 			if a.Domain == types.AssertTLS {
-				fromTransport := transport[step.From]
-				toTransport := transport[step.To]
-				if fromTransport != "tls" && toTransport != "tls" {
+				if !isTLSTransport(transport[step.From]) && !isTLSTransport(transport[step.To]) {
 					errs = append(errs, Error{
 						Line:    lineHint,
 						Rule:    "tls_on_non_tls",

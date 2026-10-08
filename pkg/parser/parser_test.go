@@ -367,6 +367,42 @@ func TestParseTLSParticipant(t *testing.T) {
 	}
 }
 
+func TestParseWSSParticipant(t *testing.T) {
+	input := `sequenceDiagram
+  %% @name wss-call
+  %% @participant.UAC bind=127.0.0.1:15064 transport=wss tls_insecure=true origin=https://portal.test
+  %% @participant.DUT type=passthrough target=127.0.0.1:5063 transport=wss
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant DUT
+  participant UAS
+
+  UAC->>DUT: INVITE
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	uac := findParticipant(td, "UAC")
+	if uac == nil {
+		t.Fatal("UAC not found")
+	}
+	if uac.Transport != "wss" {
+		t.Errorf("UAC transport: expected wss, got %q", uac.Transport)
+	}
+	if !uac.TLSInsecure {
+		t.Error("UAC tls_insecure: expected true")
+	}
+	if uac.Origin != "https://portal.test" {
+		t.Errorf("UAC origin: got %q", uac.Origin)
+	}
+	if uas := findParticipant(td, "UAS"); uas == nil || uas.Origin != "" {
+		t.Errorf("UAS origin: expected empty, got %v", uas)
+	}
+}
+
 func TestParseDialogAnnotation(t *testing.T) {
 	input := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp

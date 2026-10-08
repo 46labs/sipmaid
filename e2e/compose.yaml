@@ -30,8 +30,11 @@ services:
       - ./opensips/entrypoint.sh:/entrypoint.sh:ro
       - opensips-certs:/etc/opensips/certs
     entrypoint: ["/entrypoint.sh"]
+    # OPTIONS over UDP plus a listen-state check on the wss socket, so --wait
+    # does not pass with proto_wss missing from the build. A connect probe
+    # would make proto_wss log a failed TLS accept every interval.
     healthcheck:
-      test: ["CMD-SHELL", "sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null 2>&1 && ss -lnt | grep -q ':5063 '"]
       interval: 2s
       timeout: 1s
       retries: 15

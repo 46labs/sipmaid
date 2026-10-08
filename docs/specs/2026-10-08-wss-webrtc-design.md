@@ -87,11 +87,23 @@ below.
 - The runner's media contract is diago-typed: `RtpReader()`, `RtpWriter()`,
   `RTPSession().ReadStats()`, `SetRTPObserver`, `SetRTCPHandlers`
   (`runner.go:171,589,630`).
+- sipgo v1.3.0 keys the WSS client pool on the wrong address:
+  `TransportWSS.CreateConnection` calls `addSingleflight(laddr, raddr, ...)`
+  (`transport_wss.go:53`) where TCP, TLS and WS pass `(raddr, laddr)`
+  (`transport_tls.go:42`, `transport_ws.go:245`,
+  `transport_connection_pool.go:53`). Seen at runtime against the compose
+  DUT: one call opens one WSS connection per request (three TCP SYNs to the
+  wss socket for INVITE, ACK and BYE) and sipgo warns `WS ref went negative`
+  on close, as it does `TCP ref went negative` on the TLS path. The
+  connections stay open until `Stop`, and the DUT routes
+  in-dialog requests back over one of them, so scenarios pass; a browser
+  would hold one connection. Upstream PR as side work.
 - Writes in this cycle: sipmaid only. Dependencies are plain module
-  requirements, no `replace`. Two upstream PRs are filed as side work and
+  requirements, no `replace`. Three upstream PRs are filed as side work and
   nothing here waits on them: sipgo, so `DialerCreate` is honoured on the
-  WS and WSS dials; diago, so a fingerprint mismatch fails the DTLS
-  handshake. PEE scenarios are a later cycle in that repository.
+  WS and WSS dials and the WSS pool key matches the other transports;
+  diago, so a fingerprint mismatch fails the DTLS handshake. PEE scenarios
+  are a later cycle in that repository.
 
 ## Design
 
@@ -110,6 +122,12 @@ below.
 - Via transport `WSS` comes from the existing `strings.ToUpper(cfg.Transport)`.
 - Contact and the 2xx Contact get `;transport=ws` when the transport is `ws`
   or `wss`.
+- Every outbound request on a `ws`/`wss` endpoint gets `req.SetTransport`
+  before it is sent: sipgo takes the wire transport from the R-URI or Route
+  `transport=` parameter when one is present (`sip/request.go:131-147`),
+  and RFC 7118 puts `transport=ws` there for wss too, so an in-dialog
+  request would otherwise leave over plain ws. Proven by the loopback test:
+  without the pin the UAS's BYE fails to send.
 - TLS: the same outbound and inbound `tls.Config` as the `tls` branch, so
   `lastSentTLSState` / `lastReceivedTLSState` are captured and
   `@assert.tls.*` works. The self-signed cert is generated as today.
