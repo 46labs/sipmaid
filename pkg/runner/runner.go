@@ -586,7 +586,11 @@ func processUasPackets(e endpoint.Endpoint) {
 		buf := make([]byte, media.RTPBufSize)
 		pkt := &rtp.Packet{}
 
-		_, err := e.RtpReader().Reader().ReadRTP(buf, pkt)
+		reader := e.RtpReader()
+		if reader == nil {
+			return // media never armed (a failed WebRTC handshake)
+		}
+		_, err := reader.Reader().ReadRTP(buf, pkt)
 
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
@@ -608,7 +612,11 @@ func processUacPackets(e endpoint.Endpoint) {
 		buf := make([]byte, media.RTPBufSize)
 		pkt := &rtp.Packet{}
 
-		_, err := e.RtpReader().Reader().ReadRTP(buf, pkt)
+		reader := e.RtpReader()
+		if reader == nil {
+			return // media never armed (a failed WebRTC handshake)
+		}
+		_, err := reader.Reader().ReadRTP(buf, pkt)
 
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
@@ -670,6 +678,26 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	}
 
 	mc := step.Media
+
+	// A WebRTC endpoint arms RTP after the ACK, once ICE and the DTLS-SRTP
+	// handshake settle. Wait on every controlled endpoint of this step
+	// before echo readers, players, recorders or the assertion snapshot
+	// touch it; a plain RTP endpoint returns at once. Bounded by the step
+	// timeout so a peer that never handshakes fails here with the reason.
+	waitCtx, cancelWait := context.WithTimeout(ctx, stepTimeout(step))
+	for _, name := range []string{step.From, step.To} {
+		ep, ok := r.endpoints[name]
+		if !ok {
+			continue
+		}
+		if err := ep.AwaitMedia(waitCtx); err != nil {
+			cancelWait()
+			sr.Error = fmt.Errorf("media on %q: %w", name, err)
+			sr.Duration = time.Since(start)
+			return sr
+		}
+	}
+	cancelWait()
 
 	// Determine endpoint for the legacy single-PlayFile play (step.From or
 	// fallback to any controlled endpoint). Recording endpoints are
@@ -1012,11 +1040,35 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 
 	switch key {
 	case "srtp":
-		if expected == "sdes" {
+		switch expected {
+		case "sdes":
 			sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertPresent}
 			return assertpkg.EvaluateSDP(sdpRule, body)
+		case "dtls":
+			// Endpoint state, not SDP: a fingerprint in the answer says
+			// nothing about whether the handshake keyed SRTP.
+			st := ep.WebRTCState()
+			switch {
+			case st.Err != nil:
+				return assertpkg.Result{Rule: rule, Passed: false, Actual: "error", Error: st.Err.Error()}
+			case !st.DTLSDone:
+				return assertpkg.Result{Rule: rule, Passed: false, Actual: "handshake not completed (ICE " + st.ICE + ")", Error: "DTLS-SRTP handshake did not complete"}
+			}
+			return assertpkg.Result{Rule: rule, Passed: true, Actual: "dtls"}
 		}
-		return assertpkg.Result{Rule: rule, Passed: true, Actual: expected}
+		return assertpkg.Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unknown srtp value %q (sdes, dtls)", expected)}
+	case "ice":
+		st := ep.WebRTCState()
+		if expected != "connected" {
+			return assertpkg.Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unknown ice value %q (connected)", expected)}
+		}
+		switch {
+		case st.Err != nil:
+			return assertpkg.Result{Rule: rule, Passed: false, Actual: st.ICE, Error: st.Err.Error()}
+		case !st.Connected:
+			return assertpkg.Result{Rule: rule, Passed: false, Actual: st.ICE, Error: "ICE did not connect"}
+		}
+		return assertpkg.Result{Rule: rule, Passed: true, Actual: st.ICE}
 	case "crypto":
 		sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertEquals, Value: expected}
 		return assertpkg.EvaluateSDP(sdpRule, body)

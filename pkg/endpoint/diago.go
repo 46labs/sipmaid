@@ -749,15 +749,27 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// "0.0.0.0:5060" — but net.ParseIP("") is nil and diago rejects a nil
 	// local address, so the two spellings of one intent behaved differently.
 	d.mediaIP = bindMediaIP(host)
-	mediaSess, err := media.NewMediaSession(d.mediaIP, 0)
-	if err != nil {
-		return fmt.Errorf("diago %q: create media session: %w", d.name, err)
+	if strings.EqualFold(cfg.Media, "webrtc") {
+		// Browser-style media: ICE over one UDP socket, DTLS-SRTP keyed by
+		// diago, RTP and RTCP multiplexed. The MediaSession rides the ICE
+		// transport's conns instead of sockets of its own.
+		mediaSess, leg, err := d.newWebRTCMediaSession(d.mediaIP, d.advMediaIP)
+		if err != nil {
+			return fmt.Errorf("diago %q: create webrtc media session: %w", d.name, err)
+		}
+		d.currentCall.mediaSess = mediaSess
+		d.currentCall.webrtc = leg
+	} else {
+		mediaSess, err := media.NewMediaSession(d.mediaIP, 0)
+		if err != nil {
+			return fmt.Errorf("diago %q: create media session: %w", d.name, err)
+		}
+		// The socket bound the bind IP above; the SDP must carry the advertised
+		// one. ExternalIP drives the c= line (diago media_session.go); the o=
+		// line is rewritten in advertiseSDPOrigin on the way out.
+		mediaSess.ExternalIP = d.advMediaIP
+		d.currentCall.mediaSess = mediaSess
 	}
-	// The socket bound the bind IP above; the SDP must carry the advertised
-	// one. ExternalIP drives the c= line (diago media_session.go); the o=
-	// line is rewritten in advertiseSDPOrigin on the way out.
-	mediaSess.ExternalIP = d.advMediaIP
-	d.currentCall.mediaSess = mediaSess
 
 	// Configure SDES-SRTP if requested.
 	if cfg.SRTP == "sdes" {
@@ -961,8 +973,15 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 						// session refused must not be reported as
 						// negotiated.
 						log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
+						if c.webrtc != nil {
+							c.webrtc.fail(err)
+						}
 					} else {
 						applied = true
+						// We answer: controlled agent, DTLS client.
+						// Checks start now so the offerer's STUN finds
+						// us as soon as the answer reaches it.
+						d.startWebRTC(c, body, false)
 					}
 				}
 				if applied {
@@ -1803,6 +1822,10 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			generatedSDP = d.advertiseSDPOrigin(generatedSDP)
 			if step.SDP != nil {
 				generatedSDP = applySDP(generatedSDP, step.SDP)
+			}
+			generatedSDP, err = d.decorateWebRTC(c, generatedSDP)
+			if err != nil {
+				return err
 			}
 			// A multipart step routes this SDP into its generated
 			// part instead; attaching it here would be overwritten.
@@ -3134,6 +3157,10 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			if step.SDP != nil {
 				sdpBody = applySDP(sdpBody, step.SDP)
 			}
+			var derr error
+			if sdpBody, derr = d.decorateWebRTC(c, sdpBody); derr != nil {
+				return derr
+			}
 		case SDPRoleInvalid:
 			log.Printf("diago %q: outbound %d %s in OfferState=%s — RFC 3264 violation (warn-only, body suppressed)",
 				d.name, step.StatusCode, pt.req.Method, respDialog.OfferState())
@@ -3780,16 +3807,24 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 			c.mu.Lock()
 			preInitRTP := c.rtpSess == nil
 			c.mu.Unlock()
-			if isInviteResponse && preInitRTP && len(body) > 0 {
+			// A WebRTC leg applies one answer: a 200 after a 183 with SDP
+			// is latched below, not applied, while the handshake runs.
+			webrtcStarted := c.webrtc != nil && c.webrtc.isStarted()
+			if isInviteResponse && preInitRTP && len(body) > 0 && !webrtcStarted {
 				c.mediaMu.Lock()
 				err := c.mediaSess.RemoteSDP(body)
 				c.mediaMu.Unlock()
 				if err != nil {
 					log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
+					if c.webrtc != nil {
+						c.webrtc.fail(err)
+					}
 				} else {
 					c.mu.Lock()
 					c.negotiatedSDP = body
 					c.mu.Unlock()
+					// We offered: controlling agent, DTLS server.
+					d.startWebRTC(c, body, true)
 				}
 			} else if len(body) > 0 {
 				// Capture the body for assertion replay without
@@ -4035,6 +4070,11 @@ func (d *Diago) initRTP(c *call) {
 	if c.rtpSess != nil {
 		return // already initialized
 	}
+	// A WebRTC leg arms RTP from its handshake goroutine: reading the RTP
+	// conn before the DTLS flights completed would consume them.
+	if c.webrtc != nil && !c.webrtc.handshakeDone() {
+		return
+	}
 	c.rtpSess = media.NewRTPSession(c.mediaSess)
 
 	codec := media.CodecAudioFromSession(c.mediaSess)
@@ -4159,6 +4199,9 @@ func (d *Diago) RTPReady() bool {
 // generation is enabled, this starves the CN goroutine for the duration
 // of playback — guaranteeing no CN packet interleaves an audio frame.
 func (d *Diago) PlayAudio(ctx context.Context, file string) error {
+	if err := d.awaitWebRTC(ctx, d.currentCall); err != nil {
+		return err
+	}
 	d.currentCall.mu.Lock()
 	w := d.currentCall.rtpWriter
 	mediaOff := d.currentCall.mediaSess == nil
@@ -4178,6 +4221,9 @@ func (d *Diago) PlayAudio(ctx context.Context, file string) error {
 // RecordAudio starts recording incoming RTP to a WAV file. The recording runs
 // in a background goroutine and must be stopped with StopRecording.
 func (d *Diago) RecordAudio(ctx context.Context, file string) error {
+	if err := d.awaitWebRTC(ctx, d.currentCall); err != nil {
+		return err
+	}
 	d.currentCall.mu.Lock()
 	rw := d.currentCall.rtpRW
 	mSess := d.currentCall.mediaSess

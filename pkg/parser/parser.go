@@ -601,6 +601,8 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			p.AuthUser = v
 		case "auth_pass":
 			p.AuthPass = v
+		case "media":
+			p.Media = v
 		case "srtp":
 			p.SRTP = v
 		case "srtp_crypto":
@@ -893,6 +895,17 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 		return types.AssertRule{
 			Domain:   types.AssertSDP,
 			Subject:  subject,
+			Operator: op,
+			Value:    val,
+		}, true
+	}
+
+	// assert.body OP [VALUE]: the whole body, as the README documents it.
+	if rest == "body" {
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{
+			Domain:   types.AssertBody,
+			Subject:  "content",
 			Operator: op,
 			Value:    val,
 		}, true

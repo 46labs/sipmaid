@@ -354,6 +354,34 @@ sent as written. REGISTER puts no user in the R-URI and the credential user
 in From and To (`From-User` / `To-User` override it); `Expires` goes through
 `@header`.
 
+### WebRTC media
+
+`media=webrtc` gives an endpoint browser-style media: one UDP socket, ICE
+host candidates (RFC 8445), DTLS-SRTP with a self-signed certificate
+(RFC 5763), RTP and RTCP multiplexed (RFC 5761), one bundled audio section.
+The offer is `UDP/TLS/RTP/SAVPF` with `a=setup:actpass`; an answer is
+`active`. The peer must answer with ICE credentials, a candidate, a SHA-256
+fingerprint, `a=setup` and `a=rtcp-mux`, or the call records an error.
+A `@media` step waits for the handshake on each of its endpoints before it
+plays, records, echoes or asserts, bounded by the step timeout, so a media
+step right after the ACK works. `advertise_media` becomes the candidate
+address, on a wildcard bind too.
+
+```
+%% @participant.UAC bind=127.0.0.1:15060 transport=udp media=webrtc
+
+%% @assert.media UAC srtp=dtls
+%% @assert.media UAC ice=connected
+```
+
+`srtp=dtls` passes when the DTLS-SRTP handshake completed on this endpoint
+(not when the SDP merely carries a fingerprint); `ice=connected` when a
+candidate pair was selected. Both also fail with the recorded reason when
+ICE, DTLS or the peer's description failed. The peer certificate's
+fingerprint is not yet checked against the SDP; that waits on an upstream
+diago change. `media=webrtc` and `srtp=` are exclusive, and benchmark runs
+do not support it.
+
 ## Test syntax
 
 ### Test-level annotations
@@ -410,7 +438,7 @@ rather than the scenario file.
 | `@sdp.mode` | `delayed` | `early` (default) or `delayed`: withhold the offer so it rides a later message |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |
-| `@assert.body` | `contains SIP/2.0 200 OK` | Assert on message body |
+| `@assert.body` | `contains SIP/2.0 200 OK`, `absent a=fingerprint` | Assert on message body (`absent` means the text is not in it) |
 | `@body.part` | `application/sdp generated` | Add a multipart body part |
 | `@assert.body.parts` | `count 2` | Assert total part count |
 | `@assert.body.part` | `application/pidf+xml contains civicAddress` | Assert on a part, selected by content type |

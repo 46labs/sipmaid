@@ -26,8 +26,8 @@ FreeSWITCH).
   rtcp-mux, `UDP/TLS/RTP/SAVPF`, `a=mid` with BUNDLE. It is independent of
   the signaling transport, so it runs over UDP against rtpengine before WSS
   exists.
-- `@assert.media <P> srtp=dtls` extends the `srtp=` check. `ice_connected` is
-  new. `rtcp_mux_negotiated` is unchanged.
+- `@assert.media <P> srtp=dtls` extends the `srtp=` property. `ice=connected`
+  is a new property. `rtcp_mux_negotiated` is unchanged.
 
 The existing media stack (stats, observer, SRTP checks, recording, DTMF,
 comfort noise, pcap) is untouched. That is the reason for the media design
@@ -329,6 +329,19 @@ In `Diago`:
   response path has no error channel to the step, and a `matchMsg` error
   would hide which message arrived. The demux is closed at `Stop` and on
   endpoint context cancellation, which unblocks a handshake still waiting.
+- The endpoint interface gains `AwaitMedia(ctx)`: a media step waits on it
+  for both of its endpoints before echo readers, players, recorders or the
+  assertion snapshot run, bounded by the step timeout, and fails with the
+  leg's error. A plain endpoint returns at once. Without it an
+  assertion-only media step evaluated after the runner's fixed 200 ms, and
+  echo mode dereferenced a reader that is nil until the handshake.
+- A WebRTC leg applies one remote description. A 200 that follows a 183
+  with SDP is latched for assertions but not passed to `RemoteSDP`, which
+  would replace the DTLS conn and the finalizer while the handshake
+  goroutine runs `Finalize` (`media_session.go:587-606`, `:686-692`).
+- `ParseRemote` reads session-level attributes and the first audio
+  section only, as diago negotiates only that section; another section
+  cannot supply a missing audio attribute.
 - pion excludes loopback host candidates unless asked
   (`gather.go:578`); the transport includes them when the bind address is
   loopback or wildcard, which the compose DUT and the loopback tests need.
@@ -377,21 +390,23 @@ revised; the ICE and demux units do not change.
   to 15062, so the wss branch exists to force the transport the way the
   TLS branch does: `$du = "sip:127.0.0.1:15062;transport=udp"`. One static
   credential (`alice` / `secret`) in `$var`.
-- rtpengine flags key on the offer, not on the socket, so the UDP WebRTC
-  scenario and the WSS scenario share them. At the initial INVITE, an offer
-  whose body carries `UDP/TLS/RTP/SAVPF` sets `$dlg_val(webrtc_caller) =
-  "1"`. Offer and answer flags are then chosen by that value and by
-  direction (`$DLG_dir`, as PEE's `offer_toward_fs`), at both offer sites
-  (initial and re-INVITE) and in `MANAGE_REPLY`, because the answer body
-  cannot recover the offer profile after rewriting. Toward the plain leg:
-  `rtpengine_offer("ICE-lite=backward ICE=remove rtcp-mux-demux SDES=off
-  DTLS=off RTP/AVP replace-origin replace-session-connection")`; toward the
-  WebRTC leg: `UDP/TLS/RTP/SAVPF rtcp-mux-accept replace-origin
-  replace-session-connection` on the answer, and `ICE=force
-  rtcp-mux-offer UDP/TLS/RTP/SAVPF` on a re-INVITE offer that travels toward
-  it. `ICE-lite=backward` makes rtpengine ICE-lite toward sipmaid, matching
-  mediabridge. The flags are confirmed against rtpengine's log in phase 3
-  and corrected in the spec if they change.
+- rtpengine flags key on the SDP body, not on the socket or on dialog
+  direction, so the UDP WebRTC scenario and the WSS scenario share them.
+  A body carrying `UDP/TLS/RTP/SAVPF` was produced by the WebRTC side and
+  travels toward the plain leg; a plain body on a call whose initial offer
+  was WebRTC (`$dlg_val(webrtc_caller) = "1"`) travels toward the WebRTC
+  side. `$rb` is read before rtpengine rewrites it, at both offer sites and
+  in `MANAGE_REPLY`. Toward the plain leg: `rtpengine_offer("ICE-lite=backward
+  ICE=remove rtcp-mux-demux SDES=off DTLS=off RTP/AVP replace-origin
+  replace-session-connection")` and the same strip flags on an answer;
+  toward the WebRTC leg: `UDP/TLS/RTP/SAVPF rtcp-mux-accept replace-origin
+  replace-session-connection` on an answer and `ICE=force rtcp-mux-offer
+  UDP/TLS/RTP/SAVPF` on a re-INVITE offer. `ICE-lite=backward` makes
+  rtpengine ICE-lite toward sipmaid, matching mediabridge. Confirmed in
+  rtpengine's log: pair nominated, `DTLS handshake successful`, `DTLS-SRTP
+  successfully negotiated using AEAD_AES_128_GCM`. A first version keyed
+  on `$DLG_dir` applied the flags to the wrong leg: it was not `upstream`
+  on the initial INVITE in the request route after `create_dialog()`.
 
 ### Out of scope
 
@@ -400,6 +415,10 @@ revised; the ICE and demux units do not change.
   DUTs.
 - Video, data channels, multiple `m=` lines.
 - Inbound calls to a registered browser user (PEE non-goal).
+- Delayed-offer WebRTC calls on the compose DUT (offer in the 2xx, answer
+  in the ACK). The routes mark a call WebRTC from the initial INVITE body
+  and the sequential path hands only INVITE bodies to rtpengine. A
+  browser always offers.
 - Wire-side rtcp-mux assertion for non-WebRTC media (`dut-rtcp-mux.md`
   note). The demux unit makes it possible later.
 
@@ -417,7 +436,7 @@ revised; the ICE and demux units do not change.
 3. **WebRTC media over UDP.** `pkg/webrtc` (ice, demux, sdp) with unit tests (demux
    classification table, close and deadline semantics, SDP round trip,
    remote SDP rejection cases); `Diago` wiring with the offerer and
-   answerer sequences above; `srtp=dtls` and `ice_connected` checks;
+   answerer sequences above; `srtp=dtls` and `ice=connected` properties;
    compose rtpengine flags; `dut-webrtc-media-udp.md` with bidirectional
    audio and `srtp=dtls` on the UAC. The answerer path is proven by a
    loopback integration test in `pkg/endpoint` with two `media=webrtc`
@@ -428,8 +447,57 @@ revised; the ICE and demux units do not change.
 4. **Browser path.** `dut-webrtc-wss.md`: REGISTER with challenge, INVITE
    with challenge, WebRTC media, BYE. README attribute and assertion tables,
    AGENTS.md. Depends on 1, 2, 3.
-5. **PEE scenarios.** `e2e/sip/tests/softphone-*.md` in the PEE repository,
-   replacing `softphone_webrtc.go`. Separate cycle.
+5. **Opus and DTMF.** The two PEE cases the phases above do not cover
+   (`webrtcOpus`, `webrtcDTMF`). Design in "Opus and DTMF" below. Depends
+   on 3.
+6. **PEE scenarios.** `e2e/sip/tests/softphone-*.md` in the PEE repository,
+   replacing `softphone.go` and `softphone_webrtc.go`. The tampered-expiry
+   REGISTER case is a different credential username, which the scenario
+   takes from a setup variable (`auth_user={tampered_user}`). Separate
+   cycle.
+
+### Opus and DTMF
+
+PEE's `webrtcOpus` sends an Opus-only offer and expects G.711 at the far
+end both ways; `webrtcDTMF` sends RFC 4733 digits on the WebRTC leg and
+expects them at the far end. The compose DUT reproduces FreeSWITCH's part
+with rtpengine's transcoder (`rtpengine --codecs`: opus, PCMU and
+telephone-event fully supported).
+
+- `codec=opus` participant attribute: the media session's codec list
+  becomes `opus` (PT 96, 48 kHz, stereo as diago declares it) plus
+  `telephone-event`. The default list is unchanged, and `@media.codec`
+  stays the report label it is today, so no existing scenario changes its
+  offer.
+- Playback: `@media.play UAC=audio/tone-1khz.opus`. A `.opus` file is an
+  Ogg Opus stream; its packets go out as RTP with the negotiated opus
+  payload type, a 960-sample timestamp step and the marker on the first
+  packet, looped for the step's duration. The Ogg demuxer is in-tree
+  (`pkg/audio`, pages, lacing, OpusHead/OpusTags skipped), with the PEE
+  asset `tone-1khz.opus` copied to `audio/` as its test vector: pion's
+  reader lives in the pion/webrtc module, which this project does not
+  otherwise need. Opus is not decoded; what comes back is counted, not
+  heard, as PEE does on the browser side.
+- DTMF: `@media.dtmf UAC=1234` sends each digit after playback as RFC
+  4733 §2.5.1.4 events: five updates then three end packets, 100 ms, the
+  telephone-event payload type from the negotiated remote SDP (101 when
+  absent), all on the event's start timestamp through diago's
+  `WriteSamples`, on the same SSRC as the audio. The receiving side's
+  property `dtmf=1234` reads the collector's `DTMFEvents` (end-of-event
+  entries, one per start timestamp) and compares the digit string.
+- Compose DUT: an Opus-only WebRTC offer toward the plain leg adds
+  `transcode-PCMU` to the strip flags, so the UAS is offered PCMU and
+  rtpengine transcodes both ways; the answer toward the browser keeps
+  opus. Telephone-event passes through. Confirmed in rtpengine's log.
+- Scenarios: `dut-webrtc-opus.md` (UAS `codec=PCMU` and `bidirectional`
+  on decoded G.711, UAC `codec=opus` and `ssrc_stable`) and
+  `dut-webrtc-dtmf.md` (PCMU, `@media.dtmf UAC=1234`, UAS `dtmf=1234`).
+- `both bidirectional` is two single-leg checks (`runner.go` expands
+  `both`), so a DUT that looped each leg back on itself would pass it, and
+  playing the same WAV on both sides cannot tell the difference. This
+  phase adds a second tone file and the WebRTC scenarios play a different
+  tone per side with `@media.verify both`, so the recording on each side
+  must correlate with the tone the other side sent.
 
 ## Decisions
 

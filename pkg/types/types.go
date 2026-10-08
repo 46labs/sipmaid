@@ -110,6 +110,11 @@ type Participant struct {
 	AuthUser string
 	AuthPass string
 
+	// Media selects the media stack: "" for plain RTP (with optional SDES
+	// through SRTP), "webrtc" for ICE, DTLS-SRTP and rtcp-mux as a browser
+	// does it.
+	Media string
+
 	SRTP       string // "sdes" or "" (empty = no SRTP)
 	SRTPCrypto string // e.g. "AES_CM_128_HMAC_SHA1_80"
 

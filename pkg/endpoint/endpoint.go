@@ -117,6 +117,16 @@ type Endpoint interface {
 	// verification result, or nil if verification was not configured or
 	// no INVITE has been received yet.
 	LastReceivedSTIR() *types.STIRResult
+
+	// WebRTCState reports the ICE and DTLS-SRTP state of a media=webrtc
+	// endpoint; zero for any other endpoint.
+	WebRTCState() WebRTCState
+
+	// AwaitMedia blocks until the endpoint's media is armed: on a
+	// media=webrtc endpoint that is after ICE and the DTLS-SRTP handshake,
+	// which complete after the ACK. Returns the leg's error if it failed,
+	// ctx's error if it ends first, nil at once on plain RTP.
+	AwaitMedia(ctx context.Context) error
 }
 
 // Compile-time interface satisfaction checks.
@@ -325,6 +335,10 @@ func (m *Mock) SetCapture(_ *capture.Writer) {}
 
 // RTPSession returns nil for the mock endpoint.
 func (m *Mock) RTPSession() *media.RTPSession { return nil }
+
+func (m *Mock) WebRTCState() WebRTCState { return WebRTCState{} }
+
+func (m *Mock) AwaitMedia(context.Context) error { return nil }
 
 // LastReceivedTransport returns an empty TransportContext for the mock endpoint.
 func (m *Mock) LastReceivedTransport() TransportContext { return TransportContext{} }

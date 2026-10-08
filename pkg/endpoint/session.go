@@ -276,6 +276,12 @@ func (s *Session) RTPSession() *media.RTPSession {
 	return s.c.rtpSess
 }
 
+// WebRTCState is always zero here: the validator refuses media=webrtc in
+// benchmark runs, which are the only users of Session.
+func (s *Session) WebRTCState() WebRTCState { return webrtcState(s.c) }
+
+func (s *Session) AwaitMedia(ctx context.Context) error { return s.d.awaitWebRTC(ctx, s.c) }
+
 // Stop tears down only this call: it deregisters the call's Call-ID and closes
 // the call's media. The shared socket/UserAgent stays up for other sessions.
 func (s *Session) Stop() error {

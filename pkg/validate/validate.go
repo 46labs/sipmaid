@@ -50,6 +50,7 @@ var validBodyContentOps = map[types.AssertOp]bool{
 	types.AssertEquals:   true,
 	types.AssertMatches:  true,
 	types.AssertContains: true,
+	types.AssertAbsent:   true,
 }
 
 // validBodyPartOps is the operator set for @assert.body.part and
@@ -66,7 +67,7 @@ var validBodyPartOps = map[types.AssertOp]bool{
 
 // validMediaProperties is the set of known property keys for @assert.media.
 var validMediaProperties = map[string]bool{
-	"srtp": true, "crypto": true, "rtp": true, "codec": true,
+	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true,
 }
 
 // validMediaChecks is the set of known check names for @assert.media.
@@ -148,6 +149,27 @@ func checkTransports(td *types.TestDefinition) []Error {
 			errs = append(errs, Error{
 				Rule:    "origin_requires_wss",
 				Message: fmt.Sprintf("participant %q: origin= needs transport=wss, got %q", p.Name, p.Transport),
+			})
+		}
+		switch media := strings.ToLower(p.Media); media {
+		case "":
+		case "webrtc":
+			if p.SRTP != "" {
+				errs = append(errs, Error{
+					Rule:    "media_webrtc_srtp",
+					Message: fmt.Sprintf("participant %q: media=webrtc keys SRTP through DTLS; drop srtp=%s", p.Name, p.SRTP),
+				})
+			}
+			if td.Benchmark != nil {
+				errs = append(errs, Error{
+					Rule:    "media_webrtc_benchmark",
+					Message: fmt.Sprintf("participant %q: media=webrtc is not supported in benchmark runs", p.Name),
+				})
+			}
+		default:
+			errs = append(errs, Error{
+				Rule:    "media_unknown",
+				Message: fmt.Sprintf("participant %q: unknown media %q (webrtc)", p.Name, p.Media),
 			})
 		}
 	}
