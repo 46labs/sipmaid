@@ -71,13 +71,17 @@ type Event string
 
 const (
 	// UAC-side events (this endpoint initiated the dialog).
-	EventInviteSent       Event = "invite_sent"
-	EventProvisional      Event = "provisional" // coarse 1xx; lands in PhaseEarly
-	EventAnswered         Event = "answered"
-	EventBye              Event = "bye"
-	EventByeOK            Event = "bye_ok"
-	EventCancelled        Event = "cancelled"
-	EventErrorResponse    Event = "error_response"
+	EventInviteSent    Event = "invite_sent"
+	EventProvisional   Event = "provisional" // coarse 1xx; lands in PhaseEarly
+	EventAnswered      Event = "answered"
+	EventBye           Event = "bye"
+	EventByeOK         Event = "bye_ok"
+	EventCancelled     Event = "cancelled"
+	EventErrorResponse Event = "error_response"
+	// EventChallenged: a 401/407 ended the initial INVITE transaction without
+	// forming a dialog (RFC 3261 §22). The dialog returns to PhaseInit so the
+	// credentialed retry is a fresh initial INVITE on the same Call-ID.
+	EventChallenged       Event = "challenged"
 	EventReInviteSent     Event = "reinvite_sent"
 	EventHeld             Event = "held"
 	EventResumed          Event = "resumed"
@@ -233,6 +237,12 @@ type State struct {
 	// Only one offer/answer cycle is in flight at a time per RFC 3264;
 	// no need for a map.
 	offerSnapshotValid bool
+
+	// challenges holds the peer's unanswered 401/407 per request method;
+	// answeredNonces lists every nonce credentials were computed for.
+	// Both guarded by identityMu.
+	challenges         map[string]Challenge
+	answeredNonces     map[string]bool
 	offerSnapshot      OfferState
 	pendingOfferCSeq   uint32
 	pendingOfferMethod string
@@ -833,6 +843,70 @@ func (s *State) EnsureLocalTag(gen func() string) string {
 	return s.LocalTag
 }
 
+// Challenge is a 401 or 407 the peer sent for a request on this dialog,
+// held until the next request for that method answers it (RFC 3261 §22).
+type Challenge struct {
+	Method string
+	Proxy  bool   // 407 with Proxy-Authenticate, else 401 with WWW-Authenticate
+	Value  string // the *-Authenticate header value
+}
+
+// SetChallenge records the peer's latest challenge for method, replacing
+// any earlier one for the same method.
+func (s *State) SetChallenge(method string, proxy bool, value string) {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	if s.challenges == nil {
+		s.challenges = make(map[string]Challenge)
+	}
+	s.challenges[method] = Challenge{Method: method, Proxy: proxy, Value: value}
+}
+
+// TakeChallenge returns and clears the pending challenge for method.
+func (s *State) TakeChallenge(method string) (Challenge, bool) {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	ch, ok := s.challenges[method]
+	if ok {
+		delete(s.challenges, method)
+	}
+	return ch, ok
+}
+
+// ResetChallenged drops what a challenged initial INVITE left behind: the
+// early-dialog identity a tagged provisional captured (remote tag, remote
+// target, route set) and the first-provisional marker. Without this the
+// credentialed retry would build as an in-dialog request. Phase is handled
+// by EventChallenged; Call-ID, local tag and CSeq stay.
+func (s *State) ResetChallenged() {
+	s.identityMu.Lock()
+	s.earlyDialog = false
+	s.RemoteTag = ""
+	s.RemoteURI = ""
+	s.RouteSet = nil
+	s.identityMu.Unlock()
+	s.phaseMu.Lock()
+	s.firstProvisional = false
+	s.phaseMu.Unlock()
+}
+
+// AnswerNonce records that credentials were computed for nonce and reports
+// whether this is the first time, so one challenge is answered once. Keyed
+// per method: the same nonce on a REGISTER and an INVITE challenge is two
+// challenges.
+func (s *State) AnswerNonce(nonce string) bool {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	if s.answeredNonces == nil {
+		s.answeredNonces = make(map[string]bool)
+	}
+	if s.answeredNonces[nonce] {
+		return false
+	}
+	s.answeredNonces[nonce] = true
+	return true
+}
+
 // SetLocalTag atomically overrides LocalTag (used by the fork emit path
 // to stamp the per-branch tag minted via ResolveOrCreateBranch).
 func (s *State) SetLocalTag(tag string) {
@@ -974,6 +1048,7 @@ var transitions = map[Phase]map[Event]Phase{
 		EventAnswered:         PhaseAnswering,
 		EventCancelled:        PhaseCancelling,
 		EventErrorResponse:    PhaseTerminated,
+		EventChallenged:       PhaseInit,
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseTrying: {
@@ -982,6 +1057,7 @@ var transitions = map[Phase]map[Event]Phase{
 		EventAnswered:         PhaseAnswering,
 		EventCancelled:        PhaseCancelling,
 		EventErrorResponse:    PhaseTerminated,
+		EventChallenged:       PhaseInit,
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseRinging: {
@@ -993,12 +1069,14 @@ var transitions = map[Phase]map[Event]Phase{
 		EventAnswerSent:       PhaseAnswering,
 		EventCancelReceived:   PhaseCancelling,
 		EventErrorResponse:    PhaseTerminated,
+		EventChallenged:       PhaseInit,
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseEarly: {
 		EventAnswered:         PhaseAnswering,
 		EventCancelled:        PhaseCancelling,
 		EventErrorResponse:    PhaseTerminated,
+		EventChallenged:       PhaseInit,
 		EventTransportFailure: PhaseTerminated,
 	},
 	PhaseAnswering: {

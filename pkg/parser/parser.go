@@ -595,6 +595,12 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			p.TLSServerName = v
 		case "origin":
 			p.Origin = v
+		case "domain":
+			p.Domain = v
+		case "auth_user":
+			p.AuthUser = v
+		case "auth_pass":
+			p.AuthPass = v
 		case "srtp":
 			p.SRTP = v
 		case "srtp_crypto":

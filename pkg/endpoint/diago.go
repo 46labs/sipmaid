@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"math/big"
@@ -28,6 +29,7 @@ import (
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
 	"github.com/gobwas/ws"
+	"github.com/icholy/digest"
 	"github.com/pion/rtcp"
 	"github.com/pion/srtp/v3"
 	"golang.org/x/sync/singleflight"
@@ -1595,18 +1597,50 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	}
 	targetPort, _ := strconv.Atoi(targetPortStr)
 
+	// Hosts on the wire. A participant with a domain addresses its
+	// out-of-dialog requests to that domain, as a registering softphone
+	// does: R-URI, To and From carry the domain and the wire destination
+	// stays the target (RFC 3261 §8.1.1.1 and §10.2). REGISTER also puts
+	// no user in the R-URI and the credential user in From and To.
+	fromHost, fromPort := localHost, localPort
+	toHost, toPort := targetHost, targetPort
+	var destination string
+	if !inDialog && d.cfg.Domain != "" {
+		fromHost, fromPort = d.cfg.Domain, 0
+		toHost, toPort = d.cfg.Domain, 0
+		destination = targetAddr
+	}
+	if method == sip.REGISTER {
+		user := d.authUser()
+		if _, ok := step.Headers["From-User"]; !ok {
+			fromUser = user
+		}
+		if _, ok := step.Headers["To-User"]; !ok {
+			toUser = user
+		}
+		if d.cfg.Domain == "" {
+			fromHost, fromPort = localHost, 0
+			toHost, toPort = localHost, 0
+		}
+		recipientURI = sip.Uri{Scheme: "sip", Host: toHost}
+		destination = targetAddr
+	}
+
 	// R-URI: out-of-dialog uses toUser + resolved target; in-dialog
 	// recipientURI is already set from RemoteURI above.
 	if recipientURI.Host == "" {
 		recipientURI = sip.Uri{
 			Scheme: "sip",
 			User:   toUser,
-			Host:   targetHost,
-			Port:   targetPort,
+			Host:   toHost,
+			Port:   toPort,
 		}
 	}
 
 	req := sip.NewRequest(method, recipientURI)
+	if destination != "" {
+		req.SetDestination(destination)
+	}
 
 	// From header — reuse tag for in-dialog.
 	fromParams := sip.NewParams()
@@ -1622,8 +1656,8 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		Address: sip.Uri{
 			Scheme: "sip",
 			User:   fromUser,
-			Host:   localHost,
-			Port:   localPort,
+			Host:   fromHost,
+			Port:   fromPort,
 		},
 		Params: fromParams,
 	})
@@ -1638,8 +1672,8 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		Address: sip.Uri{
 			Scheme: "sip",
 			User:   toUser,
-			Host:   targetHost,
-			Port:   targetPort,
+			Host:   toHost,
+			Port:   toPort,
 		},
 		Params: toParams,
 	})
@@ -1824,6 +1858,12 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		},
 	); err != nil {
 		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
+	}
+
+	// Answer a pending 401/407 for this method, unless the step carries
+	// the header itself.
+	if err := d.applyCredentials(ds, step, req); err != nil {
+		return fmt.Errorf("diago %q: digest credentials: %w", d.name, err)
 	}
 
 	// Codex v4 BLOCKER: snapshot + transition OfferState AFTER
@@ -2047,6 +2087,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 			c.mu.Unlock()
 			d.captureSIPMessage(captureDirectionInbound, res)
+			recordChallenge(originDialog, method, res)
 
 			// Resolve which branch State this response belongs to.
 			// Tagless responses (e.g. 100 Trying) route to the parent.
@@ -2388,6 +2429,10 @@ func fireOnReceived(ds *dialog.State, origMethod sip.RequestMethod, res *sip.Res
 			} else {
 				transitionOn(ds, dialog.EventErrorResponse)
 			}
+		case (status == 401 || status == 407) && !wasInDialog:
+			// No dialog formed; the credentialed retry starts over.
+			transitionOn(ds, dialog.EventChallenged)
+			ds.ResetChallenged()
 		case status >= 300:
 			transitionOn(ds, dialog.EventErrorResponse)
 		}
@@ -3436,6 +3481,11 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		case method == "INVITE" && step.StatusCode >= 300 && phase == dialog.PhaseUpdating && updateDir == dialog.RoleUAS:
 			// Re-INVITE reject — restore preUpdatePhase.
 			transitionOn(respDialog, dialog.EventReInviteRejected)
+		case method == "INVITE" && (step.StatusCode == 401 || step.StatusCode == 407) && phase != dialog.PhaseUpdating:
+			// Challenging an initial INVITE forms no dialog; the peer's
+			// credentialed retry arrives as a fresh initial INVITE.
+			transitionOn(respDialog, dialog.EventChallenged)
+			respDialog.ResetChallenged()
 		case method == "INVITE" && step.StatusCode >= 300:
 			// Initial INVITE reject, or 491 to crossing re-INVITE
 			// (which is updatingDirection=UAC — gated out below).
@@ -4869,6 +4919,91 @@ var (
 // for an endpoint's inbound listener. Every TLS-capable Diago endpoint
 // gets one regardless of expected client/server role — UAC endpoints can
 // still receive inbound TLS connections for in-dialog requests.
+// authUser is the digest username and the REGISTER address-of-record user:
+// auth_user, else the participant name.
+func (d *Diago) authUser() string {
+	if d.cfg.AuthUser != "" {
+		return d.cfg.AuthUser
+	}
+	return strings.ToLower(d.name)
+}
+
+// recordChallenge keeps a 401/407 on the dialog so the next request for the
+// same method can answer it. ACK and CANCEL draw no challenge.
+func recordChallenge(ds *dialog.State, method sip.RequestMethod, res *sip.Response) {
+	if ds == nil || method == sip.ACK || method == sip.CANCEL {
+		return
+	}
+	var name string
+	var proxy bool
+	switch res.StatusCode {
+	case 401:
+		name = "WWW-Authenticate"
+	case 407:
+		name, proxy = "Proxy-Authenticate", true
+	default:
+		return
+	}
+	if h := res.GetHeader(name); h != nil {
+		ds.SetChallenge(string(method), proxy, h.Value())
+	}
+}
+
+// applyCredentials adds Authorization or Proxy-Authorization to req when the
+// dialog holds a challenge for its method and the participant has a
+// password. Each nonce is answered once per method (RFC 3261 §22.2 resends
+// once); an explicit header of the same name on the step wins, so the
+// computed one is never added beside it.
+func (d *Diago) applyCredentials(ds *dialog.State, step types.Step, req *sip.Request) error {
+	if ds == nil || d.cfg.AuthPass == "" {
+		return nil
+	}
+	method := string(req.Method)
+	if method == "ACK" || method == "CANCEL" {
+		return nil
+	}
+	ch, ok := ds.TakeChallenge(method)
+	if !ok {
+		return nil
+	}
+	name := "Authorization"
+	if ch.Proxy {
+		name = "Proxy-Authorization"
+	}
+	for k := range step.Headers {
+		if strings.EqualFold(k, name) {
+			return nil
+		}
+	}
+	nonce, value, err := digestHeaderValue(ch.Value, method, req.Recipient.String(), d.authUser(), d.cfg.AuthPass, "", req.Body())
+	if err != nil {
+		return err
+	}
+	if !ds.AnswerNonce(method + " " + nonce) {
+		return nil
+	}
+	req.AppendHeader(sip.NewHeader(name, value))
+	return nil
+}
+
+// digestHeaderValue computes the credentials for a digest challenge value
+// (RFC 2617 §3.2.2) and returns the nonce it answers. body feeds
+// qop=auth-int. cnonce is for tests; empty means random.
+func digestHeaderValue(challenge, method, uri, user, pass, cnonce string, body []byte) (nonce, value string, err error) {
+	chal, err := digest.ParseChallenge(challenge)
+	if err != nil {
+		return "", "", fmt.Errorf("parse challenge %q: %w", challenge, err)
+	}
+	cred, err := digest.Digest(chal, digest.Options{
+		Method: method, URI: uri, Username: user, Password: pass, Count: 1, Cnonce: cnonce,
+		GetBody: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil },
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return chal.Nonce, cred.String(), nil
+}
+
 // isSecureTransport reports whether the transport runs over TLS: tls, or wss
 // (SIP over secure WebSocket, RFC 7118).
 func isSecureTransport(transport string) bool {

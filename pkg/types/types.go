@@ -100,6 +100,16 @@ type Participant struct {
 	// the header when the client binds a local address).
 	Origin string
 
+	// Domain is the SIP domain (realm) this endpoint belongs to, as a
+	// registering softphone sees it. On out-of-dialog requests it is the
+	// R-URI, From and To host; the wire destination stays Target. Empty
+	// means the advertised address, as today.
+	Domain string
+	// AuthUser and AuthPass answer a 401/407 digest challenge. AuthUser
+	// defaults to the participant name; AuthPass empty disables the retry.
+	AuthUser string
+	AuthPass string
+
 	SRTP       string // "sdes" or "" (empty = no SRTP)
 	SRTPCrypto string // e.g. "AES_CM_128_HMAC_SHA1_80"
 

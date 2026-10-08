@@ -179,6 +179,21 @@ header, so a request never carries two. CSeq increments as on any request.
 `sipgo.Client.DoDigestAuth` is not used: it resends the request itself,
 which bypasses the step model and the message audit.
 
+Dialog FSM: a 401/407 to an initial INVITE fires `EventChallenged`, which
+returns the dialog from Dialing/Trying/Ringing/Early to Init on the side
+that received it and on the side that sent it. Without it the parent
+dialog took `EventErrorResponse` to Terminated (the first To-tag adopts
+the parent, `manager.go` primary-tag adoption), the retry's `invite_sent`
+and the 2xx's `answered` were invalid transitions, and a call that was
+answered on the wire reported `terminated`: no cleanup BYE, phase gates
+closed. The loopback test asserts `answered` on both sides after the retry.
+The event also drops early-dialog identity a tagged 1xx captured before
+the challenge (remote tag, remote target, route set, first-provisional
+marker), or the retry would build as a re-INVITE; the loopback test sends
+a tagged 180 before the 407 and asserts the retry carries no To-tag.
+Answered nonces are keyed per method, and `qop=auth-int` hashes the
+request body.
+
 Steps:
 
 ```
@@ -192,6 +207,12 @@ DUT-->>UAC: 407 Proxy Authentication Required
 UAC->>DUT: ACK
 UAC->>DUT: INVITE
 ```
+
+`domain` applies to every out-of-dialog request, not only REGISTER: R-URI,
+From and To hosts are the domain with no port, and the wire destination is
+the target. PEE's ingress requires the From host to equal the realm on
+INVITE, and a browser addresses everything to its registrar domain, so a
+domain-less INVITE shape would not pass the path these scenarios exist for.
 
 REGISTER: R-URI `sip:<domain>` with no user; From and To
 `sip:<auth_user>@<domain>`, overridable with `From-User` / `To-User`;
@@ -290,9 +311,27 @@ In `Diago`:
   offerer that is the 2xx step's failure; on the answerer the failure is
   held and reported by the next media or BYE step, the way a missed media
   packet is today.
-- `srtp=dtls` reads `mediaSess.SecureRTP == 2` plus a completed `Finalize`,
-  the same shape as today's `srtp=sdes`. `ice_connected` reads the agent's
-  connection state.
+- `initRTP` is gated on the handshake: on a WebRTC call it returns until
+  `Finalize` has completed, and the handshake goroutine calls it itself
+  afterwards. Otherwise the ACK path would start `RTPSession` reading the
+  RTP conn while the DTLS handshake reads the same conn, and the
+  ClientHello or Finished flight would be consumed as RTP.
+- The endpoint exposes `WebRTCState()` (ICE state, handshake done,
+  error). `srtp=dtls` reads it: handshake completed with no error. Today's
+  `srtp` property passes vacuously for any value but `sdes`
+  (`runner.go` `evaluateMediaPropertyForEndpoint`), which is why this needs
+  endpoint state rather than SDP. ICE is the property `ice=connected`, the
+  same `key=value` shape as `srtp`, rather than a check flag: check flags
+  come from collector statistics, and ICE state is not a statistic.
+- Remote SDP validation failures and ICE or DTLS errors are recorded on the
+  call and surface through those properties and the media checks (no RTP
+  flows), rather than failing the SIP step that carried the SDP: the
+  response path has no error channel to the step, and a `matchMsg` error
+  would hide which message arrived. The demux is closed at `Stop` and on
+  endpoint context cancellation, which unblocks a handshake still waiting.
+- pion excludes loopback host candidates unless asked
+  (`gather.go:578`); the transport includes them when the bind address is
+  loopback or wildcard, which the compose DUT and the loopback tests need.
 - Fingerprint: diago parses `a=fingerprint` and passes it to the DTLS
   `VerifyConnection`, but `dtlsVerifyConnection` returns nil when no
   fingerprint matches (`media/dtls.go:139-162`: the loop returns nil on a

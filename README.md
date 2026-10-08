@@ -324,6 +324,36 @@ listens, so a proxy may open a new connection back for in-dialog requests.
 %% @participant.DUT type=passthrough target=127.0.0.1:5063 transport=wss
 ```
 
+### Domain and digest credentials
+
+`domain=` makes the endpoint address its out-of-dialog requests to a SIP
+domain the way a registered softphone does: the R-URI, From and To hosts are
+the domain and the wire destination stays the target, so the domain need not
+resolve. `auth_user=` (default: the participant name) and `auth_pass=` answer
+a 401 or 407 digest challenge. The challenge and the retry are scripted
+steps, so the diagram shows what the proxy does with each request:
+
+```
+%% @participant.UAC bind=127.0.0.1:15064 transport=wss domain=sipmaid-dut auth_user=alice auth_pass=secret
+
+UAC->>DUT: REGISTER
+DUT-->>UAC: 401 Unauthorized
+UAC->>DUT: REGISTER
+DUT-->>UAC: 200 OK
+
+UAC->>DUT: INVITE
+DUT-->>UAC: 407 Proxy Authentication Required
+UAC->>DUT: ACK
+UAC->>DUT: INVITE
+```
+
+The request after a challenge carries `Authorization` or
+`Proxy-Authorization` computed from it (RFC 2617, qop auth); each nonce is
+answered once, and a step that sets the header itself through `@header` is
+sent as written. REGISTER puts no user in the R-URI and the credential user
+in From and To (`From-User` / `To-User` override it); `Expires` goes through
+`@header`.
+
 ## Test syntax
 
 ### Test-level annotations

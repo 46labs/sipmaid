@@ -34,7 +34,8 @@ product's repository, against that product's DUT.
 
 | Area | Scenarios |
 |---|---|
-| Basic call, transports | `dut-basic-udp`, `dut-basic-tls`, `dut-basic-wss` (browser-style UAC: Origin, Via WSS, in-dialog BYE back over the client's connection) |
+| Basic call, transports | `dut-basic-udp`, `dut-basic-tls`, `dut-basic-wss` (browser-style UAC: Origin, Via WSS, digest on the INVITE, in-dialog BYE back over the client's connection) |
+| Browser path (WSS, digest) | `dut-wss-register`, `dut-wss-register-rejected`, `dut-wss-register-other-aor`, `dut-wss-register-wrong-header`, `dut-wss-invite-auth` (forged identity stripped, REFER refused) |
 | SDP offer/answer | `dut-delayed-offer` (offer in the 2xx, answer in the ACK), `dut-reinvite-hold` |
 | Media | `dut-media-anchored`, `dut-comfort-noise`, `dut-rtcp-mux`, `dut-srtp-passthrough` |
 | Forking | `dut-fork-invite-multi-180`, `dut-fork-480-disconnect` |
