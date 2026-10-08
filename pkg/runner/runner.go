@@ -783,6 +783,34 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// step. A media step placed directly after an ACK step therefore races
 	// that handler and used to fail outright on the first attempt, so retry
 	// briefly instead of demanding the endpoint already be armed.
+	// A `dtmf=` property needs the receiving side to read its RTP; without
+	// a recording nothing reads and the collector sees no events. Record
+	// (and discard) on every participant that asserts digits.
+	for _, ma := range mc.Assertions {
+		if _, dtmf := ma.Properties["dtmf"]; !dtmf {
+			continue
+		}
+		targets := []string{ma.Participant}
+		if ma.Participant == "both" {
+			targets = r.expandBothParticipants(step)
+		}
+		for _, name := range targets {
+			ep, ok := r.endpoints[name]
+			if !ok {
+				continue
+			}
+			already := false
+			for _, rj := range recordings {
+				if rj.name == name {
+					already = true
+				}
+			}
+			if !already {
+				recordings = append(recordings, recordJob{ep: ep, name: name})
+			}
+		}
+	}
+
 	for i := range recordings {
 		recordings[i].file = fmt.Sprintf("/tmp/sipmaid-recording-%d-%d-%s.wav",
 			time.Now().UnixNano(), step.Index, recordings[i].name)
@@ -919,13 +947,39 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		}
 	}
 
+	// DTMF goes out after the audio, per participant, so the digits land on
+	// the same stream the far end is already receiving.
+	for name, digits := range mc.DTMF {
+		ep, ok := r.endpoints[name]
+		if !ok {
+			continue
+		}
+		if err := ep.SendDTMF(ctx, digits); err != nil {
+			// Recordings are already running: stop and discard them, or
+			// their files stay open and behind.
+			for _, rj := range recordings {
+				if recPath, serr := rj.ep.StopRecording(); serr == nil && recPath != "" {
+					_ = os.Remove(recPath)
+				}
+			}
+			sr.Error = fmt.Errorf("dtmf on %q: %w", name, err)
+			sr.Duration = time.Since(start)
+			return sr
+		}
+	}
+
 	// Small delay for last RTP packets to arrive.
 	time.Sleep(200 * time.Millisecond)
 
-	// Stop all recordings. The primary recording (step.To for verify=both)
-	// drives the audio comparison vs mc.PlayFile; secondary recordings are
-	// kept to activate the observer-read path and then discarded.
-	var primaryRecorded string
+	// Stop all recordings and compare each with what the other side played:
+	// the peer's `@media.play <peer>=<file>` entry, else the legacy single
+	// PlayFile for the primary recording (step.To). A recording with no
+	// reference, or whose reference is Opus (not decoded here), only served
+	// to activate the observer-read path and is discarded.
+	type verifyJob struct {
+		name, recorded, reference string
+	}
+	var verifies []verifyJob
 	for _, rj := range recordings {
 		recPath, err := rj.ep.StopRecording()
 		if err != nil {
@@ -933,35 +987,64 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			sr.Duration = time.Since(start)
 			return sr
 		}
-		if rj.isPrimary {
-			primaryRecorded = recPath
-		} else if recPath != "" {
+		if recPath == "" {
+			continue
+		}
+		peer := step.From
+		if rj.name == step.From {
+			peer = step.To
+		}
+		reference := mc.PlayFiles[peer]
+		if reference == "" && rj.isPrimary {
+			reference = mc.PlayFile
+		}
+		// An Opus reference compares through its WAV rendition beside it
+		// (tone-1khz.opus → tone-1khz.wav), since Opus is not decoded here.
+		if strings.HasSuffix(strings.ToLower(reference), ".opus") {
+			wav := reference[:len(reference)-len(".opus")] + ".wav"
+			if _, err := os.Stat(wav); err == nil {
+				reference = wav
+			} else {
+				reference = ""
+			}
+		}
+		// No reference, or a leg that negotiated Opus (the recorder decodes
+		// G.711 only): the recording served to activate the observer-read
+		// path and is discarded.
+		if reference == "" || !isG711(rj.ep.NegotiatedCodec()) {
 			_ = os.Remove(recPath)
+			continue
 		}
+		verifies = append(verifies, verifyJob{name: rj.name, recorded: recPath, reference: reference})
 	}
 
-	// Audio comparison on the primary recording, if we have a reference.
-	if mc.PlayFile != "" && primaryRecorded != "" {
-		score, err := audio.CompareWAVFiles(mc.PlayFile, primaryRecorded)
-		if err != nil {
-			sr.Error = fmt.Errorf("audio comparison: %w", err)
-			sr.Duration = time.Since(start)
-			return sr
+	threshold := mc.Threshold
+	if threshold == 0 {
+		threshold = 0.7
+	}
+	// Score every recording, then remove every file, then judge: a failing
+	// first comparison must not leave the later recordings behind.
+	var verifyErr error
+	for _, vj := range verifies {
+		score, err := audio.CompareWAVFiles(vj.reference, vj.recorded)
+		switch {
+		case verifyErr != nil:
+		case err != nil:
+			verifyErr = fmt.Errorf("audio comparison on %q: %w", vj.name, err)
+		case score < threshold:
+			verifyErr = fmt.Errorf("audio match on %q %.2f below threshold %.2f (reference %s)", vj.name, score, threshold, vj.reference)
 		}
-		sr.AudioScore = score
-
-		threshold := mc.Threshold
-		if threshold == 0 {
-			threshold = 0.7
-		}
-		if score < threshold {
-			sr.Error = fmt.Errorf("audio match %.2f below threshold %.2f", score, threshold)
-			sr.Duration = time.Since(start)
-			return sr
+		if err == nil && (sr.AudioScore == 0 || score < sr.AudioScore) {
+			sr.AudioScore = score
 		}
 	}
-	if primaryRecorded != "" {
-		_ = os.Remove(primaryRecorded)
+	for _, vj := range verifies {
+		_ = os.Remove(vj.recorded)
+	}
+	if verifyErr != nil {
+		sr.Error = verifyErr
+		sr.Duration = time.Since(start)
+		return sr
 	}
 
 	sr.Passed = true
@@ -1057,6 +1140,8 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 			return assertpkg.Result{Rule: rule, Passed: true, Actual: "dtls"}
 		}
 		return assertpkg.Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unknown srtp value %q (sdes, dtls)", expected)}
+	case "dtmf":
+		return mediapkg.EvaluateDTMFDigits(r.getCollectorStats(participant), expected)
 	case "ice":
 		st := ep.WebRTCState()
 		if expected != "connected" {
@@ -1273,6 +1358,16 @@ func (r *Runner) resolveDialogRefs(s string) string {
 		remaining = remaining[idx+endIdx+1:]
 	}
 	return s
+}
+
+// isG711 reports a codec the WAV recorder can decode. Unknown ("") counts
+// as G.711, since every pre-existing scenario negotiates it.
+func isG711(codec string) bool {
+	switch strings.ToUpper(codec) {
+	case "", "PCMU", "PCMA":
+		return true
+	}
+	return false
 }
 
 // headerValue reads a header from a possibly-nil header map.
@@ -1546,8 +1641,8 @@ func (r *Runner) mediaParticipants(step types.Step) []string {
 	seen := make(map[string]bool)
 	if step.Media != nil {
 		for _, ma := range step.Media.Assertions {
-			if len(ma.Checks) == 0 {
-				continue // no checks — no collector needed
+			if _, dtmf := ma.Properties["dtmf"]; len(ma.Checks) == 0 && !dtmf {
+				continue // no checks and no dtmf property — no collector needed
 			}
 			if ma.Participant == "both" {
 				for _, name := range r.expandBothParticipants(step) {

@@ -449,6 +449,47 @@ func TestTransports(t *testing.T) {
 	}
 }
 
+func TestMediaDTMFAndCodec(t *testing.T) {
+	mediaStep := func(dtmf map[string]string) types.Step {
+		return types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, DTMF: dtmf}}
+	}
+	tests := []struct {
+		name       string
+		uac        types.Participant
+		step       types.Step
+		wantRule   string
+		wantAbsent string
+	}{
+		{"digits ok", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, mediaStep(map[string]string{"UAC": "12*#AD"}), "", "media_dtmf_digits"},
+		{"bad digit", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, mediaStep(map[string]string{"UAC": "12e"}), "media_dtmf_digits", ""},
+		{"unknown participant", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, mediaStep(map[string]string{"NOPE": "1"}), "media_dtmf_participant", ""},
+		{"passthrough participant", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, mediaStep(map[string]string{"UAC": "1"}), "media_dtmf_participant", ""},
+		{"codec opus", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "opus"}, types.Step{}, "", "codec_unknown"},
+		{"codec unknown", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "g729"}, types.Step{}, "codec_unknown", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{tt.uac, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+				Steps:        []types.Step{{From: "UAC", To: "UAS", Method: "INVITE"}},
+			}
+			if tt.step.Type == types.StepTypeMedia {
+				td.Steps = append(td.Steps, tt.step)
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tt.wantRule != "" {
+				assert.Contains(t, rules, tt.wantRule)
+			}
+			if tt.wantAbsent != "" {
+				assert.NotContains(t, rules, tt.wantAbsent)
+			}
+		})
+	}
+}
+
 func TestDUTOutboundAnnotation(t *testing.T) {
 	td := &types.TestDefinition{
 		Participants: []types.Participant{

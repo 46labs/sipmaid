@@ -67,7 +67,7 @@ var validBodyPartOps = map[types.AssertOp]bool{
 
 // validMediaProperties is the set of known property keys for @assert.media.
 var validMediaProperties = map[string]bool{
-	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true,
+	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true,
 }
 
 // validMediaChecks is the set of known check names for @assert.media.
@@ -100,6 +100,7 @@ func Validate(td *types.TestDefinition) []Error {
 
 	errs = append(errs, checkPassthrough(td)...)
 	errs = append(errs, checkTransports(td)...)
+	errs = append(errs, checkMediaDTMF(td, participantSet)...)
 	errs = append(errs, checkBindConflicts(td)...)
 	errs = append(errs, checkAdvertiseAddrs(td)...)
 	errs = append(errs, checkPatterns(td)...)
@@ -151,6 +152,14 @@ func checkTransports(td *types.TestDefinition) []Error {
 				Message: fmt.Sprintf("participant %q: origin= needs transport=wss, got %q", p.Name, p.Transport),
 			})
 		}
+		switch strings.ToLower(p.Codec) {
+		case "", "pcmu", "pcma", "opus":
+		default:
+			errs = append(errs, Error{
+				Rule:    "codec_unknown",
+				Message: fmt.Sprintf("participant %q: unknown codec %q (pcmu, pcma, opus)", p.Name, p.Codec),
+			})
+		}
 		switch media := strings.ToLower(p.Media); media {
 		case "":
 		case "webrtc":
@@ -171,6 +180,42 @@ func checkTransports(td *types.TestDefinition) []Error {
 				Rule:    "media_unknown",
 				Message: fmt.Sprintf("participant %q: unknown media %q (webrtc)", p.Name, p.Media),
 			})
+		}
+	}
+	return errs
+}
+
+// checkMediaDTMF validates `@media.dtmf <participant>=<digits>`: a declared,
+// controlled participant (a DUT sends nothing) and RFC 4733 digits only.
+func checkMediaDTMF(td *types.TestDefinition, participants map[string]bool) []Error {
+	var errs []Error
+	controlled := make(map[string]bool, len(td.Participants))
+	for _, p := range td.Participants {
+		controlled[p.Name] = p.Type != types.ParticipantTypeDUT
+	}
+	for i, step := range td.Steps {
+		if step.Media == nil {
+			continue
+		}
+		for name, digits := range step.Media.DTMF {
+			switch {
+			case !participants[name]:
+				errs = append(errs, Error{
+					Rule:    "media_dtmf_participant",
+					Message: fmt.Sprintf("step %d: @media.dtmf names unknown participant %q", i, name),
+				})
+			case !controlled[name]:
+				errs = append(errs, Error{
+					Rule:    "media_dtmf_participant",
+					Message: fmt.Sprintf("step %d: @media.dtmf names %q, which is a DUT and sends nothing", i, name),
+				})
+			}
+			if digits == "" || strings.Trim(digits, "0123456789*#ABCD") != "" {
+				errs = append(errs, Error{
+					Rule:    "media_dtmf_digits",
+					Message: fmt.Sprintf("step %d: @media.dtmf %s=%q: digits are 0-9, *, # and A-D", i, name, digits),
+				})
+			}
 		}
 	}
 	return errs

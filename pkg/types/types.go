@@ -115,6 +115,12 @@ type Participant struct {
 	// does it.
 	Media string
 
+	// Codec restricts what this endpoint offers: "" keeps diago's default
+	// list (PCMU, PCMA, telephone-event); "pcmu", "pcma" or "opus" offer
+	// that codec plus telephone-event. Opus playback sends a pre-encoded
+	// Ogg Opus file; what arrives as Opus is counted, not decoded.
+	Codec string
+
 	SRTP       string // "sdes" or "" (empty = no SRTP)
 	SRTPCrypto string // e.g. "AES_CM_128_HMAC_SHA1_80"
 
@@ -337,6 +343,9 @@ type MediaConfig struct {
 	Assertions []MediaAssertRule
 	EchoMode   bool
 	PlayCount  uint64
+	// DTMF maps participant name → digits sent as RFC 4733 telephone-events
+	// after that participant's playback, via `@media.dtmf <participant>=<digits>`.
+	DTMF map[string]string
 }
 
 // --- Assertions ---

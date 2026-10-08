@@ -40,27 +40,23 @@ func ComparePCM(reference, recorded []byte, sampleRate int) (float64, error) {
 		return 0, errors.New("no samples to compare")
 	}
 
-	// Normalized cross-correlation at zero lag.
-	var sumAB, sumAA, sumBB float64
-	for i := 0; i < n; i++ {
-		a := refSamples[i]
-		b := recSamples[i]
-		sumAB += a * b
-		sumAA += a * a
-		sumBB += b * b
+	// Normalized cross-correlation, best over lags up to half a second
+	// either way. A recording starts whenever the first packet lands and
+	// loses packets along the way, so a pure tone compared at zero lag
+	// alone would score by its phase offset, not by its content.
+	maxLag := sampleRate / 2
+	if maxLag > n/2 {
+		maxLag = n / 2
 	}
-
-	denom := math.Sqrt(sumAA * sumBB)
-	if denom == 0 {
+	score, silentRef, silentRec := bestCorrelation(refSamples[:n], recSamples[:n], maxLag)
+	if silentRef && silentRec {
 		// Both signals are silent — they match perfectly.
-		if sumAA == 0 && sumBB == 0 {
-			return 1.0, nil
-		}
+		return 1.0, nil
+	}
+	if silentRef || silentRec {
 		// One signal is silent and the other is not — no similarity.
 		return 0.0, nil
 	}
-
-	score := sumAB / denom
 
 	// Length penalty: if the recording covers less than 80% of the reference,
 	// scale the score proportionally.
@@ -81,6 +77,43 @@ func ComparePCM(reference, recorded []byte, sampleRate int) (float64, error) {
 	}
 
 	return score, nil
+}
+
+// bestCorrelation returns the highest normalized cross-correlation of a and
+// b over lags in [-maxLag, maxLag], and whether either signal is silent.
+// Each lag correlates the overlapping samples only.
+func bestCorrelation(a, b []float64, maxLag int) (best float64, silentA, silentB bool) {
+	var energyA, energyB float64
+	for i := range a {
+		energyA += a[i] * a[i]
+		energyB += b[i] * b[i]
+	}
+	if energyA == 0 || energyB == 0 {
+		return 0, energyA == 0, energyB == 0
+	}
+	n := len(a)
+	best = -1
+	for lag := -maxLag; lag <= maxLag; lag++ {
+		var sumAB, sumAA, sumBB float64
+		start, end := 0, n
+		if lag > 0 {
+			end = n - lag
+		} else {
+			start = -lag
+		}
+		for i := start; i < end; i++ {
+			x, y := a[i], b[i+lag]
+			sumAB += x * y
+			sumAA += x * x
+			sumBB += y * y
+		}
+		if denom := math.Sqrt(sumAA * sumBB); denom > 0 {
+			if c := sumAB / denom; c > best {
+				best = c
+			}
+		}
+	}
+	return best, false, false
 }
 
 // CompareWAVFiles reads two WAV files and returns a similarity score in [0, 1].

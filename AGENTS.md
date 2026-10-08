@@ -32,7 +32,8 @@ flowchart LR
 - `pkg/dialog`: per-dialog state machine (`Phase` x `Event` table in `state.go`). `@dialog` switches context; `{dialog.name.field}` resolves against it.
 - `pkg/assert`: one evaluator per domain (header, sdp, tls, body). `pkg/media` evaluates RTP/RTCP stream checks against collected stats.
 - `pkg/sipmime`: multipart body assembly and parsing. Named to avoid shadowing the stdlib `mime` it wraps. `SDPFromBody` is the single extraction point every SDP-consuming site funnels through; a multipart body with zero or 2+ SDP parts yields none by design.
-- `pkg/setup`: `Registry` of named `setup.Func` hooks for DUT provisioning. `pkg/variables`: `{var}` substitution. `pkg/generate`: benchmark number generation. `pkg/report`: markdown, plus the `--json` run report (`run.go`). `pkg/audio`: PCM cross-correlation.
+- `pkg/setup`: `Registry` of named `setup.Func` hooks for DUT provisioning. `pkg/variables`: `{var}` substitution. `pkg/generate`: benchmark number generation. `pkg/report`: markdown, plus the `--json` run report (`run.go`). `pkg/audio`: PCM cross-correlation (best over a half-second lag window) and Ogg Opus demuxing.
+- `pkg/webrtc`: the media stack behind `media=webrtc`. A pion/ice agent over one UDP socket, an RFC 7983 demux that turns the selected pair into the RTP and RTCP `net.PacketConn`s diago expects, and the SDP decoration/validation for ICE, DTLS-SRTP and rtcp-mux. diago keeps RTP, SRTP and RTCP; `pkg/endpoint/webrtc.go` wires the two. WebRTC-side assertions (`srtp=dtls`, `ice=connected`) read endpoint state, not SDP.
 
 Two entry points: `cmd/sipmaid` is a thin cobra CLI with no logic; the root
 package `sipmaid` (`sipmaid.go`, `run.go`) is the embeddable API
@@ -127,4 +128,6 @@ Specs use a conflict-threaded review format for cross-agent review cycles:
 - DUT participants (`type=passthrough`) are not controlled. The runner detects an uncontrolled sender/receiver and expects the message at the controlled peer instead of sending it.
 - Setup hooks return `variables.Variables`. Keys prefixed `host_override:` become per-target host rewrites; other `{var}` keys resolve into participant fields before endpoints start.
 - After every test the runner sends BYE from every controlled endpoint and audits each message log: every observed SIP message must be accounted for by a step or the test fails.
-- Media collectors attach only for media steps with check assertions, started before the step and stopped after.
+- Media collectors attach only for media steps with check assertions (or a `dtmf=` property), started before the step and stopped after.
+- In a scenario, `%% @assert.*` lines attach to the step **above** them and `%% @header` lines to the step **below**; an assertion on a `DUT-->>UAC` response evaluates against the UAC's last received message, one on `UAC->>DUT` against the UAC's last sent message.
+- The compose DUT (`e2e/`) builds OpenSIPS from a pinned commit with `proto_wss`, serves `wss` on 5063 behind digest auth (realm `sipmaid-dut`, one credential `alice`/`secret`), and picks rtpengine flags by the SDP body: a `UDP/TLS/RTP/SAVPF` body is the browser side. Rebuild the image after touching `e2e/opensips/Dockerfile`; a config change only needs `docker compose restart opensips`.

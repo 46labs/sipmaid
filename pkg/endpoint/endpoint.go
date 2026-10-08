@@ -127,6 +127,16 @@ type Endpoint interface {
 	// which complete after the ACK. Returns the leg's error if it failed,
 	// ctx's error if it ends first, nil at once on plain RTP.
 	AwaitMedia(ctx context.Context) error
+
+	// SendDTMF sends digits as RFC 4733 telephone-events on the media
+	// stream, one event per digit, and returns when the last end packet
+	// went out.
+	SendDTMF(ctx context.Context, digits string) error
+
+	// NegotiatedCodec is the name of the audio codec the media session
+	// settled on ("PCMU", "PCMA", "opus"), empty before negotiation or
+	// without media.
+	NegotiatedCodec() string
 }
 
 // Compile-time interface satisfaction checks.
@@ -339,6 +349,10 @@ func (m *Mock) RTPSession() *media.RTPSession { return nil }
 func (m *Mock) WebRTCState() WebRTCState { return WebRTCState{} }
 
 func (m *Mock) AwaitMedia(context.Context) error { return nil }
+
+func (m *Mock) SendDTMF(context.Context, string) error { return nil }
+
+func (m *Mock) NegotiatedCodec() string { return "" }
 
 // LastReceivedTransport returns an empty TransportContext for the mock endpoint.
 func (m *Mock) LastReceivedTransport() TransportContext { return TransportContext{} }

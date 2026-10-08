@@ -603,6 +603,8 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			p.AuthPass = v
 		case "media":
 			p.Media = v
+		case "codec":
+			p.Codec = v
 		case "srtp":
 			p.SRTP = v
 		case "srtp_crypto":
@@ -770,6 +772,17 @@ func applyStepAttrs(step *types.Step, attrs []attribute, warnings *[]string) {
 			} else {
 				step.Media.PlayFile = a.value
 			}
+		case "media.dtmf":
+			// @media.dtmf <participant>=<digits>: sent after that side's playback.
+			ensureMedia(step)
+			if i := strings.Index(a.value, "="); i > 0 {
+				if step.Media.DTMF == nil {
+					step.Media.DTMF = make(map[string]string)
+				}
+				step.Media.DTMF[strings.TrimSpace(a.value[:i])] = strings.TrimSpace(a.value[i+1:])
+			}
+			// A value without "=" names no participant and is dropped, like
+			// any other malformed attribute.
 		case "media.verify":
 			ensureMedia(step)
 			step.Media.Verify = types.MediaVerify(a.value)

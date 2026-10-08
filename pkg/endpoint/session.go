@@ -55,6 +55,11 @@ func (d *Diago) initCall(name string, withMedia bool) *call {
 	if d.mediaIP != nil && withMedia {
 		if ms, err := media.NewMediaSession(d.mediaIP, 0); err == nil {
 			ms.ExternalIP = d.advMediaIP
+			// codec= narrows the per-call offer the same way Start narrows
+			// currentCall's; the attribute was validated at Start.
+			if codecs, cerr := codecsFor(d.cfg.Codec); cerr == nil && codecs != nil {
+				ms.Codecs = codecs
+			}
 			c.mediaSess = ms
 		}
 	}
@@ -220,20 +225,10 @@ func (s *Session) RtpWriter() *media.RTPPacketWriter {
 }
 
 func (s *Session) PlayAudio(ctx context.Context, file string) error {
-	s.c.mu.Lock()
-	w := s.c.rtpWriter
-	mediaOff := s.c.mediaSess == nil
-	s.c.mu.Unlock()
-	if mediaOff {
-		return fmt.Errorf("diago %q: %w", s.d.name, ErrMediaDisabled)
-	}
-	if w == nil {
-		return fmt.Errorf("diago %q: %w", s.d.name, ErrRTPNotInitialized)
-	}
-	s.c.sendMu.Lock()
-	defer s.c.sendMu.Unlock()
-	return playWAVToRTP(ctx, file, w)
+	return s.d.playAudio(ctx, s.c, file)
 }
+
+func (s *Session) NegotiatedCodec() string { return negotiatedCodec(s.c) }
 
 func (s *Session) RecordAudio(ctx context.Context, file string) error {
 	s.c.mu.Lock()
@@ -281,6 +276,10 @@ func (s *Session) RTPSession() *media.RTPSession {
 func (s *Session) WebRTCState() WebRTCState { return webrtcState(s.c) }
 
 func (s *Session) AwaitMedia(ctx context.Context) error { return s.d.awaitWebRTC(ctx, s.c) }
+
+func (s *Session) SendDTMF(ctx context.Context, digits string) error {
+	return s.d.sendDTMF(ctx, s.c, digits)
+}
 
 // Stop tears down only this call: it deregisters the call's Call-ID and closes
 // the call's media. The shared socket/UserAgent stays up for other sessions.

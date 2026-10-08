@@ -98,12 +98,21 @@ below.
   connections stay open until `Stop`, and the DUT routes
   in-dialog requests back over one of them, so scenarios pass; a browser
   would hold one connection. Upstream PR as side work.
+- diago v0.28.0 `rtpUnmarshalPayload` (`rtp_parse.go:52-55`) copies a new
+  payload into a reused `Payload` slice when it fits and returns without
+  re-slicing, so the slice keeps the previous packet's length: a 4-byte
+  telephone-event read after 160-byte G.711 surfaces as 160 bytes, and
+  the RFC 4733 shape check rejects it. Found with the DTMF scenario (48
+  well-formed events on the wire, none detected). sipmaid hands every
+  reused packet an empty payload slice before the read (`media.go`
+  `startRecordRTP`, `rtp_observer.go`). Upstream PR as side work.
 - Writes in this cycle: sipmaid only. Dependencies are plain module
-  requirements, no `replace`. Three upstream PRs are filed as side work and
+  requirements, no `replace`. Four upstream PRs are filed as side work and
   nothing here waits on them: sipgo, so `DialerCreate` is honoured on the
   WS and WSS dials and the WSS pool key matches the other transports;
-  diago, so a fingerprint mismatch fails the DTLS handshake. PEE scenarios
-  are a later cycle in that repository.
+  diago, so a fingerprint mismatch fails the DTLS handshake and a reused
+  packet gets the new payload length. PEE scenarios are a later cycle in
+  that repository.
 
 ## Design
 
@@ -472,7 +481,7 @@ telephone-event fully supported).
 - Playback: `@media.play UAC=audio/tone-1khz.opus`. A `.opus` file is an
   Ogg Opus stream; its packets go out as RTP with the negotiated opus
   payload type, a 960-sample timestamp step and the marker on the first
-  packet, looped for the step's duration. The Ogg demuxer is in-tree
+  packet, once per play (`@media.play_count` repeats). The Ogg demuxer is in-tree
   (`pkg/audio`, pages, lacing, OpusHead/OpusTags skipped), with the PEE
   asset `tone-1khz.opus` copied to `audio/` as its test vector: pion's
   reader lives in the pion/webrtc module, which this project does not
@@ -488,10 +497,40 @@ telephone-event fully supported).
 - Compose DUT: an Opus-only WebRTC offer toward the plain leg adds
   `transcode-PCMU` to the strip flags, so the UAS is offered PCMU and
   rtpengine transcodes both ways; the answer toward the browser keeps
-  opus. Telephone-event passes through. Confirmed in rtpengine's log.
+  opus. Telephone-event passes through. Confirmed at runtime: the UAS
+  received 51 G.711 packets with tone energy from a 50-packet Opus
+  stream, the UAC received Opus back, and `1234*#` arrived as six
+  well-formed telephone-events (packet capture at the DUT).
+- `@media.verify both` compares each recording with the file the other
+  side played; before, only the legacy single `@media.play <file>` was
+  compared, so per-side playback was never verified. The comparison takes
+  the best normalized cross-correlation over lags up to half a second: a
+  recording starts at the first packet and loses some, and a pure tone at
+  zero lag would score by its phase. It costs about half a second per
+  3-second recording, acceptable for a media step. A leg that negotiated
+  Opus (`Endpoint.NegotiatedCodec`, from the media session, not the SDP
+  text) is not compared; an Opus reference compares through the WAV
+  rendition beside it.
+- Playback follows the negotiated codec: a WAV is encoded to the G.711
+  variant in use (PCMU or PCMA, and the recorder decodes by payload type),
+  a WAV on an Opus call and an Opus file on a G.711 call are refused.
+  Opus packets are paced and timestamped by their own TOC duration, not a
+  fixed 20 ms, and the last packet's duration is waited out. DTMF needs
+  the peer to have announced `telephone-event/8000`; its payload type is
+  added to the session's codec list where the peer's SDP is applied
+  (before `initRTP`, since diago's codec list is read-only once RTP runs)
+  so diago's writer accepts it, and the stream clock advances in the
+  audio codec's rate. A `dtmf=` property (keyed on presence, so an empty
+  expectation still reads the stream) creates its own collector and a
+  recording on that side, so it works without `@media.verify`; a DTMF
+  send error stops and discards the recordings. Benchmark `Session`s take
+  the same codec narrowing and playback path.
 - Scenarios: `dut-webrtc-opus.md` (UAS `codec=PCMU` and `bidirectional`
   on decoded G.711, UAC `codec=opus` and `ssrc_stable`) and
-  `dut-webrtc-dtmf.md` (PCMU, `@media.dtmf UAC=1234`, UAS `dtmf=1234`).
+  `dut-webrtc-dtmf.md` (PCMU, `@media.dtmf UAC=1234*#`, UAS
+  `dtmf=1234*#`). The Opus scenario's far end is compared with
+  `audio/tone-1khz.wav`, the WAV rendition beside the Opus file; the Opus
+  leg itself is counted only.
 - `both bidirectional` is two single-leg checks (`runner.go` expands
   `both`), so a DUT that looped each leg back on itself would pass it, and
   playing the same WAV on both sides cannot tell the difference. This

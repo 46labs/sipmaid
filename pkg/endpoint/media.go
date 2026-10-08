@@ -14,10 +14,11 @@ import (
 	"github.com/pion/rtp"
 )
 
-// playWAVToRTP reads a WAV file, encodes PCM16 to G.711 ulaw, and sends
-// the encoded audio as RTP packets paced at 20ms intervals. It blocks until
-// the file is fully played or the context is cancelled.
-func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWriter) error {
+// playWAVToRTP reads a WAV file, encodes PCM16 to G.711 (payloadType 0 for
+// ulaw, 8 for alaw), and sends the encoded audio as RTP packets paced at
+// 20ms intervals. It blocks until the file is fully played or the context
+// is cancelled.
+func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWriter, payloadType uint8) error {
 	f, err := os.Open(wavPath)
 	if err != nil {
 		return fmt.Errorf("open wav file: %w", err)
@@ -29,9 +30,8 @@ func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWr
 		return fmt.Errorf("read wav headers: %w", err)
 	}
 
-	// Create PCM encoder that encodes PCM16 → ulaw and writes to RTP.
-	// PayloadType 0 = G.711 ulaw.
-	encoder, err := audio.NewPCMEncoderWriter(0, writer)
+	// Create PCM encoder that encodes PCM16 → G.711 and writes to RTP.
+	encoder, err := audio.NewPCMEncoderWriter(payloadType, writer)
 	if err != nil {
 		return fmt.Errorf("create PCM encoder: %w", err)
 	}
@@ -112,6 +112,11 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter,
 			// Set a short read deadline so we can check for cancellation
 			// periodically instead of blocking forever on the socket.
 			_ = mediaSess.StopRTP(1, 100*time.Millisecond)
+			// diago reuses a payload slice that is large enough without
+			// re-slicing it (rtp_parse.go rtpUnmarshalPayload), so a short
+			// packet after a long one keeps the long length. Hand it an
+			// empty slice every time.
+			pkt.Payload = pkt.Payload[:0]
 			n, readErr := reader.ReadRTP(rawBuf, &pkt)
 			if recCtx.Err() != nil {
 				return
@@ -133,8 +138,19 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter,
 				continue
 			}
 
-			// Decode ulaw → PCM16.
-			decoded, decErr := audio.DecodeUlawTo(pcmBuf[:len(payload)*2], payload)
+			// Decode G.711 → PCM16 by the packet's payload type, so a PCMA
+			// leg is not read as ulaw. Anything else (telephone-event,
+			// Opus) is not audio this recorder can render.
+			var decoded int
+			var decErr error
+			switch pkt.PayloadType {
+			case 0:
+				decoded, decErr = audio.DecodeUlawTo(pcmBuf[:len(payload)*2], payload)
+			case 8:
+				decoded, decErr = audio.DecodeAlawTo(pcmBuf[:len(payload)*2], payload)
+			default:
+				continue
+			}
 			if decErr != nil {
 				continue
 			}

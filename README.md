@@ -382,6 +382,45 @@ fingerprint is not yet checked against the SDP; that waits on an upstream
 diago change. `media=webrtc` and `srtp=` are exclusive, and benchmark runs
 do not support it.
 
+### Codecs, Opus and DTMF
+
+`codec=pcmu|pcma|opus` narrows what a participant offers to that codec plus
+`telephone-event`; without it the offer is diago's default list (PCMU,
+PCMA, telephone-event). Playback follows the negotiated codec: a WAV is
+encoded to PCMU or PCMA as negotiated, and an Opus endpoint plays a
+pre-encoded Ogg Opus file once (`@media.play UAC=audio/tone-1khz.opus`,
+each packet paced by its own duration, payload type from the answer;
+`@media.play_count` repeats it). A WAV on an Opus call or an Opus file on
+a G.711 call is refused. What arrives as Opus is counted, not decoded: on
+that leg only packet-based checks such as `ssrc_stable` apply, and its
+recording is not compared. The far end's G.711 recording is compared with
+the WAV rendition beside the Opus file (`audio/tone-1khz.wav`), so the tone
+still has to arrive.
+
+`@media.dtmf <participant>=<digits>` sends the digits as RFC 4733
+telephone-events after that side's playback (five updates and three end
+packets per digit, a 100 ms event over 160 ms of packets, on the audio
+SSRC, with the payload type the peer announced for `telephone-event/8000`;
+a peer that announced none makes the step fail). The receiving side asserts
+them with the `dtmf=<digits>` property, which compares the completed events
+(end packet seen) as a digit string in order and needs no `@media.verify`:
+the asserting side records on its own to read the stream.
+
+```
+%% @media sendrecv 4s
+%% @media.play UAC=audio/tone-440.wav
+%% @media.play UAS=audio/tone-880.wav
+%% @media.dtmf UAC=1234*#
+%% @media.verify both
+%% @assert.media UAS dtmf=1234*#
+```
+
+With per-side `@media.play` files, `@media.verify both` compares each
+side's recording with the tone the other side played (best cross-correlation
+over a half-second lag window, so packet loss and start offsets do not
+score a tone by its phase). Playing a different tone per side, as above,
+is what proves the DUT bridged the legs rather than looping each one back.
+
 ## Test syntax
 
 ### Test-level annotations
@@ -443,7 +482,8 @@ rather than the scenario file.
 | `@assert.body.parts` | `count 2` | Assert total part count |
 | `@assert.body.part` | `application/pidf+xml contains civicAddress` | Assert on a part, selected by content type |
 | `@media` | `sendrecv 3s` | RTP direction and duration |
-| `@media.play` | `audio/reference.wav` | WAV file to play |
+| `@media.play` | `audio/reference.wav`, `UAC=audio/tone-440.wav` | WAV (or Ogg Opus) file to play, optionally per participant |
+| `@media.dtmf` | `UAC=1234*#` | RFC 4733 digits to send after playback |
 | `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both` |
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
 
@@ -489,7 +529,8 @@ pkg/assert/        Assertion evaluation (header, SDP, TLS, body)
 pkg/dialog/        Multi-dialog state machine
 pkg/generate/      Number generation (patterns, file pools)
 pkg/report/        Markdown report rendering
-pkg/audio/         PCM audio comparison
+pkg/audio/         PCM audio comparison, Ogg Opus demuxing
+pkg/webrtc/        ICE transport, RTP/RTCP demux and WebRTC SDP for media=webrtc
 pkg/variables/     {variable} resolution
 pkg/setup/         Setup/teardown interface
 ```

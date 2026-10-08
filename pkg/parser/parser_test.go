@@ -406,6 +406,56 @@ func TestParseWSSParticipant(t *testing.T) {
 	}
 }
 
+func TestParseMediaDTMFAndCodec(t *testing.T) {
+	input := `sequenceDiagram
+  %% @name dtmf
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp codec=opus
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  %% @media sendrecv 3s
+  %% @media.play UAC=audio/tone-440.wav
+  %% @media.dtmf UAC=12*#
+  %% @media.dtmf garbage
+  %% @assert.media UAS dtmf=12*#
+  Note over UAC,UAS: media
+`
+	td, err := Parse(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if uac := findParticipant(td, "UAC"); uac == nil || uac.Codec != "opus" {
+		t.Fatalf("UAC codec: got %v", uac)
+	}
+	var media *types.Step
+	for i := range td.Steps {
+		if td.Steps[i].Type == types.StepTypeMedia {
+			media = &td.Steps[i]
+		}
+	}
+	if media == nil || media.Media == nil {
+		t.Fatal("no media step")
+	}
+	if got := media.Media.DTMF["UAC"]; got != "12*#" {
+		t.Fatalf("DTMF: got %q", got)
+	}
+	if len(media.Media.DTMF) != 1 {
+		t.Fatalf("malformed @media.dtmf must be dropped, got %v", media.Media.DTMF)
+	}
+	found := false
+	for _, a := range media.Media.Assertions {
+		if a.Participant == "UAS" && a.Properties["dtmf"] == "12*#" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("dtmf property not parsed: %+v", media.Media.Assertions)
+	}
+}
+
 func TestParseDialogAnnotation(t *testing.T) {
 	input := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp

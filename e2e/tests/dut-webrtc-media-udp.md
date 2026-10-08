@@ -31,8 +31,8 @@ sequenceDiagram
   DUT->>UAS: ACK
 
   %% @media sendrecv 3s
-  %% @media.play UAC=audio/reference.wav
-  %% @media.play UAS=audio/reference.wav
+  %% @media.play UAC=audio/tone-440.wav
+  %% @media.play UAS=audio/tone-880.wav
   %% @media.verify both
   %% @assert.media UAC srtp=dtls
   %% @assert.media UAC ice=connected

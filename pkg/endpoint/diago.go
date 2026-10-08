@@ -771,6 +771,13 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		d.currentCall.mediaSess = mediaSess
 	}
 
+	// codec= narrows the offer; the default list stays diago's.
+	if codecs, cerr := codecsFor(cfg.Codec); cerr != nil {
+		return fmt.Errorf("diago %q: %w", d.name, cerr)
+	} else if codecs != nil {
+		d.currentCall.mediaSess.Codecs = codecs
+	}
+
 	// Configure SDES-SRTP if requested.
 	if cfg.SRTP == "sdes" {
 		d.currentCall.mediaSess.SecureRTP = 1
@@ -988,6 +995,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 					c.mu.Lock()
 					c.negotiatedSDP = body
 					c.mu.Unlock()
+					applyPeerTelephoneEvent(c, body)
 				}
 			}
 		}
@@ -1302,6 +1310,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 						ackOwner.mu.Lock()
 						ackOwner.negotiatedSDP = body
 						ackOwner.mu.Unlock()
+						applyPeerTelephoneEvent(ackOwner, body)
 					}
 				}
 			}
@@ -3823,6 +3832,7 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 					c.mu.Lock()
 					c.negotiatedSDP = body
 					c.mu.Unlock()
+					applyPeerTelephoneEvent(c, body)
 					// We offered: controlling agent, DTLS server.
 					d.startWebRTC(c, body, true)
 				}
@@ -4199,24 +4209,11 @@ func (d *Diago) RTPReady() bool {
 // generation is enabled, this starves the CN goroutine for the duration
 // of playback — guaranteeing no CN packet interleaves an audio frame.
 func (d *Diago) PlayAudio(ctx context.Context, file string) error {
-	if err := d.awaitWebRTC(ctx, d.currentCall); err != nil {
-		return err
-	}
-	d.currentCall.mu.Lock()
-	w := d.currentCall.rtpWriter
-	mediaOff := d.currentCall.mediaSess == nil
-	d.currentCall.mu.Unlock()
-	if mediaOff {
-		return fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
-	}
-	if w == nil {
-		return fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
-	}
-
-	d.currentCall.sendMu.Lock()
-	defer d.currentCall.sendMu.Unlock()
-	return playWAVToRTP(ctx, file, w)
+	return d.playAudio(ctx, d.currentCall, file)
 }
+
+// NegotiatedCodec implements Endpoint.
+func (d *Diago) NegotiatedCodec() string { return negotiatedCodec(d.currentCall) }
 
 // RecordAudio starts recording incoming RTP to a WAV file. The recording runs
 // in a background goroutine and must be stopped with StopRecording.
