@@ -3,16 +3,28 @@ package media
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-// dtmfDigits maps RFC 4733 event codes to their characters.
-const dtmfDigits = "0123456789*#ABCD"
+// DTMFDigits maps RFC 4733 event codes 0-15 to their characters: the
+// alphabet a scenario may dial and assert.
+const DTMFDigits = "0123456789*#ABCD"
+
+// DTMFCode returns the RFC 4733 event code for a digit.
+func DTMFCode(ch rune) (uint8, bool) {
+	i := strings.IndexRune(DTMFDigits, ch)
+	if i < 0 {
+		return 0, false
+	}
+	return uint8(i), true //nolint:gosec // i < 16
+}
 
 // DTMFString renders the received telephone-events as the digit string the
-// sender dialled, in start-timestamp order. One event per start timestamp
+// sender dialled: grouped by sender (SSRC), each sender's events in
+// start-timestamp order. One event per start timestamp
 // (the collector merges an event's update and end packets), and only events
 // whose end packet arrived count: a digit whose end was lost is not a
 // received digit. A flash event (16) renders as "!".
@@ -31,8 +43,8 @@ func DTMFString(events []DTMFEvent) string {
 	})
 	out := make([]byte, 0, len(sorted))
 	for _, ev := range sorted {
-		if int(ev.Event) < len(dtmfDigits) {
-			out = append(out, dtmfDigits[ev.Event])
+		if int(ev.Event) < len(DTMFDigits) {
+			out = append(out, DTMFDigits[ev.Event])
 		} else {
 			out = append(out, '!')
 		}

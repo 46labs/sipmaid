@@ -548,3 +548,12 @@ func ParseStatusCode(label string) int {
 	}
 	return code
 }
+
+// SIP transport names a participant's `transport=` may carry.
+const (
+	TransportUDP = "udp"
+	TransportTCP = "tcp"
+	TransportTLS = "tls"
+	TransportWS  = "ws"
+	TransportWSS = "wss"
+)

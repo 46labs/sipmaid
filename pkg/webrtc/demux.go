@@ -23,9 +23,8 @@ type demux struct {
 	rtp   *side
 	rtcp  *side
 
-	mu       sync.Mutex
-	conn     net.Conn
-	attached chan struct{}
+	mu   sync.Mutex
+	conn net.Conn
 
 	closed    chan struct{}
 	closeOnce sync.Once
@@ -49,16 +48,18 @@ type side struct {
 	// changed is closed and replaced whenever the deadline moves, so a
 	// blocked ReadFrom re-arms its timer.
 	changed chan struct{}
+	// writeDeadline is handed to the ICE connection once attached; both
+	// sides write through that one connection, so it applies to both.
+	writeDeadline time.Time
 }
 
 const sideBuffer = 256
 
 func newDemux(local net.Addr, onClose func()) *demux {
 	d := &demux{
-		local:    local,
-		attached: make(chan struct{}),
-		closed:   make(chan struct{}),
-		onClose:  onClose,
+		local:   local,
+		closed:  make(chan struct{}),
+		onClose: onClose,
 	}
 	d.rtp = &side{d: d, pkts: make(chan packet, sideBuffer), changed: make(chan struct{})}
 	d.rtcp = &side{d: d, pkts: make(chan packet, sideBuffer), changed: make(chan struct{})}
@@ -74,7 +75,14 @@ func (d *demux) attach(conn net.Conn) {
 		return
 	}
 	d.conn = conn
-	close(d.attached)
+	for _, s := range []*side{d.rtp, d.rtcp} {
+		s.mu.Lock()
+		wd := s.writeDeadline
+		s.mu.Unlock()
+		if !wd.IsZero() {
+			_ = conn.SetWriteDeadline(wd)
+		}
+	}
 	go d.readLoop(conn)
 }
 
@@ -216,8 +224,19 @@ func (s *side) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
-// SetWriteDeadline is accepted and ignored: writes never block on the ICE
-// conn's buffer.
-func (s *side) SetWriteDeadline(time.Time) error { return nil }
+// SetWriteDeadline applies to the ICE connection once one is attached;
+// until then it is kept and applied at attach.
+func (s *side) SetWriteDeadline(t time.Time) error {
+	s.mu.Lock()
+	s.writeDeadline = t
+	s.mu.Unlock()
+	s.d.mu.Lock()
+	conn := s.d.conn
+	s.d.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+	return conn.SetWriteDeadline(t)
+}
 
 var _ net.PacketConn = (*side)(nil)

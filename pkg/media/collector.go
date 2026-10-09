@@ -274,8 +274,8 @@ func (c *Collector) recordDTMFLocked(ev DTMFEvent) {
 }
 
 // OnRTPWrite handles an outbound RTP packet.
-// It tracks SSRC, packet count, energy (ulaw only), and CN emission
-// (PT 13). Cluster 5 #5: CNSent latches true so cert assertions can
+// It tracks SSRC, packet count, energy (G.711 only), voiced packets of
+// other codecs, and CN emission (PT 13). Cluster 5 #5: CNSent latches true so cert assertions can
 // verify the local endpoint generated CN regardless of whether the
 // peer accepted it on the wire.
 func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {

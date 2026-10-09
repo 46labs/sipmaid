@@ -70,8 +70,8 @@ func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWr
 	}
 }
 
-// startRecordRTP reads incoming RTP packets, decodes G.711 ulaw to PCM16,
-// and writes to a WAV file. It runs in a background goroutine until the
+// startRecordRTP reads incoming RTP packets, decodes G.711 (PCMU or PCMA)
+// to PCM16 on the RTP clock (recordCursor), and writes to a WAV file. It runs in a background goroutine until the
 // returned cancel function is called, at which point the WAV header is
 // finalized and the file is closed.
 //

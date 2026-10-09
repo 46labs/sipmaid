@@ -25,7 +25,6 @@ type Transport struct {
 	local Local
 
 	state     atomic.Int32 // ice.ConnectionState
-	connected chan struct{}
 }
 
 const gatherTimeout = 5 * time.Second
@@ -36,7 +35,7 @@ const gatherTimeout = 5 * time.Second
 // address, replaces the candidate IP the way advertise_media replaces the
 // SDP connection address.
 func New(bindIP, advertiseIP net.IP) (t *Transport, err error) {
-	t = &Transport{connected: make(chan struct{})}
+	t = &Transport{}
 	defer func() {
 		if err != nil {
 			_ = t.Close()
@@ -64,6 +63,24 @@ func New(bindIP, advertiseIP net.IP) (t *Transport, err error) {
 	}
 	t.mux = ice.NewUDPMuxDefault(params)
 
+	if err = t.newAgent(bindIP, advertiseIP, wildcard); err != nil {
+		return nil, err
+	}
+	cands, err := t.gather()
+	if err != nil {
+		return nil, err
+	}
+	ufrag, pwd, err := t.agent.GetLocalUserCredentials()
+	if err != nil {
+		return nil, err
+	}
+	t.local = Local{Ufrag: ufrag, Pwd: pwd, Candidates: cands}
+	return t, nil
+}
+
+// newAgent builds the host-only ICE agent over the mux and wires its
+// connection state into t.
+func (t *Transport) newAgent(bindIP, advertiseIP net.IP, wildcard bool) error {
 	opts := []ice.AgentOption{
 		ice.WithUDPMux(t.mux),
 		ice.WithNetworkTypes([]ice.NetworkType{ice.NetworkTypeUDP4}),
@@ -76,31 +93,27 @@ func New(bindIP, advertiseIP net.IP) (t *Transport, err error) {
 	}
 	// advertise_media replaces the candidate address, on a wildcard bind
 	// as well: every enumerated interface then maps to the one external
-	// address, and the duplicates are dropped below.
+	// address, and the duplicates are dropped by gather.
 	if advertiseIP != nil && !advertiseIP.IsUnspecified() && !advertiseIP.Equal(bindIP) {
 		opts = append(opts, ice.WithAddressRewriteRules(ice.AddressRewriteRule{External: []string{advertiseIP.String()}}))
 	}
-	t.agent, err = ice.NewAgentWithOptions(opts...)
+	agent, err := ice.NewAgentWithOptions(opts...)
 	if err != nil {
-		return nil, fmt.Errorf("webrtc: ice agent: %w", err)
+		return fmt.Errorf("webrtc: ice agent: %w", err)
 	}
-	if err = t.agent.OnConnectionStateChange(func(s ice.ConnectionState) {
+	t.agent = agent
+	return t.agent.OnConnectionStateChange(func(s ice.ConnectionState) {
 		t.state.Store(int32(s))
-		if s == ice.ConnectionStateConnected || s == ice.ConnectionStateCompleted {
-			select {
-			case <-t.connected:
-			default:
-				close(t.connected)
-			}
-		}
-	}); err != nil {
-		return nil, err
-	}
+	})
+}
 
+// gather runs candidate gathering to completion and returns the distinct
+// host candidates, marshalled for the SDP.
+func (t *Transport) gather() ([]string, error) {
 	done := make(chan struct{})
 	var cands []string
 	seen := map[string]bool{}
-	if err = t.agent.OnCandidate(func(c ice.Candidate) {
+	if err := t.agent.OnCandidate(func(c ice.Candidate) {
 		if c == nil {
 			close(done)
 			return
@@ -112,7 +125,7 @@ func New(bindIP, advertiseIP net.IP) (t *Transport, err error) {
 	}); err != nil {
 		return nil, err
 	}
-	if err = t.agent.GatherCandidates(); err != nil {
+	if err := t.agent.GatherCandidates(); err != nil {
 		return nil, fmt.Errorf("webrtc: gather candidates: %w", err)
 	}
 	select {
@@ -123,12 +136,7 @@ func New(bindIP, advertiseIP net.IP) (t *Transport, err error) {
 	if len(cands) == 0 {
 		return nil, fmt.Errorf("webrtc: no host candidate on %s", t.sock.LocalAddr())
 	}
-	ufrag, pwd, err := t.agent.GetLocalUserCredentials()
-	if err != nil {
-		return nil, err
-	}
-	t.local = Local{Ufrag: ufrag, Pwd: pwd, Candidates: cands}
-	return t, nil
+	return cands, nil
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }

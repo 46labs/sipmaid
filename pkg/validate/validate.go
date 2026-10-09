@@ -123,7 +123,7 @@ func buildParticipantSet(td *types.TestDefinition) map[string]bool {
 // isTLSTransport reports whether a transport name carries TLS state the
 // @assert.tls rules can read: tls, or wss (SIP over secure WebSocket).
 func isTLSTransport(transport string) bool {
-	return transport == "tls" || transport == "wss"
+	return transport == types.TransportTLS || transport == types.TransportWSS
 }
 
 // checkTransports rejects an unknown transport, and `origin=` on anything
@@ -139,14 +139,14 @@ func checkTransports(td *types.TestDefinition) []Error {
 		}
 		transport := strings.ToLower(p.Transport)
 		switch transport {
-		case "", "udp", "tcp", "tls", "ws", "wss":
+		case "", types.TransportUDP, types.TransportTCP, types.TransportTLS, types.TransportWS, types.TransportWSS:
 		default:
 			errs = append(errs, Error{
 				Rule:    "transport_unknown",
 				Message: fmt.Sprintf("participant %q: unknown transport %q (udp, tcp, tls, ws, wss)", p.Name, p.Transport),
 			})
 		}
-		if p.Origin != "" && transport != "wss" {
+		if p.Origin != "" && transport != types.TransportWSS {
 			errs = append(errs, Error{
 				Rule:    "origin_requires_wss",
 				Message: fmt.Sprintf("participant %q: origin= needs transport=wss, got %q", p.Name, p.Transport),
@@ -210,7 +210,7 @@ func checkMediaDTMF(td *types.TestDefinition, participants map[string]bool) []Er
 					Message: fmt.Sprintf("step %d: @media.dtmf names %q, which is a DUT and sends nothing", i, name),
 				})
 			}
-			if digits == "" || strings.Trim(digits, "0123456789*#ABCD") != "" {
+			if digits == "" || strings.Trim(digits, mediapkg.DTMFDigits) != "" {
 				errs = append(errs, Error{
 					Rule:    "media_dtmf_digits",
 					Message: fmt.Sprintf("step %d: @media.dtmf %s=%q: digits are 0-9, *, # and A-D", i, name, digits),

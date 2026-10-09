@@ -11,6 +11,8 @@ import (
 
 	"github.com/emiago/diago/media"
 
+	sipmedia "github.com/46labs/sipmaid/pkg/media"
+
 	"github.com/46labs/sipmaid/pkg/audio"
 )
 
@@ -211,8 +213,8 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	for _, ch := range digits {
-		code := strings.IndexRune("0123456789*#ABCD", ch)
-		if code < 0 {
+		code, ok := sipmedia.DTMFCode(ch)
+		if !ok {
 			return fmt.Errorf("diago %q: not a DTMF digit %q", d.name, ch)
 		}
 		for i := 1; i <= dtmfUpdates+dtmfEnds; i++ {

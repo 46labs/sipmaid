@@ -289,7 +289,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 					// Expand "both" using the same fallback as property assertions.
 					checkParticipants := []string{ma.Participant}
 					if ma.Participant == "both" {
-						checkParticipants = r.expandBothParticipants(step)
+						checkParticipants = r.bothTargets(step)
 					}
 					for _, check := range ma.Checks {
 						if mediapkg.IsCrossLegCheck(check) {
@@ -792,7 +792,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		}
 		targets := []string{ma.Participant}
 		if ma.Participant == "both" {
-			targets = r.expandBothParticipants(step)
+			targets = r.bothTargets(step)
 		}
 		for _, name := range targets {
 			ep, ok := r.endpoints[name]
@@ -825,6 +825,9 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			_ = os.Remove(rj.file)
 		}
 	}
+	// Every exit discards: a successful run has already stopped, scored and
+	// removed its recordings, so the discard is then a no-op.
+	defer discardRecordings()
 	for i := range recordings {
 		recordings[i].file = fmt.Sprintf("/tmp/sipmaid-recording-%d-%d-%s.wav",
 			time.Now().UnixNano(), step.Index, recordings[i].name)
@@ -835,7 +838,6 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			})
 		}
 		if err != nil {
-			discardRecordings()
 			sr.Error = fmt.Errorf("start recording on %q: %w", recordings[i].name, err)
 			sr.Duration = time.Since(start)
 			return sr
@@ -949,7 +951,6 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		close(errCh)
 		for err := range errCh {
 			if err != nil {
-				discardRecordings()
 				sr.Error = err
 				sr.Duration = time.Since(start)
 				return sr
@@ -971,7 +972,6 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			continue
 		}
 		if err := ep.SendDTMF(ctx, digits); err != nil {
-			discardRecordings()
 			sr.Error = fmt.Errorf("dtmf on %q: %w", name, err)
 			sr.Duration = time.Since(start)
 			return sr
@@ -996,7 +996,6 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	for _, rj := range recordings {
 		recPath, err := rj.ep.StopRecording()
 		if err != nil {
-			discardRecordings()
 			sr.Error = fmt.Errorf("stop recording on %q: %w", rj.name, err)
 			sr.Duration = time.Since(start)
 			return sr
@@ -1067,23 +1066,22 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	return sr
 }
 
-// propertyTargets resolves "both" for a media property: the step's From and
-// To when a Note scoped them, else the active dialog's participants, else
-// every controlled endpoint. DUT participants are never targets.
-func (r *Runner) propertyTargets(step types.Step) []string {
+// bothTargets resolves "both" on a media step into controlled endpoint
+// names: the step's From and To when a Note scoped them, else the active
+// dialog's participants, else nothing. Collectors and recordings use this
+// as is, so an unscoped step with no dialog attaches nothing and its checks
+// fail visibly instead of quietly reading every endpoint. DUT participants
+// are never targets. The dialog's participants come from a map and are
+// sorted, so cross-leg labels do not flip between runs.
+func (r *Runner) bothTargets(step types.Step) []string {
 	targets := []string{step.From, step.To}
 	if step.From == "" || step.To == "" {
-		dialogName := r.dm.ActiveName()
-		if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
-			targets = nil
+		targets = nil
+		if participants, ok := r.dialogParticipants[r.dm.ActiveName()]; ok && len(participants) > 0 {
 			for name := range participants {
 				targets = append(targets, name)
 			}
-		} else {
-			targets = nil
-			for name := range r.endpoints {
-				targets = append(targets, name)
-			}
+			sort.Strings(targets)
 		}
 	}
 	var out []string
@@ -1092,6 +1090,23 @@ func (r *Runner) propertyTargets(step types.Step) []string {
 			out = append(out, p)
 		}
 	}
+	return out
+}
+
+// propertyTargets is bothTargets for property assertions and the DTMF wait:
+// a property reads endpoint state, which costs nothing, so an unscoped step
+// with no dialog covers every controlled endpoint rather than passing over
+// none. A step a Note scoped stays scoped, even to no controlled endpoint.
+func (r *Runner) propertyTargets(step types.Step) []string {
+	out := r.bothTargets(step)
+	if len(out) > 0 || (step.From != "" && step.To != "") {
+		return out
+	}
+	out = make([]string, 0, len(r.endpoints))
+	for name := range r.endpoints {
+		out = append(out, name)
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -1107,7 +1122,11 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 	}
 
 	if participant == "both" {
-		for _, p := range r.propertyTargets(step) {
+		targets := r.propertyTargets(step)
+		if len(targets) == 0 {
+			return assertpkg.Result{Rule: rule, Passed: false, Error: `no controlled participants for "both": scope the step with a Note or precede it with a dialog`}
+		}
+		for _, p := range targets {
 			ar := r.evaluateMediaPropertyForEndpoint(p, key, expected)
 			if !ar.Passed {
 				ar.Rule = rule
@@ -1625,39 +1644,6 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 	return stats
 }
 
-// expandBothParticipants resolves "both" into concrete controlled endpoint names.
-// Uses step.From/To if available, otherwise falls back to the active dialog's
-// known participants, and finally to all controlled endpoints.
-func (r *Runner) expandBothParticipants(step types.Step) []string {
-	if step.From != "" && step.To != "" {
-		var out []string
-		if _, ok := r.endpoints[step.From]; ok {
-			out = append(out, step.From)
-		}
-		if _, ok := r.endpoints[step.To]; ok {
-			out = append(out, step.To)
-		}
-		return out
-	}
-	// Unscoped: fall back to active dialog's controlled participants.
-	// Sort for determinism — without it the cross-leg matcher's
-	// Actual-string "A→B" / "B→A" labels flip between runs depending
-	// on map iteration order.
-	dialogName := r.dm.ActiveName()
-	if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
-		out := make([]string, 0, len(participants))
-		for name := range participants {
-			out = append(out, name)
-		}
-		sort.Strings(out)
-		return out
-	}
-	// No dialog participants known — return empty. This makes unscoped "both"
-	// on a media step with no prior SIP exchange produce zero collectors,
-	// resulting in visible assertion failures rather than silent over-selection.
-	return nil
-}
-
 // dtmfSettle bounds how long a step waits for asserted digits after sending
 // them. A relay that regenerates RFC 4733 events paces them itself (FreeSWITCH
 // sends each digit over about a quarter second), so the far end is still
@@ -1709,7 +1695,7 @@ func (r *Runner) mediaParticipants(step types.Step) []string {
 				continue // no checks and no dtmf property — no collector needed
 			}
 			if ma.Participant == "both" {
-				for _, name := range r.expandBothParticipants(step) {
+				for _, name := range r.bothTargets(step) {
 					seen[name] = true
 				}
 			} else if ma.Participant != "" {

@@ -90,8 +90,17 @@ func Decorate(sdp []byte, l Local) ([]byte, error) {
 // but only the first audio section counts: diago negotiates that one, and
 // attributes of another section must not stand in for its missing ones.
 func ParseRemote(sdp []byte) (Remote, error) {
+	r := scanRemote(sdp)
+	if err := r.validate(); err != nil {
+		return Remote{}, err
+	}
+	return r, nil
+}
+
+// scanRemote collects the WebRTC attributes from the session section and
+// the first audio section.
+func scanRemote(sdp []byte) Remote {
 	var r Remote
-	var missing []string
 	inSession, inAudio, audioSeen := true, false, false
 	for _, line := range splitLines(sdp) {
 		if strings.HasPrefix(line, "m=") {
@@ -125,6 +134,12 @@ func ParseRemote(sdp []byte) (Remote, error) {
 			r.RTCPMux = true
 		}
 	}
+	return r
+}
+
+// validate reports what a WebRTC description needs and the SDP lacked.
+func (r Remote) validate() error {
+	var missing []string
 	if r.Ufrag == "" {
 		missing = append(missing, "a=ice-ufrag")
 	}
@@ -138,20 +153,27 @@ func ParseRemote(sdp []byte) (Remote, error) {
 		missing = append(missing, "a=fingerprint (SHA-256)")
 	}
 	switch r.Setup {
-	case "actpass", "active", "passive":
+	case SetupActpass, SetupActive, SetupPassive:
 	case "":
 		missing = append(missing, "a=setup")
 	default:
-		return Remote{}, fmt.Errorf("webrtc: unknown a=setup value %q", r.Setup)
+		return fmt.Errorf("webrtc: unknown a=setup value %q", r.Setup)
 	}
 	if !r.RTCPMux {
 		missing = append(missing, "a=rtcp-mux")
 	}
 	if len(missing) > 0 {
-		return Remote{}, fmt.Errorf("webrtc: remote SDP is not a WebRTC description, missing %s", strings.Join(missing, ", "))
+		return fmt.Errorf("webrtc: remote SDP is not a WebRTC description, missing %s", strings.Join(missing, ", "))
 	}
-	return r, nil
+	return nil
 }
+
+// DTLS setup roles (RFC 8842 §5.5), as carried in a=setup.
+const (
+	SetupActpass = "actpass"
+	SetupActive  = "active"
+	SetupPassive = "passive"
+)
 
 func splitLines(sdp []byte) []string {
 	s := strings.TrimRight(string(sdp), "\r\n")

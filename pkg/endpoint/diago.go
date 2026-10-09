@@ -967,40 +967,22 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				// assertion replay as before, since no apply is attempted.
 				applied := !applyToSession
 				if applyToSession {
-					c.mediaMu.Lock()
-					err := c.mediaSess.RemoteSDP(body)
-					c.mediaMu.Unlock()
-					if err != nil {
-						// Deliberately NOT resetting the media
-						// session here. RemoteSDP is not
-						// transactional in diago v0.28 — it can set
-						// Raddr before returning an error — but the
-						// error does not reliably mean "unusable":
-						// an RTP/SAVP offer returns "no context is
-						// created" while the session remains
-						// perfectly usable once the SRTP context is
-						// built, which is how SDES-SRTP calls work
-						// today (TestDiagoSDESSRTP arms RTP after
-						// exactly this error). Discarding Raddr
-						// breaks them. The negotiated-state gate
-						// below is the part that matters: a body the
-						// session refused must not be reported as
-						// negotiated.
+					// We answer: controlled agent, DTLS client. On an
+					// error the media session is deliberately NOT reset.
+					// RemoteSDP is not transactional in diago v0.28 — it
+					// can set Raddr before returning an error — but the
+					// error does not reliably mean "unusable": an RTP/SAVP
+					// offer returns "no context is created" while the
+					// session remains usable once the SRTP context is
+					// built, which is how SDES-SRTP calls work today
+					// (TestDiagoSDESSRTP arms RTP after exactly this
+					// error). The negotiated-state gate below is the part
+					// that matters: a body the session refused must not
+					// be reported as negotiated.
+					if err := d.applyRemoteSDP(c, body, true, false); err != nil {
 						log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
-						if c.webrtc != nil {
-							c.webrtc.fail(err)
-						}
 					} else {
 						applied = true
-						// The peer's telephone-event type goes in before
-						// anything can start RTP: startWebRTC's handshake
-						// goroutine ends in initRTP, and re-INVITE bodies
-						// (never applied) must not touch a live codec list.
-						applyPeerTelephoneEvent(c, body)
-						// We answer: controlled agent, DTLS client.
-						// Checks start now so the offerer's STUN finds
-						// us as soon as the answer reaches it.
-						d.startWebRTC(c, body, false)
 					}
 				}
 				if applied {
@@ -1312,16 +1294,14 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			if body := sdpFromMessage(req.ContentType(), req.Body()); len(body) > 0 {
 				role := applyInboundSDPRole(ackDialog, DirectionInbound, "ACK", 0, body)
 				if role == SDPRoleAnswer && ackOwner.mediaSess != nil {
-					ackOwner.mediaMu.Lock()
-					err := ackOwner.mediaSess.RemoteSDP(body)
-					ackOwner.mediaMu.Unlock()
-					if err != nil {
+					// No WebRTC leg starts here: a delayed offer on a
+					// browser leg is out of scope (see the spec).
+					if err := d.applyRemoteSDP(ackOwner, body, false, false); err != nil {
 						log.Printf("diago %q: parse remote SDP from ACK: %v", d.name, err)
 					} else {
 						ackOwner.mu.Lock()
 						ackOwner.negotiatedSDP = body
 						ackOwner.mu.Unlock()
-						applyPeerTelephoneEvent(ackOwner, body)
 					}
 				}
 			}
@@ -1382,36 +1362,9 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}),
 	)
 
-	if isSecureTransport(transport) {
-		// TLS listener on every TLS-configured endpoint, regardless of
-		// whether this endpoint primarily dials or accepts. This matches
-		// UDP/TCP behavior (the else branch below also listens unconditionally)
-		// and is required because in SIP a "UAC" can still receive in-dialog
-		// requests (BYE, re-INVITE) on its bind port.
-		//
-		// sipgo names the WSS listener "ws" plus a TLS config.
-		network := "tcp"
-		if transport == "wss" {
-			network = "ws"
-		}
-		go func() {
-			defer close(d.listenDone)
-			if err := d.server.ListenAndServeTLS(srvCtx, network, cfg.Bind, d.inboundTLSConfig); err != nil {
-				if srvCtx.Err() == nil {
-					log.Printf("diago %q: TLS ListenAndServeTLS error: %v", d.name, err)
-				}
-			}
-		}()
-	} else {
-		go func() {
-			defer close(d.listenDone)
-			if err := d.server.ListenAndServe(srvCtx, transport, cfg.Bind); err != nil {
-				if srvCtx.Err() == nil {
-					log.Printf("diago %q: ListenAndServe error: %v", d.name, err)
-				}
-			}
-		}()
-	}
+	// Every endpoint listens, whichever role it plays: in SIP a "UAC" still
+	// receives in-dialog requests (BYE, re-INVITE) on its bind port.
+	go d.serve(srvCtx, transport, cfg.Bind)
 
 	// Wait for the server to be ready or the context to be cancelled.
 	select {
@@ -1489,7 +1442,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		sipgo.WithClientPort(d.advPort),
 		sipgo.WithClientConnectionAddr(clientAddr),
 	}
-	if transport == "wss" {
+	if transport == types.TransportWSS {
 		// The wss client sets each request's local address itself (see
 		// pinTransport), which sipgo's connection address option would
 		// overwrite. The first request dials from host with an ephemeral
@@ -1845,14 +1798,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			wantSDP = false
 		}
 		if c.mediaSess != nil && wantSDP {
-			c.mediaMu.Lock()
-			generatedSDP = c.mediaSess.LocalSDP()
-			c.mediaMu.Unlock()
-			generatedSDP = d.advertiseSDPOrigin(generatedSDP)
-			if step.SDP != nil {
-				generatedSDP = applySDP(generatedSDP, step.SDP)
-			}
-			generatedSDP, err = d.decorateWebRTC(c, generatedSDP)
+			generatedSDP, err = d.buildLocalSDP(c, step)
 			if err != nil {
 				return err
 			}
@@ -3180,15 +3126,8 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			if step.SDP.DelayedSDP() {
 				break
 			}
-			c.mediaMu.Lock()
-			sdpBody = c.mediaSess.LocalSDP()
-			c.mediaMu.Unlock()
-			sdpBody = d.advertiseSDPOrigin(sdpBody)
-			if step.SDP != nil {
-				sdpBody = applySDP(sdpBody, step.SDP)
-			}
 			var derr error
-			if sdpBody, derr = d.decorateWebRTC(c, sdpBody); derr != nil {
+			if sdpBody, derr = d.buildLocalSDP(c, step); derr != nil {
 				return derr
 			}
 		case SDPRoleInvalid:
@@ -3841,21 +3780,13 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 			// is latched below, not applied, while the handshake runs.
 			webrtcStarted := c.webrtc != nil && c.webrtc.isStarted()
 			if isInviteResponse && preInitRTP && len(body) > 0 && !webrtcStarted {
-				c.mediaMu.Lock()
-				err := c.mediaSess.RemoteSDP(body)
-				c.mediaMu.Unlock()
-				if err != nil {
+				// We offered: controlling agent, DTLS server.
+				if err := d.applyRemoteSDP(c, body, true, true); err != nil {
 					log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
-					if c.webrtc != nil {
-						c.webrtc.fail(err)
-					}
 				} else {
 					c.mu.Lock()
 					c.negotiatedSDP = body
 					c.mu.Unlock()
-					applyPeerTelephoneEvent(c, body)
-					// We offered: controlling agent, DTLS server.
-					d.startWebRTC(c, body, true)
 				}
 			} else if len(body) > 0 {
 				// Capture the body for assertion replay without
@@ -5071,12 +5002,68 @@ func digestHeaderValue(challenge, method, uri, user, pass, cnonce string, body [
 // isSecureTransport reports whether the transport runs over TLS: tls, or wss
 // (SIP over secure WebSocket, RFC 7118).
 func isSecureTransport(transport string) bool {
-	return transport == "tls" || transport == "wss"
+	return transport == types.TransportTLS || transport == types.TransportWSS
+}
+
+// serve runs the SIP listener for the transport until ctx ends and closes
+// listenDone. TLS and wss listeners take the inbound TLS config; sipgo names
+// the wss listener "ws" plus that config.
+func (d *Diago) serve(ctx context.Context, transport, bind string) {
+	defer close(d.listenDone)
+	var err error
+	switch {
+	case transport == types.TransportWSS:
+		err = d.server.ListenAndServeTLS(ctx, types.TransportWS, bind, d.inboundTLSConfig)
+	case isSecureTransport(transport):
+		err = d.server.ListenAndServeTLS(ctx, types.TransportTCP, bind, d.inboundTLSConfig)
+	default:
+		err = d.server.ListenAndServe(ctx, transport, bind)
+	}
+	if err != nil && ctx.Err() == nil {
+		log.Printf("diago %q: %s listener: %v", d.name, transport, err)
+	}
+}
+
+// buildLocalSDP renders the call's description for the wire: diago's local
+// SDP with the advertised origin, the step's `@sdp` edits, and for a WebRTC
+// leg the ICE, DTLS and rtcp-mux attributes.
+func (d *Diago) buildLocalSDP(c *call, step types.Step) ([]byte, error) {
+	c.mediaMu.Lock()
+	body := c.mediaSess.LocalSDP()
+	c.mediaMu.Unlock()
+	body = d.advertiseSDPOrigin(body)
+	if step.SDP != nil {
+		body = applySDP(body, step.SDP)
+	}
+	return d.decorateWebRTC(c, body)
+}
+
+// applyRemoteSDP hands the peer's SDP to the call's media session. On
+// success the peer's telephone-event type goes in before anything can start
+// RTP and, when startLeg is set and the call has a WebRTC leg, connectivity
+// checks begin (controlling when this endpoint offered). On failure a WebRTC
+// leg is failed; the media session is left as diago set it, which the
+// callers explain.
+func (d *Diago) applyRemoteSDP(c *call, body []byte, startLeg, controlling bool) error {
+	c.mediaMu.Lock()
+	err := c.mediaSess.RemoteSDP(body)
+	c.mediaMu.Unlock()
+	if err != nil {
+		if c.webrtc != nil {
+			c.webrtc.fail(err)
+		}
+		return err
+	}
+	applyPeerTelephoneEvent(c, body)
+	if startLeg {
+		d.startWebRTC(c, body, controlling)
+	}
+	return nil
 }
 
 // isWebSocketTransport reports whether the transport is ws or wss.
 func isWebSocketTransport(transport string) bool {
-	return transport == "ws" || transport == "wss"
+	return transport == types.TransportWS || transport == types.TransportWSS
 }
 
 // wsDialerMu serialises every sipgo.NewUA call, because the WebSocket
@@ -5092,7 +5079,7 @@ var wsDialerMu sync.Mutex
 func newUserAgent(transport, origin string, opts ...sipgo.UserAgentOption) (*sipgo.UserAgent, error) {
 	wsDialerMu.Lock()
 	defer wsDialerMu.Unlock()
-	if transport == "wss" && origin != "" {
+	if transport == types.TransportWSS && origin != "" {
 		prev := ws.DefaultDialer.Header
 		ws.DefaultDialer.Header = ws.HandshakeHeaderHTTP(http.Header{"Origin": {origin}})
 		defer func() { ws.DefaultDialer.Header = prev }()
@@ -5122,7 +5109,7 @@ func (d *Diago) pinTransport(req *sip.Request) {
 		return
 	}
 	req.SetTransport(strings.ToUpper(t))
-	if t == "wss" {
+	if t == types.TransportWSS {
 		req.Laddr = d.wssRequestLaddr()
 	}
 }
@@ -5151,7 +5138,7 @@ func (d *Diago) wssRequestLaddr() sip.Addr {
 		if key == "" {
 			return nil
 		}
-		conn, err := tl.GetConnection("wss", key)
+		conn, err := tl.GetConnection(types.TransportWSS, key)
 		if err != nil || conn == nil {
 			return nil
 		}

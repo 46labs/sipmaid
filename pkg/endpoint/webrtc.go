@@ -113,9 +113,9 @@ func (d *Diago) newWebRTCMediaSession(bindIP, advertiseIP net.IP) (*media.MediaS
 		// is, when this SDP answers.
 		SDPSetupRole: func(answering bool) string {
 			if answering {
-				return "active"
+				return webrtc.SetupActive
 			}
-			return "actpass"
+			return webrtc.SetupActpass
 		},
 	}
 	return sess, &webrtcLeg{transport: tr, done: make(chan struct{})}, nil

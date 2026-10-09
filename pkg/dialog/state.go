@@ -846,8 +846,7 @@ func (s *State) EnsureLocalTag(gen func() string) string {
 // Challenge is a 401 or 407 the peer sent for a request on this dialog,
 // held until the next request for that method answers it (RFC 3261 §22).
 type Challenge struct {
-	Method string
-	Proxy  bool   // 407 with Proxy-Authenticate, else 401 with WWW-Authenticate
+	Proxy bool   // 407 with Proxy-Authenticate, else 401 with WWW-Authenticate
 	Value  string // the *-Authenticate header value
 }
 
@@ -859,7 +858,7 @@ func (s *State) SetChallenge(method string, proxy bool, value string) {
 	if s.challenges == nil {
 		s.challenges = make(map[string]Challenge)
 	}
-	s.challenges[method] = Challenge{Method: method, Proxy: proxy, Value: value}
+	s.challenges[method] = Challenge{Proxy: proxy, Value: value}
 }
 
 // TakeChallenge returns and clears the pending challenge for method.
