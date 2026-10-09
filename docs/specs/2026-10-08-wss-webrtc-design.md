@@ -567,6 +567,14 @@ telephone-event fully supported).
   the digits go out the step waits for every asserted `dtmf=` string, up to
   five seconds and never past the step timeout (`awaitDTMF`); the
   assertions still decide the outcome. A-law legs now carry energy too.
+- A PCMU run under host load scored 0.42 on the browser leg with five of
+  seventy-five packets lost. The recorder wrote payloads in arrival order,
+  so every lost packet shifted the phase of all that followed: offline,
+  five packets removed from the tone score 0.27 against itself, the same
+  five as silence 0.97. The recorder now keeps the RTP clock
+  (`recordCursor`): silence for a gap (lost packets, or the span a
+  telephone-event occupies), late and duplicate packets skipped, a fresh
+  timeline on an SSRC change or a jump past one second.
 
 ## Decisions
 

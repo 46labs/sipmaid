@@ -103,6 +103,10 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter,
 		// PCM16 is 2x the size of ulaw data.
 		pcmBuf := make([]byte, 3000)
 		var pkt rtp.Packet
+		// Silence for gaps on the RTP clock (see recordCursor), 160
+		// samples per write.
+		silence := make([]byte, 320)
+		var cursor recordCursor
 
 		for {
 			if recCtx.Err() != nil {
@@ -153,6 +157,17 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter,
 			}
 			if decErr != nil {
 				continue
+			}
+			fill, skip := cursor.advance(pkt.SSRC, pkt.Timestamp, decoded/2)
+			if skip {
+				continue
+			}
+			for fill > 0 {
+				n := min(fill, len(silence)/2)
+				if _, err := wavWriter.Write(silence[:n*2]); err != nil {
+					return
+				}
+				fill -= n
 			}
 			if decoded > 0 {
 				if _, err := wavWriter.Write(pcmBuf[:decoded]); err != nil {
