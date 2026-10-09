@@ -454,3 +454,49 @@ func TestOnRTPRead_NonUlaw_PT_Ignored(t *testing.T) {
 	stats := c.Stats()
 	assert.Equal(t, 1, stats.PacketsRecv)
 }
+
+// TestOnRTP_VoicedOpaque pins how packets of codecs the collector cannot
+// decode count as sound: an Opus frame of a tone does, a DTX-sized frame, a
+// telephone-event and comfort noise do not, and G.711 keeps using energy.
+func TestOnRTP_VoicedOpaque(t *testing.T) {
+	opus := make([]byte, 60)
+	for i := range opus {
+		opus[i] = byte(i)
+	}
+	cases := []struct {
+		name    string
+		pt      uint8
+		payload []byte
+		voiced  int
+	}{
+		{"opus tone", 111, opus, 1},
+		{"opus dtx", 111, []byte{0xfc, 0xff, 0xfe}, 0},
+		{"telephone-event", 101, []byte{5, 0x8a, 0x03, 0x20}, 0},
+		{"comfort noise", 13, make([]byte, 20), 0},
+		{"ulaw", 0, ulawMidTone(160), 0},
+		{"alaw", 8, make([]byte, 160), 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := media.New("alice")
+			pkt := makeRTPPacket(1, tc.pt, tc.payload)
+			c.OnRTPRead(pkt, time.Now())
+			c.OnRTPWrite(pkt, time.Now())
+			stats := c.Stats()
+			assert.Equal(t, tc.voiced, stats.VoicedRecv, "VoicedRecv")
+			assert.Equal(t, tc.voiced, stats.VoicedSent, "VoicedSent")
+		})
+	}
+}
+
+// TestOnRTPRead_EnergyAlaw pins that A-law carries energy like µ-law.
+func TestOnRTPRead_EnergyAlaw(t *testing.T) {
+	c := media.New("alice")
+	// A-law 0x2A decodes to a mid-level sample.
+	payload := make([]byte, 160)
+	for i := range payload {
+		payload[i] = 0x2A
+	}
+	c.OnRTPRead(makeRTPPacket(1, 8, payload), time.Now())
+	assert.Greater(t, c.Stats().EnergyRecv, 10.0)
+}

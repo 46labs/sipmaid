@@ -67,7 +67,17 @@ type Stats struct {
 	RTCPSourcesSent map[uint32]int
 	EnergyRecv      float64
 	EnergySent      float64
-	CNDetected      bool
+	// VoicedRecv / VoicedSent count packets of a codec the collector cannot
+	// decode (Opus, for one) whose payload is larger than a silence or DTX
+	// frame. Energy stays zero for those codecs; this is the evidence that
+	// sound flowed.
+	VoicedRecv int
+	VoicedSent int
+	// OpaqueCodec is set by the runner when the leg negotiated a codec other
+	// than G.711, so that VoicedRecv / VoicedSent may stand in for energy. A
+	// G.711 leg on a dynamic payload type keeps the energy requirement.
+	OpaqueCodec bool
+	CNDetected  bool
 	// CNSent is true when this endpoint ATTEMPTED to emit at least one
 	// RFC 3389 Comfort Noise (PT 13) RTP packet. It is set by
 	// Collector.OnRTPWrite, which (per endpoint.RTPObserver semantics)

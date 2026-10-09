@@ -11,10 +11,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"runtime"
 	"strconv"
@@ -26,6 +28,8 @@ import (
 	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
+	"github.com/gobwas/ws"
+	"github.com/icholy/digest"
 	"github.com/pion/rtcp"
 	"github.com/pion/srtp/v3"
 	"golang.org/x/sync/singleflight"
@@ -77,6 +81,13 @@ type Diago struct {
 	ua     *sipgo.UserAgent
 	client *sipgo.Client
 	server *sipgo.Server
+
+	// wssLaddr is the address a wss request dials from when the endpoint
+	// holds no WebSocket (host, ephemeral port); wssConnKey is the live
+	// WebSocket's local address once one exists. See wssRequestLaddr.
+	// Guarded by mu.
+	wssLaddr   sip.Addr
+	wssConnKey string
 
 	resolveTargetFn func(string) string
 	hostOverrides   map[string]string // hostname -> IP for DNS bypass
@@ -745,15 +756,34 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// "0.0.0.0:5060" — but net.ParseIP("") is nil and diago rejects a nil
 	// local address, so the two spellings of one intent behaved differently.
 	d.mediaIP = bindMediaIP(host)
-	mediaSess, err := media.NewMediaSession(d.mediaIP, 0)
-	if err != nil {
-		return fmt.Errorf("diago %q: create media session: %w", d.name, err)
+	if strings.EqualFold(cfg.Media, "webrtc") {
+		// Browser-style media: ICE over one UDP socket, DTLS-SRTP keyed by
+		// diago, RTP and RTCP multiplexed. The MediaSession rides the ICE
+		// transport's conns instead of sockets of its own.
+		mediaSess, leg, err := d.newWebRTCMediaSession(d.mediaIP, d.advMediaIP)
+		if err != nil {
+			return fmt.Errorf("diago %q: create webrtc media session: %w", d.name, err)
+		}
+		d.currentCall.mediaSess = mediaSess
+		d.currentCall.webrtc = leg
+	} else {
+		mediaSess, err := media.NewMediaSession(d.mediaIP, 0)
+		if err != nil {
+			return fmt.Errorf("diago %q: create media session: %w", d.name, err)
+		}
+		// The socket bound the bind IP above; the SDP must carry the advertised
+		// one. ExternalIP drives the c= line (diago media_session.go); the o=
+		// line is rewritten in advertiseSDPOrigin on the way out.
+		mediaSess.ExternalIP = d.advMediaIP
+		d.currentCall.mediaSess = mediaSess
 	}
-	// The socket bound the bind IP above; the SDP must carry the advertised
-	// one. ExternalIP drives the c= line (diago media_session.go); the o=
-	// line is rewritten in advertiseSDPOrigin on the way out.
-	mediaSess.ExternalIP = d.advMediaIP
-	d.currentCall.mediaSess = mediaSess
+
+	// codec= narrows the offer; the default list stays diago's.
+	if codecs, cerr := codecsFor(cfg.Codec); cerr != nil {
+		return fmt.Errorf("diago %q: %w", d.name, cerr)
+	} else if codecs != nil {
+		d.currentCall.mediaSess.Codecs = codecs
+	}
 
 	// Configure SDES-SRTP if requested.
 	if cfg.SRTP == "sdes" {
@@ -773,7 +803,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 
 	// Create UserAgent
 	uaOpts := []sipgo.UserAgentOption{sipgo.WithUserAgentHostname(d.advHost)}
-	if transport == "tls" {
+	if isSecureTransport(transport) {
 		// Outbound config — used by the SIP client when this endpoint dials
 		// a remote TLS peer. Its VerifyConnection writes to lastSentTLSState
 		// because, semantically, this is the handshake "we sent" the
@@ -823,7 +853,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		uaOpts = append(uaOpts, sipgo.WithUserAgenTLSConfig(outboundCfg))
 		d.inboundTLSConfig = inboundCfg
 	}
-	d.ua, err = sipgo.NewUA(uaOpts...)
+	d.ua, err = newUserAgent(transport, cfg.Origin, uaOpts...)
 	if err != nil {
 		return fmt.Errorf("diago %q: create UA: %w", d.name, err)
 	}
@@ -937,25 +967,19 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				// assertion replay as before, since no apply is attempted.
 				applied := !applyToSession
 				if applyToSession {
-					c.mediaMu.Lock()
-					err := c.mediaSess.RemoteSDP(body)
-					c.mediaMu.Unlock()
-					if err != nil {
-						// Deliberately NOT resetting the media
-						// session here. RemoteSDP is not
-						// transactional in diago v0.28 — it can set
-						// Raddr before returning an error — but the
-						// error does not reliably mean "unusable":
-						// an RTP/SAVP offer returns "no context is
-						// created" while the session remains
-						// perfectly usable once the SRTP context is
-						// built, which is how SDES-SRTP calls work
-						// today (TestDiagoSDESSRTP arms RTP after
-						// exactly this error). Discarding Raddr
-						// breaks them. The negotiated-state gate
-						// below is the part that matters: a body the
-						// session refused must not be reported as
-						// negotiated.
+					// We answer: controlled agent, DTLS client. On an
+					// error the media session is deliberately NOT reset.
+					// RemoteSDP is not transactional in diago v0.28 — it
+					// can set Raddr before returning an error — but the
+					// error does not reliably mean "unusable": an RTP/SAVP
+					// offer returns "no context is created" while the
+					// session remains usable once the SRTP context is
+					// built, which is how SDES-SRTP calls work today
+					// (TestDiagoSDESSRTP arms RTP after exactly this
+					// error). The negotiated-state gate below is the part
+					// that matters: a body the session refused must not
+					// be reported as negotiated.
+					if err := d.applyRemoteSDP(c, body, true, false); err != nil {
 						log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
 					} else {
 						applied = true
@@ -1270,10 +1294,9 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			if body := sdpFromMessage(req.ContentType(), req.Body()); len(body) > 0 {
 				role := applyInboundSDPRole(ackDialog, DirectionInbound, "ACK", 0, body)
 				if role == SDPRoleAnswer && ackOwner.mediaSess != nil {
-					ackOwner.mediaMu.Lock()
-					err := ackOwner.mediaSess.RemoteSDP(body)
-					ackOwner.mediaMu.Unlock()
-					if err != nil {
+					// No WebRTC leg starts here: a delayed offer on a
+					// browser leg is out of scope (see the spec).
+					if err := d.applyRemoteSDP(ackOwner, body, false, false); err != nil {
 						log.Printf("diago %q: parse remote SDP from ACK: %v", d.name, err)
 					} else {
 						ackOwner.mu.Lock()
@@ -1339,30 +1362,9 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}),
 	)
 
-	if transport == "tls" {
-		// TLS listener on every TLS-configured endpoint, regardless of
-		// whether this endpoint primarily dials or accepts. This matches
-		// UDP/TCP behavior (the else branch below also listens unconditionally)
-		// and is required because in SIP a "UAC" can still receive in-dialog
-		// requests (BYE, re-INVITE) on its bind port.
-		go func() {
-			defer close(d.listenDone)
-			if err := d.server.ListenAndServeTLS(srvCtx, "tcp", cfg.Bind, d.inboundTLSConfig); err != nil {
-				if srvCtx.Err() == nil {
-					log.Printf("diago %q: TLS ListenAndServeTLS error: %v", d.name, err)
-				}
-			}
-		}()
-	} else {
-		go func() {
-			defer close(d.listenDone)
-			if err := d.server.ListenAndServe(srvCtx, transport, cfg.Bind); err != nil {
-				if srvCtx.Err() == nil {
-					log.Printf("diago %q: ListenAndServe error: %v", d.name, err)
-				}
-			}
-		}()
-	}
+	// Every endpoint listens, whichever role it plays: in SIP a "UAC" still
+	// receives in-dialog requests (BYE, re-INVITE) on its bind port.
+	go d.serve(srvCtx, transport, cfg.Bind)
 
 	// Wait for the server to be ready or the context to be cancelled.
 	select {
@@ -1403,7 +1405,11 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			}
 		}
 	}
-	if transport != "tls" {
+	// Only the UDP and TCP listeners register themselves in the pool. The TLS
+	// and WebSocket transports add entries on Accept (sipgo transport_ws.go
+	// initConnection), so an endpoint that has accepted nothing would wait
+	// out the deadline and fail Start.
+	if !isSecureTransport(transport) && !isWebSocketTransport(transport) {
 		waitDeadline := time.Now().Add(2 * time.Second)
 		for {
 			if _, gerr := d.server.TransportLayer().GetConnection(transport, poolAddr); gerr == nil {
@@ -1428,14 +1434,23 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	//   in-dialog requests (BYE, re-INVITE). The DUT uses the 'n' flag
 	//   (ignore port) for TLS trunk identification.
 	clientAddr := poolAddr
-	if transport == "tls" {
+	if isSecureTransport(transport) || isWebSocketTransport(transport) {
 		clientAddr = host + ":0"
 	}
-	d.client, err = sipgo.NewClient(d.ua,
+	clientOpts := []sipgo.ClientOption{
 		sipgo.WithClientHostname(d.advHost),
 		sipgo.WithClientPort(d.advPort),
 		sipgo.WithClientConnectionAddr(clientAddr),
-	)
+	}
+	if transport == types.TransportWSS {
+		// The wss client sets each request's local address itself (see
+		// pinTransport), which sipgo's connection address option would
+		// overwrite. The first request dials from host with an ephemeral
+		// port, the rest name the live WebSocket's own address.
+		clientOpts = clientOpts[:2]
+		d.wssLaddr = sip.Addr{IP: net.ParseIP(host), Hostname: host}
+	}
+	d.client, err = sipgo.NewClient(d.ua, clientOpts...)
 	if err != nil {
 		cancel()
 		return fmt.Errorf("diago %q: create client: %w", d.name, err)
@@ -1583,18 +1598,50 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	}
 	targetPort, _ := strconv.Atoi(targetPortStr)
 
+	// Hosts on the wire. A participant with a domain addresses its
+	// out-of-dialog requests to that domain, as a registering softphone
+	// does: R-URI, To and From carry the domain and the wire destination
+	// stays the target (RFC 3261 §8.1.1.1 and §10.2). REGISTER also puts
+	// no user in the R-URI and the credential user in From and To.
+	fromHost, fromPort := localHost, localPort
+	toHost, toPort := targetHost, targetPort
+	var destination string
+	if !inDialog && d.cfg.Domain != "" {
+		fromHost, fromPort = d.cfg.Domain, 0
+		toHost, toPort = d.cfg.Domain, 0
+		destination = targetAddr
+	}
+	if method == sip.REGISTER {
+		user := d.authUser()
+		if _, ok := step.Headers["From-User"]; !ok {
+			fromUser = user
+		}
+		if _, ok := step.Headers["To-User"]; !ok {
+			toUser = user
+		}
+		if d.cfg.Domain == "" {
+			fromHost, fromPort = localHost, 0
+			toHost, toPort = localHost, 0
+		}
+		recipientURI = sip.Uri{Scheme: "sip", Host: toHost}
+		destination = targetAddr
+	}
+
 	// R-URI: out-of-dialog uses toUser + resolved target; in-dialog
 	// recipientURI is already set from RemoteURI above.
 	if recipientURI.Host == "" {
 		recipientURI = sip.Uri{
 			Scheme: "sip",
 			User:   toUser,
-			Host:   targetHost,
-			Port:   targetPort,
+			Host:   toHost,
+			Port:   toPort,
 		}
 	}
 
 	req := sip.NewRequest(method, recipientURI)
+	if destination != "" {
+		req.SetDestination(destination)
+	}
 
 	// From header — reuse tag for in-dialog.
 	fromParams := sip.NewParams()
@@ -1610,8 +1657,8 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		Address: sip.Uri{
 			Scheme: "sip",
 			User:   fromUser,
-			Host:   localHost,
-			Port:   localPort,
+			Host:   fromHost,
+			Port:   fromPort,
 		},
 		Params: fromParams,
 	})
@@ -1626,8 +1673,8 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		Address: sip.Uri{
 			Scheme: "sip",
 			User:   toUser,
-			Host:   targetHost,
-			Port:   targetPort,
+			Host:   toHost,
+			Port:   toPort,
 		},
 		Params: toParams,
 	})
@@ -1645,10 +1692,11 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Contact header
 	req.AppendHeader(&sip.ContactHeader{
 		Address: sip.Uri{
-			Scheme: "sip",
-			User:   strings.ToLower(d.name),
-			Host:   localHost,
-			Port:   localPort,
+			Scheme:    "sip",
+			User:      strings.ToLower(d.name),
+			Host:      localHost,
+			Port:      localPort,
+			UriParams: d.contactURIParams(),
 		},
 	})
 
@@ -1750,12 +1798,9 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			wantSDP = false
 		}
 		if c.mediaSess != nil && wantSDP {
-			c.mediaMu.Lock()
-			generatedSDP = c.mediaSess.LocalSDP()
-			c.mediaMu.Unlock()
-			generatedSDP = d.advertiseSDPOrigin(generatedSDP)
-			if step.SDP != nil {
-				generatedSDP = applySDP(generatedSDP, step.SDP)
+			generatedSDP, err = d.buildLocalSDP(c, step)
+			if err != nil {
+				return err
 			}
 			// A multipart step routes this SDP into its generated
 			// part instead; attaching it here would be overwritten.
@@ -1811,6 +1856,12 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		},
 	); err != nil {
 		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
+	}
+
+	// Answer a pending 401/407 for this method, unless the step carries
+	// the header itself.
+	if err := d.applyCredentials(ds, step, req); err != nil {
+		return fmt.Errorf("diago %q: digest credentials: %w", d.name, err)
 	}
 
 	// Codex v4 BLOCKER: snapshot + transition OfferState AFTER
@@ -1879,6 +1930,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			d.initRTP(c)
 			return nil
 		}
+		d.pinTransport(req)
 		err := d.client.WriteRequest(req)
 		if err == nil {
 			d.initRTP(c)
@@ -1931,6 +1983,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		d.txObserversMu.Unlock()
 	}
 
+	d.pinTransport(req)
 	tx, err := d.client.TransactionRequest(ctx, req)
 	if err != nil {
 		// Clean up the saved INVITE — there is no transaction to cancel.
@@ -2032,6 +2085,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 			c.mu.Unlock()
 			d.captureSIPMessage(captureDirectionInbound, res)
+			recordChallenge(originDialog, method, res)
 
 			// Resolve which branch State this response belongs to.
 			// Tagless responses (e.g. 100 Trying) route to the parent.
@@ -2195,6 +2249,7 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 
 	d.captureLastSent(c, cancel, nil)
 	d.applyHostOverride(cancel)
+	d.pinTransport(cancel)
 
 	tx, err := d.client.TransactionRequest(ctx, cancel)
 	if err != nil {
@@ -2373,6 +2428,10 @@ func fireOnReceived(ds *dialog.State, origMethod sip.RequestMethod, res *sip.Res
 			} else {
 				transitionOn(ds, dialog.EventErrorResponse)
 			}
+		case (status == 401 || status == 407) && !wasInDialog:
+			// No dialog formed; the credentialed retry starts over.
+			transitionOn(ds, dialog.EventChallenged)
+			ds.ResetChallenged()
 		case status >= 300:
 			transitionOn(ds, dialog.EventErrorResponse)
 		}
@@ -3067,12 +3126,9 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			if step.SDP.DelayedSDP() {
 				break
 			}
-			c.mediaMu.Lock()
-			sdpBody = c.mediaSess.LocalSDP()
-			c.mediaMu.Unlock()
-			sdpBody = d.advertiseSDPOrigin(sdpBody)
-			if step.SDP != nil {
-				sdpBody = applySDP(sdpBody, step.SDP)
+			var derr error
+			if sdpBody, derr = d.buildLocalSDP(c, step); derr != nil {
+				return derr
 			}
 		case SDPRoleInvalid:
 			log.Printf("diago %q: outbound %d %s in OfferState=%s — RFC 3264 violation (warn-only, body suppressed)",
@@ -3129,10 +3185,11 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	if step.StatusCode >= 200 && step.StatusCode < 300 {
 		res.AppendHeader(&sip.ContactHeader{
 			Address: sip.Uri{
-				Scheme: "sip",
-				User:   strings.ToLower(d.name),
-				Host:   d.advHost,
-				Port:   d.advPort,
+				Scheme:    "sip",
+				User:      strings.ToLower(d.name),
+				Host:      d.advHost,
+				Port:      d.advPort,
+				UriParams: d.contactURIParams(),
 			},
 		})
 	}
@@ -3179,10 +3236,11 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			if step.StatusCode >= 180 {
 				res.AppendHeader(&sip.ContactHeader{
 					Address: sip.Uri{
-						Scheme: "sip",
-						User:   strings.ToLower(d.name),
-						Host:   d.advHost,
-						Port:   d.advPort,
+						Scheme:    "sip",
+						User:      strings.ToLower(d.name),
+						Host:      d.advHost,
+						Port:      d.advPort,
+						UriParams: d.contactURIParams(),
 					},
 				})
 			}
@@ -3419,6 +3477,11 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		case method == "INVITE" && step.StatusCode >= 300 && phase == dialog.PhaseUpdating && updateDir == dialog.RoleUAS:
 			// Re-INVITE reject — restore preUpdatePhase.
 			transitionOn(respDialog, dialog.EventReInviteRejected)
+		case method == "INVITE" && (step.StatusCode == 401 || step.StatusCode == 407) && phase != dialog.PhaseUpdating:
+			// Challenging an initial INVITE forms no dialog; the peer's
+			// credentialed retry arrives as a fresh initial INVITE.
+			transitionOn(respDialog, dialog.EventChallenged)
+			respDialog.ResetChallenged()
 		case method == "INVITE" && step.StatusCode >= 300:
 			// Initial INVITE reject, or 491 to crossing re-INVITE
 			// (which is updatingDirection=UAC — gated out below).
@@ -3713,11 +3776,12 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 			c.mu.Lock()
 			preInitRTP := c.rtpSess == nil
 			c.mu.Unlock()
-			if isInviteResponse && preInitRTP && len(body) > 0 {
-				c.mediaMu.Lock()
-				err := c.mediaSess.RemoteSDP(body)
-				c.mediaMu.Unlock()
-				if err != nil {
+			// A WebRTC leg applies one answer: a 200 after a 183 with SDP
+			// is latched below, not applied, while the handshake runs.
+			webrtcStarted := c.webrtc != nil && c.webrtc.isStarted()
+			if isInviteResponse && preInitRTP && len(body) > 0 && !webrtcStarted {
+				// We offered: controlling agent, DTLS server.
+				if err := d.applyRemoteSDP(c, body, true, true); err != nil {
 					log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
 				} else {
 					c.mu.Lock()
@@ -3968,6 +4032,11 @@ func (d *Diago) initRTP(c *call) {
 	if c.rtpSess != nil {
 		return // already initialized
 	}
+	// A WebRTC leg arms RTP from its handshake goroutine: reading the RTP
+	// conn before the DTLS flights completed would consume them.
+	if c.webrtc != nil && !c.webrtc.handshakeDone() {
+		return
+	}
 	c.rtpSess = media.NewRTPSession(c.mediaSess)
 
 	codec := media.CodecAudioFromSession(c.mediaSess)
@@ -4092,25 +4161,18 @@ func (d *Diago) RTPReady() bool {
 // generation is enabled, this starves the CN goroutine for the duration
 // of playback — guaranteeing no CN packet interleaves an audio frame.
 func (d *Diago) PlayAudio(ctx context.Context, file string) error {
-	d.currentCall.mu.Lock()
-	w := d.currentCall.rtpWriter
-	mediaOff := d.currentCall.mediaSess == nil
-	d.currentCall.mu.Unlock()
-	if mediaOff {
-		return fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
-	}
-	if w == nil {
-		return fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
-	}
-
-	d.currentCall.sendMu.Lock()
-	defer d.currentCall.sendMu.Unlock()
-	return playWAVToRTP(ctx, file, w)
+	return d.playAudio(ctx, d.currentCall, file)
 }
+
+// NegotiatedCodec implements Endpoint.
+func (d *Diago) NegotiatedCodec() string { return negotiatedCodec(d.currentCall) }
 
 // RecordAudio starts recording incoming RTP to a WAV file. The recording runs
 // in a background goroutine and must be stopped with StopRecording.
 func (d *Diago) RecordAudio(ctx context.Context, file string) error {
+	if err := d.awaitWebRTC(ctx, d.currentCall); err != nil {
+		return err
+	}
 	d.currentCall.mu.Lock()
 	rw := d.currentCall.rtpRW
 	mSess := d.currentCall.mediaSess
@@ -4852,6 +4914,258 @@ var (
 // for an endpoint's inbound listener. Every TLS-capable Diago endpoint
 // gets one regardless of expected client/server role — UAC endpoints can
 // still receive inbound TLS connections for in-dialog requests.
+// authUser is the digest username and the REGISTER address-of-record user:
+// auth_user, else the participant name.
+func (d *Diago) authUser() string {
+	if d.cfg.AuthUser != "" {
+		return d.cfg.AuthUser
+	}
+	return strings.ToLower(d.name)
+}
+
+// recordChallenge keeps a 401/407 on the dialog so the next request for the
+// same method can answer it. ACK and CANCEL draw no challenge.
+func recordChallenge(ds *dialog.State, method sip.RequestMethod, res *sip.Response) {
+	if ds == nil || method == sip.ACK || method == sip.CANCEL {
+		return
+	}
+	var name string
+	var proxy bool
+	switch res.StatusCode {
+	case 401:
+		name = "WWW-Authenticate"
+	case 407:
+		name, proxy = "Proxy-Authenticate", true
+	default:
+		return
+	}
+	if h := res.GetHeader(name); h != nil {
+		ds.SetChallenge(string(method), proxy, h.Value())
+	}
+}
+
+// applyCredentials adds Authorization or Proxy-Authorization to req when the
+// dialog holds a challenge for its method and the participant has a
+// password. Each nonce is answered once per method (RFC 3261 §22.2 resends
+// once); an explicit header of the same name on the step wins, so the
+// computed one is never added beside it.
+func (d *Diago) applyCredentials(ds *dialog.State, step types.Step, req *sip.Request) error {
+	if ds == nil || d.cfg.AuthPass == "" {
+		return nil
+	}
+	method := string(req.Method)
+	if method == "ACK" || method == "CANCEL" {
+		return nil
+	}
+	ch, ok := ds.TakeChallenge(method)
+	if !ok {
+		return nil
+	}
+	name := "Authorization"
+	if ch.Proxy {
+		name = "Proxy-Authorization"
+	}
+	for k := range step.Headers {
+		if strings.EqualFold(k, name) {
+			return nil
+		}
+	}
+	nonce, value, err := digestHeaderValue(ch.Value, method, req.Recipient.String(), d.authUser(), d.cfg.AuthPass, "", req.Body())
+	if err != nil {
+		return err
+	}
+	if !ds.AnswerNonce(method + " " + nonce) {
+		return nil
+	}
+	req.AppendHeader(sip.NewHeader(name, value))
+	return nil
+}
+
+// digestHeaderValue computes the credentials for a digest challenge value
+// (RFC 2617 §3.2.2) and returns the nonce it answers. body feeds
+// qop=auth-int. cnonce is for tests; empty means random.
+func digestHeaderValue(challenge, method, uri, user, pass, cnonce string, body []byte) (nonce, value string, err error) {
+	chal, err := digest.ParseChallenge(challenge)
+	if err != nil {
+		return "", "", fmt.Errorf("parse challenge %q: %w", challenge, err)
+	}
+	cred, err := digest.Digest(chal, digest.Options{
+		Method: method, URI: uri, Username: user, Password: pass, Count: 1, Cnonce: cnonce,
+		GetBody: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil },
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return chal.Nonce, cred.String(), nil
+}
+
+// isSecureTransport reports whether the transport runs over TLS: tls, or wss
+// (SIP over secure WebSocket, RFC 7118).
+func isSecureTransport(transport string) bool {
+	return transport == types.TransportTLS || transport == types.TransportWSS
+}
+
+// serve runs the SIP listener for the transport until ctx ends and closes
+// listenDone. TLS and wss listeners take the inbound TLS config; sipgo names
+// the wss listener "ws" plus that config.
+func (d *Diago) serve(ctx context.Context, transport, bind string) {
+	defer close(d.listenDone)
+	var err error
+	switch {
+	case transport == types.TransportWSS:
+		err = d.server.ListenAndServeTLS(ctx, types.TransportWS, bind, d.inboundTLSConfig)
+	case isSecureTransport(transport):
+		err = d.server.ListenAndServeTLS(ctx, types.TransportTCP, bind, d.inboundTLSConfig)
+	default:
+		err = d.server.ListenAndServe(ctx, transport, bind)
+	}
+	if err != nil && ctx.Err() == nil {
+		log.Printf("diago %q: %s listener: %v", d.name, transport, err)
+	}
+}
+
+// buildLocalSDP renders the call's description for the wire: diago's local
+// SDP with the advertised origin, the step's `@sdp` edits, and for a WebRTC
+// leg the ICE, DTLS and rtcp-mux attributes.
+func (d *Diago) buildLocalSDP(c *call, step types.Step) ([]byte, error) {
+	c.mediaMu.Lock()
+	body := c.mediaSess.LocalSDP()
+	c.mediaMu.Unlock()
+	body = d.advertiseSDPOrigin(body)
+	if step.SDP != nil {
+		body = applySDP(body, step.SDP)
+	}
+	return d.decorateWebRTC(c, body)
+}
+
+// applyRemoteSDP hands the peer's SDP to the call's media session. On
+// success the peer's telephone-event type goes in before anything can start
+// RTP and, when startLeg is set and the call has a WebRTC leg, connectivity
+// checks begin (controlling when this endpoint offered). On failure a WebRTC
+// leg is failed; the media session is left as diago set it, which the
+// callers explain.
+func (d *Diago) applyRemoteSDP(c *call, body []byte, startLeg, controlling bool) error {
+	c.mediaMu.Lock()
+	err := c.mediaSess.RemoteSDP(body)
+	c.mediaMu.Unlock()
+	if err != nil {
+		if c.webrtc != nil {
+			c.webrtc.fail(err)
+		}
+		return err
+	}
+	applyPeerTelephoneEvent(c, body)
+	if startLeg {
+		d.startWebRTC(c, body, controlling)
+	}
+	return nil
+}
+
+// isWebSocketTransport reports whether the transport is ws or wss.
+func isWebSocketTransport(transport string) bool {
+	return transport == types.TransportWS || transport == types.TransportWSS
+}
+
+// wsDialerMu serialises every sipgo.NewUA call, because the WebSocket
+// transports take a copy of the package value ws.DefaultDialer inside it.
+var wsDialerMu sync.Mutex
+
+// newUserAgent builds the sipgo UA. On wss with an Origin, the HTTP Origin
+// header rides on ws.DefaultDialer for the duration of the call: sipgo's
+// TransportWS.init copies that value by struct (transport_ws.go:55), the wss
+// dial upgrades with the copy, and no public hook reaches the copy. The value
+// is restored before the mutex is released, so endpoints with other origins
+// cannot cross.
+func newUserAgent(transport, origin string, opts ...sipgo.UserAgentOption) (*sipgo.UserAgent, error) {
+	wsDialerMu.Lock()
+	defer wsDialerMu.Unlock()
+	if transport == types.TransportWSS && origin != "" {
+		prev := ws.DefaultDialer.Header
+		ws.DefaultDialer.Header = ws.HandshakeHeaderHTTP(http.Header{"Origin": {origin}})
+		defer func() { ws.DefaultDialer.Header = prev }()
+	}
+	return sipgo.NewUA(opts...)
+}
+
+// contactURIParams returns the URI parameters for this endpoint's Contact.
+// RFC 7118 §5.2 puts transport=ws in the Contact for both ws and wss.
+func (d *Diago) contactURIParams() sip.HeaderParams {
+	if !isWebSocketTransport(strings.ToLower(d.cfg.Transport)) {
+		return nil
+	}
+	params := sip.NewParams()
+	params.Add("transport", "ws")
+	return params
+}
+
+// pinTransport fixes the wire transport of an outbound request on a
+// WebSocket endpoint. sipgo derives it from the R-URI or Route transport
+// parameter when one is present (sip/request.go:131-147), and RFC 7118 puts
+// transport=ws in Contact and Record-Route for wss as well, so an in-dialog
+// request would otherwise leave over plain ws.
+func (d *Diago) pinTransport(req *sip.Request) {
+	t := strings.ToLower(d.cfg.Transport)
+	if !isWebSocketTransport(t) {
+		return
+	}
+	req.SetTransport(strings.ToUpper(t))
+	if t == types.TransportWSS {
+		req.Laddr = d.wssRequestLaddr()
+	}
+}
+
+// wssRequestLaddr returns the local address the next wss request should
+// claim, so that it rides the WebSocket the endpoint already holds.
+//
+// sipgo (through v1.6.0) keys the WSS pool by the local address:
+// transport_wss.go passes laddr where addSingleflight expects raddr, so a
+// request with an ephemeral local port never finds the connection the
+// previous one opened and every request dials a new WebSocket. Behind a load
+// balancer those dials land on different replicas, and digest nonces, the
+// registration binding and in-dialog routing all break. The pool does hold
+// the connection under its own local address as well, and sipgo looks a
+// request up by its local address when that carries a port, so naming the
+// live connection's address reuses it. When no connection is live (none yet,
+// or the peer closed it and sipgo dropped it) the address goes back to
+// host:0 and the next request dials afresh from an ephemeral port.
+func (d *Diago) wssRequestLaddr() sip.Addr {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	tl := d.client.TransportLayer()
+	// lookup returns the pooled connection under key and gives back the
+	// reference the lookup took: the pool's own reference keeps the socket.
+	lookup := func(key string) sip.Connection {
+		if key == "" {
+			return nil
+		}
+		conn, err := tl.GetConnection(types.TransportWSS, key)
+		if err != nil || conn == nil {
+			return nil
+		}
+		_, _ = conn.TryClose()
+		return conn
+	}
+	candidates := []string{d.wssConnKey}
+	// The host:0 alias outlives a close (sipgo removes a connection's own
+	// keys only), so a connection found through it counts only while its
+	// own local-address key is still in the pool.
+	if conn := lookup(d.wssLaddr.String()); conn != nil {
+		candidates = append(candidates, conn.LocalAddr().String())
+	}
+	for _, key := range candidates {
+		conn := lookup(key)
+		if conn == nil {
+			continue
+		}
+		if a, ok := conn.LocalAddr().(*net.TCPAddr); ok {
+			d.wssConnKey = a.String()
+			return sip.Addr{IP: a.IP, Port: a.Port, Hostname: a.IP.String()}
+		}
+	}
+	d.wssConnKey = ""
+	return d.wssLaddr
+}
+
 func generateSelfSignedCert(host string) (tls.Certificate, error) {
 	if v, ok := certCache.Load(host); ok {
 		return v.(tls.Certificate), nil

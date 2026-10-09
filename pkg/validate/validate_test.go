@@ -349,6 +349,147 @@ func TestTLSAssertOnNonTLS(t *testing.T) {
 	assert.Contains(t, rules, "tls_on_non_tls")
 }
 
+func TestTransports(t *testing.T) {
+	tlsAssert := []types.AssertRule{
+		{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertEquals, Value: "1.2"},
+	}
+	tests := []struct {
+		name         string
+		participants []types.Participant
+		assertions   []types.AssertRule
+		wantRule     string
+		wantAbsent   string
+	}{
+		{
+			name: "wss is a transport",
+			participants: []types.Participant{
+				{Name: "UAC", Bind: "127.0.0.1:15064", Transport: "wss", Origin: "https://portal.test"},
+				{Name: "UAS", Bind: "127.0.0.1:15062", Transport: "udp"},
+			},
+			wantAbsent: "transport_unknown",
+		},
+		{
+			name: "ws is a transport",
+			participants: []types.Participant{
+				{Name: "UAC", Bind: "127.0.0.1:15064", Transport: "ws"},
+				{Name: "UAS", Bind: "127.0.0.1:15062", Transport: "udp"},
+			},
+			wantAbsent: "transport_unknown",
+		},
+		{
+			name: "unknown transport is refused",
+			participants: []types.Participant{
+				{Name: "UAC", Bind: "127.0.0.1:15064", Transport: "sctp"},
+				{Name: "UAS", Bind: "127.0.0.1:15062", Transport: "udp"},
+			},
+			wantRule: "transport_unknown",
+		},
+		{
+			name: "origin needs wss",
+			participants: []types.Participant{
+				{Name: "UAC", Bind: "127.0.0.1:15064", Transport: "ws", Origin: "https://portal.test"},
+				{Name: "UAS", Bind: "127.0.0.1:15062", Transport: "udp"},
+			},
+			wantRule: "origin_requires_wss",
+		},
+		{
+			name: "origin on tls is refused",
+			participants: []types.Participant{
+				{Name: "UAC", Bind: "127.0.0.1:15064", Transport: "tls", Origin: "https://portal.test"},
+				{Name: "UAS", Bind: "127.0.0.1:15062", Transport: "udp"},
+			},
+			wantRule: "origin_requires_wss",
+		},
+		{
+			name: "placeholder transport waits for setup",
+			participants: []types.Participant{
+				{Name: "UAC", Bind: "127.0.0.1:15064", Transport: "{sip_transport}", Origin: "https://portal.test"},
+				{Name: "UAS", Bind: "127.0.0.1:15062", Transport: "udp"},
+			},
+			wantAbsent: "transport_unknown",
+		},
+		{
+			name: "tls assertion on wss leg",
+			participants: []types.Participant{
+				{Name: "UAC", Bind: "127.0.0.1:15064", Transport: "wss"},
+				{Name: "UAS", Bind: "127.0.0.1:15062", Transport: "udp"},
+			},
+			assertions: tlsAssert,
+			wantAbsent: "tls_on_non_tls",
+		},
+		{
+			name: "tls assertion on ws leg",
+			participants: []types.Participant{
+				{Name: "UAC", Bind: "127.0.0.1:15064", Transport: "ws"},
+				{Name: "UAS", Bind: "127.0.0.1:15062", Transport: "udp"},
+			},
+			assertions: tlsAssert,
+			wantRule:   "tls_on_non_tls",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: tt.participants,
+				Steps: []types.Step{
+					{From: "UAC", To: "UAS", Method: "INVITE", Assertions: tt.assertions},
+				},
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tt.wantRule != "" {
+				assert.Contains(t, rules, tt.wantRule)
+			}
+			if tt.wantAbsent != "" {
+				assert.NotContains(t, rules, tt.wantAbsent)
+			}
+		})
+	}
+}
+
+func TestMediaDTMFAndCodec(t *testing.T) {
+	mediaStep := func(dtmf map[string]string) types.Step {
+		return types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, DTMF: dtmf}}
+	}
+	tests := []struct {
+		name       string
+		uac        types.Participant
+		step       types.Step
+		wantRule   string
+		wantAbsent string
+	}{
+		{"digits ok", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, mediaStep(map[string]string{"UAC": "12*#AD"}), "", "media_dtmf_digits"},
+		{"bad digit", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, mediaStep(map[string]string{"UAC": "12e"}), "media_dtmf_digits", ""},
+		{"unknown participant", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, mediaStep(map[string]string{"NOPE": "1"}), "media_dtmf_participant", ""},
+		{"passthrough participant", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, mediaStep(map[string]string{"UAC": "1"}), "media_dtmf_participant", ""},
+		{"codec opus", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "opus"}, types.Step{}, "", "codec_unknown"},
+		{"codec unknown", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "g729"}, types.Step{}, "codec_unknown", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{tt.uac, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+				Steps:        []types.Step{{From: "UAC", To: "UAS", Method: "INVITE"}},
+			}
+			if tt.step.Type == types.StepTypeMedia {
+				td.Steps = append(td.Steps, tt.step)
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tt.wantRule != "" {
+				assert.Contains(t, rules, tt.wantRule)
+			}
+			if tt.wantAbsent != "" {
+				assert.NotContains(t, rules, tt.wantAbsent)
+			}
+		})
+	}
+}
+
 func TestDUTOutboundAnnotation(t *testing.T) {
 	td := &types.TestDefinition{
 		Participants: []types.Participant{

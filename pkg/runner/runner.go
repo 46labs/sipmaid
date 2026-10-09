@@ -289,7 +289,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 					// Expand "both" using the same fallback as property assertions.
 					checkParticipants := []string{ma.Participant}
 					if ma.Participant == "both" {
-						checkParticipants = r.expandBothParticipants(step)
+						checkParticipants = r.bothTargets(step)
 					}
 					for _, check := range ma.Checks {
 						if mediapkg.IsCrossLegCheck(check) {
@@ -586,7 +586,11 @@ func processUasPackets(e endpoint.Endpoint) {
 		buf := make([]byte, media.RTPBufSize)
 		pkt := &rtp.Packet{}
 
-		_, err := e.RtpReader().Reader().ReadRTP(buf, pkt)
+		reader := e.RtpReader()
+		if reader == nil {
+			return // media never armed (a failed WebRTC handshake)
+		}
+		_, err := reader.Reader().ReadRTP(buf, pkt)
 
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
@@ -608,7 +612,11 @@ func processUacPackets(e endpoint.Endpoint) {
 		buf := make([]byte, media.RTPBufSize)
 		pkt := &rtp.Packet{}
 
-		_, err := e.RtpReader().Reader().ReadRTP(buf, pkt)
+		reader := e.RtpReader()
+		if reader == nil {
+			return // media never armed (a failed WebRTC handshake)
+		}
+		_, err := reader.Reader().ReadRTP(buf, pkt)
 
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
@@ -670,6 +678,26 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	}
 
 	mc := step.Media
+
+	// A WebRTC endpoint arms RTP after the ACK, once ICE and the DTLS-SRTP
+	// handshake settle. Wait on every controlled endpoint of this step
+	// before echo readers, players, recorders or the assertion snapshot
+	// touch it; a plain RTP endpoint returns at once. Bounded by the step
+	// timeout so a peer that never handshakes fails here with the reason.
+	waitCtx, cancelWait := context.WithTimeout(ctx, stepTimeout(step))
+	for _, name := range []string{step.From, step.To} {
+		ep, ok := r.endpoints[name]
+		if !ok {
+			continue
+		}
+		if err := ep.AwaitMedia(waitCtx); err != nil {
+			cancelWait()
+			sr.Error = fmt.Errorf("media on %q: %w", name, err)
+			sr.Duration = time.Since(start)
+			return sr
+		}
+	}
+	cancelWait()
 
 	// Determine endpoint for the legacy single-PlayFile play (step.From or
 	// fallback to any controlled endpoint). Recording endpoints are
@@ -755,6 +783,51 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// step. A media step placed directly after an ACK step therefore races
 	// that handler and used to fail outright on the first attempt, so retry
 	// briefly instead of demanding the endpoint already be armed.
+	// A `dtmf=` property needs the receiving side to read its RTP; without
+	// a recording nothing reads and the collector sees no events. Record
+	// (and discard) on every participant that asserts digits.
+	for _, ma := range mc.Assertions {
+		if _, dtmf := ma.Properties["dtmf"]; !dtmf {
+			continue
+		}
+		targets := []string{ma.Participant}
+		if ma.Participant == "both" {
+			targets = r.bothTargets(step)
+		}
+		for _, name := range targets {
+			ep, ok := r.endpoints[name]
+			if !ok {
+				continue
+			}
+			already := false
+			for _, rj := range recordings {
+				if rj.name == name {
+					already = true
+				}
+			}
+			if !already {
+				recordings = append(recordings, recordJob{ep: ep, name: name})
+			}
+		}
+	}
+
+	// discardRecordings stops every recorder started for this step and
+	// removes its file. Every error return past this point goes through it,
+	// or a failed step leaves open WAVs behind in /tmp.
+	discardRecordings := func() {
+		for _, rj := range recordings {
+			if rj.file == "" {
+				continue
+			}
+			if recPath, err := rj.ep.StopRecording(); err == nil && recPath != "" {
+				_ = os.Remove(recPath)
+			}
+			_ = os.Remove(rj.file)
+		}
+	}
+	// Every exit discards: a successful run has already stopped, scored and
+	// removed its recordings, so the discard is then a no-op.
+	defer discardRecordings()
 	for i := range recordings {
 		recordings[i].file = fmt.Sprintf("/tmp/sipmaid-recording-%d-%d-%s.wav",
 			time.Now().UnixNano(), step.Index, recordings[i].name)
@@ -891,13 +964,35 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		}
 	}
 
+	// DTMF goes out after the audio, per participant, so the digits land on
+	// the same stream the far end is already receiving.
+	for name, digits := range mc.DTMF {
+		ep, ok := r.endpoints[name]
+		if !ok {
+			continue
+		}
+		if err := ep.SendDTMF(ctx, digits); err != nil {
+			sr.Error = fmt.Errorf("dtmf on %q: %w", name, err)
+			sr.Duration = time.Since(start)
+			return sr
+		}
+	}
+	if len(mc.DTMF) > 0 {
+		r.awaitDTMF(ctx, step, mc, time.Until(start.Add(stepTimeout(step))))
+	}
+
 	// Small delay for last RTP packets to arrive.
 	time.Sleep(200 * time.Millisecond)
 
-	// Stop all recordings. The primary recording (step.To for verify=both)
-	// drives the audio comparison vs mc.PlayFile; secondary recordings are
-	// kept to activate the observer-read path and then discarded.
-	var primaryRecorded string
+	// Stop all recordings and compare each with what the other side played:
+	// the peer's `@media.play <peer>=<file>` entry, else the legacy single
+	// PlayFile for the primary recording (step.To). A recording with no
+	// reference, or whose reference is Opus (not decoded here), only served
+	// to activate the observer-read path and is discarded.
+	type verifyJob struct {
+		name, recorded, reference string
+	}
+	var verifies []verifyJob
 	for _, rj := range recordings {
 		recPath, err := rj.ep.StopRecording()
 		if err != nil {
@@ -905,41 +1000,114 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			sr.Duration = time.Since(start)
 			return sr
 		}
-		if rj.isPrimary {
-			primaryRecorded = recPath
-		} else if recPath != "" {
+		if recPath == "" {
+			continue
+		}
+		peer := step.From
+		if rj.name == step.From {
+			peer = step.To
+		}
+		reference := mc.PlayFiles[peer]
+		if reference == "" && rj.isPrimary {
+			reference = mc.PlayFile
+		}
+		// An Opus reference compares through its WAV rendition beside it
+		// (tone-1khz.opus → tone-1khz.wav), since Opus is not decoded here.
+		if strings.HasSuffix(strings.ToLower(reference), ".opus") {
+			wav := reference[:len(reference)-len(".opus")] + ".wav"
+			if _, err := os.Stat(wav); err == nil {
+				reference = wav
+			} else {
+				reference = ""
+			}
+		}
+		// No reference, or a leg that negotiated Opus (the recorder decodes
+		// G.711 only): the recording served to activate the observer-read
+		// path and is discarded.
+		if reference == "" || !isG711(rj.ep.NegotiatedCodec()) {
 			_ = os.Remove(recPath)
+			continue
 		}
+		verifies = append(verifies, verifyJob{name: rj.name, recorded: recPath, reference: reference})
 	}
 
-	// Audio comparison on the primary recording, if we have a reference.
-	if mc.PlayFile != "" && primaryRecorded != "" {
-		score, err := audio.CompareWAVFiles(mc.PlayFile, primaryRecorded)
-		if err != nil {
-			sr.Error = fmt.Errorf("audio comparison: %w", err)
-			sr.Duration = time.Since(start)
-			return sr
+	threshold := mc.Threshold
+	if threshold == 0 {
+		threshold = 0.7
+	}
+	// Score every recording, then remove every file, then judge: a failing
+	// first comparison must not leave the later recordings behind.
+	var verifyErr error
+	for _, vj := range verifies {
+		score, err := audio.CompareWAVFiles(vj.reference, vj.recorded)
+		switch {
+		case verifyErr != nil:
+		case err != nil:
+			verifyErr = fmt.Errorf("audio comparison on %q: %w", vj.name, err)
+		case score < threshold:
+			verifyErr = fmt.Errorf("audio match on %q %.2f below threshold %.2f (reference %s)", vj.name, score, threshold, vj.reference)
 		}
-		sr.AudioScore = score
-
-		threshold := mc.Threshold
-		if threshold == 0 {
-			threshold = 0.7
-		}
-		if score < threshold {
-			sr.Error = fmt.Errorf("audio match %.2f below threshold %.2f", score, threshold)
-			sr.Duration = time.Since(start)
-			return sr
+		if err == nil && (sr.AudioScore == 0 || score < sr.AudioScore) {
+			sr.AudioScore = score
 		}
 	}
-	if primaryRecorded != "" {
-		_ = os.Remove(primaryRecorded)
+	for _, vj := range verifies {
+		_ = os.Remove(vj.recorded)
+	}
+	if verifyErr != nil {
+		sr.Error = verifyErr
+		sr.Duration = time.Since(start)
+		return sr
 	}
 
 	sr.Passed = true
 	sr.Actual = label
 	sr.Duration = time.Since(start)
 	return sr
+}
+
+// bothTargets resolves "both" on a media step into controlled endpoint
+// names: the step's From and To when a Note scoped them, else the active
+// dialog's participants, else nothing. Collectors and recordings use this
+// as is, so an unscoped step with no dialog attaches nothing and its checks
+// fail visibly instead of quietly reading every endpoint. DUT participants
+// are never targets. The dialog's participants come from a map and are
+// sorted, so cross-leg labels do not flip between runs.
+func (r *Runner) bothTargets(step types.Step) []string {
+	targets := []string{step.From, step.To}
+	if step.From == "" || step.To == "" {
+		targets = nil
+		if participants, ok := r.dialogParticipants[r.dm.ActiveName()]; ok && len(participants) > 0 {
+			for name := range participants {
+				targets = append(targets, name)
+			}
+			sort.Strings(targets)
+		}
+	}
+	var out []string
+	for _, p := range targets {
+		if _, ok := r.endpoints[p]; ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// propertyTargets is bothTargets for property assertions and the DTMF wait:
+// a property reads endpoint state, which costs nothing, so an unscoped step
+// with no dialog covers every controlled endpoint rather than passing over
+// none. A step a Note scoped stays scoped, even to no controlled endpoint.
+func (r *Runner) propertyTargets(step types.Step) []string {
+	out := r.bothTargets(step)
+	if len(out) > 0 || (step.From != "" && step.To != "") {
+		return out
+	}
+	out = make([]string, 0, len(r.endpoints))
+	for name := range r.endpoints {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // evaluateMediaProperty checks a participant's endpoint for SDP/media state
@@ -954,27 +1122,11 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 	}
 
 	if participant == "both" {
-		targets := []string{step.From, step.To}
-		// If no Note scoped the participants, use the active dialog's known participants.
-		if step.From == "" || step.To == "" {
-			dialogName := r.dm.ActiveName()
-			if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
-				targets = nil
-				for name := range participants {
-					targets = append(targets, name)
-				}
-			} else {
-				// Final fallback: all controlled endpoints.
-				targets = nil
-				for name := range r.endpoints {
-					targets = append(targets, name)
-				}
-			}
+		targets := r.propertyTargets(step)
+		if len(targets) == 0 {
+			return assertpkg.Result{Rule: rule, Passed: false, Error: `no controlled participants for "both": scope the step with a Note or precede it with a dialog`}
 		}
 		for _, p := range targets {
-			if _, ok := r.endpoints[p]; !ok {
-				continue // skip DUT
-			}
 			ar := r.evaluateMediaPropertyForEndpoint(p, key, expected)
 			if !ar.Passed {
 				ar.Rule = rule
@@ -1012,11 +1164,37 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 
 	switch key {
 	case "srtp":
-		if expected == "sdes" {
+		switch expected {
+		case "sdes":
 			sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertPresent}
 			return assertpkg.EvaluateSDP(sdpRule, body)
+		case "dtls":
+			// Endpoint state, not SDP: a fingerprint in the answer says
+			// nothing about whether the handshake keyed SRTP.
+			st := ep.WebRTCState()
+			switch {
+			case st.Err != nil:
+				return assertpkg.Result{Rule: rule, Passed: false, Actual: "error", Error: st.Err.Error()}
+			case !st.DTLSDone:
+				return assertpkg.Result{Rule: rule, Passed: false, Actual: "handshake not completed (ICE " + st.ICE + ")", Error: "DTLS-SRTP handshake did not complete"}
+			}
+			return assertpkg.Result{Rule: rule, Passed: true, Actual: "dtls"}
 		}
-		return assertpkg.Result{Rule: rule, Passed: true, Actual: expected}
+		return assertpkg.Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unknown srtp value %q (sdes, dtls)", expected)}
+	case "dtmf":
+		return mediapkg.EvaluateDTMFDigits(r.getCollectorStats(participant), expected)
+	case "ice":
+		st := ep.WebRTCState()
+		if expected != "connected" {
+			return assertpkg.Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unknown ice value %q (connected)", expected)}
+		}
+		switch {
+		case st.Err != nil:
+			return assertpkg.Result{Rule: rule, Passed: false, Actual: st.ICE, Error: st.Err.Error()}
+		case !st.Connected:
+			return assertpkg.Result{Rule: rule, Passed: false, Actual: st.ICE, Error: "ICE did not connect"}
+		}
+		return assertpkg.Result{Rule: rule, Passed: true, Actual: st.ICE}
 	case "crypto":
 		sdpRule := types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertEquals, Value: expected}
 		return assertpkg.EvaluateSDP(sdpRule, body)
@@ -1221,6 +1399,16 @@ func (r *Runner) resolveDialogRefs(s string) string {
 		remaining = remaining[idx+endIdx+1:]
 	}
 	return s
+}
+
+// isG711 reports a codec the WAV recorder can decode. Unknown ("") counts
+// as G.711, since every pre-existing scenario negotiates it.
+func isG711(codec string) bool {
+	switch strings.ToUpper(codec) {
+	case "", "PCMU", "PCMA":
+		return true
+	}
+	return false
 }
 
 // headerValue reads a header from a possibly-nil header map.
@@ -1451,41 +1639,50 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 	if ep, ok := r.endpoints[participant]; ok {
 		stats.LocalSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.LocalNegotiatedSDP())
 		stats.RemoteSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.RemoteNegotiatedSDP())
+		stats.OpaqueCodec = !isG711(ep.NegotiatedCodec())
 	}
 	return stats
 }
 
-// expandBothParticipants resolves "both" into concrete controlled endpoint names.
-// Uses step.From/To if available, otherwise falls back to the active dialog's
-// known participants, and finally to all controlled endpoints.
-func (r *Runner) expandBothParticipants(step types.Step) []string {
-	if step.From != "" && step.To != "" {
-		var out []string
-		if _, ok := r.endpoints[step.From]; ok {
-			out = append(out, step.From)
+// dtmfSettle bounds how long a step waits for asserted digits after sending
+// them. A relay that regenerates RFC 4733 events paces them itself (FreeSWITCH
+// sends each digit over about a quarter second), so the far end is still
+// receiving after the sender is done.
+const dtmfSettle = 5 * time.Second
+
+// awaitDTMF waits until every `dtmf=` assertion on the step sees its digits,
+// or dtmfSettle passes, within what remains of the step's timeout. The
+// assertions themselves run afterwards as usual and decide the outcome; this
+// only keeps the recordings open long enough for them to be fair, so the
+// wait's own result is not an error.
+func (r *Runner) awaitDTMF(ctx context.Context, step types.Step, mc *types.MediaConfig, remaining time.Duration) {
+	type want struct{ participant, digits string }
+	var wants []want
+	for _, ma := range mc.Assertions {
+		digits, ok := ma.Properties["dtmf"]
+		if !ok || digits == "" {
+			continue
 		}
-		if _, ok := r.endpoints[step.To]; ok {
-			out = append(out, step.To)
+		targets := []string{ma.Participant}
+		if ma.Participant == "both" {
+			targets = r.propertyTargets(step)
 		}
-		return out
+		for _, name := range targets {
+			wants = append(wants, want{name, digits})
+		}
 	}
-	// Unscoped: fall back to active dialog's controlled participants.
-	// Sort for determinism — without it the cross-leg matcher's
-	// Actual-string "A→B" / "B→A" labels flip between runs depending
-	// on map iteration order.
-	dialogName := r.dm.ActiveName()
-	if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
-		out := make([]string, 0, len(participants))
-		for name := range participants {
-			out = append(out, name)
-		}
-		sort.Strings(out)
-		return out
+	wait := min(dtmfSettle, remaining)
+	if len(wants) == 0 || wait <= 0 {
+		return
 	}
-	// No dialog participants known — return empty. This makes unscoped "both"
-	// on a media step with no prior SIP exchange produce zero collectors,
-	// resulting in visible assertion failures rather than silent over-selection.
-	return nil
+	_ = retryUntil(ctx, wait, 100*time.Millisecond, func(error) bool { return true }, func() error {
+		for _, w := range wants {
+			if !mediapkg.EvaluateDTMFDigits(r.getCollectorStats(w.participant), w.digits).Passed {
+				return fmt.Errorf("dtmf on %q not yet complete", w.participant)
+			}
+		}
+		return nil
+	})
 }
 
 // mediaParticipants returns the distinct participant names that need collectors
@@ -1494,11 +1691,11 @@ func (r *Runner) mediaParticipants(step types.Step) []string {
 	seen := make(map[string]bool)
 	if step.Media != nil {
 		for _, ma := range step.Media.Assertions {
-			if len(ma.Checks) == 0 {
-				continue // no checks — no collector needed
+			if _, dtmf := ma.Properties["dtmf"]; len(ma.Checks) == 0 && !dtmf {
+				continue // no checks and no dtmf property — no collector needed
 			}
 			if ma.Participant == "both" {
-				for _, name := range r.expandBothParticipants(step) {
+				for _, name := range r.bothTargets(step) {
 					seen[name] = true
 				}
 			} else if ma.Participant != "" {

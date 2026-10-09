@@ -1,0 +1,246 @@
+package endpoint
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/emiago/diago/media"
+
+	sipmedia "github.com/46labs/sipmaid/pkg/media"
+
+	"github.com/46labs/sipmaid/pkg/audio"
+)
+
+// codecsFor maps the participant codec attribute to diago's codec list.
+// Empty keeps diago's default; nil with no error means "keep".
+func codecsFor(name string) ([]media.Codec, error) {
+	switch strings.ToLower(name) {
+	case "":
+		return nil, nil
+	case "pcmu":
+		return []media.Codec{media.CodecAudioUlaw, media.CodecTelephoneEvent8000}, nil
+	case "pcma":
+		return []media.Codec{media.CodecAudioAlaw, media.CodecTelephoneEvent8000}, nil
+	case "opus":
+		return []media.Codec{media.CodecAudioOpus, media.CodecTelephoneEvent8000}, nil
+	}
+	return nil, fmt.Errorf("unknown codec %q", name)
+}
+
+// negotiatedCodec is the audio codec the call's media session settled on,
+// empty without media.
+func negotiatedCodec(c *call) string {
+	c.mu.Lock()
+	sess := c.mediaSess
+	c.mu.Unlock()
+	if sess == nil {
+		return ""
+	}
+	return media.CodecAudioFromSession(sess).Name
+}
+
+// playAudio sends a file as RTP in the negotiated codec: a WAV encoded to
+// the G.711 variant in use, an Ogg Opus file as Opus. The mismatches a
+// peer would reject are refused here instead: a WAV on an Opus call, or
+// an Opus file on a G.711 call.
+func (d *Diago) playAudio(ctx context.Context, c *call, file string) error {
+	if err := d.awaitWebRTC(ctx, c); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	w := c.rtpWriter
+	sess := c.mediaSess
+	c.mu.Unlock()
+	if sess == nil {
+		return fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
+	}
+	if w == nil {
+		return fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
+	}
+	codec := media.CodecAudioFromSession(sess)
+	isOpusFile := strings.HasSuffix(strings.ToLower(file), ".opus")
+
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	switch {
+	case strings.EqualFold(codec.Name, "opus"):
+		if !isOpusFile {
+			return fmt.Errorf("diago %q: %s on an opus call: Opus is not encoded here, play an .opus file", d.name, file)
+		}
+		return playOpusToRTP(ctx, file, w, codec.PayloadType)
+	case isOpusFile:
+		return fmt.Errorf("diago %q: %s needs a negotiated opus codec, got %s", d.name, file, codec.Name)
+	case codec.PayloadType == media.CodecAudioUlaw.PayloadType, codec.PayloadType == media.CodecAudioAlaw.PayloadType:
+		return playWAVToRTP(ctx, file, w, codec.PayloadType)
+	default:
+		return fmt.Errorf("diago %q: cannot play %s as %s", d.name, file, codec.Name)
+	}
+}
+
+// playOpusToRTP sends the packets of an Ogg Opus file as RTP with the
+// negotiated Opus payload type, each paced and timestamped by its own
+// duration from the TOC byte (RFC 6716 §3.1; 48 kHz clock, RFC 7587
+// §4.1), marker on the first. Opus is not encoded here; the file is
+// pre-encoded.
+func playOpusToRTP(ctx context.Context, path string, w *media.RTPPacketWriter, payloadType uint8) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open opus file: %w", err)
+	}
+	packets, err := audio.OpusPackets(f)
+	_ = f.Close()
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	next := time.Now()
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for i, pkt := range packets {
+		dur, err := audio.OpusPacketDuration(pkt)
+		if err != nil {
+			return fmt.Errorf("%s packet %d: %w", path, i, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+		step := uint32(dur.Seconds() * float64(media.CodecAudioOpus.SampleRate))
+		if _, err := w.WriteSamples(pkt, step, i == 0, payloadType); err != nil {
+			return fmt.Errorf("write opus RTP: %w", err)
+		}
+		next = next.Add(dur)
+		timer.Reset(time.Until(next))
+	}
+	// The last packet's duration belongs to the playback too: whatever
+	// follows (DTMF, the next play) starts after it.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+	}
+	return nil
+}
+
+var telephoneEventRTPMap = regexp.MustCompile(`(?mi)^a=rtpmap:(\d+) telephone-event/8000`)
+
+// applyPeerTelephoneEvent adds the peer's telephone-event payload type to
+// the media session's codec list when it differs from ours, so diago's
+// writer accepts DTMF with that number (rtp_session.go looks the type up
+// in Sess.Codecs). Called where the peer's SDP is applied, before initRTP
+// starts the read goroutine: diago's codec list is read-only after that.
+func applyPeerTelephoneEvent(c *call, body []byte) {
+	pt := telephoneEventPT(body)
+	if pt == 0 {
+		return
+	}
+	c.mediaMu.Lock()
+	defer c.mediaMu.Unlock()
+	sess := c.mediaSess
+	if sess == nil {
+		return
+	}
+	for _, cod := range sess.Codecs {
+		if cod.PayloadType == pt {
+			return
+		}
+	}
+	te := media.CodecTelephoneEvent8000
+	te.PayloadType = pt
+	sess.Codecs = append(sess.Codecs, te)
+}
+
+// telephoneEventPT is the payload type the peer announced for RFC 4733
+// events at 8 kHz, or 0 when it announced none.
+func telephoneEventPT(remoteSDP []byte) uint8 {
+	if m := telephoneEventRTPMap.FindSubmatch(remoteSDP); m != nil {
+		if pt, err := strconv.Atoi(string(m[1])); err == nil && pt >= 96 && pt <= 127 {
+			return uint8(pt)
+		}
+	}
+	return 0
+}
+
+const (
+	dtmfUpdates     = 5   // RFC 4733 §2.5.1.4: updates every 50 ms, here one per packet
+	dtmfEnds        = 3   // three end packets
+	dtmfStepSamples = 160 // 20 ms at the 8 kHz telephone-event clock
+	dtmfGapSamples  = 400 // 50 ms between events, 8 kHz
+)
+
+// sendDTMF sends each digit as one telephone-event (RFC 4733): five update
+// packets growing the duration, then three end packets, all on the event's
+// start timestamp, 20 ms apart, on the audio stream's SSRC with the
+// payload type the peer announced. The stream's clock then advances past
+// the event and a gap, in the audio codec's clock rate.
+func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
+	if err := d.awaitWebRTC(ctx, c); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	w := c.rtpWriter
+	sess := c.mediaSess
+	var remote []byte
+	if c.negotiatedSDP != nil {
+		remote = append([]byte(nil), c.negotiatedSDP...)
+	}
+	c.mu.Unlock()
+	if w == nil || sess == nil {
+		return fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
+	}
+	pt := telephoneEventPT(remote)
+	if pt == 0 {
+		return fmt.Errorf("diago %q: peer announced no telephone-event/8000, cannot send DTMF", d.name)
+	}
+	// The peer's payload type was added to the session's codec list when
+	// its SDP was applied (applyPeerTelephoneEvent), before RTP started;
+	// the list is read-only from here on, as diago requires.
+	audioRate := media.CodecAudioFromSession(sess).SampleRate
+	if audioRate == 0 {
+		audioRate = 8000
+	}
+	// Event timestamps advance in the stream's clock, not the 8 kHz
+	// event clock (an Opus stream runs at 48 kHz).
+	advance := uint32((dtmfUpdates*dtmfStepSamples + dtmfGapSamples) * audioRate / 8000)
+
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for _, ch := range digits {
+		code, ok := sipmedia.DTMFCode(ch)
+		if !ok {
+			return fmt.Errorf("diago %q: not a DTMF digit %q", d.name, ch)
+		}
+		for i := 1; i <= dtmfUpdates+dtmfEnds; i++ {
+			dur := min(i, dtmfUpdates) * dtmfStepSamples
+			flags := byte(10) // volume -10 dBm0
+			if i > dtmfUpdates {
+				flags |= 0x80 // E bit
+			}
+			payload := []byte{byte(code), flags, byte(dur >> 8), byte(dur)}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
+			// A zero sample step keeps every packet of the event on its
+			// start timestamp.
+			if _, err := w.WriteSamples(payload, 0, i == 1, pt); err != nil {
+				return fmt.Errorf("diago %q: write DTMF: %w", d.name, err)
+			}
+		}
+		w.DelayTimestamp(advance)
+	}
+	return nil
+}
+
+// SendDTMF implements Endpoint.
+func (d *Diago) SendDTMF(ctx context.Context, digits string) error {
+	return d.sendDTMF(ctx, d.currentCall, digits)
+}

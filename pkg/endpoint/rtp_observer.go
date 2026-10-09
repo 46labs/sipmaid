@@ -41,7 +41,12 @@ type ObservingRTPSession struct {
 }
 
 // ReadRTP reads an RTP packet and notifies the observer with a deep copy.
+// The payload slice is emptied first: diago reuses a payload buffer that
+// is large enough without re-slicing it (rtp_parse.go
+// rtpUnmarshalPayload), which would give a short packet the length of
+// the long one before it.
 func (s *ObservingRTPSession) ReadRTP(buf []byte, pkt *rtp.Packet) (int, error) {
+	pkt.Payload = pkt.Payload[:0]
 	n, err := s.inner.ReadRTP(buf, pkt)
 	if err == nil && n > 0 && s.observer != nil {
 		cp := *pkt

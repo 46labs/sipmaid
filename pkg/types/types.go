@@ -87,14 +87,42 @@ type Participant struct {
 	// VIP fronting an endpoint that takes RTP directly, for instance.
 	AdvertiseMedia string
 
+	// Transport is one of udp (default), tcp, tls, ws, wss.
 	Transport     string
 	Type          ParticipantType
 	Target        string
 	Alias         string
 	TLSInsecure   bool
 	TLSServerName string
-	SRTP          string // "sdes" or "" (empty = no SRTP)
-	SRTPCrypto    string // e.g. "AES_CM_128_HMAC_SHA1_80"
+
+	// Origin is the HTTP Origin header on the WebSocket upgrade request, as a
+	// browser sends it. Only `wss` honours it (sipgo's plain ws dial drops
+	// the header when the client binds a local address).
+	Origin string
+
+	// Domain is the SIP domain (realm) this endpoint belongs to, as a
+	// registering softphone sees it. On out-of-dialog requests it is the
+	// R-URI, From and To host; the wire destination stays Target. Empty
+	// means the advertised address, as today.
+	Domain string
+	// AuthUser and AuthPass answer a 401/407 digest challenge. AuthUser
+	// defaults to the participant name; AuthPass empty disables the retry.
+	AuthUser string
+	AuthPass string
+
+	// Media selects the media stack: "" for plain RTP (with optional SDES
+	// through SRTP), "webrtc" for ICE, DTLS-SRTP and rtcp-mux as a browser
+	// does it.
+	Media string
+
+	// Codec restricts what this endpoint offers: "" keeps diago's default
+	// list (PCMU, PCMA, telephone-event); "pcmu", "pcma" or "opus" offer
+	// that codec plus telephone-event. Opus playback sends a pre-encoded
+	// Ogg Opus file; what arrives as Opus is counted, not decoded.
+	Codec string
+
+	SRTP       string // "sdes" or "" (empty = no SRTP)
+	SRTPCrypto string // e.g. "AES_CM_128_HMAC_SHA1_80"
 
 	// STIR/SHAKEN identity assertion (RFC 8224 / 8225 / 8226, ATIS-1000074).
 	// All fields are optional. Setting STIRCertFile + STIRKeyFile enables
@@ -315,6 +343,9 @@ type MediaConfig struct {
 	Assertions []MediaAssertRule
 	EchoMode   bool
 	PlayCount  uint64
+	// DTMF maps participant name → digits sent as RFC 4733 telephone-events
+	// after that participant's playback, via `@media.dtmf <participant>=<digits>`.
+	DTMF map[string]string
 }
 
 // --- Assertions ---
@@ -517,3 +548,12 @@ func ParseStatusCode(label string) int {
 	}
 	return code
 }
+
+// SIP transport names a participant's `transport=` may carry.
+const (
+	TransportUDP = "udp"
+	TransportTCP = "tcp"
+	TransportTLS = "tls"
+	TransportWS  = "ws"
+	TransportWSS = "wss"
+)

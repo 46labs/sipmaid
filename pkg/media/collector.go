@@ -13,8 +13,15 @@ import (
 const (
 	// payloadTypeUlaw is the RTP payload type for G.711 µ-law (PCMU).
 	payloadTypeUlaw = 0
+	// payloadTypeAlaw is the RTP payload type for G.711 A-law (PCMA).
+	payloadTypeAlaw = 8
 	// payloadTypeCN is the RTP payload type for Comfort Noise (RFC 3389).
 	payloadTypeCN = 13
+	// voicedMinPayload is the payload size above which a packet of a codec
+	// the collector cannot decode counts as carrying sound: an Opus frame of
+	// a tone runs to tens of bytes, DTX and comfort noise to a few, and a
+	// telephone-event to four.
+	voicedMinPayload = 10
 	// clippingThreshold is the int16 magnitude above which a sample is considered clipped.
 	// ±7800 covers the top ~75% of the µ-law range at 8-bit granularity.
 	clippingThreshold int16 = 7800
@@ -43,6 +50,7 @@ type Collector struct {
 	rtcpSourceSSRCsRecv map[uint32]int
 	sumSqRecv           float64
 	countRecv           int64
+	voicedRecv          int
 	cnDetected          bool
 	clipping            bool
 
@@ -53,6 +61,7 @@ type Collector struct {
 	rtcpSourceSSRCsSent map[uint32]int
 	sumSqSent           float64
 	countSent           int64
+	voicedSent          int
 	cnSent              bool
 
 	// DTMF (RFC 4733 telephone-event) receive-side aggregation.
@@ -154,6 +163,8 @@ func (c *Collector) Stats() Stats {
 		RTCPSourcesSent: sourcesSent,
 		EnergyRecv:      energyRecv,
 		EnergySent:      energySent,
+		VoicedRecv:      c.voicedRecv,
+		VoicedSent:      c.voicedSent,
 		CNDetected:      c.cnDetected,
 		CNSent:          c.cnSent,
 		Clipping:        c.clipping,
@@ -161,11 +172,23 @@ func (c *Collector) Stats() Stats {
 	}
 }
 
+// decodeG711 returns the linear sample for a G.711 byte of the given payload
+// type, and false for any other payload type.
+func decodeG711(pt uint8, b byte) (int16, bool) {
+	switch pt {
+	case payloadTypeUlaw:
+		return g711.DecodeUlawFrame(b), true
+	case payloadTypeAlaw:
+		return g711.DecodeAlawFrame(b), true
+	}
+	return 0, false
+}
+
 // OnRTPRead handles an inbound RTP packet.
-// It tracks SSRC, packet count, energy (ulaw only), CN detection (PT 13),
-// clipping (first 200ms, threshold ±7800), and DTMF telephone-events
-// (cluster 5 #4 — heuristic detection on dynamic PT 96-127 with a
-// valid 4-byte payload shape).
+// It tracks SSRC, packet count, energy (G.711 only), voiced packets of
+// other codecs, CN detection (PT 13), clipping (first 200ms, threshold
+// ±7800), and DTMF telephone-events (cluster 5 #4 — heuristic detection
+// on dynamic PT 96-127 with a valid 4-byte payload shape).
 func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -180,11 +203,11 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 		c.cnDetected = true
 	}
 
-	// Energy and clipping — ulaw only.
-	if pt == payloadTypeUlaw && len(pkt.Payload) > 0 {
+	// Energy and clipping — G.711 only.
+	if _, g711 := decodeG711(pt, 0); g711 && len(pkt.Payload) > 0 {
 		inWindow := c.started && ts.Sub(c.startAt) <= clippingWindow
 		for _, b := range pkt.Payload {
-			sample := g711.DecodeUlawFrame(b)
+			sample, _ := decodeG711(pt, b)
 			sq := float64(sample) * float64(sample)
 			c.sumSqRecv += sq
 			c.countRecv++
@@ -208,9 +231,26 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	// redundancy use case (the documented intent) and lossy for the
 	// hypothetical multi-distinct-digit case (out of scope for
 	// cluster-5 cert — see plan decision record).
-	for _, ev := range parseDTMFEvents(pkt) {
+	events := parseDTMFEvents(pkt)
+	for _, ev := range events {
 		c.recordDTMFLocked(ev)
 	}
+	if isVoicedOpaque(pt, pkt.Payload, len(events) > 0) {
+		c.voicedRecv++
+	}
+}
+
+// isVoicedOpaque reports whether a packet of a codec the collector cannot
+// decode (anything but G.711 and CN, and not a telephone-event) is large
+// enough to carry sound rather than silence or DTX.
+func isVoicedOpaque(pt uint8, payload []byte, dtmf bool) bool {
+	if dtmf || pt == payloadTypeCN {
+		return false
+	}
+	if _, g711 := decodeG711(pt, 0); g711 {
+		return false
+	}
+	return len(payload) > voicedMinPayload
 }
 
 // recordDTMFLocked appends a new DTMF event or updates an existing one
@@ -234,8 +274,8 @@ func (c *Collector) recordDTMFLocked(ev DTMFEvent) {
 }
 
 // OnRTPWrite handles an outbound RTP packet.
-// It tracks SSRC, packet count, energy (ulaw only), and CN emission
-// (PT 13). Cluster 5 #5: CNSent latches true so cert assertions can
+// It tracks SSRC, packet count, energy (G.711 only), voiced packets of
+// other codecs, and CN emission (PT 13). Cluster 5 #5: CNSent latches true so cert assertions can
 // verify the local endpoint generated CN regardless of whether the
 // peer accepted it on the wire.
 func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
@@ -245,16 +285,20 @@ func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	c.ssrcSent[pkt.SSRC] = struct{}{}
 	c.packetsSent++
 
-	if pkt.PayloadType == payloadTypeCN {
+	pt := pkt.PayloadType
+	if pt == payloadTypeCN {
 		c.cnSent = true
 	}
 
-	if pkt.PayloadType == payloadTypeUlaw && len(pkt.Payload) > 0 {
+	if _, g711 := decodeG711(pt, 0); g711 && len(pkt.Payload) > 0 {
 		for _, b := range pkt.Payload {
-			sample := g711.DecodeUlawFrame(b)
+			sample, _ := decodeG711(pt, b)
 			c.sumSqSent += float64(sample) * float64(sample)
 			c.countSent++
 		}
+	}
+	if isVoicedOpaque(pt, pkt.Payload, len(parseDTMFEvents(pkt)) > 0) {
+		c.voicedSent++
 	}
 }
 

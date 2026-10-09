@@ -62,6 +62,19 @@ func bodyContent(rule types.AssertRule, content string) Result {
 			return Result{Rule: rule, Passed: true, Actual: content}
 		}
 		return Result{Rule: rule, Passed: false, Actual: content, Error: fmt.Sprintf("body does not contain %q", rule.Value)}
+	case types.AssertAbsent:
+		// `absent <text>`: the body must not contain the text, so an SDP
+		// can be checked for attributes a DUT was meant to strip.
+		if rule.Value == "" {
+			if content == "" {
+				return Result{Rule: rule, Passed: true}
+			}
+			return Result{Rule: rule, Passed: false, Actual: content, Error: "body present but expected absent"}
+		}
+		if strings.Contains(content, rule.Value) {
+			return Result{Rule: rule, Passed: false, Actual: content, Error: fmt.Sprintf("body contains %q", rule.Value)}
+		}
+		return Result{Rule: rule, Passed: true, Actual: content}
 	case types.AssertMatches:
 		matched, err := filepath.Match(rule.Value, content)
 		if err != nil {

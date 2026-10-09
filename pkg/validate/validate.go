@@ -50,6 +50,7 @@ var validBodyContentOps = map[types.AssertOp]bool{
 	types.AssertEquals:   true,
 	types.AssertMatches:  true,
 	types.AssertContains: true,
+	types.AssertAbsent:   true,
 }
 
 // validBodyPartOps is the operator set for @assert.body.part and
@@ -66,7 +67,7 @@ var validBodyPartOps = map[types.AssertOp]bool{
 
 // validMediaProperties is the set of known property keys for @assert.media.
 var validMediaProperties = map[string]bool{
-	"srtp": true, "crypto": true, "rtp": true, "codec": true,
+	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true,
 }
 
 // validMediaChecks is the set of known check names for @assert.media.
@@ -98,6 +99,8 @@ func Validate(td *types.TestDefinition) []Error {
 	transportByName := buildTransportMap(td)
 
 	errs = append(errs, checkPassthrough(td)...)
+	errs = append(errs, checkTransports(td)...)
+	errs = append(errs, checkMediaDTMF(td, participantSet)...)
 	errs = append(errs, checkBindConflicts(td)...)
 	errs = append(errs, checkAdvertiseAddrs(td)...)
 	errs = append(errs, checkPatterns(td)...)
@@ -115,6 +118,107 @@ func buildParticipantSet(td *types.TestDefinition) map[string]bool {
 		m[p.Name] = true
 	}
 	return m
+}
+
+// isTLSTransport reports whether a transport name carries TLS state the
+// @assert.tls rules can read: tls, or wss (SIP over secure WebSocket).
+func isTLSTransport(transport string) bool {
+	return transport == types.TransportTLS || transport == types.TransportWSS
+}
+
+// checkTransports rejects an unknown transport, and `origin=` on anything
+// but wss: sipgo's plain ws dial drops the header once the client binds a
+// local address, which it always does, so the attribute would be silent.
+// A placeholder transport is skipped: validation runs before setup resolves
+// it, as for the advertise checks.
+func checkTransports(td *types.TestDefinition) []Error {
+	var errs []Error
+	for _, p := range td.Participants {
+		if types.WellFormedPlaceholder(p.Transport) {
+			continue
+		}
+		transport := strings.ToLower(p.Transport)
+		switch transport {
+		case "", types.TransportUDP, types.TransportTCP, types.TransportTLS, types.TransportWS, types.TransportWSS:
+		default:
+			errs = append(errs, Error{
+				Rule:    "transport_unknown",
+				Message: fmt.Sprintf("participant %q: unknown transport %q (udp, tcp, tls, ws, wss)", p.Name, p.Transport),
+			})
+		}
+		if p.Origin != "" && transport != types.TransportWSS {
+			errs = append(errs, Error{
+				Rule:    "origin_requires_wss",
+				Message: fmt.Sprintf("participant %q: origin= needs transport=wss, got %q", p.Name, p.Transport),
+			})
+		}
+		switch strings.ToLower(p.Codec) {
+		case "", "pcmu", "pcma", "opus":
+		default:
+			errs = append(errs, Error{
+				Rule:    "codec_unknown",
+				Message: fmt.Sprintf("participant %q: unknown codec %q (pcmu, pcma, opus)", p.Name, p.Codec),
+			})
+		}
+		switch media := strings.ToLower(p.Media); media {
+		case "":
+		case "webrtc":
+			if p.SRTP != "" {
+				errs = append(errs, Error{
+					Rule:    "media_webrtc_srtp",
+					Message: fmt.Sprintf("participant %q: media=webrtc keys SRTP through DTLS; drop srtp=%s", p.Name, p.SRTP),
+				})
+			}
+			if td.Benchmark != nil {
+				errs = append(errs, Error{
+					Rule:    "media_webrtc_benchmark",
+					Message: fmt.Sprintf("participant %q: media=webrtc is not supported in benchmark runs", p.Name),
+				})
+			}
+		default:
+			errs = append(errs, Error{
+				Rule:    "media_unknown",
+				Message: fmt.Sprintf("participant %q: unknown media %q (webrtc)", p.Name, p.Media),
+			})
+		}
+	}
+	return errs
+}
+
+// checkMediaDTMF validates `@media.dtmf <participant>=<digits>`: a declared,
+// controlled participant (a DUT sends nothing) and RFC 4733 digits only.
+func checkMediaDTMF(td *types.TestDefinition, participants map[string]bool) []Error {
+	var errs []Error
+	controlled := make(map[string]bool, len(td.Participants))
+	for _, p := range td.Participants {
+		controlled[p.Name] = p.Type != types.ParticipantTypeDUT
+	}
+	for i, step := range td.Steps {
+		if step.Media == nil {
+			continue
+		}
+		for name, digits := range step.Media.DTMF {
+			switch {
+			case !participants[name]:
+				errs = append(errs, Error{
+					Rule:    "media_dtmf_participant",
+					Message: fmt.Sprintf("step %d: @media.dtmf names unknown participant %q", i, name),
+				})
+			case !controlled[name]:
+				errs = append(errs, Error{
+					Rule:    "media_dtmf_participant",
+					Message: fmt.Sprintf("step %d: @media.dtmf names %q, which is a DUT and sends nothing", i, name),
+				})
+			}
+			if digits == "" || strings.Trim(digits, mediapkg.DTMFDigits) != "" {
+				errs = append(errs, Error{
+					Rule:    "media_dtmf_digits",
+					Message: fmt.Sprintf("step %d: @media.dtmf %s=%q: digits are 0-9, *, # and A-D", i, name, digits),
+				})
+			}
+		}
+	}
+	return errs
 }
 
 // buildTransportMap returns a map from participant name to transport string.
@@ -555,9 +659,7 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 		// 6. TLS assertions on non-TLS participants, and subject/operator validation.
 		for _, a := range step.Assertions {
 			if a.Domain == types.AssertTLS {
-				fromTransport := transport[step.From]
-				toTransport := transport[step.To]
-				if fromTransport != "tls" && toTransport != "tls" {
+				if !isTLSTransport(transport[step.From]) && !isTLSTransport(transport[step.To]) {
 					errs = append(errs, Error{
 						Line:    lineHint,
 						Rule:    "tls_on_non_tls",

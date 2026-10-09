@@ -1,7 +1,12 @@
 # Multi-arch OpenSIPS build — compiles from source so arm64 is real,
 # not amd64 emulated under QEMU. The official opensips/opensips:3.6
 # is amd64-only because apt.opensips.org only ships i386/amd64.
-ARG OPENSIPS_REF=3.6
+#
+# Pinned to the commit PEE builds (3.6 branch, 39 commits past 3.6.9): it
+# carries the proto_wss TLS-handshake fix 78b0f3d346, which is not in any tag
+# yet. Move to the 3.6.10 tag once cut. Full hash: fetch by commit refuses an
+# abbreviated one.
+ARG OPENSIPS_REF=549bcf0a5caaebd4b92e769ba02de9735d43c16c
 
 FROM debian:bookworm-slim AS builder
 ARG OPENSIPS_REF
@@ -16,8 +21,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-RUN git clone --depth 1 --branch "${OPENSIPS_REF}" --recurse-submodules --shallow-submodules \
-        https://github.com/OpenSIPS/opensips.git .
+# Fetch by commit: git clone --branch takes only branch and tag names.
+RUN git init -q . \
+ && git remote add origin https://github.com/OpenSIPS/opensips.git \
+ && git fetch -q --depth 1 origin "${OPENSIPS_REF}" \
+ && git checkout -q FETCH_HEAD \
+ && git submodule update -q --init --recursive --depth 1
 
 # Upstream bug: modules/cgrates/cgrates.c declares an empty {} initializer for
 # the flexible-array modparam dependencies. The parser at sr_module_deps.c:174
@@ -28,9 +37,10 @@ RUN sed -i 's|{ /\* modparam dependencies \*/|{ /* modparam dependencies */ { NU
         modules/cgrates/cgrates.c
 
 # `make all install` builds the default module set (dialog, drouting, registrar,
-# rr, sl, tm, sipmsgops, mi_fifo, mi_datagram, etc). `include_modules=` opts in
-# the modules with external deps that PEE relies on.
-ARG OPENSIPS_INCLUDE_MODULES="db_postgres tls_wolfssl tls_mgm proto_tls json event_kafka httpd mi_http cgrates uuid prometheus rest_client"
+# rr, sl, tm, sipmsgops, nathelper, mi_fifo, mi_datagram, etc). `include_modules=`
+# opts in the modules with external deps that PEE relies on; proto_wss (SIP over
+# secure WebSocket) links the TLS library.
+ARG OPENSIPS_INCLUDE_MODULES="db_postgres tls_wolfssl tls_mgm proto_tls proto_wss json event_kafka httpd mi_http cgrates uuid prometheus rest_client"
 
 RUN make -j"$(nproc)" include_modules="${OPENSIPS_INCLUDE_MODULES}" \
         PREFIX=/usr LIBDIR=lib cfg_target=/etc/opensips/ all \

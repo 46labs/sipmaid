@@ -118,6 +118,9 @@ type call struct {
 
 	// Media fields — initialized in Start(), used after SDP exchange.
 	mediaSess *media.MediaSession
+	// webrtc is set for media=webrtc: the ICE transport under mediaSess and
+	// the handshake state. nil on a plain RTP call.
+	webrtc    *webrtcLeg
 	rtpSess   *media.RTPSession
 	rtpReader *media.RTPPacketReader
 	rtpWriter *media.RTPPacketWriter

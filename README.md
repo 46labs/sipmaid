@@ -309,6 +309,122 @@ Verify TLS version, cipher suite, and SNI on both client and server paths:
 %% @assert.tls.sni equals sbc.example.com
 ```
 
+### SIP over WebSocket
+
+`transport=wss` makes an endpoint a browser-style client (RFC 7118): Via
+`WSS`, Contact `;transport=ws`, subprotocol `sip`, and the same TLS state
+capture as `transport=tls`, so `@assert.tls.*` applies. `origin=` sets the
+HTTP Origin on the upgrade request, which a proxy such as OpenSIPS
+`proto_wss` can require; it is accepted on `wss` only. Every endpoint also
+listens, so a proxy may open a new connection back for in-dialog requests.
+`transport=ws` is the plain variant.
+
+```
+%% @participant.UAC bind=127.0.0.1:15064 transport=wss tls_insecure=true origin=https://portal.test
+%% @participant.DUT type=passthrough target=127.0.0.1:5063 transport=wss
+```
+
+### Domain and digest credentials
+
+`domain=` makes the endpoint address its out-of-dialog requests to a SIP
+domain the way a registered softphone does: the R-URI, From and To hosts are
+the domain and the wire destination stays the target, so the domain need not
+resolve. `auth_user=` (default: the participant name) and `auth_pass=` answer
+a 401 or 407 digest challenge. The challenge and the retry are scripted
+steps, so the diagram shows what the proxy does with each request:
+
+```
+%% @participant.UAC bind=127.0.0.1:15064 transport=wss domain=sipmaid-dut auth_user=alice auth_pass=secret
+
+UAC->>DUT: REGISTER
+DUT-->>UAC: 401 Unauthorized
+UAC->>DUT: REGISTER
+DUT-->>UAC: 200 OK
+
+UAC->>DUT: INVITE
+DUT-->>UAC: 407 Proxy Authentication Required
+UAC->>DUT: ACK
+UAC->>DUT: INVITE
+```
+
+The request after a challenge carries `Authorization` or
+`Proxy-Authorization` computed from it (RFC 2617, qop auth); each nonce is
+answered once, and a step that sets the header itself through `@header` is
+sent as written. REGISTER puts no user in the R-URI and the credential user
+in From and To (`From-User` / `To-User` override it); `Expires` goes through
+`@header`.
+
+### WebRTC media
+
+`media=webrtc` gives an endpoint browser-style media: one UDP socket, ICE
+host candidates (RFC 8445), DTLS-SRTP with a self-signed certificate
+(RFC 5763), RTP and RTCP multiplexed (RFC 5761), one bundled audio section.
+The offer is `UDP/TLS/RTP/SAVPF` with `a=setup:actpass`; an answer is
+`active`. The peer must answer with ICE credentials, a candidate, a SHA-256
+fingerprint, `a=setup` and `a=rtcp-mux`, or the call records an error.
+A `@media` step waits for the handshake on each of its endpoints before it
+plays, records, echoes or asserts, bounded by the step timeout, so a media
+step right after the ACK works. `advertise_media` becomes the candidate
+address, on a wildcard bind too.
+
+```
+%% @participant.UAC bind=127.0.0.1:15060 transport=udp media=webrtc
+
+%% @assert.media UAC srtp=dtls
+%% @assert.media UAC ice=connected
+```
+
+`srtp=dtls` passes when the DTLS-SRTP handshake completed on this endpoint
+(not when the SDP merely carries a fingerprint); `ice=connected` when a
+candidate pair was selected. Both also fail with the recorded reason when
+ICE, DTLS or the peer's description failed. The peer certificate's
+fingerprint is not yet checked against the SDP; that waits on an upstream
+diago change. `media=webrtc` and `srtp=` are exclusive, and benchmark runs
+do not support it.
+
+### Codecs, Opus and DTMF
+
+`codec=pcmu|pcma|opus` narrows what a participant offers to that codec plus
+`telephone-event`; without it the offer is diago's default list (PCMU,
+PCMA, telephone-event). Playback follows the negotiated codec: a WAV is
+encoded to PCMU or PCMA as negotiated, and an Opus endpoint plays a
+pre-encoded Ogg Opus file once (`@media.play UAC=audio/tone-1khz.opus`,
+each packet paced by its own duration, payload type from the answer;
+`@media.play_count` repeats it). A WAV on an Opus call or an Opus file on
+a G.711 call is refused. What arrives as Opus is counted, not decoded: on
+that leg only packet-based checks such as `ssrc_stable` apply, and its
+recording is not compared. The far end's G.711 recording is compared with
+the WAV rendition beside the Opus file (`audio/tone-1khz.wav`), so the tone
+still has to arrive.
+
+`@media.dtmf <participant>=<digits>` sends the digits as RFC 4733
+telephone-events after that side's playback (five updates and three end
+packets per digit, a 100 ms event over 160 ms of packets, on the audio
+SSRC, with the payload type the peer announced for `telephone-event/8000`;
+a peer that announced none makes the step fail). The receiving side asserts
+them with the `dtmf=<digits>` property, which compares the completed events
+(end packet seen) as a digit string in order and needs no `@media.verify`:
+the asserting side records on its own to read the stream. After the digits
+go out the step waits, up to five seconds, for every asserted string to
+arrive before it stops recording: a relay that regenerates the events
+(FreeSWITCH paces each digit over about a quarter second) is still
+delivering after the sender is done.
+
+```
+%% @media sendrecv 4s
+%% @media.play UAC=audio/tone-440.wav
+%% @media.play UAS=audio/tone-880.wav
+%% @media.dtmf UAC=1234*#
+%% @media.verify both
+%% @assert.media UAS dtmf=1234*#
+```
+
+With per-side `@media.play` files, `@media.verify both` compares each
+side's recording with the tone the other side played (best cross-correlation
+over a half-second lag window, so packet loss and start offsets do not
+score a tone by its phase). Playing a different tone per side, as above,
+is what proves the DUT bridged the legs rather than looping each one back.
+
 ## Test syntax
 
 ### Test-level annotations
@@ -365,12 +481,13 @@ rather than the scenario file.
 | `@sdp.mode` | `delayed` | `early` (default) or `delayed`: withhold the offer so it rides a later message |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |
-| `@assert.body` | `contains SIP/2.0 200 OK` | Assert on message body |
+| `@assert.body` | `contains SIP/2.0 200 OK`, `absent a=fingerprint` | Assert on message body (`absent` means the text is not in it) |
 | `@body.part` | `application/sdp generated` | Add a multipart body part |
 | `@assert.body.parts` | `count 2` | Assert total part count |
 | `@assert.body.part` | `application/pidf+xml contains civicAddress` | Assert on a part, selected by content type |
 | `@media` | `sendrecv 3s` | RTP direction and duration |
-| `@media.play` | `audio/reference.wav` | WAV file to play |
+| `@media.play` | `audio/reference.wav`, `UAC=audio/tone-440.wav` | WAV (or Ogg Opus) file to play, optionally per participant |
+| `@media.dtmf` | `UAC=1234*#` | RFC 4733 digits to send after playback |
 | `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both` |
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
 
@@ -380,7 +497,7 @@ rather than the scenario file.
 |-------|---------------|-------|
 | `ssrc_stable` | Single inbound SSRC observed | single-leg |
 | `ssrc_nonzero` | All SSRCs are non-zero | single-leg |
-| `bidirectional` | Audio energy in both directions | single-leg |
+| `bidirectional` | Sound in both directions: G.711 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | No energy spike at call start | single-leg |
 | `rtcp_present` | RTCP packets received (any type) | single-leg |
 | `rtcp_generated` | RTCP packets sent (any type) | single-leg |
@@ -416,7 +533,8 @@ pkg/assert/        Assertion evaluation (header, SDP, TLS, body)
 pkg/dialog/        Multi-dialog state machine
 pkg/generate/      Number generation (patterns, file pools)
 pkg/report/        Markdown report rendering
-pkg/audio/         PCM audio comparison
+pkg/audio/         PCM audio comparison, Ogg Opus demuxing
+pkg/webrtc/        ICE transport, RTP/RTCP demux and WebRTC SDP for media=webrtc
 pkg/variables/     {variable} resolution
 pkg/setup/         Setup/teardown interface
 ```
