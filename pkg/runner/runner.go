@@ -977,6 +977,9 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 			return sr
 		}
 	}
+	if len(mc.DTMF) > 0 {
+		r.awaitDTMF(ctx, step, mc, time.Until(start.Add(stepTimeout(step))))
+	}
 
 	// Small delay for last RTP packets to arrive.
 	time.Sleep(200 * time.Millisecond)
@@ -1064,6 +1067,34 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	return sr
 }
 
+// propertyTargets resolves "both" for a media property: the step's From and
+// To when a Note scoped them, else the active dialog's participants, else
+// every controlled endpoint. DUT participants are never targets.
+func (r *Runner) propertyTargets(step types.Step) []string {
+	targets := []string{step.From, step.To}
+	if step.From == "" || step.To == "" {
+		dialogName := r.dm.ActiveName()
+		if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
+			targets = nil
+			for name := range participants {
+				targets = append(targets, name)
+			}
+		} else {
+			targets = nil
+			for name := range r.endpoints {
+				targets = append(targets, name)
+			}
+		}
+	}
+	var out []string
+	for _, p := range targets {
+		if _, ok := r.endpoints[p]; ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // evaluateMediaProperty checks a participant's endpoint for SDP/media state
 // and returns the assertion result. When participant is "both", it evaluates
 // the property against both endpoints in the media step and fails if either fails.
@@ -1076,27 +1107,7 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 	}
 
 	if participant == "both" {
-		targets := []string{step.From, step.To}
-		// If no Note scoped the participants, use the active dialog's known participants.
-		if step.From == "" || step.To == "" {
-			dialogName := r.dm.ActiveName()
-			if participants, ok := r.dialogParticipants[dialogName]; ok && len(participants) > 0 {
-				targets = nil
-				for name := range participants {
-					targets = append(targets, name)
-				}
-			} else {
-				// Final fallback: all controlled endpoints.
-				targets = nil
-				for name := range r.endpoints {
-					targets = append(targets, name)
-				}
-			}
-		}
-		for _, p := range targets {
-			if _, ok := r.endpoints[p]; !ok {
-				continue // skip DUT
-			}
+		for _, p := range r.propertyTargets(step) {
 			ar := r.evaluateMediaPropertyForEndpoint(p, key, expected)
 			if !ar.Passed {
 				ar.Rule = rule
@@ -1609,6 +1620,7 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 	if ep, ok := r.endpoints[participant]; ok {
 		stats.LocalSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.LocalNegotiatedSDP())
 		stats.RemoteSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.RemoteNegotiatedSDP())
+		stats.OpaqueCodec = !isG711(ep.NegotiatedCodec())
 	}
 	return stats
 }
@@ -1644,6 +1656,47 @@ func (r *Runner) expandBothParticipants(step types.Step) []string {
 	// on a media step with no prior SIP exchange produce zero collectors,
 	// resulting in visible assertion failures rather than silent over-selection.
 	return nil
+}
+
+// dtmfSettle bounds how long a step waits for asserted digits after sending
+// them. A relay that regenerates RFC 4733 events paces them itself (FreeSWITCH
+// sends each digit over about a quarter second), so the far end is still
+// receiving after the sender is done.
+const dtmfSettle = 5 * time.Second
+
+// awaitDTMF waits until every `dtmf=` assertion on the step sees its digits,
+// or dtmfSettle passes, within what remains of the step's timeout. The
+// assertions themselves run afterwards as usual and decide the outcome; this
+// only keeps the recordings open long enough for them to be fair, so the
+// wait's own result is not an error.
+func (r *Runner) awaitDTMF(ctx context.Context, step types.Step, mc *types.MediaConfig, remaining time.Duration) {
+	type want struct{ participant, digits string }
+	var wants []want
+	for _, ma := range mc.Assertions {
+		digits, ok := ma.Properties["dtmf"]
+		if !ok || digits == "" {
+			continue
+		}
+		targets := []string{ma.Participant}
+		if ma.Participant == "both" {
+			targets = r.propertyTargets(step)
+		}
+		for _, name := range targets {
+			wants = append(wants, want{name, digits})
+		}
+	}
+	wait := min(dtmfSettle, remaining)
+	if len(wants) == 0 || wait <= 0 {
+		return
+	}
+	_ = retryUntil(ctx, wait, 100*time.Millisecond, func(error) bool { return true }, func() error {
+		for _, w := range wants {
+			if !mediapkg.EvaluateDTMFDigits(r.getCollectorStats(w.participant), w.digits).Passed {
+				return fmt.Errorf("dtmf on %q not yet complete", w.participant)
+			}
+		}
+		return nil
+	})
 }
 
 // mediaParticipants returns the distinct participant names that need collectors

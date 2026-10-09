@@ -554,6 +554,19 @@ telephone-event fully supported).
   phase adds a second tone file and the WebRTC scenarios play a different
   tone per side with `@media.verify both`, so the recording on each side
   must correlate with the tone the other side sent.
+- Found on PEE's path (FreeSWITCH, not rtpengine): `bidirectional` on the
+  Opus leg scored zero energy, since the collector decodes G.711 only, and
+  the DTMF scenario saw three of six digits, because FreeSWITCH regenerates
+  RFC 4733 events at its own pace and the step stopped recording 200 ms
+  after the last send. The collector now counts packets of a codec it
+  cannot decode whose payload exceeds a silence frame (`VoicedRecv`,
+  `VoicedSent`, more than ten bytes; telephone-events, CN and G.711 are
+  excluded), and `bidirectional` accepts those in place of energy only on a
+  leg the runner marked `OpaqueCodec` (negotiated codec not G.711), so a
+  G.711 leg on a dynamic payload type keeps the energy requirement. After
+  the digits go out the step waits for every asserted `dtmf=` string, up to
+  five seconds and never past the step timeout (`awaitDTMF`); the
+  assertions still decide the outcome. A-law legs now carry energy too.
 
 ## Decisions
 

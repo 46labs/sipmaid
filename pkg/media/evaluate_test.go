@@ -596,3 +596,19 @@ func TestEvaluate_ResultRule(t *testing.T) {
 	assert.Equal(t, types.AssertPresent, r.Rule.Operator)
 	assert.Equal(t, "ssrc_stable", r.Rule.Subject)
 }
+
+// TestEvaluate_Bidirectional_VoicedOpaque pins that a leg carrying a codec
+// the collector cannot decode passes on voiced packets instead of energy, and
+// fails when every packet was silence-sized.
+func TestEvaluate_Bidirectional_VoicedOpaque(t *testing.T) {
+	stats := makeStats("alice")
+	stats.EnergyRecv, stats.EnergySent = 0, 0
+	stats.VoicedRecv, stats.VoicedSent = 40, 40
+	// Voiced packets count only on a leg the runner marked as non-G.711.
+	assert.False(t, media.EvaluateCheck("bidirectional", stats).Passed, "G.711 leg must still need energy")
+	stats.OpaqueCodec = true
+	assert.True(t, media.EvaluateCheck("bidirectional", stats).Passed)
+
+	stats.VoicedRecv = 0
+	assert.False(t, media.EvaluateCheck("bidirectional", stats).Passed)
+}

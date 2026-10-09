@@ -49,15 +49,18 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 		}
 
 	case "bidirectional":
+		// Sound in a direction is G.711 energy, or on a leg that negotiated a
+		// codec the collector cannot decode, packets too large to be silence
+		// (Stats.VoicedRecv, gated by Stats.OpaqueCodec).
 		passed := stats.PacketsRecv > 0 &&
-			stats.EnergyRecv >= 10.0 &&
+			(stats.EnergyRecv >= 10.0 || (stats.OpaqueCodec && stats.VoicedRecv > 0)) &&
 			stats.PacketsSent > 0 &&
-			stats.EnergySent >= 10.0
+			(stats.EnergySent >= 10.0 || (stats.OpaqueCodec && stats.VoicedSent > 0))
 		return assert.Result{
 			Rule:   rule,
 			Passed: passed,
-			Actual: fmt.Sprintf("recv_pkts=%d recv_energy=%.2f sent_pkts=%d sent_energy=%.2f",
-				stats.PacketsRecv, stats.EnergyRecv, stats.PacketsSent, stats.EnergySent),
+			Actual: fmt.Sprintf("recv_pkts=%d recv_energy=%.2f recv_voiced=%d sent_pkts=%d sent_energy=%.2f sent_voiced=%d",
+				stats.PacketsRecv, stats.EnergyRecv, stats.VoicedRecv, stats.PacketsSent, stats.EnergySent, stats.VoicedSent),
 		}
 
 	case "no_clipping":

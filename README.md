@@ -404,7 +404,11 @@ SSRC, with the payload type the peer announced for `telephone-event/8000`;
 a peer that announced none makes the step fail). The receiving side asserts
 them with the `dtmf=<digits>` property, which compares the completed events
 (end packet seen) as a digit string in order and needs no `@media.verify`:
-the asserting side records on its own to read the stream.
+the asserting side records on its own to read the stream. After the digits
+go out the step waits, up to five seconds, for every asserted string to
+arrive before it stops recording: a relay that regenerates the events
+(FreeSWITCH paces each digit over about a quarter second) is still
+delivering after the sender is done.
 
 ```
 %% @media sendrecv 4s
@@ -493,7 +497,7 @@ rather than the scenario file.
 |-------|---------------|-------|
 | `ssrc_stable` | Single inbound SSRC observed | single-leg |
 | `ssrc_nonzero` | All SSRCs are non-zero | single-leg |
-| `bidirectional` | Audio energy in both directions | single-leg |
+| `bidirectional` | Sound in both directions: G.711 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | No energy spike at call start | single-leg |
 | `rtcp_present` | RTCP packets received (any type) | single-leg |
 | `rtcp_generated` | RTCP packets sent (any type) | single-leg |
