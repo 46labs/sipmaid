@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emiago/sipgo/sip"
+	"github.com/gobwas/ws"
+	"github.com/gobwas/ws/wsutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -164,4 +167,112 @@ func TestDiagoWSSEndpointAcceptsInbound(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	require.NoError(t, conn.Handshake())
 	require.NotNil(t, d.LastReceivedTransport().TLS)
+}
+
+// TestDiagoWSSSingleConnection pins that one WebSocket carries every request
+// an endpoint sends, as a browser's does. sipgo keys its WSS pool by the local
+// address (the laddr/raddr swap in transport_wss.go), which with an ephemeral
+// local port dials anew per request; behind a load balancer those dials land
+// on different replicas. The peer here counts TLS accepts across two REGISTERs.
+func TestDiagoWSSSingleConnection(t *testing.T) {
+	ports := wssRegisterTwice(t, false)
+	assert.Len(t, ports, 1, "TLS connections opened for two requests: %v", ports)
+}
+
+// TestDiagoWSSReconnectAfterPeerClose pins the other half: once the peer has
+// closed the WebSocket, the next request dials afresh instead of failing on
+// the address of a connection that is gone.
+func TestDiagoWSSReconnectAfterPeerClose(t *testing.T) {
+	ports := wssRegisterTwice(t, true)
+	require.Len(t, ports, 2, "TLS connections opened when the peer closed after the first: %v", ports)
+	// The re-dial comes from a fresh ephemeral port, not the dead
+	// connection's: the host:0 alias sipgo leaves behind must not be trusted.
+	assert.NotEqual(t, ports[0], ports[1], "second connection reused the closed connection's local port")
+}
+
+// wssRegisterTwice runs two REGISTERs from one wss endpoint against a peer
+// that answers 200 and, when closeAfterFirst is set, drops the connection
+// after its first answer. It returns the client address of every TLS
+// connection the peer accepted.
+func wssRegisterTwice(t *testing.T, closeAfterFirst bool) []string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cert, err := generateSelfSignedCert("127.0.0.1")
+	require.NoError(t, err)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	accepted := make(chan string, 8)
+	upgrader := ws.Upgrader{Protocol: func(p []byte) bool { return string(p) == "sip" }}
+	parser := sip.NewParser()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- conn.RemoteAddr().String()
+			go func() {
+				defer func() { _ = conn.Close() }()
+				if _, err := upgrader.Upgrade(conn); err != nil {
+					return
+				}
+				for {
+					data, err := wsutil.ReadClientText(conn)
+					if err != nil {
+						return
+					}
+					msg, err := parser.ParseSIP(data)
+					if err != nil {
+						continue
+					}
+					req, ok := msg.(*sip.Request)
+					if !ok {
+						continue
+					}
+					res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+					if err := wsutil.WriteServerText(conn, []byte(res.String())); err != nil {
+						return
+					}
+					if closeAfterFirst {
+						return
+					}
+				}
+			}()
+		}
+	}()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(string) string { return ln.Addr().String() })
+	require.NoError(t, uac.Start(ctx, types.Participant{
+		Name: "UAC", Bind: freeTCPPort(t), Transport: "wss", TLSInsecure: true, Origin: "https://portal.test",
+	}))
+	t.Cleanup(func() { _ = uac.Stop() })
+
+	for i := 0; i < 2; i++ {
+		if i == 1 && closeAfterFirst {
+			// sipgo learns of the close from its read loop; give it the
+			// chance before the next send asks for a connection.
+			require.Eventually(t, func() bool {
+				_, err := uac.client.TransportLayer().GetConnection("wss", uac.wssConnKey)
+				return err != nil
+			}, 5*time.Second, 10*time.Millisecond, "closed WebSocket still in sipgo's pool")
+		}
+		require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "DUT", Method: "REGISTER", Type: types.StepTypeSend}))
+		_, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+		require.NoError(t, err, "REGISTER %d", i+1)
+	}
+	var ports []string
+	for {
+		select {
+		case p := <-accepted:
+			ports = append(ports, p)
+			continue
+		default:
+		}
+		return ports
+	}
 }

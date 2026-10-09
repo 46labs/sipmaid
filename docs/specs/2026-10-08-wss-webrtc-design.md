@@ -96,8 +96,23 @@ below.
   wss socket for INVITE, ACK and BYE) and sipgo warns `WS ref went negative`
   on close, as it does `TCP ref went negative` on the TLS path. The
   connections stay open until `Stop`, and the DUT routes
-  in-dialog requests back over one of them, so scenarios pass; a browser
-  would hold one connection. Upstream PR as side work.
+  in-dialog requests back over one of them, so scenarios pass against the
+  single-instance compose DUT. Against PEE's two-replica zone behind a load
+  balancer they do not: the challenged REGISTER's retry dialed a second
+  connection, landed on the other replica, and met a nonce it never issued
+  (TLS accepts for the two requests seen on both pods' logs). Still present
+  in sipgo v1.6.0 (`transport_wss.go:57`). sipmaid works around it without
+  touching sipgo: the pool also holds the connection under its own local
+  address, and sipgo looks a request up by its local address when that
+  carries a port (`transport_layer.go:411`), so the wss endpoint sets every
+  request's `Laddr` to the live WebSocket's local address
+  (`wssRequestLaddr`) and one WebSocket carries the endpoint, as a
+  browser's does. With no live connection the address falls back to
+  host:0 and the request dials afresh from an ephemeral port, so a peer
+  close does not strand the endpoint on a dead address or a TIME_WAIT
+  port. `TestDiagoWSSSingleConnection` counts one TLS accept across two
+  REGISTERs; `TestDiagoWSSReconnectAfterPeerClose` counts two when the
+  peer closes in between. Upstream PR as side work.
 - diago v0.28.0 `rtpUnmarshalPayload` (`rtp_parse.go:52-55`) copies a new
   payload into a reused `Payload` slice when it fits and returns without
   re-slicing, so the slice keeps the previous packet's length: a 4-byte
@@ -122,8 +137,10 @@ below.
 
 - Listener: `server.ListenAndServeTLS(ctx, "ws", cfg.Bind, inboundTLS)`. Every
   endpoint listens, as for TLS, because a UAC receives in-dialog requests.
-- Client: `WithClientConnectionAddr(host + ":0")`, as for TLS, because the
-  bind port belongs to the listener. The transport-pool wait after
+- Client: no connection address option; each request's `Laddr` is set by
+  `pinTransport` to the live WebSocket's local address, or host:0 when
+  there is none (the pool-key defect under Constraints). The bind port
+  belongs to the listener. The transport-pool wait after
   `listenReady` (`diago.go:1406-1418`) is skipped for `ws` and `wss` as it
   is for `tls`: the WS listener adds pool entries only on `Accept`
   (`transport_ws.go:120,156`), so a UAC that has accepted nothing would wait

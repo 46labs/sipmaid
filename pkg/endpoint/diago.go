@@ -82,6 +82,13 @@ type Diago struct {
 	client *sipgo.Client
 	server *sipgo.Server
 
+	// wssLaddr is the address a wss request dials from when the endpoint
+	// holds no WebSocket (host, ephemeral port); wssConnKey is the live
+	// WebSocket's local address once one exists. See wssRequestLaddr.
+	// Guarded by mu.
+	wssLaddr   sip.Addr
+	wssConnKey string
+
 	resolveTargetFn func(string) string
 	hostOverrides   map[string]string // hostname -> IP for DNS bypass
 
@@ -1477,11 +1484,20 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	if isSecureTransport(transport) || isWebSocketTransport(transport) {
 		clientAddr = host + ":0"
 	}
-	d.client, err = sipgo.NewClient(d.ua,
+	clientOpts := []sipgo.ClientOption{
 		sipgo.WithClientHostname(d.advHost),
 		sipgo.WithClientPort(d.advPort),
 		sipgo.WithClientConnectionAddr(clientAddr),
-	)
+	}
+	if transport == "wss" {
+		// The wss client sets each request's local address itself (see
+		// pinTransport), which sipgo's connection address option would
+		// overwrite. The first request dials from host with an ephemeral
+		// port, the rest name the live WebSocket's own address.
+		clientOpts = clientOpts[:2]
+		d.wssLaddr = sip.Addr{IP: net.ParseIP(host), Hostname: host}
+	}
+	d.client, err = sipgo.NewClient(d.ua, clientOpts...)
 	if err != nil {
 		cancel()
 		return fmt.Errorf("diago %q: create client: %w", d.name, err)
@@ -2287,6 +2303,7 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 
 	d.captureLastSent(c, cancel, nil)
 	d.applyHostOverride(cancel)
+	d.pinTransport(cancel)
 
 	tx, err := d.client.TransactionRequest(ctx, cancel)
 	if err != nil {
@@ -5100,9 +5117,66 @@ func (d *Diago) contactURIParams() sip.HeaderParams {
 // transport=ws in Contact and Record-Route for wss as well, so an in-dialog
 // request would otherwise leave over plain ws.
 func (d *Diago) pinTransport(req *sip.Request) {
-	if t := strings.ToLower(d.cfg.Transport); isWebSocketTransport(t) {
-		req.SetTransport(strings.ToUpper(t))
+	t := strings.ToLower(d.cfg.Transport)
+	if !isWebSocketTransport(t) {
+		return
 	}
+	req.SetTransport(strings.ToUpper(t))
+	if t == "wss" {
+		req.Laddr = d.wssRequestLaddr()
+	}
+}
+
+// wssRequestLaddr returns the local address the next wss request should
+// claim, so that it rides the WebSocket the endpoint already holds.
+//
+// sipgo (through v1.6.0) keys the WSS pool by the local address:
+// transport_wss.go passes laddr where addSingleflight expects raddr, so a
+// request with an ephemeral local port never finds the connection the
+// previous one opened and every request dials a new WebSocket. Behind a load
+// balancer those dials land on different replicas, and digest nonces, the
+// registration binding and in-dialog routing all break. The pool does hold
+// the connection under its own local address as well, and sipgo looks a
+// request up by its local address when that carries a port, so naming the
+// live connection's address reuses it. When no connection is live (none yet,
+// or the peer closed it and sipgo dropped it) the address goes back to
+// host:0 and the next request dials afresh from an ephemeral port.
+func (d *Diago) wssRequestLaddr() sip.Addr {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	tl := d.client.TransportLayer()
+	// lookup returns the pooled connection under key and gives back the
+	// reference the lookup took: the pool's own reference keeps the socket.
+	lookup := func(key string) sip.Connection {
+		if key == "" {
+			return nil
+		}
+		conn, err := tl.GetConnection("wss", key)
+		if err != nil || conn == nil {
+			return nil
+		}
+		_, _ = conn.TryClose()
+		return conn
+	}
+	candidates := []string{d.wssConnKey}
+	// The host:0 alias outlives a close (sipgo removes a connection's own
+	// keys only), so a connection found through it counts only while its
+	// own local-address key is still in the pool.
+	if conn := lookup(d.wssLaddr.String()); conn != nil {
+		candidates = append(candidates, conn.LocalAddr().String())
+	}
+	for _, key := range candidates {
+		conn := lookup(key)
+		if conn == nil {
+			continue
+		}
+		if a, ok := conn.LocalAddr().(*net.TCPAddr); ok {
+			d.wssConnKey = a.String()
+			return sip.Addr{IP: a.IP, Port: a.Port, Hostname: a.IP.String()}
+		}
+	}
+	d.wssConnKey = ""
+	return d.wssLaddr
 }
 
 func generateSelfSignedCert(host string) (tls.Certificate, error) {
