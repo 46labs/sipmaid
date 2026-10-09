@@ -1,6 +1,7 @@
 /sipmaid
 *.wav
 !audio/reference.wav
+!audio/tone-*.wav
 .superpowers/
 
 # e2e DUT environment — built binary + any local results are ignored
