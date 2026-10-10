@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -20,6 +21,17 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
+// newWSSListener returns a loopback TLS listener closed at test cleanup.
+func newWSSListener(t *testing.T) net.Listener {
+	t.Helper()
+	cert, err := generateSelfSignedCert("127.0.0.1")
+	require.NoError(t, err)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
 // captureUpgrade starts a UAC over wss with the given Origin, points it at a
 // TLS peer that records the WebSocket upgrade request and then closes, and
 // returns that request. The INVITE itself fails because the peer never
@@ -28,12 +40,7 @@ func captureUpgrade(t *testing.T, origin string) *http.Request {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-
-	cert, err := generateSelfSignedCert("127.0.0.1")
-	require.NoError(t, err)
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
+	ln := newWSSListener(t)
 
 	got := make(chan *http.Request, 1)
 	go func() {
@@ -190,6 +197,175 @@ func TestDiagoWSSReconnectAfterPeerClose(t *testing.T) {
 	assert.NotEqual(t, ports[0], ports[1], "second connection reused the closed connection's local port")
 }
 
+// TestDiagoWSSAutomaticACKBeforeNextWrite proves every write after a non-2xx
+// final (ACK step or cleanup BYE) is parked until the peer has read sipgo's
+// automatic ACK whole.
+func TestDiagoWSSAutomaticACKBeforeNextWrite(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ln := newWSSListener(t)
+
+	// Every request frame the peer reads, in wire order; nil for a frame it
+	// could not parse. INVITEs are answered 407, 200, then 488.
+	frames := make(chan *sip.Request, 16)
+	upgrader := ws.Upgrader{Protocol: func(p []byte) bool { return string(p) == "sip" }}
+	parser := sip.NewParser()
+	const sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		if _, err := upgrader.Upgrade(conn); err != nil {
+			return
+		}
+		invites := 0
+		for {
+			data, err := wsutil.ReadClientText(conn)
+			if err != nil {
+				return
+			}
+			msg, err := parser.ParseSIP(data)
+			if err != nil {
+				frames <- nil
+				return
+			}
+			req, ok := msg.(*sip.Request)
+			if !ok {
+				continue
+			}
+			frames <- req
+			if req.Method != sip.INVITE {
+				continue
+			}
+			invites++
+			var res *sip.Response
+			switch invites {
+			case 1:
+				res = sip.NewResponseFromRequest(req, 407, "Proxy Authentication Required", nil)
+				res.AppendHeader(sip.NewHeader("Proxy-Authenticate", `Digest realm="`+digestRealm+`", nonce="`+digestNonce+`", qop="auth"`))
+			case 2:
+				res = sip.NewResponseFromRequest(req, 200, "OK", []byte(sdp))
+				res.To().Params.Add("tag", "peer")
+				res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+			default:
+				res = sip.NewResponseFromRequest(req, 488, "Not Acceptable Here", nil)
+			}
+			if err := wsutil.WriteServerText(conn, []byte(res.String())); err != nil {
+				return
+			}
+		}
+	}()
+	next := func(what string) *sip.Request {
+		t.Helper()
+		select {
+		case req := <-frames:
+			require.NotNil(t, req, "peer read a frame it could not parse while expecting %s", what)
+			return req
+		case <-ctx.Done():
+			t.Fatalf("peer never read %s", what)
+			return nil
+		}
+	}
+
+	// release is unbuffered: each final holds the drain until the test
+	// sends once; entered reports a step parked on the gate.
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	inviteGateHooks.beforeRelease = func() { <-release }
+	inviteGateHooks.enterWait = func() { entered <- struct{}{} }
+	t.Cleanup(func() {
+		inviteGateHooks.beforeRelease = nil
+		inviteGateHooks.enterWait = nil
+	})
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(string) string { return ln.Addr().String() })
+	require.NoError(t, uac.Start(ctx, types.Participant{
+		Name: "UAC", Bind: freeTCPPort(t), Transport: "wss", TLSInsecure: true,
+		Domain: digestRealm, AuthUser: "alice", AuthPass: "secret",
+	}))
+	t.Cleanup(func() { _ = uac.Stop() })
+	send := func(method string) error {
+		return uac.Send(ctx, types.Step{From: "UAC", To: "DUT", Method: method, Type: types.StepTypeSend})
+	}
+	// sendGated sends a step, proves it is parked while the gate is held,
+	// then releases the gate and requires the step to succeed.
+	sendGated := func(round, method string) {
+		t.Helper()
+		stepDone := make(chan error, 1)
+		go func() { stepDone <- send(method) }()
+		select {
+		case <-entered:
+		case err := <-stepDone:
+			t.Fatalf("%s: step returned without waiting on the gate: %v", round, err)
+		case <-ctx.Done():
+			t.Fatalf("%s: step never reached the gate", round)
+		}
+		select {
+		case err := <-stepDone:
+			t.Fatalf("%s: step returned while the gate was held: %v", round, err)
+		default:
+		}
+		select {
+		case release <- struct{}{}:
+		case <-ctx.Done():
+			t.Fatalf("%s: the drain never reached the gate", round)
+		}
+		select {
+		case err := <-stepDone:
+			require.NoError(t, err, round)
+		case <-ctx.Done():
+			t.Fatalf("%s: step did not return after the gate released", round)
+		}
+	}
+
+	// Round 1: 407.
+	require.NoError(t, send("INVITE"))
+	first := next("the first INVITE")
+	require.Equal(t, sip.INVITE, first.Method)
+	_, err := uac.Expect(ctx, types.Step{StatusCode: 407, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, sip.ACK, next("sipgo's ACK to the 407").Method)
+	sendGated("407", "ACK")
+
+	// Round 2: the retry is answered 200; the ACK is sipmaid's own.
+	require.NoError(t, send("INVITE"))
+	retry := next("the retried INVITE")
+	require.Equal(t, sip.INVITE, retry.Method)
+	assert.Equal(t, first.CallID().Value(), retry.CallID().Value(), "retry keeps the Call-ID")
+	assert.Equal(t, uint32(2), retry.CSeq().SeqNo)
+	assert.NotEmpty(t, retry.GetHeader("Proxy-Authorization"), "retry carries credentials")
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	sendGated("200", "ACK")
+	ack := next("sipmaid's ACK to the 200")
+	require.Equal(t, sip.ACK, ack.Method)
+	assert.Equal(t, uint32(2), ack.CSeq().SeqNo)
+
+	// Round 3: a re-INVITE on the established dialog is rejected; the
+	// scripted ACK step waits and writes nothing.
+	require.NoError(t, send("INVITE"))
+	reinvite := next("the re-INVITE")
+	require.Equal(t, sip.INVITE, reinvite.Method)
+	assert.Equal(t, uint32(3), reinvite.CSeq().SeqNo)
+	assert.Contains(t, reinvite.To().Params.ToString(';'), "tag=peer", "re-INVITE carries the remote tag")
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 488, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, sip.ACK, next("sipgo's ACK to the 488").Method)
+	sendGated("488", "ACK")
+
+	// Round 4: a rejected re-INVITE with no ACK step, as when the runner
+	// goes straight to its cleanup BYE. The BYE waits behind sipgo's ACK.
+	require.NoError(t, send("INVITE"))
+	require.Equal(t, uint32(4), next("the second re-INVITE").CSeq().SeqNo)
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 488, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, sip.ACK, next("sipgo's ACK to the second 488").Method)
+	sendGated("BYE without an ACK step", "BYE")
+	require.Equal(t, sip.BYE, next("the BYE").Method, "a second ACK to the 488 preceded the BYE")
+}
+
 // wssRegisterTwice runs two REGISTERs from one wss endpoint against a peer
 // that answers 200 and, when closeAfterFirst is set, drops the connection
 // after its first answer. It returns the client address of every TLS
@@ -198,12 +374,7 @@ func wssRegisterTwice(t *testing.T, closeAfterFirst bool) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-
-	cert, err := generateSelfSignedCert("127.0.0.1")
-	require.NoError(t, err)
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
+	ln := newWSSListener(t)
 
 	accepted := make(chan string, 8)
 	upgrader := ws.Upgrader{Protocol: func(p []byte) bool { return string(p) == "sip" }}
