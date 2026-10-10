@@ -121,13 +121,37 @@ below.
   well-formed events on the wire, none detected). sipmaid hands every
   reused packet an empty payload slice before the read (`media.go`
   `startRecordRTP`, `rtp_observer.go`). Upstream PR as side work.
+- sipgo `WSConnection.Write` (`transport_ws.go:408`, same on v1.6.0 and
+  main) sends a frame as two unlocked writes, header then payload. sipgo
+  ACKs a non-2xx on its transaction goroutine before passing the final
+  up, while sipmaid forwards the final from its transport observer at
+  once, so the runner's next request could land between the two writes.
+  PEE's OpenSIPS read it as a frame with opcode 13 and dropped the socket
+  (one `softphone-invite` failure in about twenty runs). sipmaid keeps an
+  `inviteGate` per sent INVITE, opened by the `tx.Responses()` drain on
+  the first final with its status. The scripted ACK step waits on it and
+  the status, not the dialog state, decides whether an ACK is still owed,
+  so a rejected re-INVITE on an established dialog does not duplicate
+  sipgo's ACK. The gate is marked `observed` when the response path
+  forwards a non-2xx final, and on WS/WSS every request, CANCEL and
+  response write first waits for observed gates, so a cleanup BYE with no
+  ACK step in between is ordered too. Unobserved finals never block. The
+  registry is endpoint-wide because concurrent calls share one endpoint
+  and its socket. On WS/WSS the drain terminates a rejected transaction so
+  a retransmitted final cannot write a second ACK.
+  `TestDiagoWSSAutomaticACKBeforeNextWrite` holds the gate through a 407, a 200, a 488 to a re-INVITE and a 488 with
+  no ACK step, and proves each next write is parked after the peer read
+  sipgo's ACK whole. Residual, closed only by a write lock inside sipgo:
+  sipgo's server-side automatic writes (100 Trying, 487/200 on CANCEL,
+  duplicate-request resend) and a final for one call landing between
+  another call's wait and its write. Upstream PR as side work.
 - Writes in this cycle: sipmaid only. Dependencies are plain module
-  requirements, no `replace`. Four upstream PRs are filed as side work and
+  requirements, no `replace`. Five upstream PRs are filed as side work and
   nothing here waits on them: sipgo, so `DialerCreate` is honoured on the
-  WS and WSS dials and the WSS pool key matches the other transports;
-  diago, so a fingerprint mismatch fails the DTLS handshake and a reused
-  packet gets the new payload length. PEE scenarios are a later cycle in
-  that repository.
+  WS and WSS dials, the WSS pool key matches the other transports, and a
+  WebSocket frame is one locked write; diago, so a fingerprint mismatch
+  fails the DTLS handshake and a reused packet gets the new payload
+  length. PEE scenarios are a later cycle in that repository.
 
 ## Design
 

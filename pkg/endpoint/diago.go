@@ -162,6 +162,11 @@ type Diago struct {
 	txObservers   map[string]chan *sip.Response
 	txObserversMu sync.Mutex
 
+	// inviteFinals holds one gate per sent INVITE (see inviteGate).
+	// Endpoint-wide: concurrent calls share the endpoint's socket.
+	inviteFinals   map[inviteFinalKey]*inviteGate
+	inviteFinalsMu sync.Mutex
+
 	cancel context.CancelFunc
 	// ctx is the cancellable context derived from Start's caller; used
 	// by background goroutines (CN generator, etc.) so they unblock
@@ -258,6 +263,107 @@ type inviteAckKey struct {
 	callID   string
 	cseq     uint32
 	localTag string
+}
+
+// inviteFinalKey is the Call-ID + CSeq number pair an ACK repeats.
+type inviteFinalKey struct {
+	callID string
+	cseq   uint32
+}
+
+// inviteGate opens once sipgo's INVITE client transaction has passed its
+// first final up (status set) or ended without one (err set). sipgo writes
+// its automatic ACK to a non-2xx before the pass-up, and on WS/WSS that
+// write is two unlocked socket writes, so no other frame may go out until
+// the gate opens.
+type inviteGate struct {
+	done     chan struct{}
+	status   int
+	err      error
+	observed bool // the response path forwarded a non-2xx final; under inviteFinalsMu
+}
+
+// inviteGateHooks are test seams, nil in production.
+var inviteGateHooks struct {
+	beforeRelease func() // on the drain goroutine, before the gate opens
+	enterWait     func() // on a step, once it is blocked on a gate
+}
+
+func (g *inviteGate) isOpen() bool {
+	select {
+	case <-g.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (g *inviteGate) wait(ctx context.Context) error {
+	if g.isOpen() {
+		return nil
+	}
+	if inviteGateHooks.enterWait != nil {
+		inviteGateHooks.enterWait()
+	}
+	select {
+	case <-g.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (d *Diago) isWebSocket() bool {
+	return isWebSocketTransport(strings.ToLower(d.cfg.Transport))
+}
+
+// awaitObservedFinals blocks a write on a WS/WSS endpoint until every
+// observed gate is open, re-scanning because another call's final can land
+// meanwhile. Unobserved finals never block: a CANCEL must go out during a
+// pending INVITE.
+func (d *Diago) awaitObservedFinals(ctx context.Context) error {
+	if !d.isWebSocket() {
+		return nil
+	}
+	for {
+		gate := d.observedPendingGate()
+		if gate == nil {
+			return nil
+		}
+		if err := gate.wait(ctx); err != nil {
+			return fmt.Errorf("diago %q: waiting for sipgo's ACK to a rejected INVITE: %w", d.name, err)
+		}
+	}
+}
+
+func (d *Diago) observedPendingGate() *inviteGate {
+	d.inviteFinalsMu.Lock()
+	defer d.inviteFinalsMu.Unlock()
+	for _, g := range d.inviteFinals {
+		if g.observed && !g.isOpen() {
+			return g
+		}
+	}
+	return nil
+}
+
+// takeInviteGate removes the gate for key and waits for it to open. nil
+// means no INVITE was sent under that key.
+func (d *Diago) takeInviteGate(ctx context.Context, key inviteFinalKey) (*inviteGate, error) {
+	d.inviteFinalsMu.Lock()
+	gate := d.inviteFinals[key]
+	delete(d.inviteFinals, key)
+	d.inviteFinalsMu.Unlock()
+	if gate == nil {
+		return nil, nil
+	}
+	if err := gate.wait(ctx); err != nil {
+		return nil, fmt.Errorf("diago %q: waiting for the final to INVITE cseq %d: %w", d.name, key.cseq, err)
+	}
+	if gate.err != nil {
+		return nil, fmt.Errorf("diago %q: ACK for INVITE cseq %d: %w", d.name, key.cseq, gate.err)
+	}
+	return gate, nil
 }
 
 // pendingMsgsLimit caps the rejected-but-valid retention buffer so a
@@ -623,10 +729,11 @@ func (d *Diago) LastReceivedSTIR() *types.STIRResult {
 // NewDiago creates a new Diago endpoint with the given name.
 func NewDiago(name string) *Diago {
 	return &Diago{
-		name:        name,
-		txObservers: make(map[string]chan *sip.Response),
-		currentCall: newCall(),
-		calls:       make(map[string]*call),
+		name:         name,
+		txObservers:  make(map[string]chan *sip.Response),
+		inviteFinals: make(map[inviteFinalKey]*inviteGate),
+		currentCall:  newCall(),
+		calls:        make(map[string]*call),
 	}
 }
 
@@ -649,11 +756,18 @@ func (d *Diago) callByID(callID string) (*call, bool) {
 	return c, ok
 }
 
-// removeCall drops the Call-ID -> call mapping.
+// removeCall drops the Call-ID -> call mapping and the call's INVITE gates.
 func (d *Diago) removeCall(callID string) {
 	d.callsMu.Lock()
 	delete(d.calls, callID)
 	d.callsMu.Unlock()
+	d.inviteFinalsMu.Lock()
+	for key := range d.inviteFinals {
+		if key.callID == callID {
+			delete(d.inviteFinals, key)
+		}
+	}
+	d.inviteFinalsMu.Unlock()
 }
 
 // resolveInboundCall returns the call that owns an inbound message with the
@@ -1909,22 +2023,28 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Contact/Record-Route hostnames from the DUT in local dev).
 	d.applyHostOverride(req)
 
-	// ACK handling:
-	// - For 2xx (dialog established): send ACK explicitly via WriteRequest.
-	// - For non-2xx: the INVITE client transaction already sent ACK
-	//   automatically (RFC 3261 17.1.1.3). Skip to avoid duplicate on wire.
+	if err := d.awaitObservedFinals(ctx); err != nil {
+		return err
+	}
+
+	// ACK handling: a 2xx is ACKed here via WriteRequest; a non-2xx was
+	// ACKed by sipgo's INVITE transaction (RFC 3261 17.1.1.3). The gate's
+	// status decides; without a gate the dialog state is the only signal.
 	if method == sip.ACK {
 		c.mu.Lock()
 		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
 		c.mu.Unlock()
 		d.captureSIPMessage(captureDirectionOutbound, req)
+		gate, gateErr := d.takeInviteGate(ctx, inviteFinalKey{callID: id.CallID, cseq: id.LastInviteCSeq})
+		if gateErr != nil {
+			return gateErr
+		}
+		acked := gate != nil && gate.status >= 300
 		// Re-snapshot Established — captureDialogState may have run
 		// since the top-of-function snapshot if a 2xx arrived during
 		// the build phase. Cheap RLock; the read is single-field.
-		if !ds.Identity().Established {
-			// Non-2xx ACK: sipgo's INVITE client tx already sent
-			// it automatically (RFC 3261 §17.1.1.3). No FSM
-			// transition fires here — the dialog is on the
+		if acked || (gate == nil && !ds.Identity().Established) {
+			// No FSM transition fires here — the dialog is on the
 			// terminate-on-error path, not the answer-completion
 			// path.
 			d.initRTP(c)
@@ -2036,13 +2156,48 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Terminates on tx.Done(); sipgo's delete() closes tx.done but does NOT
 	// close tx.responses (transaction_client_tx.go:223-256), so iterating
 	// `for range tx.Responses()` would leak a goroutine per request.
+	//
+	// For an INVITE the first final opens the gate; on WS/WSS a rejected
+	// transaction is terminated first so a retransmitted final cannot ACK
+	// again. A gate that never saw a final is dropped here.
+	var gate *inviteGate
+	gateKey := inviteFinalKey{callID: id.CallID, cseq: cseqVal}
+	if method == sip.INVITE {
+		gate = &inviteGate{done: make(chan struct{})}
+		d.inviteFinalsMu.Lock()
+		d.inviteFinals[gateKey] = gate
+		d.inviteFinalsMu.Unlock()
+	}
+	webSocket := d.isWebSocket()
 	go func() {
 		txResponses := tx.Responses()
 		txDone := tx.Done()
+		pending := gate // nil once open
 		for {
 			select {
-			case <-txResponses:
+			case res := <-txResponses:
+				if pending == nil || res == nil || res.StatusCode < 200 {
+					continue
+				}
+				pending.status = res.StatusCode
+				if webSocket && res.StatusCode >= 300 {
+					tx.Terminate()
+				}
+				if inviteGateHooks.beforeRelease != nil {
+					inviteGateHooks.beforeRelease()
+				}
+				close(pending.done)
+				pending = nil
 			case <-txDone:
+				if pending != nil {
+					pending.err = errors.New("transaction ended before a final response")
+					close(pending.done)
+					d.inviteFinalsMu.Lock()
+					if d.inviteFinals[gateKey] == pending {
+						delete(d.inviteFinals, gateKey)
+					}
+					d.inviteFinalsMu.Unlock()
+				}
 				return
 			}
 		}
@@ -2084,6 +2239,11 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			c.mu.Lock()
 			c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 			c.mu.Unlock()
+			if gate != nil && res.StatusCode >= 300 {
+				d.inviteFinalsMu.Lock()
+				gate.observed = true
+				d.inviteFinalsMu.Unlock()
+			}
 			d.captureSIPMessage(captureDirectionInbound, res)
 			recordChallenge(originDialog, method, res)
 
@@ -2250,6 +2410,9 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 	d.captureLastSent(c, cancel, nil)
 	d.applyHostOverride(cancel)
 	d.pinTransport(cancel)
+	if err := d.awaitObservedFinals(ctx); err != nil {
+		return err
+	}
 
 	tx, err := d.client.TransactionRequest(ctx, cancel)
 	if err != nil {
@@ -3409,6 +3572,9 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		pt.dialog.SetFirstProvisional(true)
 	}
 
+	if err := d.awaitObservedFinals(ctx); err != nil {
+		return err
+	}
 	err = pt.tx.Respond(res)
 
 	// Roll back the routing publication if Respond actually failed
@@ -5090,7 +5256,7 @@ func newUserAgent(transport, origin string, opts ...sipgo.UserAgentOption) (*sip
 // contactURIParams returns the URI parameters for this endpoint's Contact.
 // RFC 7118 §5.2 puts transport=ws in the Contact for both ws and wss.
 func (d *Diago) contactURIParams() sip.HeaderParams {
-	if !isWebSocketTransport(strings.ToLower(d.cfg.Transport)) {
+	if !d.isWebSocket() {
 		return nil
 	}
 	params := sip.NewParams()
