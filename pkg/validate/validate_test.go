@@ -6,6 +6,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidDialogReference(t *testing.T) {
@@ -466,6 +467,18 @@ func TestMediaDTMFAndCodec(t *testing.T) {
 		{"passthrough participant", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, mediaStep(map[string]string{"UAC": "1"}), "media_dtmf_participant", ""},
 		{"codec opus", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "opus"}, types.Step{}, "", "codec_unknown"},
 		{"codec unknown", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "g729"}, types.Step{}, "codec_unknown", ""},
+		{"video recvonly on webrtc", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Media: "webrtc", Video: "recvonly"}, types.Step{}, "", "video_requires_webrtc"},
+		{"video needs webrtc", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Video: "recvonly"}, types.Step{}, "video_requires_webrtc", ""},
+		{"video on udp", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "udp", Media: "webrtc", Video: "recvonly"}, types.Step{}, "video_requires_stream_transport", ""},
+		{"video on default transport", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Media: "webrtc", Video: "recvonly"}, types.Step{}, "video_requires_stream_transport", ""},
+		{"video on tls", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "tls", Media: "webrtc", Video: "recvonly"}, types.Step{}, "", "video_requires_stream_transport"},
+		{"video on placeholder transport", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "{sip_transport}", Media: "webrtc", Video: "recvonly"}, types.Step{}, "", "video_requires_stream_transport"},
+		{"video unknown", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Media: "webrtc", Video: "sendrecv"}, types.Step{}, "video_unknown", ""},
+		{"video placeholder", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Media: "webrtc", Video: "{video}"}, types.Step{}, "", "video_unknown"},
+		{"media placeholder", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Media: "{media}"}, types.Step{}, "", "media_unknown"},
+		{"codec placeholder", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "{codec}"}, types.Step{}, "", "codec_unknown"},
+		{"video with media placeholder", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Media: "{media}", Video: "recvonly"}, types.Step{}, "", "video_requires_webrtc"},
+		{"media placeholder still checks codec", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Media: "{media}", Codec: "g729"}, types.Step{}, "codec_unknown", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -488,6 +501,44 @@ func TestMediaDTMFAndCodec(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestParticipantsAfterResolution: a value a setup variable resolved to is
+// checked by Participants as a literal would have been by Validate.
+func TestParticipantsAfterResolution(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{
+			{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "udp", Media: "webrtc", Video: "recvonly", Codec: "g729"},
+			{Name: "UAS", Bind: "127.0.0.1:15062"},
+		},
+		Steps:     []types.Step{{From: "UAC", To: "UAS", Method: "INVITE"}},
+		Benchmark: &types.BenchmarkConfig{},
+	}
+	var rules []string
+	for _, e := range Participants(td) {
+		rules = append(rules, e.Rule)
+	}
+	for _, want := range []string{"media_webrtc_benchmark", "video_requires_stream_transport", "codec_unknown"} {
+		assert.Contains(t, rules, want)
+	}
+
+	t.Run("placeholder nothing resolved", func(t *testing.T) {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Media: "{media}", Video: "{video}"}},
+		}
+		var msgs []string
+		for _, e := range Participants(td) {
+			if e.Rule == "unresolved_placeholder" {
+				msgs = append(msgs, e.Message)
+			}
+		}
+		require.Len(t, msgs, 2)
+		assert.Contains(t, msgs[0], "media={media}")
+		assert.Contains(t, msgs[1], "video={video}")
+		for _, e := range Validate(td) {
+			assert.NotContains(t, []string{"media_unknown", "video_unknown", "unresolved_placeholder"}, e.Rule, "Validate defers the placeholders")
+		}
+	})
 }
 
 func TestDUTOutboundAnnotation(t *testing.T) {
@@ -586,6 +637,7 @@ func TestValidSDPAssertSubject(t *testing.T) {
 				{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertEquals, Value: "AES_CM_128_HMAC_SHA1_80"},
 				{Domain: types.AssertSDP, Subject: "rtcp-mux", Operator: types.AssertPresent},
 				{Domain: types.AssertSDP, Subject: "direction", Operator: types.AssertEquals, Value: "sendrecv"},
+				{Domain: types.AssertSDP, Subject: "video", Operator: types.AssertEquals, Value: "declined"},
 			}},
 		},
 	}

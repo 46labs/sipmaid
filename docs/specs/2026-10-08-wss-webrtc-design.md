@@ -463,7 +463,9 @@ revised; the ICE and demux units do not change.
 - `ws` (plain WebSocket) DUT coverage.
 - Trickle ICE, srflx/relay candidates, TURN. Host candidates reach both
   DUTs.
-- Video, data channels, multiple `m=` lines.
+- Video media and data channels. A browser's receive-only video offer is
+  signaling only (phase 7): the section is offered and its decline asserted,
+  no video flows and an offered video section is always declined.
 - Inbound calls to a registered browser user (PEE non-goal).
 - Delayed-offer WebRTC calls on the compose DUT (offer in the 2xx, answer
   in the ACK). The routes mark a call WebRTC from the initial INVITE body
@@ -505,6 +507,45 @@ revised; the ICE and demux units do not change.
    REGISTER case is a different credential username, which the scenario
    takes from a setup variable (`auth_user={tampered_user}`). Separate
    cycle.
+7. **Video offer.** PEE's `webrtcVideo`: a recvonly VP8 section bundled on
+   the audio port, which the far end must answer with port 0. Design in
+   "Video offer" below. Depends on 3.
+
+### Video offer
+
+A browser with a video transceiver and no camera offers audio plus
+`m=video <audio port> UDP/TLS/RTP/SAVPF 97`, `a=recvonly`, `a=mid:1`, with
+the ICE, DTLS and rtcp-mux attributes repeated and `a=group:BUNDLE 0 1`.
+`video=recvonly` on a `media=webrtc` participant makes `webrtc.Decorate`
+append that section to an offer; an answer never adds a section.
+
+diago's `RemoteSDP` refuses a description with more than one `m=` line and
+reads every `a=` line as session-wide (`MediaDirection`, codec and crypto
+scans), so a second section would either fail the call or turn its
+`a=recvonly` into the audio mode. `pkg/sdp.AudioOnly` splits every remote
+description before diago sees it: the session part and the first audio
+section go to `RemoteSDP`, and every received description is kept on the
+call per dialog (`noteInboundSDP`), applied or only latched, so a
+re-INVITE or UPDATE answer and each forked early dialog answer their own
+offer. The raw body is still what `@assert.sdp` and `RemoteNegotiatedSDP`
+read. An answer declines each other section of its dialog's offer with
+port 0 at its offered index (`sdp.Declined`, `sdp.Merge`), keeping `a=mid`
+and repeating the offered audio mid so a BUNDLE answer still pairs, which
+makes sipmaid as the answerer (loopback tests, the compose UAS behind
+rtpengine) produce what FreeSWITCH produces in PEE.
+
+`@assert.sdp.video declined` passes on an `m=video` line with port 0;
+`present` and `absent` read the line itself. Proof: `pkg/sdp` and
+`webrtc.Decorate` unit tests, the loopback `TestDiagoWebRTCVideoDeclined`
+(WebRTC and plain answerers, audio both ways beside the declined section,
+a re-INVITE declined again), and `dut-webrtc-video.md` through rtpengine.
+The repeated candidate list passes sipgo's 1300-byte UDP limit on a
+many-interface host, so `video=recvonly` requires a stream transport
+(`video_requires_stream_transport`); the loopback test runs over TLS.
+`media=`, `codec=` and `video=` resolve from setup variables, and
+`validate.Participants` re-checks the resolved values before endpoints
+start, which `Validate` cannot do for a placeholder, and rejects a
+placeholder nothing resolved (`unresolved_placeholder`).
 
 ### Opus and DTMF
 
@@ -651,3 +692,14 @@ Pin to PEE's commit `549bcf0a5c`.
 =======
 Pin. Same `proto_wss` bytes as PEE, and a branch head is not reproducible.
 >>>>>>> claude
+
+<<<<<<< claude
+Keep PEE's hand-rolled `webrtcVideo` check beside the sipmaid scenarios.
+||| alternative
+`video=recvonly` and `@assert.sdp.video declined` in sipmaid; every remote
+description split so diago sees the audio section only.
+=======
+sipmaid. One client for the whole browser path, and the split is needed
+anyway: diago fails any description with a second `m=` line, so a browser
+offering video could not be answered at all before.
+>>>>>>> user

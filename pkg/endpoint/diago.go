@@ -37,6 +37,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/capture"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
+	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/sipmime"
 	"github.com/46labs/sipmaid/pkg/stirshaken"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -1034,6 +1035,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// RemoteSDP against the PRE-transition state without racing
 		// the diago-media MonitorBackground goroutine.
 		inboundRole := applyInboundSDPRole(originDialog, DirectionInbound, method, 0, sdpFromMessage(req.ContentType(), req.Body()))
+		d.noteInboundSDP(c, originDialog, sdpFromMessage(req.ContentType(), req.Body()))
 
 		// Apply an inbound INVITE offer to the media session here, in the
 		// receive handler, rather than in matchMsg. matchMsg only runs for
@@ -1912,7 +1914,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			wantSDP = false
 		}
 		if c.mediaSess != nil && wantSDP {
-			generatedSDP, err = d.buildLocalSDP(c, step)
+			generatedSDP, err = d.buildLocalSDP(c, step, outboundRole, ds)
 			if err != nil {
 				return err
 			}
@@ -2301,6 +2303,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			// the RemoteSDP call in the test-goroutine path avoids
 			// racing the diago-media MonitorBackground goroutine.
 			respRole := applyInboundSDPRole(respDialog, DirectionInbound, string(method), res.StatusCode, sdpFromMessage(res.ContentType(), res.Body()))
+			d.noteInboundSDP(c, respDialog, sdpFromMessage(res.ContentType(), res.Body()))
 			// Cluster 2 BLOCKER 3 (codex v2): transactional OfferState.
 			// On 2xx-6xx final for the transaction that produced an
 			// outbound offer/answer, clear or roll back the snapshot.
@@ -3290,7 +3293,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 				break
 			}
 			var derr error
-			if sdpBody, derr = d.buildLocalSDP(c, step); derr != nil {
+			if sdpBody, derr = d.buildLocalSDP(c, step, responseRole, respDialog); derr != nil {
 				return derr
 			}
 		case SDPRoleInvalid:
@@ -5191,28 +5194,58 @@ func (d *Diago) serve(ctx context.Context, transport, bind string) {
 }
 
 // buildLocalSDP renders the call's description for the wire: diago's local
-// SDP with the advertised origin, the step's `@sdp` edits, and for a WebRTC
-// leg the ICE, DTLS and rtcp-mux attributes.
-func (d *Diago) buildLocalSDP(c *call, step types.Step) ([]byte, error) {
+// SDP with the advertised origin, the step's `@sdp` edits, the WebRTC
+// attributes and video section of a WebRTC leg, and in an answer the
+// offer's other sections declined.
+func (d *Diago) buildLocalSDP(c *call, step types.Step, role SDPRole, ds *dialog.State) ([]byte, error) {
 	c.mediaMu.Lock()
 	body := c.mediaSess.LocalSDP()
+	var mid string
+	var extra []sdp.Section
+	if role == SDPRoleAnswer {
+		offer, ok := c.inboundSDP[ds]
+		if !ok {
+			offer = c.inboundSDP[nil]
+		}
+		_, mid, extra = sdp.AudioOnly(offer)
+	}
 	c.mediaMu.Unlock()
 	body = d.advertiseSDPOrigin(body)
 	if step.SDP != nil {
 		body = applySDP(body, step.SDP)
 	}
-	return d.decorateWebRTC(c, body)
+	body, err := d.decorateWebRTC(c, body, role == SDPRoleOffer, mid)
+	if err != nil {
+		return nil, err
+	}
+	return sdp.Merge(body, sdp.Declined(extra)), nil
 }
 
-// applyRemoteSDP hands the peer's SDP to the call's media session. On
-// success the peer's telephone-event type goes in before anything can start
-// RTP and, when startLeg is set and the call has a WebRTC leg, connectivity
-// checks begin (controlling when this endpoint offered). On failure a WebRTC
-// leg is failed; the media session is left as diago set it, which the
-// callers explain.
-func (d *Diago) applyRemoteSDP(c *call, body []byte, startLeg, controlling bool) error {
+// noteInboundSDP records a received description for the next answer on its
+// dialog, so a re-INVITE or UPDATE answer declines what that offer carried.
+func (d *Diago) noteInboundSDP(c *call, ds *dialog.State, body []byte) {
+	if len(body) == 0 {
+		return
+	}
 	c.mediaMu.Lock()
-	err := c.mediaSess.RemoteSDP(body)
+	if c.inboundSDP == nil {
+		c.inboundSDP = make(map[*dialog.State][]byte)
+	}
+	c.inboundSDP[ds] = body
+	c.inboundSDP[nil] = body
+	c.mediaMu.Unlock()
+}
+
+// applyRemoteSDP hands the audio section of the peer's SDP to the call's
+// media session (see package sdp). On success the peer's telephone-event
+// type goes in before anything can start RTP and, when startLeg is set and
+// the call has a WebRTC leg, connectivity checks begin (controlling when
+// this endpoint offered). On failure a WebRTC leg is failed; the media
+// session is left as diago set it, which the callers explain.
+func (d *Diago) applyRemoteSDP(c *call, body []byte, startLeg, controlling bool) error {
+	audio, _, _ := sdp.AudioOnly(body)
+	c.mediaMu.Lock()
+	err := c.mediaSess.RemoteSDP(audio)
 	c.mediaMu.Unlock()
 	if err != nil {
 		if c.webrtc != nil {
@@ -5220,7 +5253,7 @@ func (d *Diago) applyRemoteSDP(c *call, body []byte, startLeg, controlling bool)
 		}
 		return err
 	}
-	applyPeerTelephoneEvent(c, body)
+	applyPeerTelephoneEvent(c, audio)
 	if startLeg {
 		d.startWebRTC(c, body, controlling)
 	}

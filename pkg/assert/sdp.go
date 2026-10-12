@@ -2,9 +2,11 @@ package assert
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -21,7 +23,7 @@ func EvaluateSDP(rule types.AssertRule, sdpBody []byte) Result {
 	case "crypto":
 		return sdpCrypto(rule, lines)
 	case "direction":
-		return sdpDirection(rule, lines)
+		return sdpDirection(rule, sdpBody)
 	case "rtcp-mux":
 		return sdpAttributePresence(rule, lines, "a=rtcp-mux")
 	case "codec":
@@ -38,6 +40,8 @@ func EvaluateSDP(rule types.AssertRule, sdpBody []byte) Result {
 		return sdpAttributePresence(rule, lines, "a=candidate:")
 	case "profile":
 		return sdpProfile(rule, lines)
+	case "video":
+		return sdpVideo(rule, sdpBody)
 	default:
 		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported SDP subject %q", rule.Subject)}
 	}
@@ -90,17 +94,19 @@ func sdpCrypto(rule types.AssertRule, lines []string) Result {
 	}
 }
 
-// sdpDirection checks for sendrecv/sendonly/recvonly/inactive direction attributes.
-// RFC 4566: absence of direction attribute implies sendrecv.
-func sdpDirection(rule types.AssertRule, lines []string) Result {
+// sdpDirection reads the first audio section's direction attribute, with the
+// session level as its default and sendrecv when neither has one (RFC 4566).
+func sdpDirection(rule types.AssertRule, body []byte) Result {
 	directions := []string{"sendrecv", "sendonly", "recvonly", "inactive"}
-	actual := "sendrecv" // default per RFC 4566
-	for _, l := range lines {
-		for _, d := range directions {
-			if l == "a="+d {
-				actual = d
-				break
-			}
+	session, sections := sdp.Split(body)
+	scope := session
+	if i := slices.IndexFunc(sections, func(s sdp.Section) bool { return s.Media() == "audio" }); i >= 0 {
+		scope = slices.Concat(session, sections[i].Attrs)
+	}
+	actual := "sendrecv"
+	for _, l := range scope {
+		if d, ok := strings.CutPrefix(l, "a="); ok && slices.Contains(directions, d) {
+			actual = d
 		}
 	}
 	switch rule.Operator {
@@ -291,6 +297,38 @@ func sdpProfile(rule types.AssertRule, lines []string) Result {
 		}
 	}
 	return Result{Rule: rule, Passed: false, Error: "no m= line found in SDP"}
+}
+
+// sdpVideo reads the first m=video line: present, absent, or `declined` for
+// a section answered with port 0 (RFC 3264 §6).
+func sdpVideo(rule types.AssertRule, body []byte) Result {
+	_, sections := sdp.Split(body)
+	i := slices.IndexFunc(sections, func(s sdp.Section) bool { return s.Media() == "video" })
+	if i < 0 {
+		if rule.Operator == types.AssertAbsent {
+			return Result{Rule: rule, Passed: true}
+		}
+		return Result{Rule: rule, Passed: false, Error: "no m=video line found in SDP"}
+	}
+	video := sections[i]
+	line := "m=" + video.Line
+	switch rule.Operator {
+	case types.AssertPresent:
+		return Result{Rule: rule, Passed: true, Actual: line}
+	case types.AssertAbsent:
+		return Result{Rule: rule, Passed: false, Actual: line, Error: "m=video present but expected absent"}
+	case types.AssertEquals:
+		switch {
+		case rule.Value != "declined":
+			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported video value %q (declined)", rule.Value)}
+		case video.Port() == "0":
+			return Result{Rule: rule, Passed: true, Actual: line}
+		default:
+			return Result{Rule: rule, Passed: false, Actual: line, Error: "video section not declined, port " + video.Port()}
+		}
+	default:
+		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for video", rule.Operator)}
+	}
 }
 
 // parseRange parses a range string like "96-127" into lo and hi integers.

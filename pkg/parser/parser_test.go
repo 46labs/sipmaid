@@ -370,7 +370,7 @@ func TestParseTLSParticipant(t *testing.T) {
 func TestParseWSSParticipant(t *testing.T) {
 	input := `sequenceDiagram
   %% @name wss-call
-  %% @participant.UAC bind=127.0.0.1:15064 transport=wss tls_insecure=true origin=https://portal.test domain=sipmaid-dut auth_user=alice auth_pass=secret
+  %% @participant.UAC bind=127.0.0.1:15064 transport=wss tls_insecure=true origin=https://portal.test domain=sipmaid-dut auth_user=alice auth_pass=secret media=webrtc video=recvonly
   %% @participant.DUT type=passthrough target=127.0.0.1:5063 transport=wss
   %% @participant.UAS bind=127.0.0.1:15062 transport=udp
 
@@ -379,6 +379,8 @@ func TestParseWSSParticipant(t *testing.T) {
   participant UAS
 
   UAC->>DUT: INVITE
+  DUT-->>UAC: 200 OK
+  %% @assert.sdp.video declined
 `
 	td, err := Parse(input)
 	if err != nil {
@@ -401,8 +403,15 @@ func TestParseWSSParticipant(t *testing.T) {
 	if uac.Domain != "sipmaid-dut" || uac.AuthUser != "alice" || uac.AuthPass != "secret" {
 		t.Errorf("UAC credentials: got domain=%q user=%q pass=%q", uac.Domain, uac.AuthUser, uac.AuthPass)
 	}
-	if uas := findParticipant(td, "UAS"); uas == nil || uas.Origin != "" {
+	if uac.Media != "webrtc" || uac.Video != "recvonly" {
+		t.Errorf("UAC media: got media=%q video=%q", uac.Media, uac.Video)
+	}
+	if uas := findParticipant(td, "UAS"); uas == nil || uas.Origin != "" || uas.Video != "" {
 		t.Errorf("UAS origin: expected empty, got %v", uas)
+	}
+	want := types.AssertRule{Domain: types.AssertSDP, Subject: "video", Operator: types.AssertEquals, Value: "declined"}
+	if got := td.Steps[1].Assertions; len(got) != 1 || got[0] != want {
+		t.Errorf("video assertion: got %+v, want %+v", got, want)
 	}
 }
 

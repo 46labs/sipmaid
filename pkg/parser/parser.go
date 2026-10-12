@@ -603,6 +603,8 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			p.AuthPass = v
 		case "media":
 			p.Media = v
+		case "video":
+			p.Video = v
 		case "codec":
 			p.Codec = v
 		case "srtp":

@@ -14,7 +14,17 @@ type Local struct {
 	Ufrag      string
 	Pwd        string
 	Candidates []string // "candidate:..." attribute values without the "a=" prefix
+	// Video adds a bundled recvonly VP8 section on the audio port, as a
+	// browser without a camera offers it. Offers only.
+	Video bool
+	// Mid is the audio section's identification tag (RFC 5888); an answer
+	// repeats the offered one. Empty means "0".
+	Mid string
 }
+
+// VideoPayloadType is the VP8 payload type of the video offer, outside
+// 64..95 like the audio types (RFC 5761 §4).
+const VideoPayloadType = 97
 
 // Remote is what the peer's SDP must carry before any ICE or DTLS work
 // starts. Everything is required: a WebRTC peer that omits one of these is
@@ -30,7 +40,8 @@ type Remote struct {
 
 // Decorate rewrites a diago DTLS-SRTP offer or answer into a WebRTC one:
 // the UDP/TLS/RTP/SAVPF profile, a=rtcp-mux, a=mid:0 under a=group:BUNDLE,
-// and the ICE attributes. Dynamic payload types in 64..95 are refused:
+// the ICE attributes, and with l.Video a bundled recvonly video section
+// repeating the transport attributes. Dynamic payload types in 64..95 are refused:
 // with RTCP on the RTP port they are indistinguishable from RTCP (RFC 5761
 // §4), and the demux relies on that rule being exact.
 func Decorate(sdp []byte, l Local) ([]byte, error) {
@@ -39,14 +50,22 @@ func Decorate(sdp []byte, l Local) ([]byte, error) {
 	}
 	lines := splitLines(sdp)
 	out := make([]string, 0, len(lines)+6+len(l.Candidates))
-	mediaSeen := false
+	mid := l.Mid
+	if mid == "" {
+		mid = "0"
+	}
+	bundle := "a=group:BUNDLE " + mid
+	if l.Video {
+		bundle += " 1"
+	}
+	var port string
+	var dtls []string // a=setup and a=fingerprint, repeated in the video section
 	for _, line := range lines {
 		switch {
 		case strings.HasPrefix(line, "m=audio "):
-			if mediaSeen {
+			if port != "" {
 				return nil, errors.New("webrtc: more than one audio media section")
 			}
-			mediaSeen = true
 			fields := strings.Fields(line)
 			if len(fields) < 4 {
 				return nil, fmt.Errorf("webrtc: malformed media line %q", line)
@@ -66,21 +85,35 @@ func Decorate(sdp []byte, l Local) ([]byte, error) {
 					return nil, fmt.Errorf("webrtc: payload type %d collides with RTCP under rtcp-mux (RFC 5761 §4)", pt)
 				}
 			}
+			port = fields[1]
 			out = append(out, strings.Join(fields, " "))
 		case strings.HasPrefix(line, "m="):
 			return nil, fmt.Errorf("webrtc: unsupported media section %q", line)
 		case strings.HasPrefix(line, "t="):
-			out = append(out, line, "a=group:BUNDLE 0")
+			out = append(out, line, bundle)
+		case strings.HasPrefix(line, "a=setup:"), strings.HasPrefix(line, "a=fingerprint:"):
+			dtls = append(dtls, line)
+			out = append(out, line)
 		default:
 			out = append(out, line)
 		}
 	}
-	if !mediaSeen {
+	if port == "" {
 		return nil, errors.New("webrtc: no audio media section")
 	}
-	out = append(out, "a=mid:0", "a=rtcp-mux", "a=ice-ufrag:"+l.Ufrag, "a=ice-pwd:"+l.Pwd)
+	ice := []string{"a=rtcp-mux", "a=ice-ufrag:" + l.Ufrag, "a=ice-pwd:" + l.Pwd}
 	for _, c := range l.Candidates {
-		out = append(out, "a=candidate:"+strings.TrimPrefix(c, "candidate:"))
+		ice = append(ice, "a=candidate:"+strings.TrimPrefix(c, "candidate:"))
+	}
+	out = append(out, "a=mid:"+mid)
+	out = append(out, ice...)
+	if l.Video {
+		out = append(out,
+			fmt.Sprintf("m=video %s UDP/TLS/RTP/SAVPF %d", port, VideoPayloadType),
+			fmt.Sprintf("a=rtpmap:%d VP8/90000", VideoPayloadType),
+			"a=recvonly", "a=mid:1")
+		out = append(out, dtls...)
+		out = append(out, ice...)
 	}
 	return []byte(strings.Join(out, "\r\n") + "\r\n"), nil
 }

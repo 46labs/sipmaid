@@ -15,6 +15,9 @@ func TestResolveParticipantsFields(t *testing.T) {
 	vars.Set("sip_transport", "wss")
 	vars.Set("realm", "portal.test")
 	vars.Set("sbc", "10.0.0.1:5063")
+	vars.Set("media", "webrtc")
+	vars.Set("codec", "opus")
+	vars.Set("video", "recvonly")
 
 	tests := []struct {
 		name string
@@ -36,15 +39,20 @@ func TestResolveParticipantsFields(t *testing.T) {
 			in:   types.Participant{Name: "UAS", Transport: "udp", Origin: ""},
 			want: types.Participant{Name: "UAS", Transport: "udp", Origin: ""},
 		},
+		{
+			name: "media, codec and video",
+			in:   types.Participant{Name: "UAC", Media: "{media}", Codec: "{codec}", Video: "{video}"},
+			want: types.Participant{Name: "UAC", Media: "webrtc", Codec: "opus", Video: "recvonly"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			td := &types.TestDefinition{Participants: []types.Participant{tt.in}}
 			resolveParticipants(td, vars)
 			got := td.Participants[0]
-			if got.Transport != tt.want.Transport || got.Origin != tt.want.Origin || got.Target != tt.want.Target {
-				t.Errorf("resolveParticipants: got transport=%q origin=%q target=%q, want %q %q %q",
-					got.Transport, got.Origin, got.Target, tt.want.Transport, tt.want.Origin, tt.want.Target)
+			if got.Transport != tt.want.Transport || got.Origin != tt.want.Origin || got.Target != tt.want.Target ||
+				got.Media != tt.want.Media || got.Codec != tt.want.Codec || got.Video != tt.want.Video {
+				t.Errorf("resolveParticipants: got %+v, want %+v", got, tt.want)
 			}
 		})
 	}

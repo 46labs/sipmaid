@@ -126,6 +126,25 @@ func isTLSTransport(transport string) bool {
 	return transport == types.TransportTLS || transport == types.TransportWSS
 }
 
+// Participants re-runs the participant attribute checks after setup
+// variables resolved. Validate skips placeholders; one still present here
+// has no setup variable.
+func Participants(td *types.TestDefinition) []Error {
+	errs := checkTransports(td)
+	for i := range td.Participants {
+		p := &td.Participants[i]
+		for _, s := range p.Settings() {
+			if types.WellFormedPlaceholder(*s.Value) {
+				errs = append(errs, Error{
+					Rule:    "unresolved_placeholder",
+					Message: fmt.Sprintf("participant %q: %s=%s has no setup variable", p.Name, s.Name, *s.Value),
+				})
+			}
+		}
+	}
+	return errs
+}
+
 // checkTransports rejects an unknown transport, and `origin=` on anything
 // but wss: sipgo's plain ws dial drops the header once the client binds a
 // local address, which it always does, so the attribute would be silent.
@@ -152,9 +171,13 @@ func checkTransports(td *types.TestDefinition) []Error {
 				Message: fmt.Sprintf("participant %q: origin= needs transport=wss, got %q", p.Name, p.Transport),
 			})
 		}
+		// Placeholders resolve after validation; Participants rechecks them.
 		switch strings.ToLower(p.Codec) {
 		case "", "pcmu", "pcma", "opus":
 		default:
+			if types.WellFormedPlaceholder(p.Codec) {
+				break
+			}
 			errs = append(errs, Error{
 				Rule:    "codec_unknown",
 				Message: fmt.Sprintf("participant %q: unknown codec %q (pcmu, pcma, opus)", p.Name, p.Codec),
@@ -176,9 +199,37 @@ func checkTransports(td *types.TestDefinition) []Error {
 				})
 			}
 		default:
+			if types.WellFormedPlaceholder(media) {
+				break
+			}
 			errs = append(errs, Error{
 				Rule:    "media_unknown",
 				Message: fmt.Sprintf("participant %q: unknown media %q (webrtc)", p.Name, p.Media),
+			})
+		}
+		switch video := strings.ToLower(p.Video); video {
+		case "":
+		case "recvonly":
+			if !strings.EqualFold(p.Media, "webrtc") && !types.WellFormedPlaceholder(p.Media) {
+				errs = append(errs, Error{
+					Rule:    "video_requires_webrtc",
+					Message: fmt.Sprintf("participant %q: video=recvonly needs media=webrtc", p.Name),
+				})
+			}
+			// The repeated ICE candidates can pass sipgo's UDP size limit.
+			if t := strings.ToLower(p.Transport); (t == "" || t == types.TransportUDP) && !types.WellFormedPlaceholder(p.Transport) {
+				errs = append(errs, Error{
+					Rule:    "video_requires_stream_transport",
+					Message: fmt.Sprintf("participant %q: video=recvonly needs transport=tls, ws or wss, not udp", p.Name),
+				})
+			}
+		default:
+			if types.WellFormedPlaceholder(video) {
+				break
+			}
+			errs = append(errs, Error{
+				Rule:    "video_unknown",
+				Message: fmt.Sprintf("participant %q: unknown video %q (recvonly)", p.Name, p.Video),
 			})
 		}
 	}
@@ -634,7 +685,7 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 				validSDPSubjects := map[string]bool{
 					"crypto": true, "codec": true, "direction": true, "rtcp-mux": true,
 					"telephone-event": true, "cn": true, "ice-ufrag": true, "ice-pwd": true,
-					"candidate": true, "profile": true,
+					"candidate": true, "profile": true, "video": true,
 				}
 				if !validSDPSubjects[a.Subject] {
 					errs = append(errs, Error{

@@ -256,6 +256,10 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 			if benchVars != nil {
 				resolveParticipants(td, benchVars)
 			}
+			if rejectResolved(ctx, cfg, &rep, path, td, benchSetupFn) {
+				hasFailure = true
+				continue
+			}
 
 			// Build address map for target resolution.
 			benchAddrMap := make(map[string]string)
@@ -449,6 +453,10 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 		// when the scenario has no @setup.run — guard before dereferencing.
 		if setupResult != nil && setupResult.Vars != nil {
 			resolveParticipants(td, setupResult.Vars)
+		}
+		if rejectResolved(ctx, cfg, &rep, path, td, setupFn) {
+			hasFailure = true
+			continue
 		}
 
 		// Inherit MediaDefaults.SendCN onto controlled participants
@@ -762,25 +770,32 @@ func marshalParams(params map[string]string) json.RawMessage {
 	return b
 }
 
-// resolveParticipants replaces {var} placeholders in participant string
-// fields with values from the setup variables. vars.Resolve returns the
-// input unchanged if there are no {...} patterns, so this is safe for all fields.
+// resolveParticipants replaces {var} placeholders in participant settings
+// with values from the setup variables.
 func resolveParticipants(td *types.TestDefinition, vars *variables.Variables) {
 	for i := range td.Participants {
-		p := &td.Participants[i]
-		p.Bind = vars.Resolve(p.Bind)
-		p.AdvertiseSIP = vars.Resolve(p.AdvertiseSIP)
-		p.AdvertiseMedia = vars.Resolve(p.AdvertiseMedia)
-		p.Target = vars.Resolve(p.Target)
-		p.TLSServerName = vars.Resolve(p.TLSServerName)
-		p.SRTPCrypto = vars.Resolve(p.SRTPCrypto)
-		p.Transport = vars.Resolve(p.Transport)
-		p.SRTP = vars.Resolve(p.SRTP)
-		p.Origin = vars.Resolve(p.Origin)
-		p.Domain = vars.Resolve(p.Domain)
-		p.AuthUser = vars.Resolve(p.AuthUser)
-		p.AuthPass = vars.Resolve(p.AuthPass)
+		for _, s := range td.Participants[i].Settings() {
+			*s.Value = vars.Resolve(*s.Value)
+		}
 	}
+}
+
+// rejectResolved re-validates the participants after setup variables
+// resolved into them, which Validate could not see. On errors it reports
+// them, tears setup down and returns true.
+func rejectResolved(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition, setupFn setup.Func) bool {
+	errs := validate.Participants(td)
+	for _, e := range errs {
+		_, _ = fmt.Fprintf(cfg.output, "  validation (after setup): %s\n", e)
+		rep.AddError("%s: validation (after setup): %s", path, e)
+	}
+	if len(errs) == 0 {
+		return false
+	}
+	if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+		_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
+	}
+	return true
 }
 
 // callTeardown invokes teardown logic. If a separate teardown hook is

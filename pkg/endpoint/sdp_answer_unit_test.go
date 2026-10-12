@@ -1,0 +1,66 @@
+package endpoint
+
+import (
+	"net"
+	"testing"
+
+	"github.com/emiago/diago/media"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/46labs/sipmaid/pkg/dialog"
+	"github.com/46labs/sipmaid/pkg/sdp"
+	"github.com/46labs/sipmaid/pkg/types"
+)
+
+// TestBuildLocalSDPDeclinesPerDialog: an answer declines the sections of
+// the offer received on its own dialog at their offered position; an offer
+// carries none.
+func TestBuildLocalSDPDeclinesPerDialog(t *testing.T) {
+	sess, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sess.Close() })
+	d := &Diago{}
+	c := &call{mediaSess: sess}
+	a, b := dialog.NewState("a"), dialog.NewState("b")
+	d.noteInboundSDP(c, a, []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"+
+		"m=video 9 RTP/AVP 97\r\na=mid:v\r\na=recvonly\r\n"+
+		"m=audio 9 RTP/AVP 0\r\na=mid:a\r\n"))
+	d.noteInboundSDP(c, b, []byte("v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"+
+		"m=audio 9 RTP/AVP 0\r\na=mid:0\r\n"+
+		"m=video 9 RTP/AVP 97\r\na=mid:1\r\na=recvonly\r\n"+
+		"m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:2\r\n"))
+
+	tests := []struct {
+		name  string
+		call  *call
+		role  SDPRole
+		ds    *dialog.State
+		lines []string // m= lines without the prefix; "" is this call's own audio
+		mids  []string // the audio mid is only repeated on a WebRTC leg
+	}{
+		{"video first", c, SDPRoleAnswer, a, []string{"video 0 RTP/AVP 97", ""}, []string{"v", ""}},
+		{"audio first", c, SDPRoleAnswer, b, []string{"", "video 0 RTP/AVP 97", "application 0 UDP/DTLS/SCTP webrtc-datachannel"}, []string{"", "1", "2"}},
+		{"unknown dialog answers the latest offer", c, SDPRoleAnswer, dialog.NewState("c"), []string{"", "video 0 RTP/AVP 97", "application 0 UDP/DTLS/SCTP webrtc-datachannel"}, nil},
+		{"offer adds nothing", c, SDPRoleOffer, b, []string{""}, nil},
+		{"nothing noted", &call{mediaSess: sess}, SDPRoleAnswer, a, []string{""}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body, err := d.buildLocalSDP(tt.call, types.Step{}, tt.role, tt.ds)
+			require.NoError(t, err)
+			_, sections := sdp.Split(body)
+			require.Len(t, sections, len(tt.lines), "%s", body)
+			for i, s := range sections {
+				if tt.lines[i] == "" {
+					assert.Equal(t, "audio", s.Media())
+				} else {
+					assert.Equal(t, tt.lines[i], s.Line)
+				}
+				if tt.mids != nil {
+					assert.Equal(t, tt.mids[i], s.Mid())
+				}
+			}
+		})
+	}
+}
