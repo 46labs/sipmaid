@@ -382,6 +382,27 @@ fingerprint is not yet checked against the SDP; that waits on an upstream
 diago change. `media=webrtc` and `srtp=` are exclusive, and benchmark runs
 do not support it.
 
+`video=recvonly` adds to the offer the second section a browser with a video
+transceiver and no camera sends: `m=video` on the audio port, VP8, recvonly,
+bundled with the audio and carrying the same ICE and DTLS attributes. No
+video flows; the far end is expected to decline it, which
+`@assert.sdp.video declined` checks (an `m=video` line with port 0;
+`present` and `absent` also work). It needs `media=webrtc` and a stream
+transport (`tls`, `ws`, `wss`): the section repeats the ICE candidates, and
+over UDP the INVITE can pass sipgo's size limit. It applies to offers only.
+Any endpoint that receives an offer with sections beside the audio answers
+each with port 0 at the same position, as RFC 3264 requires. `media=`,
+`codec=` and `video=` accept `{var}` placeholders; a resolved value is
+validated again before the endpoints start, and a placeholder no setup
+variable resolved fails the scenario there.
+
+```
+%% @participant.UAC bind=127.0.0.1:15064 transport=wss media=webrtc video=recvonly
+
+DUT->>UAC: 200 OK
+%% @assert.sdp.video declined
+```
+
 ### Codecs, Opus and DTMF
 
 `codec=pcmu|pcma|opus` narrows what a participant offers to that codec plus
@@ -479,7 +500,7 @@ rather than the scenario file.
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
 | `@assert.header` | `Contact contains example.com` | Assert on received header |
 | `@sdp.mode` | `delayed` | `early` (default) or `delayed`: withhold the offer so it rides a later message |
-| `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80` | Assert on SDP attribute |
+| `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80`, `video declined` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |
 | `@assert.body` | `contains SIP/2.0 200 OK`, `absent a=fingerprint` | Assert on message body (`absent` means the text is not in it) |
 | `@body.part` | `application/sdp generated` | Add a multipart body part |
@@ -535,6 +556,7 @@ pkg/generate/      Number generation (patterns, file pools)
 pkg/report/        Markdown report rendering
 pkg/audio/         PCM audio comparison, Ogg Opus demuxing
 pkg/webrtc/        ICE transport, RTP/RTCP demux and WebRTC SDP for media=webrtc
+pkg/sdp/           SDP media sections: audio for diago, the rest declined in the answer
 pkg/variables/     {variable} resolution
 pkg/setup/         Setup/teardown interface
 ```

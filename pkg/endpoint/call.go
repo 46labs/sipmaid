@@ -97,6 +97,12 @@ type call struct {
 	// regardless of what non-SDP message was sent last.
 	localNegotiatedSDP []byte
 
+	// inboundSDP is the latest description received per dialog, with the
+	// latest of any dialog under the nil key. An answer declines the
+	// non-audio sections of its dialog's entry, which diago never sees.
+	// Guarded by mediaMu.
+	inboundSDP map[*dialog.State][]byte
+
 	// Last incoming Identity header verification result.
 	lastReceivedSTIR *types.STIRResult
 

@@ -115,6 +115,11 @@ type Participant struct {
 	// does it.
 	Media string
 
+	// Video is "recvonly" to offer a bundled receive-only video section
+	// beside the audio, as a browser without a camera does. Requires
+	// media=webrtc. No video flows; the far end is expected to decline it.
+	Video string
+
 	// Codec restricts what this endpoint offers: "" keeps diago's default
 	// list (PCMU, PCMA, telephone-event); "pcmu", "pcma" or "opus" offer
 	// that codec plus telephone-event. Opus playback sends a pre-encoded
@@ -191,6 +196,24 @@ type Participant struct {
 	// participant construction; downstream code reads the resolved
 	// fields, not the profile string.
 	CarrierProfile string
+}
+
+// Setting is a participant attribute a setup variable may resolve.
+type Setting struct {
+	Name  string
+	Value *string
+}
+
+// Settings lists the attributes `{var}` placeholders resolve into.
+func (p *Participant) Settings() []Setting {
+	return []Setting{
+		{"bind", &p.Bind}, {"target", &p.Target}, {"transport", &p.Transport},
+		{"advertise_sip", &p.AdvertiseSIP}, {"advertise_media", &p.AdvertiseMedia},
+		{"tls_server_name", &p.TLSServerName}, {"origin", &p.Origin}, {"domain", &p.Domain},
+		{"auth_user", &p.AuthUser}, {"auth_pass", &p.AuthPass},
+		{"srtp", &p.SRTP}, {"srtp_crypto", &p.SRTPCrypto},
+		{"media", &p.Media}, {"codec", &p.Codec}, {"video", &p.Video},
+	}
 }
 
 // IsControlled returns true if this participant is managed by sipmaid

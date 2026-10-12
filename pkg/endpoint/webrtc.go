@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strings"
 	"sync"
 
 	"github.com/emiago/diago/media"
@@ -134,12 +135,16 @@ func (d *Diago) awaitWebRTC(ctx context.Context, c *call) error {
 }
 
 // decorateWebRTC adds the ICE and bundle attributes to a local SDP when the
-// call has a WebRTC leg.
-func (d *Diago) decorateWebRTC(c *call, sdp []byte) ([]byte, error) {
+// call has a WebRTC leg, plus the `video=recvonly` section to an offer and
+// the offered audio mid to an answer.
+func (d *Diago) decorateWebRTC(c *call, sdp []byte, offer bool, mid string) ([]byte, error) {
 	if c.webrtc == nil {
 		return sdp, nil
 	}
-	out, err := webrtc.Decorate(sdp, c.webrtc.transport.Local())
+	l := c.webrtc.transport.Local()
+	l.Video = offer && strings.EqualFold(d.cfg.Video, "recvonly")
+	l.Mid = mid
+	out, err := webrtc.Decorate(sdp, l)
 	if err != nil {
 		return nil, fmt.Errorf("diago %q: webrtc SDP: %w", d.name, err)
 	}

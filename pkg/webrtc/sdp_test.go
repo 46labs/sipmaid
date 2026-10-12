@@ -55,6 +55,58 @@ func TestDecorate(t *testing.T) {
 	assert.Len(t, r.Candidates, 2)
 }
 
+// TestDecorateVideo: the recvonly video section a browser adds, bundled on
+// the audio port, with the DTLS and ICE attributes of the audio section
+// repeated, and the audio section left as without video.
+func TestDecorateVideo(t *testing.T) {
+	withVideo := local
+	withVideo.Video = true
+	out, err := Decorate([]byte(diagoOffer), withVideo)
+	require.NoError(t, err)
+	s := string(out)
+	assert.Contains(t, s, "t=0 0\r\na=group:BUNDLE 0 1\r\n")
+	audio, video, ok := strings.Cut(s, "m=video ")
+	require.True(t, ok, "video section")
+	assert.NotContains(t, audio, "a=recvonly")
+	assert.NotContains(t, audio, "VP8")
+	assert.Contains(t, audio, "a=mid:0\r\n")
+	assert.True(t, strings.HasPrefix(video, "40000 UDP/TLS/RTP/SAVPF 97\r\n"), "video on the audio port: %q", video)
+	for _, want := range []string{
+		"a=rtpmap:97 VP8/90000", "a=recvonly", "a=mid:1", "a=rtcp-mux",
+		"a=setup:actpass", "a=fingerprint:SHA-256 AB:CD",
+		"a=ice-ufrag:uf", "a=ice-pwd:pw",
+		"a=candidate:1 1 udp 2130706431 127.0.0.1 40000 typ host",
+		"a=candidate:2 1 udp 2130706430 10.0.0.5 40000 typ host",
+	} {
+		assert.Contains(t, video, want+"\r\n", want)
+	}
+	assert.NotContains(t, video, "m=", "one video section")
+	assert.NotContains(t, video, "a=sendrecv")
+	// The audio attributes still parse as the remote description.
+	r, err := ParseRemote(out)
+	require.NoError(t, err)
+	assert.Equal(t, "uf", r.Ufrag)
+	assert.Len(t, r.Candidates, 2)
+	// Without video the offer is unchanged.
+	plain, err := Decorate([]byte(diagoOffer), local)
+	require.NoError(t, err)
+	assert.NotContains(t, string(plain), "m=video")
+	assert.Contains(t, string(plain), "a=group:BUNDLE 0\r\n")
+}
+
+// TestDecorateMid: an answer repeats the offered audio mid, and the BUNDLE
+// group names only that section.
+func TestDecorateMid(t *testing.T) {
+	withMid := local
+	withMid.Mid = "1"
+	out, err := Decorate([]byte(diagoOffer), withMid)
+	require.NoError(t, err)
+	s := string(out)
+	assert.Contains(t, s, "a=group:BUNDLE 1\r\n")
+	assert.Contains(t, s, "a=mid:1\r\n")
+	assert.NotContains(t, s, "a=mid:0")
+}
+
 func TestDecorateRefuses(t *testing.T) {
 	tests := []struct {
 		name string
