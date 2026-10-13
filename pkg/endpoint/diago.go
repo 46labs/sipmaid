@@ -1021,7 +1021,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			c = d.currentCall
 		}
 		c.mu.Lock()
-		originDialog := c.dialogs.Active()
+		originDialog := inboundDialog(c.dialogs, req)
 		c.mu.Unlock()
 		d.captureSIPMessage(captureDirectionInbound, req)
 
@@ -3340,7 +3340,8 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	// (codex v3 HIGH 1) so SDP-role mutations target the branch-scoped
 	// dialog. The To-tag stamping below uses sentToTag from that
 	// resolution step.
-	if sentToTag != "" {
+	// An in-dialog request already carries our tag, and the response echoes it.
+	if sentToTag != "" && !hasToTag(pt.req) {
 		if to := res.To(); to != nil {
 			to.Params.Add("tag", sentToTag)
 		}
