@@ -163,8 +163,8 @@ func (m *Manager) Get(name string) *State {
 // forkRootState after a Promote, which are no longer in the name-keyed map but
 // still own late primary-tag messages.
 //
-// Not yet wired into inbound routing; this is the identity primitive the
-// concurrent-dialog demux (a later phase) builds on.
+// Inbound routing uses it for an in-dialog request whose Call-ID is not the
+// active dialog's (endpoint inboundDialog).
 func (m *Manager) ByMessage(callID, localTag, remoteTag string) (*State, bool) {
 	if callID == "" {
 		return nil, false
