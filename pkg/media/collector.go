@@ -1,6 +1,7 @@
 package media
 
 import (
+	"maps"
 	"math"
 	"sync"
 	"time"
@@ -51,6 +52,7 @@ type Collector struct {
 	sumSqRecv           float64
 	countRecv           int64
 	voicedRecv          int
+	payloadRecv         map[uint8]int
 	cnDetected          bool
 	clipping            bool
 
@@ -62,6 +64,7 @@ type Collector struct {
 	sumSqSent           float64
 	countSent           int64
 	voicedSent          int
+	payloadSent         map[uint8]int
 	cnSent              bool
 
 	// DTMF (RFC 4733 telephone-event) receive-side aggregation.
@@ -82,6 +85,8 @@ func New(participant string) *Collector {
 		rtcpSourceSSRCsRecv: make(map[uint32]int),
 		rtcpSourceSSRCsSent: make(map[uint32]int),
 		dtmfIndex:           make(map[dtmfEventKey]int),
+		payloadRecv:         make(map[uint8]int),
+		payloadSent:         make(map[uint8]int),
 	}
 }
 
@@ -151,6 +156,8 @@ func (c *Collector) Stats() Stats {
 	copy(dtmfEvents, c.dtmfEvents)
 
 	return Stats{
+		PayloadRecv:     maps.Clone(c.payloadRecv),
+		PayloadSent:     maps.Clone(c.payloadSent),
 		Participant:     c.participant,
 		Duration:        dur,
 		SSRCRecv:        ssrcRecv,
@@ -195,6 +202,7 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 
 	c.ssrcRecv[pkt.SSRC] = struct{}{}
 	c.packetsRecv++
+	c.payloadRecv[pkt.PayloadType]++
 
 	pt := pkt.PayloadType
 
@@ -284,6 +292,7 @@ func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 
 	c.ssrcSent[pkt.SSRC] = struct{}{}
 	c.packetsSent++
+	c.payloadSent[pkt.PayloadType]++
 
 	pt := pkt.PayloadType
 	if pt == payloadTypeCN {

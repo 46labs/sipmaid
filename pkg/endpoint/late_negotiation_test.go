@@ -507,3 +507,62 @@ func (c *call) inboundSDPFor(ds *dialog.State) []byte {
 	})
 	return body
 }
+
+// TestSettleOfferSDPPerDialog: two dialogs (or fork branches: one Call-ID,
+// different To-tags) with offers in flight under the same CSeq, with
+// identical SDP. The first's rejection leaves the second's offer, which owns
+// the local SDP; the second's rejection falls back past the first's
+// rejected offer.
+func TestSettleOfferSDPPerDialog(t *testing.T) {
+	invite := func(callID, tag string) *sip.Request {
+		req := sip.NewRequest(sip.INVITE, sip.Uri{Host: "x"})
+		req.AppendHeader(sip.NewHeader("Call-ID", callID))
+		req.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.INVITE})
+		to := &sip.ToHeader{Address: sip.Uri{Host: "x"}, Params: sip.NewParams()}
+		if tag != "" {
+			to.Params.Add("tag", tag)
+		}
+		req.AppendHeader(to)
+		return req
+	}
+	for _, tc := range []struct{ name, callA, tagA, callB, tagB string }{
+		{"two dialogs", "a", "", "b", ""},
+		{"two fork branches", "f", "t1", "f", "t2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ra, rb := invite(tc.callA, tc.tagA), invite(tc.callB, tc.tagB)
+			a, b := sentOfferKey(ra), sentOfferKey(rb)
+			require.NotEqual(t, a, b)
+			c := newCall()
+			c.sentOffers = map[inboundReq]sentOffer{
+				a: {before: []byte("base")},
+				b: {before: []byte("same"), beforeOwner: a},
+			}
+			c.localNegotiatedSDP, c.localOwner = []byte("same"), b
+			c.settleOfferSDP(ra, 488, false)
+			require.Equal(t, "same", string(c.localNegotiatedSDP), "a's rejection keeps b's offer")
+			require.Equal(t, b, c.localOwner)
+			c.settleOfferSDP(rb, 488, false)
+			require.Equal(t, "base", string(c.localNegotiatedSDP), "a's rejected offer is not what b falls back to")
+		})
+	}
+}
+
+// TestSettleOfferSDPInitialFork: a fork branch's unanswered 2xx to an initial
+// INVITE keeps the offer, so a later branch's answer settles it.
+func TestSettleOfferSDPInitialFork(t *testing.T) {
+	req := sip.NewRequest(sip.INVITE, sip.Uri{Host: "x"})
+	req.AppendHeader(sip.NewHeader("Call-ID", "f"))
+	req.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.INVITE})
+	req.AppendHeader(&sip.ToHeader{Address: sip.Uri{Host: "x"}, Params: sip.NewParams()})
+	c := newCall()
+	key := sentOfferKey(req)
+	c.sentOffers = map[inboundReq]sentOffer{key: {}}
+	c.localNegotiatedSDP, c.localOwner = []byte("offer"), key
+	c.settleOfferSDP(req, 200, false)
+	require.Equal(t, "offer", string(c.localNegotiatedSDP), "one branch's unanswered 2xx")
+	require.Contains(t, c.sentOffers, key)
+	c.settleOfferSDP(req, 200, true)
+	require.Equal(t, "offer", string(c.localNegotiatedSDP))
+	require.NotContains(t, c.sentOffers, key)
+}

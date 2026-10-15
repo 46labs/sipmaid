@@ -16,6 +16,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/capture"
 	"github.com/46labs/sipmaid/pkg/dialog"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -37,6 +38,24 @@ type CopyCounter interface {
 	CountCopies()
 	RequestCopies(key RequestCopy) int
 	LastRequestCopy(sent bool) RequestCopy
+}
+
+// RequestURIReporter is implemented by endpoints that record the
+// Request-URI of the last request they sent and received (`@assert.ruri`).
+type RequestURIReporter interface {
+	LastRequestURI(sent bool) string
+}
+
+// CommittedCodecReporter is implemented by endpoints that report the codecs
+// their committed media session negotiated (`rtp_codec`).
+type CommittedCodecReporter interface {
+	CommittedCodecs() []mediapkg.CodecPT
+}
+
+// RTCPMuxReporter is implemented by endpoints that count the RTCP packets
+// that arrived on the call's RTP port (`rtcp_mux=true`, RFC 5761).
+type RTCPMuxReporter interface {
+	RTCPOnRTPPort() int64
 }
 
 // Endpoint abstracts a SIP endpoint that can send and receive messages.
@@ -173,6 +192,7 @@ type Mock struct {
 	negotiatedSDP    []byte // sticky REMOTE-side SDP (see RemoteNegotiatedSDP)
 	localNegSDP      []byte // sticky LOCAL-side SDP (cluster-5 #7 followup)
 	lastReceivedSTIR *types.STIRResult
+	lastURI          map[bool]string // Request-URI by sent
 	mu               sync.Mutex
 }
 
@@ -384,6 +404,23 @@ func (m *Mock) LastReceivedSTIR() *types.STIRResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.lastReceivedSTIR
+}
+
+// SetLastRequestURI sets the Request-URI LastRequestURI reports.
+func (m *Mock) SetLastRequestURI(sent bool, uri string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastURI == nil {
+		m.lastURI = map[bool]string{}
+	}
+	m.lastURI[sent] = uri
+}
+
+// LastRequestURI returns the Request-URI set with SetLastRequestURI.
+func (m *Mock) LastRequestURI(sent bool) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastURI[sent]
 }
 
 // SetLastReceivedSTIR injects a STIR verification result on the mock

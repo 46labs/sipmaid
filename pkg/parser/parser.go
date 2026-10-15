@@ -637,6 +637,8 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			p.STIRAttest = strings.ToUpper(v)
 		case "stir_trust_anchors":
 			p.STIRTrustAnchorsFile = v
+		case "rtcp_mux":
+			p.RTCPMux = strings.EqualFold(v, "true") || v == "1"
 		case "reliable100rel", "reliable_100rel":
 			// Cluster 2 M4: per-participant 100rel opt-in. Renders
 			// "100rel" into Supported header on outbound INVITE/200
@@ -1022,6 +1024,12 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 			Operator: op,
 			Value:    val,
 		}, true
+	}
+
+	// assert.ruri OP VALUE
+	if rest == "ruri" {
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI", Operator: op, Value: val}, true
 	}
 
 	// assert.copies N

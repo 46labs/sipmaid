@@ -3,6 +3,7 @@ package endpoint
 import (
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/pion/rtcp"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -90,6 +92,11 @@ type call struct {
 	// similar SDP-inspection checks can look at the actual O/A body
 	// regardless of what non-SDP message was sent last.
 	localNegotiatedSDP []byte
+	// sentOffers keeps, per INVITE awaiting its final, the local SDP and
+	// owner before it offered; localOwner is the INVITE that set
+	// localNegotiatedSDP. Guarded by call.mu.
+	sentOffers map[inboundReq]sentOffer
+	localOwner inboundReq
 
 	// Last incoming Identity header verification result.
 	lastReceivedSTIR *types.STIRResult
@@ -113,6 +120,8 @@ type call struct {
 	// webrtc is set for media=webrtc: the ICE transport under the media
 	// session and the handshake state. nil on a plain RTP call.
 	webrtc *webrtcLeg
+	// rtcpMux is set for a plain RTP call with rtcp_mux=true.
+	rtcpMux *rtcpMux
 
 	// externalRTCPRead / externalRTCPWrite are the runner-provided RTCP
 	// handlers from SetRTCPHandlers. Diago internally owns the
@@ -167,6 +176,9 @@ type call struct {
 	// lastSentReq / lastReceivedReq identify the last request sent and
 	// received, by top Via. Guarded by call.mu.
 	lastSentReq, lastReceivedReq RequestCopy
+	// lastSentURI / lastReceivedURI are those requests' Request-URIs.
+	// Guarded by call.mu.
+	lastSentURI, lastReceivedURI string
 
 	// inboundOrder lists received requests per method in send order (see
 	// noteInbound), for Step.ExpectedRequestOrdinal. Guarded by call.mu.
@@ -349,6 +361,51 @@ func (c *call) requestCopies(key RequestCopy) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.arrivals[key]
+}
+
+// rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
+func (c *call) rtcpOnRTPPort() int64 {
+	if c == nil || c.rtcpMux == nil {
+		return 0
+	}
+	return c.rtcpMux.onRTPPort.Load()
+}
+
+// committedCodecs is the committed session's common codecs plus its
+// telephone-event and CN entries, which addPeerTelephoneEvent adds outside
+// the common set.
+func (c *call) committedCodecs() []mediapkg.CodecPT {
+	var out []mediapkg.CodecPT
+	add := func(codec media.Codec) {
+		cc := mediapkg.CodecPT{Name: codec.Name, PayloadType: codec.PayloadType}
+		if !slices.Contains(out, cc) {
+			out = append(out, cc)
+		}
+	}
+	c.media.do(func() {
+		sess := c.media.load().sess
+		if sess == nil {
+			return
+		}
+		for _, codec := range sess.CommonCodecs() {
+			add(codec)
+		}
+		for _, codec := range sess.Codecs {
+			if strings.EqualFold(codec.Name, "telephone-event") || strings.EqualFold(codec.Name, "CN") {
+				add(codec)
+			}
+		}
+	})
+	return out
+}
+
+func (c *call) lastRequestURI(sent bool) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sent {
+		return c.lastSentURI
+	}
+	return c.lastReceivedURI
 }
 
 func (c *call) lastRequestCopy(sent bool) RequestCopy {

@@ -5,12 +5,15 @@ package validate
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	assertpkg "github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/generate"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -35,39 +38,9 @@ var dialogNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 // dialogRefRE matches template variables like {dialog.NAME.field}.
 var dialogRefRE = regexp.MustCompile(`\{dialog\.([^.}]+)\.[^}]+\}`)
 
-// validHeaderOps is the set of operators valid for header assertions.
-var validHeaderOps = map[types.AssertOp]bool{
-	types.AssertPresent:  true,
-	types.AssertAbsent:   true,
-	types.AssertEquals:   true,
-	types.AssertMatches:  true,
-	types.AssertContains: true,
-	types.AssertFormat:   true,
-}
-
-// validBodyContentOps is the set of operators valid for body content assertions.
-var validBodyContentOps = map[types.AssertOp]bool{
-	types.AssertEquals:   true,
-	types.AssertMatches:  true,
-	types.AssertContains: true,
-	types.AssertAbsent:   true,
-}
-
-// validBodyPartOps is the operator set for @assert.body.part and
-// @assert.body.parts, which add existence and cardinality to the flat
-// body content operators.
-var validBodyPartOps = map[types.AssertOp]bool{
-	types.AssertEquals:   true,
-	types.AssertMatches:  true,
-	types.AssertContains: true,
-	types.AssertPresent:  true,
-	types.AssertAbsent:   true,
-	types.AssertCount:    true,
-}
-
 // validMediaProperties is the set of known property keys for @assert.media.
 var validMediaProperties = map[string]bool{
-	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true,
+	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true, "rtp_codec": true,
 }
 
 // validMediaChecks is the set of known check names for @assert.media.
@@ -75,19 +48,13 @@ var validMediaChecks = map[string]bool{
 	"ssrc_stable": true, "ssrc_nonzero": true, "bidirectional": true,
 	"no_clipping": true, "cn_present": true, "rtcp_present": true,
 	"rtcp_generated": true, "rtcp_passthrough": true, "rtcp_terminated": true,
-	"rtcp_absent": true, "rtcp_mux": true, "srtcp_present": true,
+	"rtcp_absent":     true,
 	"rtcp_sr_present": true, "rtcp_rr_present": true,
 	"rtcp_pli_present": true, "rtcp_fir_present": true, "rtcp_nack_present": true,
 	"dtmf_telephone_event": true,
 	"cn_generated":         true,
 	"rtcp_mux_negotiated":  true,
-}
-
-// validTLSSubjectOps maps TLS assertion subjects to their valid operators.
-var validTLSSubjectOps = map[string]map[types.AssertOp]bool{
-	"version": {types.AssertEquals: true, types.AssertRange: true},
-	"cipher":  {types.AssertEquals: true, types.AssertContains: true},
-	"sni":     {types.AssertEquals: true, types.AssertContains: true, types.AssertMatches: true},
+	"rtcp_mux":             true,
 }
 
 // Validate checks a TestDefinition for correctness before execution.
@@ -205,6 +172,12 @@ func checkTransports(td *types.TestDefinition) []Error {
 			errs = append(errs, Error{
 				Rule:    "media_unknown",
 				Message: fmt.Sprintf("participant %q: unknown media %q (webrtc)", p.Name, p.Media),
+			})
+		}
+		if p.RTCPMux && strings.EqualFold(p.Media, "webrtc") {
+			errs = append(errs, Error{
+				Rule:    "rtcp_mux_webrtc",
+				Message: fmt.Sprintf("participant %q: media=webrtc multiplexes RTCP already; drop rtcp_mux", p.Name),
 			})
 		}
 		switch video := strings.ToLower(p.Video); video {
@@ -570,6 +543,12 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 			})
 		}
 
+		// A verify recorder would race the echo readers for packets.
+		if step.Media != nil && step.Media.EchoMode && step.Media.Verify != "" && step.Media.Verify != types.MediaVerifyNone {
+			errs = append(errs, Error{Line: lineHint, Rule: "media_verify_echo",
+				Message: fmt.Sprintf("step %d: @media.verify cannot record while @media.echoMode reads the RTP", i)})
+		}
+
 		// 3. Media assertion participant references, properties, and checks.
 		if step.Media != nil {
 			for _, mar := range step.Media.Assertions {
@@ -609,6 +588,13 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 						})
 					}
 				}
+				if c, ok := mar.Properties["rtp_codec"]; ok && (c == "" || strings.EqualFold(c, "telephone-event") || strings.EqualFold(c, "CN")) {
+					errs = append(errs, Error{
+						Line:    lineHint,
+						Rule:    "media_rtp_codec",
+						Message: fmt.Sprintf("step %d: rtp_codec needs an audio codec name, got %q", i, c),
+					})
+				}
 				for _, check := range mar.Checks {
 					if !validMediaChecks[check] {
 						errs = append(errs, Error{
@@ -623,6 +609,14 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					// targets a single named participant for a cross-leg
 					// check is malformed — reject at validate time rather
 					// than emit a runner-time arity error.
+					if check == "rtcp_mux" {
+						for _, name := range muxCheckTargets(td, i, mar.Participant) {
+							if p, ok := byName[name]; ok && !p.RTCPMux {
+								errs = append(errs, Error{Line: lineHint, Rule: "rtcp_mux_check_participant",
+									Message: fmt.Sprintf("step %d: rtcp_mux checks a participant with rtcp_mux=true; %q has none", i, name)})
+							}
+						}
+					}
 					if mediapkg.IsCrossLegCheck(check) && mar.Participant != "both" {
 						errs = append(errs, Error{
 							Line: lineHint,
@@ -637,64 +631,18 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 			}
 		}
 
-		// 4. Assertion operator validity.
+		// 4. Assertion subjects; operators are checked by checkAssertOperators.
 		for _, a := range step.Assertions {
-			switch a.Domain {
-			case types.AssertHeader, types.AssertAllow:
-				if !validHeaderOps[a.Operator] {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "assert_header_op",
-						Message: fmt.Sprintf("step %d: operator %q not valid for %s assertions", i, a.Operator, a.Domain),
-					})
-				}
-			case types.AssertBody:
-				// Part rules reuse subject "content" but carry their own
-				// operator set, so the flat-body checks below do not apply.
-				if a.Selector != "" || a.Subject == "parts" {
-					if !validBodyPartOps[a.Operator] {
-						errs = append(errs, Error{
-							Line:    lineHint,
-							Rule:    "assert_body_part_op",
-							Message: fmt.Sprintf("step %d: operator %q not valid for multipart body assertions", i, a.Operator),
-						})
-					}
-					if a.Subject == "parts" && a.Operator != types.AssertCount {
-						errs = append(errs, Error{
-							Line:    lineHint,
-							Rule:    "assert_body_parts_op",
-							Message: fmt.Sprintf("step %d: @assert.body.parts takes only 'count', got %q", i, a.Operator),
-						})
-					}
-					continue
-				}
-				if a.Subject == "type" && a.Operator != types.AssertEquals {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "assert_body_type_op",
-						Message: fmt.Sprintf("step %d: body.type assertion must use operator 'equals', got %q", i, a.Operator),
-					})
-				}
-				if a.Subject == "content" && !validBodyContentOps[a.Operator] {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "assert_body_content_op",
-						Message: fmt.Sprintf("step %d: operator %q not valid for body.content assertions", i, a.Operator),
-					})
-				}
-			case types.AssertSDP:
-				validSDPSubjects := map[string]bool{
-					"crypto": true, "codec": true, "direction": true, "rtcp-mux": true,
-					"telephone-event": true, "cn": true, "ice-ufrag": true, "ice-pwd": true,
-					"candidate": true, "profile": true, "video": true,
-				}
-				if !validSDPSubjects[a.Subject] {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "assert_sdp_subject",
-						Message: fmt.Sprintf("step %d: unknown SDP assertion subject %q", i, a.Subject),
-					})
-				}
+			if _, known := assertpkg.SupportedOps(a); a.Domain == types.AssertSDP && !known {
+				errs = append(errs, Error{
+					Line:    lineHint,
+					Rule:    "assert_sdp_subject",
+					Message: fmt.Sprintf("step %d: unknown SDP assertion subject %q", i, a.Subject),
+				})
+			}
+			if a.Domain == types.AssertRURI && step.Type != types.StepTypeSend {
+				errs = append(errs, Error{Line: lineHint, Rule: "assert_ruri_step",
+					Message: fmt.Sprintf("step %d: @assert.ruri applies to a request; a response has no Request-URI", i)})
 			}
 		}
 
@@ -702,6 +650,7 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 		errs = append(errs, checkDialogRefs(step, i, lineHint, dialogHasInvite)...)
 		errs = append(errs, checkMultipart(step, i, lineHint)...)
 		errs = append(errs, checkAssertCount(step, i, lineHint)...)
+		errs = append(errs, checkAssertOperators(step, i, lineHint)...)
 		// `none` leaves a 2xx's offer unanswered; only an ACK owes that
 		// answer. An INVITE that withholds its offer is `delayed`.
 		if step.SDP != nil && step.SDP.Mode == types.SDPModeNone && !strings.EqualFold(step.Method, "ACK") {
@@ -718,6 +667,13 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 				Line:    lineHint,
 				Rule:    "sdp_mode_none_webrtc",
 				Message: fmt.Sprintf("step %d: @sdp.mode none is not supported from a media=webrtc participant", i),
+			})
+		}
+		if step.SDP != nil && step.SDP.RTCPMux != nil && !*step.SDP.RTCPMux && byName[step.From].RTCPMux {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "rtcp_mux_sdp_false",
+				Message: fmt.Sprintf("step %d: @sdp.rtcp-mux false contradicts rtcp_mux=true on %q", i, step.From),
 			})
 		}
 		errs = append(errs, checkFromOverrides(step, i, lineHint)...)
@@ -738,13 +694,9 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					})
 					break
 				}
-				validOps, subjectKnown := validTLSSubjectOps[a.Subject]
-				if !subjectKnown {
+				if _, known := assertpkg.SupportedOps(a); !known {
 					errs = append(errs, Error{Line: lineHint, Rule: "tls_unknown_subject",
 						Message: fmt.Sprintf("step %d: unknown TLS assertion subject %q (valid: version, cipher, sni)", i, a.Subject)})
-				} else if !validOps[a.Operator] {
-					errs = append(errs, Error{Line: lineHint, Rule: "tls_invalid_operator",
-						Message: fmt.Sprintf("step %d: operator %q not valid for TLS subject %q", i, a.Operator, a.Subject)})
 				}
 			}
 		}
@@ -960,6 +912,29 @@ func checkMultipart(step types.Step, stepIdx, lineHint int) []Error {
 	return errs
 }
 
+// checkAssertOperators rejects an operator its subject does not evaluate,
+// including a misspelled one (parsed as an equals value).
+func checkAssertOperators(step types.Step, stepIdx, lineHint int) []Error {
+	var errs []Error
+	for _, rule := range step.Assertions {
+		if assertpkg.Supported(rule) {
+			continue
+		}
+		ops, _ := assertpkg.SupportedOps(rule)
+		names := make([]string, len(ops))
+		for i, op := range ops {
+			names[i] = string(op)
+		}
+		errs = append(errs, Error{
+			Line: lineHint,
+			Rule: "assert_operator",
+			Message: fmt.Sprintf("step %d: @assert.%s.%s does not take %s %q; it takes %s",
+				stepIdx, rule.Domain, rule.Subject, rule.Operator, rule.Value, strings.Join(names, ", ")),
+		})
+	}
+	return errs
+}
+
 // checkAssertCount rejects a count assertion whose value is not a
 // non-negative integer, which would otherwise fail at runtime.
 func checkAssertCount(step types.Step, stepIdx, lineHint int) []Error {
@@ -977,4 +952,46 @@ func checkAssertCount(step types.Step, stepIdx, lineHint int) []Error {
 		}
 	}
 	return errs
+}
+
+// muxCheckTargets mirrors Runner.bothTargets for an rtcp_mux check on step
+// i: the named participant, else the step's scope, else the active dialog's
+// controlled participants so far.
+func muxCheckTargets(td *types.TestDefinition, i int, who string) []string {
+	if who != "both" {
+		return []string{who}
+	}
+	controlled := map[string]bool{}
+	for _, p := range td.Participants {
+		controlled[p.Name] = p.Type != types.ParticipantTypeDUT
+	}
+	step := td.Steps[i]
+	if step.From != "" && step.To != "" {
+		var out []string
+		for _, name := range []string{step.From, step.To} {
+			if controlled[name] {
+				out = append(out, name)
+			}
+		}
+		return out
+	}
+	active := ""
+	inDialog := map[string]map[string]bool{}
+	for j, s := range td.Steps[:i+1] {
+		if s.Dialog != "" {
+			active = s.Dialog
+		}
+		if j == i || s.Type == types.StepTypeMedia || active == "" {
+			continue
+		}
+		if inDialog[active] == nil {
+			inDialog[active] = map[string]bool{}
+		}
+		for _, name := range []string{s.From, s.To} {
+			if controlled[name] {
+				inDialog[active][name] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(inDialog[active]))
 }

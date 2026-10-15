@@ -1,0 +1,72 @@
+name: DUT
+
+# The compose DUT (OpenSIPS + rtpengine, e2e/) and its scenario suite: the
+# same `just -f e2e/justfile test` as a local run.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'e2e/**'
+      - 'pkg/**'
+      - 'cmd/**'
+      - 'audio/**'
+      - '*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/dut.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'e2e/**'
+      - 'pkg/**'
+      - 'cmd/**'
+      - 'audio/**'
+      - '*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/dut.yml'
+
+permissions:
+  contents: read
+  # rtpengine is a private ghcr.io/46labs image; the package must grant this
+  # repository Actions read access.
+  packages: read
+
+jobs:
+  dut:
+    # A fork's checkout runs after the registry login, so it would get the
+    # package credential: same-repository changes only.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.2'
+          cache-dependency-path: go.sum
+
+      - uses: extractions/setup-just@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start the DUT
+        run: docker compose -f e2e/compose.yaml up -d --wait --build
+
+      - name: Scenarios
+        run: just -f e2e/justfile test
+
+      - name: DUT logs
+        if: failure()
+        run: docker compose -f e2e/compose.yaml logs --no-color
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: dut-results
+          path: results/

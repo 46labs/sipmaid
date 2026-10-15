@@ -53,6 +53,7 @@ sequenceDiagram
   %% @media.play UAS=audio/tone-880.wav
   %% @media.verify both
   %% @assert.media both bidirectional
+  %% @assert.media both rtp_codec=PCMA
   Note over UAC,UAS: RTP Media
 
   %% The other direction: the far end sends the bodyless re-INVITE, the
@@ -80,6 +81,7 @@ sequenceDiagram
   %% @media.play UAS=audio/tone-880.wav
   %% @media.verify both
   %% @assert.media both bidirectional
+  %% @assert.media both rtp_codec=PCMU
   Note over UAC,UAS: RTP Media
 
   UAC->>DUT: BYE

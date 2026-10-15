@@ -121,6 +121,10 @@ type Participant struct {
 	// media=webrtc. No video flows; the far end is expected to decline it.
 	Video string
 
+	// RTCPMux, `rtcp_mux=true`, offers a=rtcp-mux on a plain RTP call and
+	// sends RTCP on the RTP port once the peer agrees (RFC 5761).
+	RTCPMux bool
+
 	// Codec restricts what this endpoint offers: "" keeps diago's default
 	// list (PCMU, PCMA, telephone-event); "pcmu", "pcma" or "opus" offer
 	// that codec plus telephone-event. Opus playback sends a pre-encoded
@@ -404,6 +408,9 @@ const (
 	// AssertCopies counts arrivals of the step's request at the receiver's
 	// transport, retransmissions included (`@assert.copies N`).
 	AssertCopies AssertDomain = "copies"
+	// AssertRURI checks the Request-URI of the step's request
+	// (`@assert.ruri OP VALUE`), with the header operators.
+	AssertRURI AssertDomain = "ruri"
 )
 
 // AssertOp identifies the comparison operation for an assertion.

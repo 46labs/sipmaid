@@ -16,6 +16,10 @@ const headerSubjectPrefix = "header:"
 // "parts" for whole-body cardinality, otherwise "content" or
 // "header:NAME" applied to the parts matching rule.Selector.
 func EvaluateBodyPart(rule types.AssertRule, contentType string, body []byte) Result {
+	if !Supported(rule) {
+		return unsupported(rule)
+	}
+	isHeader := strings.HasPrefix(rule.Subject, headerSubjectPrefix)
 	if !sipmime.IsMultipart(contentType) {
 		return Result{
 			Rule:   rule,
@@ -32,14 +36,7 @@ func EvaluateBodyPart(rule types.AssertRule, contentType string, body []byte) Re
 	}
 
 	matches := sipmime.Select(parts, rule.Selector)
-	isHeader := strings.HasPrefix(rule.Subject, headerSubjectPrefix)
-
 	if rule.Operator == types.AssertCount {
-		// Counting parts under a header subject would silently answer a
-		// different question than the one written.
-		if isHeader {
-			return Result{Rule: rule, Passed: false, Error: "count applies to parts, not to a part header"}
-		}
 		return countResult(rule, len(matches), rule.Selector, parseErr)
 	}
 

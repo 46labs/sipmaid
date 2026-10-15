@@ -12,6 +12,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/capture"
 	"github.com/46labs/sipmaid/pkg/dialog"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -32,6 +33,13 @@ type Session struct {
 
 var _ Endpoint = (*Session)(nil)
 var _ CopyCounter = (*Session)(nil)
+var _ RequestURIReporter = (*Session)(nil)
+var _ CommittedCodecReporter = (*Session)(nil)
+var _ CommittedCodecReporter = (*Diago)(nil)
+var _ RTCPMuxReporter = (*Session)(nil)
+var _ RTCPMuxReporter = (*Diago)(nil)
+var _ RequestURIReporter = (*Diago)(nil)
+var _ RequestURIReporter = (*Mock)(nil)
 var _ CopyCounter = (*Diago)(nil)
 var _ RetransmitWaiter = (*Diago)(nil)
 var _ RetransmitWaiter = (*Session)(nil)
@@ -56,7 +64,8 @@ func (d *Diago) initCall(name string, withMedia bool) *call {
 	// which also keeps them out of the DUT's rtpengine path. See the
 	// stress-scaling spec.
 	if d.mediaIP != nil && withMedia {
-		if ms, err := media.NewMediaSession(d.mediaIP, 0); err == nil {
+		if ms, mux, err := d.newPlainMediaSession(); err == nil {
+			c.rtcpMux = mux
 			ms.ExternalIP = d.advMediaIP
 			// codec= narrows the per-call offer the same way Start narrows
 			// currentCall's; the attribute was validated at Start.
@@ -159,6 +168,15 @@ func (s *Session) CountCopies() { s.d.CountCopies() }
 // LastRequestCopy returns the identity of the last request this session's
 // call sent (sent=true) or received.
 func (s *Session) LastRequestCopy(sent bool) RequestCopy { return s.c.lastRequestCopy(sent) }
+
+// CommittedCodecs returns this session's call's committed negotiated codecs.
+func (s *Session) CommittedCodecs() []mediapkg.CodecPT { return s.c.committedCodecs() }
+
+func (s *Session) RTCPOnRTPPort() int64 { return s.c.rtcpOnRTPPort() }
+
+// LastRequestURI returns the Request-URI of the last request this session's
+// call sent (sent=true) or received.
+func (s *Session) LastRequestURI(sent bool) string { return s.c.lastRequestURI(sent) }
 
 // InitialInviteUsers returns the From/To user parts of the INVITE that
 // server-created this call. Both are empty for a client-created call.

@@ -1821,11 +1821,9 @@ func TestRunner_MediaCheckBothExpansion(t *testing.T) {
 }
 
 func TestRunner_MediaCheckBothUnscopedNoDialogContext(t *testing.T) {
-	// Unscoped media step (no From/To) with "both" and no prior SIP exchange
-	// should produce zero media assertions — the runner cannot infer which
-	// participants to check without dialog context. This is an intentional
-	// limitation: unscoped "both" without a preceding call flow is a test
-	// authoring error that surfaces as "no assertions produced."
+	// Unscoped media step (no From/To) with "both" and no prior SIP exchange:
+	// the runner cannot infer which participants to check, an authoring
+	// error that fails the check rather than passing over nobody.
 	td := &types.TestDefinition{
 		Name: "both-unscoped-no-context",
 		Participants: []types.Participant{
@@ -1856,15 +1854,17 @@ func TestRunner_MediaCheckBothUnscopedNoDialogContext(t *testing.T) {
 
 	result := New(td, endpoints, vars).Run(context.Background())
 
-	// No dialog context means "both" cannot be resolved — zero media assertions.
 	var mediaAsserts []AssertResult
 	for _, a := range result.Assertions {
 		if a.Result.Rule.Domain == types.AssertMedia {
 			mediaAsserts = append(mediaAsserts, a)
 		}
 	}
-	if len(mediaAsserts) != 0 {
-		t.Fatalf("expected 0 media assertions from unscoped 'both' with no dialog context, got %d", len(mediaAsserts))
+	if len(mediaAsserts) != 1 || mediaAsserts[0].Result.Passed || !strings.Contains(mediaAsserts[0].Result.Error, "no controlled participant in scope") {
+		t.Fatalf("expected one failing ssrc_stable for an unresolvable 'both', got %+v", mediaAsserts)
+	}
+	if result.Passed {
+		t.Fatal("a check over nobody must fail the test")
 	}
 }
 

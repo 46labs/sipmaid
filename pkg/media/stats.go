@@ -90,20 +90,22 @@ type Stats struct {
 	CNSent   bool
 	Clipping bool
 
+	// PayloadRecv / PayloadSent count RTP packets by payload type.
+	PayloadRecv map[uint8]int
+	PayloadSent map[uint8]int
+
 	// DTMFEvents is the receive-side telephone-event log for this leg
 	// (cluster 5 #4). Insertion order is preserved: the first time a
 	// new (SSRC, StartTimestamp) pair is seen the event is appended;
 	// subsequent packets for the same pair update the existing entry.
 	DTMFEvents []DTMFEvent
 
-	// LocalSDPRTCPMux is true when this endpoint's last sent SDP body
-	// contained `a=rtcp-mux`. Populated by the runner from the
-	// endpoint's LastSentBody at evaluation time (cluster 5 #7
-	// scoped: SDP-echo only — wire-side mux validation deferred).
-	LocalSDPRTCPMux bool
-
-	// RemoteSDPRTCPMux is true when the peer's last received SDP body
-	// contained `a=rtcp-mux`. Populated by the runner from the
-	// endpoint's LastReceivedBody at evaluation time.
+	// LocalSDPRTCPMux and RemoteSDPRTCPMux are true when the endpoint's
+	// negotiated local and remote SDP carry `a=rtcp-mux`. Set by the runner.
+	LocalSDPRTCPMux  bool
 	RemoteSDPRTCPMux bool
+
+	// RTCPOnRTPPort counts RTCP that arrived on the RTP port over the call,
+	// from an endpoint with rtcp_mux=true. Set by the runner.
+	RTCPOnRTPPort int64
 }

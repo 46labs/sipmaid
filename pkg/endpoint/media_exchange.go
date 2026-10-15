@@ -88,12 +88,12 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 		return nil, false, fmt.Errorf("diago %q: %w", d.name, errMediaStopped)
 	}
 	if fork != nil {
-		wire := d.advertiseSDPOrigin(body)
+		wire := d.withRTCPMux(d.advertiseSDPOrigin(body), SDPRoleOffer, nil)
 		if step.SDP != nil {
 			wire = applySDP(wire, step.SDP)
 		}
 		fork.Codecs = offeredCodecs(fork.Codecs, wire)
-		if len(fork.Codecs) > 0 && sameAudio(wire, d.advertiseSDPOrigin(fork.LocalSDP())) {
+		if len(fork.Codecs) > 0 && sameAudio(wire, d.withRTCPMux(d.advertiseSDPOrigin(fork.LocalSDP()), SDPRoleOffer, nil)) {
 			c.media.do(func() {
 				if c.media.pending == nil {
 					c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, fork: fork, capabilities: capabilities}
@@ -206,6 +206,7 @@ func (d *Diago) commitOnAnswer(c *call, ds *dialog.State, cseq uint32, dir dialo
 		addPeerTelephoneEvent(x.fork, audio)
 		x.fork.Codecs = mergeCodecs(x.capabilities, x.fork.Codecs)
 		d.switchMedia(c, x.fork)
+		c.rtcpMux.follow(audio)
 		committed = true
 	})
 	return open, committed
@@ -218,6 +219,8 @@ func (d *Diago) commitAnswerSent(c *call, ds *dialog.State, cseq uint32, dir dia
 		if x := c.media.pending; x.answering(ds, cseq, dir) {
 			c.media.pending = nil
 			d.switchMedia(c, x.fork)
+			audio, _, _ := sdp.AudioOnly(x.offer)
+			c.rtcpMux.follow(audio)
 		}
 	})
 }

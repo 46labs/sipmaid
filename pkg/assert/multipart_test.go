@@ -317,7 +317,7 @@ func TestCardinalityOperatorsAndHeaderCount(t *testing.T) {
 	if r.Passed {
 		t.Error("count on a header subject passed by counting parts instead")
 	}
-	if !strings.Contains(r.Error, "count applies to parts") {
+	if !strings.Contains(r.Error, "unsupported operator") {
 		t.Errorf("error = %q, want it to reject count on a header", r.Error)
 	}
 }

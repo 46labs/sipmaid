@@ -400,7 +400,12 @@ UAC->>DUT: INVITE
 DUT->>UAS: INVITE
 %% @assert.header From contains anonymous@anonymous.invalid
 %% @assert.header Privacy contains id
+%% @assert.ruri equals sip:+18005551234@127.0.0.1:15062
 ```
+
+`@assert.ruri` checks the Request-URI of the step's request, with the header
+operators: the receiver's when it is controlled, otherwise the sender's. The
+anonymity hides the From; the Request-URI still addresses the target.
 
 ### Assertion framework
 
@@ -412,6 +417,13 @@ Assert on SIP headers, SDP attributes, TLS transport, and media streams:
 %% @assert.tls.version range >=1.2
 %% @assert.media UAC bidirectional ssrc_stable rtcp_present
 ```
+
+The first word is the operator when it names one (`present`, `absent`,
+`equals`, `contains`, `matches`, `format`, `range`, `count`, `stable`);
+otherwise the whole value is compared with `equals`, as in
+`@assert.sdp.direction sendrecv`. `validate` rejects an operator the
+subject does not take (rule `assert_operator`), so a misspelled one such as
+`not_contains` fails before the run.
 
 ### Media collectors
 
@@ -542,6 +554,29 @@ DUT->>UAC: 200 OK
 %% @assert.sdp.video declined
 ```
 
+### RTCP multiplexing
+
+`rtcp_mux=true` multiplexes RTCP with RTP on a plain RTP call (RFC 5761).
+The endpoint binds RTP on port P and RTCP on P+1 and reads RTCP from both.
+Its offers carry `a=rtcp-mux`, and its answers carry it when the offer did.
+While the committed remote description carries `a=rtcp-mux`, RTCP goes out
+on P to the peer's RTP port; otherwise it goes out on P+1 as usual. A
+re-INVITE that moves media (see Re-INVITE and media) moves the mux with it.
+
+```
+%% @participant.UAC bind=127.0.0.1:15060 transport=udp rtcp_mux=true
+...
+%% @assert.media both rtcp_mux
+```
+
+`@assert.media X rtcp_mux` passes when both negotiated descriptions carry
+`a=rtcp-mux` and RTCP from the peer arrived on X's RTP port during the call;
+it needs `rtcp_mux=true` on X. diago reports RTCP every 5 seconds, so the
+media step has to run longer than that. `rtcp_mux_negotiated` checks the
+SDP only, and `@sdp.rtcp-mux true` edits the SDP without changing the
+transport. `validate` rejects `rtcp_mux=true` with `media=webrtc`, which
+multiplexes already, and with `@sdp.rtcp-mux false` from that participant.
+
 ### Codecs, Opus and DTMF
 
 `codec=pcmu|pcma|opus` narrows what a participant offers to that codec plus
@@ -550,7 +585,7 @@ PCMA, telephone-event). Playback follows the negotiated codec: a WAV is
 encoded to PCMU or PCMA as negotiated, and an Opus endpoint plays a
 pre-encoded Ogg Opus file once (`@media.play UAC=audio/tone-1khz.opus`,
 each packet paced by its own duration, payload type from the answer;
-`@media.play_count` repeats it). A WAV on an Opus call or an Opus file on
+`@media.playCount` repeats it). A WAV on an Opus call or an Opus file on
 a G.711 call is refused. What arrives as Opus is counted, not decoded: on
 that leg only packet-based checks such as `ssrc_stable` apply, and its
 recording is not compared. The far end's G.711 recording is compared with
@@ -584,6 +619,11 @@ side's recording with the tone the other side played (best cross-correlation
 over a half-second lag window, so packet loss and start offsets do not
 score a tone by its phase). Playing a different tone per side, as above,
 is what proves the DUT bridged the legs rather than looping each one back.
+
+`@media.playCount N` plays the file N times, a second apart, within the
+step's duration plus half a second; a play the window closes on is cut, and
+none starts after it. No RTP flows between plays, so verify compares the
+recording with the plays that fit, back to back.
 
 ## Test syntax
 
@@ -638,6 +678,7 @@ rather than the scenario file.
 | `@timeout` | `5s` | Max wait for this step |
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
 | `@assert.header` | `Contact contains example.com` | Assert on received header |
+| `@assert.ruri` | `contains anonymous.invalid` | Assert on the request's Request-URI (request steps only) |
 | `@sdp.mode` | `delayed` | `early` (default), `delayed` (withhold the offer so it rides a later message) or `none` (withhold it with nothing later to carry it) |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80`, `video declined` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |
@@ -649,6 +690,8 @@ rather than the scenario file.
 | `@media.play` | `audio/reference.wav`, `UAC=audio/tone-440.wav` | WAV (or Ogg Opus) file to play, optionally per participant |
 | `@media.dtmf` | `UAC=1234*#` | RFC 4733 digits to send after playback |
 | `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both` |
+| `@media.playCount` | `3` | Play the file N times, a second apart |
+| `@media.echoMode` | `true` | The step's To writes back every RTP packet it reads, and From must get at least as many as it sent, less 5. Exclusive with `@media.verify` |
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
 | `@reliable` | | Send this 1xx reliably (RSeq, `Require: 100rel`); needs `reliable100rel=true` on the sender and 100rel in the peer's INVITE |
 | `@retransmit` | `count=1 delay=1ms` | After this request, write N exact copies (same Via branch, CSeq, body) outside the transaction, each after the delay. UDP only; not on ACK or CANCEL |
@@ -672,8 +715,35 @@ rather than the scenario file.
 | `rtcp_fir_present` | At least one inbound Full Intra Request (RFC 5104 PSFB) | single-leg |
 | `rtcp_nack_present` | At least one inbound Generic NACK (RFC 4585 RTPFB) | single-leg |
 | `cn_present` | Comfort noise (PT 13) detected | single-leg |
+| `rtcp_mux_negotiated` | Local and remote negotiated SDP both carry `a=rtcp-mux` | single-leg |
+| `rtcp_mux` | `rtcp_mux_negotiated`, and the peer's RTCP arrived on the RTP port; needs `rtcp_mux=true` | single-leg |
 | `rtcp_passthrough` | SBC forwards SR/RR with same source SSRCs end-to-end | cross-leg (use `@assert.media both`) |
 | `rtcp_terminated` | SBC observed on both legs but with zero SSRC overlap (transcoding) | cross-leg (use `@assert.media both`) |
+
+Checks on received RTP (`ssrc_stable`, `ssrc_nonzero`, `bidirectional`,
+`no_clipping`, `cn_present`, `dtmf_telephone_event`) make the participant
+read its RTP for the step, without `@media.verify`. `both` names the media
+step's Note participants, else the controlled participants of the active
+`@dialog`; a check that resolves to no one fails.
+
+`rtp_codec=<name>` is a property, not a check: it passes when every audio
+packet the participant sent and received during the step carried that
+codec's payload type, at least one each way. Comfort noise and
+telephone-event packets are ignored. The name maps to its payload type
+through the codecs the committed media session negotiated, so a rejected or
+unanswered re-INVITE does not move it; on an endpoint that cannot report
+those, through the last SDP each way (static PCMU, PCMA and G722 without an
+rtpmap).
+Unlike `codec=`, which reads the SDP, it reads the RTP itself, so it proves
+which codec a re-INVITE moved each side to.
+
+```
+%% @media sendrecv 3s
+%% @media.play UAC=audio/tone-440.wav
+%% @media.play UAS=audio/tone-880.wav
+%% @assert.media both rtp_codec=PCMA
+Note over UAC,UAS: RTP Media
+```
 
 ### DUT (device under test)
 
@@ -699,6 +769,7 @@ pkg/generate/      Number generation (patterns, file pools)
 pkg/report/        Markdown report rendering
 pkg/audio/         PCM audio comparison, Ogg Opus demuxing
 pkg/webrtc/        ICE transport, RTP/RTCP demux and WebRTC SDP for media=webrtc
+pkg/rtpmux/        RTP and RTCP PacketConns over one flow (WebRTC, rtcp_mux=true)
 pkg/sdp/           SDP media sections: audio for diago, the rest declined in the answer
 pkg/variables/     {variable} resolution
 pkg/setup/         Setup/teardown interface

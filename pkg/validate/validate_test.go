@@ -1,9 +1,12 @@
 package validate
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -869,7 +872,7 @@ func TestValidTLSAssertion(t *testing.T) {
 	errs := Validate(td)
 	for _, e := range errs {
 		assert.NotEqual(t, "tls_unknown_subject", e.Rule)
-		assert.NotEqual(t, "tls_invalid_operator", e.Rule)
+		assert.NotEqual(t, "assert_operator", e.Rule)
 	}
 }
 
@@ -917,11 +920,11 @@ func TestTLSAssertionBadOperator(t *testing.T) {
 	errs := Validate(td)
 	found := false
 	for _, e := range errs {
-		if e.Rule == "tls_invalid_operator" {
+		if e.Rule == "assert_operator" {
 			found = true
 		}
 	}
-	assert.True(t, found, "expected tls_invalid_operator error, got: %v", errs)
+	assert.True(t, found, "expected assert_operator error, got: %v", errs)
 }
 
 func TestSDPModeDelayedWithGeneratedPart(t *testing.T) {
@@ -1218,5 +1221,270 @@ func TestFromHost(t *testing.T) {
 				assert.NotContains(t, rules, "from_host")
 			}
 		})
+	}
+}
+
+// TestAssertOperatorRule: an operator its subject does not evaluate fails
+// validation; a bare value (equals) on a subject that takes equals passes.
+func TestAssertOperatorRule(t *testing.T) {
+	tests := []struct {
+		name string
+		rule types.AssertRule
+		want bool
+	}{
+		{"codec contains", types.AssertRule{Domain: types.AssertSDP, Subject: "codec", Operator: types.AssertContains, Value: "PCMU"}, false},
+		{"codec misspelled operator", types.AssertRule{Domain: types.AssertSDP, Subject: "codec", Operator: types.AssertEquals, Value: "not_contains PCMU"}, true},
+		{"bare direction", types.AssertRule{Domain: types.AssertSDP, Subject: "direction", Operator: types.AssertEquals, Value: "sendrecv"}, false},
+		{"crypto matches", types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertMatches, Value: "AES*"}, true},
+		{"telephone-event absent", types.AssertRule{Domain: types.AssertSDP, Subject: "telephone-event", Operator: types.AssertAbsent}, false},
+		{"allow equals", types.AssertRule{Domain: types.AssertAllow, Operator: types.AssertEquals, Value: "INVITE"}, true},
+		{"body type contains", types.AssertRule{Domain: types.AssertBody, Subject: "type", Operator: types.AssertContains, Value: "sdp"}, false},
+		{"header format", types.AssertRule{Domain: types.AssertHeader, Subject: "CSeq", Operator: types.AssertFormat, Value: "^[0-9]+ INVITE$"}, false},
+		{"tls version count", types.AssertRule{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertCount, Value: "1"}, true},
+		{"part content count", types.AssertRule{Domain: types.AssertBody, Subject: "content", Selector: "application/sdp", Operator: types.AssertCount, Value: "1"}, false},
+		{"part header count", types.AssertRule{Domain: types.AssertBody, Subject: "header:Content-ID", Selector: "application/sdp", Operator: types.AssertCount, Value: "1"}, true},
+		{"parts contains", types.AssertRule{Domain: types.AssertBody, Subject: "parts", Operator: types.AssertContains, Value: "x"}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}},
+				Steps:        []types.Step{{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Assertions: []types.AssertRule{tc.rule}}},
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tc.want {
+				assert.Contains(t, rules, "assert_operator")
+			} else {
+				assert.NotContains(t, rules, "assert_operator")
+			}
+		})
+	}
+}
+
+// TestAssertOperatorSingleDiagnostic: one unsupported operator is one error,
+// whichever domain it is in.
+func TestAssertOperatorSingleDiagnostic(t *testing.T) {
+	for _, rule := range []types.AssertRule{
+		{Domain: types.AssertHeader, Subject: "X-Test", Operator: types.AssertStable},
+		{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertContains, Value: "1.3"},
+		{Domain: types.AssertBody, Subject: "content", Operator: types.AssertFormat, Value: "x"},
+	} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Transport: "tls"}, {Name: "UAS", Transport: "tls"}},
+			Steps:        []types.Step{{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Assertions: []types.AssertRule{rule}}},
+		}
+		errs := Validate(td)
+		assert.Len(t, errs, 1, "%s.%s %s: %v", rule.Domain, rule.Subject, rule.Operator, errs)
+	}
+}
+
+// TestAssertRURIStep: @assert.ruri on a response step is refused.
+func TestAssertRURIStep(t *testing.T) {
+	ruri := []types.AssertRule{{Domain: types.AssertRURI, Subject: "Request-URI", Operator: types.AssertContains, Value: "x"}}
+	for _, tc := range []struct {
+		step types.Step
+		want bool
+	}{
+		{types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Assertions: ruri}, false},
+		{types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Assertions: ruri}, true},
+	} {
+		td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: []types.Step{tc.step}}
+		var rules []string
+		for _, e := range Validate(td) {
+			rules = append(rules, e.Rule)
+		}
+		if tc.want {
+			assert.Contains(t, rules, "assert_ruri_step")
+		} else {
+			assert.NotContains(t, rules, "assert_ruri_step")
+		}
+	}
+}
+
+// TestMediaChecksAreEvaluated: every media check validate accepts is one the
+// evaluator implements.
+func TestMediaChecksAreEvaluated(t *testing.T) {
+	for check := range validMediaChecks {
+		res := mediapkg.EvaluateCheck(check, mediapkg.Stats{})
+		if strings.Contains(res.Error, "unknown media check") {
+			cross := mediapkg.EvaluateCrossLegCheck(check, mediapkg.Stats{}, mediapkg.Stats{})
+			assert.NotContains(t, cross.Error, "unknown", "validate accepts %q but no evaluator implements it", check)
+		}
+	}
+}
+
+// TestRTPCodecValue: rtp_codec takes an audio codec, not telephone-event or CN.
+func TestRTPCodecValue(t *testing.T) {
+	for _, tc := range []struct {
+		codec string
+		want  bool
+	}{{"PCMA", false}, {"telephone-event", true}, {"CN", true}, {"", true}} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}},
+			Steps: []types.Step{{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{{Participant: "UAS", Properties: map[string]string{"rtp_codec": tc.codec}}},
+			}}},
+		}
+		var rules []string
+		for _, e := range Validate(td) {
+			rules = append(rules, e.Rule)
+		}
+		if tc.want {
+			assert.Contains(t, rules, "media_rtp_codec", tc.codec)
+		} else {
+			assert.NotContains(t, rules, "media_rtp_codec", tc.codec)
+		}
+	}
+}
+
+// TestRTCPMuxRules: rtcp_mux=true is for plain RTP, @sdp.rtcp-mux false
+// contradicts it, and the rtcp_mux check needs it on every target.
+func TestRTCPMuxRules(t *testing.T) {
+	off := false
+	plain := types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", RTCPMux: true}
+	check := func(who string) types.Step {
+		return types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
+			Direction: types.MediaDirectionSendRecv, Assertions: []types.MediaAssertRule{{Participant: who, Checks: []string{"rtcp_mux"}}},
+		}}
+	}
+	tests := []struct {
+		name       string
+		uac, uas   types.Participant
+		step       types.Step
+		wantRule   string
+		wantAbsent string
+	}{
+		{"plain rtp", plain, types.Participant{}, types.Step{}, "", "rtcp_mux_webrtc"},
+		{"with webrtc", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Media: "webrtc", RTCPMux: true}, types.Participant{}, types.Step{}, "rtcp_mux_webrtc", ""},
+		{"with media placeholder", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Media: "{media}", RTCPMux: true}, types.Participant{}, types.Step{}, "", "rtcp_mux_webrtc"},
+		{"sdp edit drops it", plain, types.Participant{}, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, SDP: &types.SDPConfig{RTCPMux: &off}}, "rtcp_mux_sdp_false", ""},
+		{"sdp edit from the other side", plain, types.Participant{}, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, SDP: &types.SDPConfig{RTCPMux: &off}}, "", "rtcp_mux_sdp_false"},
+		{"check on a muxing participant", plain, types.Participant{}, check("UAC"), "", "rtcp_mux_check_participant"},
+		{"check without the attribute", plain, types.Participant{}, check("UAS"), "rtcp_mux_check_participant", ""},
+		{"check both with one muxing", plain, types.Participant{}, check("both"), "rtcp_mux_check_participant", ""},
+		{"check both with both muxing", plain, types.Participant{Name: "UAS", Bind: "127.0.0.1:15062", RTCPMux: true}, check("both"), "", "rtcp_mux_check_participant"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			uas := tt.uas
+			if uas.Name == "" {
+				uas = types.Participant{Name: "UAS", Bind: "127.0.0.1:15062"}
+			}
+			td := &types.TestDefinition{
+				Participants: []types.Participant{tt.uac, uas},
+				Steps:        []types.Step{{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}},
+			}
+			if tt.step.From != "" {
+				td.Steps = append(td.Steps, tt.step)
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tt.wantRule != "" {
+				assert.Contains(t, rules, tt.wantRule)
+			}
+			if tt.wantAbsent != "" {
+				assert.NotContains(t, rules, tt.wantAbsent)
+			}
+		})
+	}
+
+	td := &types.TestDefinition{Participants: []types.Participant{
+		{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Media: "webrtc", RTCPMux: true},
+		{Name: "UAS", Bind: "127.0.0.1:15062"},
+	}}
+	var rules []string
+	for _, e := range Participants(td) {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "rtcp_mux_webrtc", "a resolved media=webrtc is checked too")
+}
+
+// TestRTCPMuxCheckUnscopedBoth: with no Note, both reads the controlled
+// participants of the active dialog's steps so far, as the runner does.
+func TestRTCPMuxCheckUnscopedBoth(t *testing.T) {
+	media := types.Step{Type: types.StepTypeMedia, Media: &types.MediaConfig{
+		Direction: types.MediaDirectionSendRecv, Assertions: []types.MediaAssertRule{{Participant: "both", Checks: []string{"rtcp_mux"}}},
+	}}
+	invite := func(dlg, from, to string) types.Step {
+		return types.Step{Dialog: dlg, From: from, To: to, Method: "INVITE", Type: types.StepTypeSend}
+	}
+	tests := []struct {
+		name  string
+		steps []types.Step
+		want  bool
+	}{
+		{"active leg muxes, other dialog does not", []types.Step{invite("b", "DUT", "UAS"), invite("a", "UAC", "DUT"), media}, false},
+		{"active dialog holds the plain participant", []types.Step{invite("a", "UAC", "DUT"), invite("b", "DUT", "UAS"), media}, true},
+		{"no dialog reads none", []types.Step{invite("", "UAC", "DUT"), invite("", "DUT", "UAS"), media}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{
+					{Name: "UAC", Bind: "127.0.0.1:15060", RTCPMux: true},
+					{Name: "DUT", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"},
+					{Name: "UAS", Bind: "127.0.0.1:15062"},
+				},
+				Steps: tt.steps,
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tt.want {
+				assert.Contains(t, rules, "rtcp_mux_check_participant")
+			} else {
+				assert.NotContains(t, rules, "rtcp_mux_check_participant")
+			}
+		})
+	}
+}
+
+// TestReadsRTPAgreesWithEvaluators: a single-leg check is in ReadsRTP exactly
+// when what this side received over RTP changes its outcome; such a check
+// needs a reader, which nothing else starts.
+func TestReadsRTPAgreesWithEvaluators(t *testing.T) {
+	sent := mediapkg.Stats{SSRCSent: []uint32{7}, PacketsSent: 50, EnergySent: 9000, VoicedSent: 40, CNSent: true, PayloadSent: map[uint8]int{0: 50}}
+	received := sent
+	received.SSRCRecv = []uint32{0, 9}
+	received.PacketsRecv = 50
+	received.EnergyRecv = 9000
+	received.VoicedRecv = 40
+	received.CNDetected = true
+	received.Clipping = true
+	received.PayloadRecv = map[uint8]int{0: 50}
+	received.DTMFEvents = []mediapkg.DTMFEvent{{Event: 1, EndOfEvent: true}}
+	for check := range validMediaChecks {
+		if mediapkg.IsCrossLegCheck(check) {
+			continue
+		}
+		before, after := mediapkg.EvaluateCheck(check, sent), mediapkg.EvaluateCheck(check, received)
+		changes := before.Passed != after.Passed || before.Actual != after.Actual
+		assert.Equal(t, changes, mediapkg.ReadsRTP(check), "check %q", check)
+	}
+}
+
+func TestMediaVerifyEcho(t *testing.T) {
+	for _, tc := range []struct {
+		verify types.MediaVerify
+		echo   bool
+		want   bool
+	}{{types.MediaVerifyBoth, true, true}, {types.MediaVerifyBoth, false, false}, {"", true, false}} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060"}, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+			Steps: []types.Step{{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
+				Direction: types.MediaDirectionSendRecv, Verify: tc.verify, EchoMode: tc.echo,
+			}}},
+		}
+		var rules []string
+		for _, e := range Validate(td) {
+			rules = append(rules, e.Rule)
+		}
+		assert.Equal(t, tc.want, slices.Contains(rules, "media_verify_echo"), "verify=%q echo=%v", tc.verify, tc.echo)
 	}
 }

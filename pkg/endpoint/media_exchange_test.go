@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -317,4 +318,13 @@ func TestExchangeKeyedByDirection(t *testing.T) {
 
 	d.commitAnswerSent(c, ds, 5, dialog.RoleUAS)
 	require.Equal(t, "PCMA", media.CodecAudioFromSession(c.media.load().sess).Name)
+}
+
+// TestCommittedCodecsIncludePeerTelephoneEvent: a peer's remapped
+// telephone-event type, which sipmaid sends DTMF on, is reported with the
+// committed codecs though it is not common.
+func TestCommittedCodecsIncludePeerTelephoneEvent(t *testing.T) {
+	_, c, _ := armedCall(t)
+	c.media.do(func() { addPeerTelephoneEvent(c.media.load().sess, []byte("a=rtpmap:126 telephone-event/8000\r\n")) })
+	require.Contains(t, c.committedCodecs(), mediapkg.CodecPT{Name: "telephone-event", PayloadType: 126})
 }

@@ -94,14 +94,7 @@ func (d *Diago) newWebRTCMediaSession(bindIP, advertiseIP net.IP) (*media.MediaS
 		_ = tr.Close()
 		return nil, nil, fmt.Errorf("generate DTLS certificate: %w", err)
 	}
-	sess := &media.MediaSession{
-		Codecs: []media.Codec{media.CodecAudioUlaw, media.CodecAudioAlaw, media.CodecTelephoneEvent8000},
-		Mode:   "sendrecv",
-	}
-	// InitWithListeners forces Mode to sendrecv and derives Laddr from the
-	// RTCP conn, which reports the ICE socket; the remote address is set by
-	// RemoteSDP later.
-	sess.InitWithListeners(tr.RTP(), tr.RTCP(), &net.UDPAddr{})
+	sess := listenerSession(tr.RTP(), tr.RTCP())
 	sess.ExternalIP = advertiseIP
 	sess.SecureRTP = 2
 	sess.DTLSConf = media.DTLSConfig{

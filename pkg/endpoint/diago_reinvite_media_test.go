@@ -179,8 +179,11 @@ func TestReInviteRejectedKeepsMedia(t *testing.T) {
 	defer cancel()
 	uac, uas := mediaPair(t, ctx, types.Participant{})
 	uacBefore, uasBefore := uac.currentCall.media.load(), uas.currentCall.media.load()
+	localBefore, remoteBefore := uac.LocalNegotiatedSDP(), uas.RemoteNegotiatedSDP()
 
 	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, 488)
+	require.Equal(t, string(localBefore), string(uac.LocalNegotiatedSDP()), "the rejected offer is not the negotiated SDP")
+	require.Equal(t, string(remoteBefore), string(uas.RemoteNegotiatedSDP()), "nor at the side that rejected it")
 	require.Same(t, uacBefore, uac.currentCall.media.load())
 	require.Same(t, uasBefore, uas.currentCall.media.load())
 	require.Equal(t, "PCMU", uac.NegotiatedCodec())
@@ -646,4 +649,24 @@ func TestUnreliable183IsPreview(t *testing.T) {
 			require.Equal(t, "PCMA", uas.NegotiatedCodec())
 		})
 	}
+}
+
+// TestReInviteUnansweredOfferNotNegotiated: a 2xx that never answers the
+// re-INVITE's offer leaves media and the negotiated local SDP as they were.
+func TestReInviteUnansweredOfferNotNegotiated(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	uac, uas := mediaPair(t, ctx, types.Participant{})
+	before := uac.LocalNegotiatedSDP()
+
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+		SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}))
+	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse,
+		ExpectedCSeqMethod: "INVITE", SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}))
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(uac.LocalNegotiatedSDP()), "an unanswered offer is not negotiated")
+	require.Equal(t, "PCMU", uac.NegotiatedCodec())
 }

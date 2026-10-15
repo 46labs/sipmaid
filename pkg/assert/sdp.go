@@ -16,6 +16,9 @@ func EvaluateSDP(rule types.AssertRule, sdpBody []byte) Result {
 	if len(sdpBody) == 0 {
 		return Result{Rule: rule, Passed: false, Error: "no SDP body"}
 	}
+	if !Supported(rule) {
+		return unsupported(rule)
+	}
 
 	lines := splitSDPLines(sdpBody)
 
@@ -227,8 +230,8 @@ func sdpTelephoneEvent(rule types.AssertRule, lines []string) Result {
 				return Result{Rule: rule, Passed: true, Actual: actual}
 			}
 			return Result{Rule: rule, Passed: false, Actual: actual, Error: fmt.Sprintf("expected payload type %q, got %q", rule.Value, actual)}
-		default:
-			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for telephone-event", rule.Operator)}
+		default: // AssertAbsent
+			return Result{Rule: rule, Passed: false, Actual: actual, Error: "telephone-event present but expected absent"}
 		}
 	}
 	if rule.Operator == types.AssertAbsent {
@@ -317,7 +320,7 @@ func sdpVideo(rule types.AssertRule, body []byte) Result {
 		return Result{Rule: rule, Passed: true, Actual: line}
 	case types.AssertAbsent:
 		return Result{Rule: rule, Passed: false, Actual: line, Error: "m=video present but expected absent"}
-	case types.AssertEquals:
+	default: // AssertEquals
 		switch {
 		case rule.Value != "declined":
 			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported video value %q (declined)", rule.Value)}
@@ -326,8 +329,6 @@ func sdpVideo(rule types.AssertRule, body []byte) Result {
 		default:
 			return Result{Rule: rule, Passed: false, Actual: line, Error: "video section not declined, port " + video.Port()}
 		}
-	default:
-		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for video", rule.Operator)}
 	}
 }
 
