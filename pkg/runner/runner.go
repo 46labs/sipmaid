@@ -812,8 +812,20 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// before echo readers, players, recorders or the assertion snapshot
 	// touch it; a plain RTP endpoint returns at once. Bounded by the step
 	// timeout so a peer that never handshakes fails here with the reason.
+	// RTP-reading assertions may resolve to endpoints beyond From and To
+	// (an unscoped `both`); their recorders need them ready too.
+	awaited := []string{step.From, step.To}
+	for _, ma := range mc.Assertions {
+		if readsRTP(ma) {
+			for _, name := range r.assertionTargets(step, ma) {
+				if !slices.Contains(awaited, name) {
+					awaited = append(awaited, name)
+				}
+			}
+		}
+	}
 	waitCtx, cancelWait := context.WithTimeout(ctx, stepTimeout(step))
-	for _, name := range []string{step.From, step.To} {
+	for _, name := range awaited {
 		ep, ok := r.endpoints[name]
 		if !ok {
 			continue
@@ -881,6 +893,9 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		name      string
 		file      string
 		isPrimary bool
+		// verify: @media.verify asked for this side's audio to be compared;
+		// otherwise the recording only drives the RTP read path.
+		verify bool
 	}
 	var recordings []recordJob
 
@@ -888,18 +903,18 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		switch mc.Verify {
 		case types.MediaVerifyUAC:
 			if ep, ok := r.endpoints[step.From]; ok {
-				recordings = append(recordings, recordJob{ep: ep, name: step.From, isPrimary: true})
+				recordings = append(recordings, recordJob{ep: ep, name: step.From, isPrimary: true, verify: true})
 			}
 		case types.MediaVerifyUAS:
 			if ep, ok := r.endpoints[step.To]; ok {
-				recordings = append(recordings, recordJob{ep: ep, name: step.To, isPrimary: true})
+				recordings = append(recordings, recordJob{ep: ep, name: step.To, isPrimary: true, verify: true})
 			}
 		case types.MediaVerifyBoth:
 			if ep, ok := r.endpoints[step.To]; ok {
-				recordings = append(recordings, recordJob{ep: ep, name: step.To, isPrimary: true})
+				recordings = append(recordings, recordJob{ep: ep, name: step.To, isPrimary: true, verify: true})
 			}
 			if ep, ok := r.endpoints[step.From]; ok {
-				recordings = append(recordings, recordJob{ep: ep, name: step.From, isPrimary: false})
+				recordings = append(recordings, recordJob{ep: ep, name: step.From, isPrimary: false, verify: true})
 			}
 		}
 	}
@@ -911,18 +926,14 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// step. A media step placed directly after an ACK step therefore races
 	// that handler and used to fail outright on the first attempt, so retry
 	// briefly instead of demanding the endpoint already be armed.
-	// A `dtmf=` property needs the receiving side to read its RTP; without
-	// a recording nothing reads and the collector sees no events. Record
-	// (and discard) on every participant that asserts digits.
+	// `dtmf=` and `rtp_codec=` need the asserting side to read its RTP;
+	// without a recording nothing reads and the collector sees nothing.
+	// Record (and discard) on every participant that asserts either.
 	for _, ma := range mc.Assertions {
-		if _, dtmf := ma.Properties["dtmf"]; !dtmf {
+		if !readsRTP(ma) {
 			continue
 		}
-		targets := []string{ma.Participant}
-		if ma.Participant == "both" {
-			targets = r.bothTargets(step)
-		}
-		for _, name := range targets {
+		for _, name := range r.assertionTargets(step, ma) {
 			ep, ok := r.endpoints[name]
 			if !ok {
 				continue
@@ -1131,6 +1142,10 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		if recPath == "" {
 			continue
 		}
+		if !rj.verify {
+			_ = os.Remove(recPath)
+			continue
+		}
 		peer := step.From
 		if rj.name == step.From {
 			peer = step.To
@@ -1291,6 +1306,9 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 	}
 
 	switch key {
+	case "rtp_codec":
+		recv, sent := rtpCodecTables(ep, expected)
+		return mediapkg.EvaluateRTPCodec(expected, r.getCollectorStats(participant), recv, sent)
 	case "srtp":
 		switch expected {
 		case "sdes":
@@ -1853,19 +1871,55 @@ func (r *Runner) awaitDTMF(ctx context.Context, step types.Step, mc *types.Media
 
 // mediaParticipants returns the distinct participant names that need collectors
 // for the media assertions on the given step.
+// assertionTargets resolves a media assertion's participants for collector
+// and reader setup. A property that reads RTP resolves `both` as its
+// evaluation does (propertyTargets), so an unscoped step still gets them.
+func (r *Runner) assertionTargets(step types.Step, ma types.MediaAssertRule) []string {
+	switch {
+	case ma.Participant == "both" && readsRTP(ma):
+		return r.propertyTargets(step)
+	case ma.Participant == "both":
+		return r.bothTargets(step)
+	case ma.Participant != "":
+		return []string{ma.Participant}
+	}
+	return nil
+}
+
+// rtpCodecTables maps codec for rtp_codec, receive and send. A sipmaid
+// endpoint reports its committed media session, which a rejected or
+// unanswered exchange leaves alone; its numbers match both ways (diago
+// negotiates identical payload types). Another endpoint falls back to its
+// last SDP each way.
+func rtpCodecTables(ep endpoint.Endpoint, codec string) (recv, sent mediapkg.PayloadTable) {
+	if rep, ok := ep.(endpoint.CommittedCodecReporter); ok {
+		var codecs []mediapkg.CodecPT
+		for _, c := range rep.CommittedCodecs() {
+			codecs = append(codecs, mediapkg.CodecPT{Name: c.Name, PayloadType: c.PayloadType})
+		}
+		t := mediapkg.TableFromCodecs(codec, codecs, mediapkg.BundledFormats(ep.LocalNegotiatedSDP()))
+		return t, t
+	}
+	return mediapkg.TableFromSDP(codec, ep.LocalNegotiatedSDP()), mediapkg.TableFromSDP(codec, ep.RemoteNegotiatedSDP())
+}
+
+// readsRTP reports a media assertion whose properties are judged from the
+// RTP the participant reads: it needs a collector and a reader.
+func readsRTP(ma types.MediaAssertRule) bool {
+	_, dtmf := ma.Properties["dtmf"]
+	_, rtpCodec := ma.Properties["rtp_codec"]
+	return dtmf || rtpCodec
+}
+
 func (r *Runner) mediaParticipants(step types.Step) []string {
 	seen := make(map[string]bool)
 	if step.Media != nil {
 		for _, ma := range step.Media.Assertions {
-			if _, dtmf := ma.Properties["dtmf"]; len(ma.Checks) == 0 && !dtmf {
-				continue // no checks and no dtmf property — no collector needed
+			if len(ma.Checks) == 0 && !readsRTP(ma) {
+				continue // no checks and no property that reads RTP
 			}
-			if ma.Participant == "both" {
-				for _, name := range r.bothTargets(step) {
-					seen[name] = true
-				}
-			} else if ma.Participant != "" {
-				seen[ma.Participant] = true
+			for _, name := range r.assertionTargets(step, ma) {
+				seen[name] = true
 			}
 		}
 	}

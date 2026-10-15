@@ -1,9 +1,11 @@
 package validate
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1297,6 +1299,42 @@ func TestAssertRURIStep(t *testing.T) {
 			assert.Contains(t, rules, "assert_ruri_step")
 		} else {
 			assert.NotContains(t, rules, "assert_ruri_step")
+		}
+	}
+}
+
+// TestMediaChecksAreEvaluated: every media check validate accepts is one the
+// evaluator implements.
+func TestMediaChecksAreEvaluated(t *testing.T) {
+	for check := range validMediaChecks {
+		res := mediapkg.EvaluateCheck(check, mediapkg.Stats{})
+		if strings.Contains(res.Error, "unknown media check") {
+			cross := mediapkg.EvaluateCrossLegCheck(check, mediapkg.Stats{}, mediapkg.Stats{})
+			assert.NotContains(t, cross.Error, "unknown", "validate accepts %q but no evaluator implements it", check)
+		}
+	}
+}
+
+// TestRTPCodecValue: rtp_codec takes an audio codec, not telephone-event or CN.
+func TestRTPCodecValue(t *testing.T) {
+	for _, tc := range []struct {
+		codec string
+		want  bool
+	}{{"PCMA", false}, {"telephone-event", true}, {"CN", true}, {"", true}} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}},
+			Steps: []types.Step{{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{{Participant: "UAS", Properties: map[string]string{"rtp_codec": tc.codec}}},
+			}}},
+		}
+		var rules []string
+		for _, e := range Validate(td) {
+			rules = append(rules, e.Rule)
+		}
+		if tc.want {
+			assert.Contains(t, rules, "media_rtp_codec", tc.codec)
+		} else {
+			assert.NotContains(t, rules, "media_rtp_codec", tc.codec)
 		}
 	}
 }

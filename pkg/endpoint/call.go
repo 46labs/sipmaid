@@ -3,6 +3,7 @@ package endpoint
 import (
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -90,6 +91,12 @@ type call struct {
 	// similar SDP-inspection checks can look at the actual O/A body
 	// regardless of what non-SDP message was sent last.
 	localNegotiatedSDP []byte
+	// sentOffers holds, per INVITE awaiting its final, what
+	// localNegotiatedSDP and its owner were before it offered; localOwner
+	// is the INVITE whose offer set localNegotiatedSDP, zero for any other
+	// SDP. Guarded by call.mu.
+	sentOffers map[inboundReq]sentOffer
+	localOwner inboundReq
 
 	// Last incoming Identity header verification result.
 	lastReceivedSTIR *types.STIRResult
@@ -352,6 +359,35 @@ func (c *call) requestCopies(key RequestCopy) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.arrivals[key]
+}
+
+// committedCodecs is the committed media session's negotiated codec list,
+// plus its telephone-event and CN entries, which a peer's remapped type
+// joins (addPeerTelephoneEvent) without being common. Nil before
+// negotiation or on a media-less call.
+func (c *call) committedCodecs() []CommittedCodec {
+	var out []CommittedCodec
+	add := func(codec media.Codec) {
+		cc := CommittedCodec{Name: codec.Name, PayloadType: codec.PayloadType}
+		if !slices.Contains(out, cc) {
+			out = append(out, cc)
+		}
+	}
+	c.media.do(func() {
+		sess := c.media.load().sess
+		if sess == nil {
+			return
+		}
+		for _, codec := range sess.CommonCodecs() {
+			add(codec)
+		}
+		for _, codec := range sess.Codecs {
+			if strings.EqualFold(codec.Name, "telephone-event") || strings.EqualFold(codec.Name, "CN") {
+				add(codec)
+			}
+		}
+	})
+	return out
 }
 
 func (c *call) lastRequestURI(sent bool) string {

@@ -33,6 +33,8 @@ type Session struct {
 var _ Endpoint = (*Session)(nil)
 var _ CopyCounter = (*Session)(nil)
 var _ RequestURIReporter = (*Session)(nil)
+var _ CommittedCodecReporter = (*Session)(nil)
+var _ CommittedCodecReporter = (*Diago)(nil)
 var _ RequestURIReporter = (*Diago)(nil)
 var _ RequestURIReporter = (*Mock)(nil)
 var _ CopyCounter = (*Diago)(nil)
@@ -162,6 +164,9 @@ func (s *Session) CountCopies() { s.d.CountCopies() }
 // LastRequestCopy returns the identity of the last request this session's
 // call sent (sent=true) or received.
 func (s *Session) LastRequestCopy(sent bool) RequestCopy { return s.c.lastRequestCopy(sent) }
+
+// CommittedCodecs returns this session's call's committed negotiated codecs.
+func (s *Session) CommittedCodecs() []CommittedCodec { return s.c.committedCodecs() }
 
 // LastRequestURI returns the Request-URI of the last request this session's
 // call sent (sent=true) or received.

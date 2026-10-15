@@ -90,6 +90,10 @@ type Stats struct {
 	CNSent   bool
 	Clipping bool
 
+	// PayloadRecv / PayloadSent count RTP packets by payload type.
+	PayloadRecv map[uint8]int
+	PayloadSent map[uint8]int
+
 	// DTMFEvents is the receive-side telephone-event log for this leg
 	// (cluster 5 #4). Insertion order is preserved: the first time a
 	// new (SSRC, StartTimestamp) pair is seen the event is appended;

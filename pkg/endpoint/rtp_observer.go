@@ -48,7 +48,9 @@ type ObservingRTPSession struct {
 func (s *ObservingRTPSession) ReadRTP(buf []byte, pkt *rtp.Packet) (int, error) {
 	pkt.Payload = pkt.Payload[:0]
 	n, err := s.inner.ReadRTP(buf, pkt)
-	if err == nil && n > 0 && s.observer != nil {
+	// diago returns 0 for a packet on a payload type the session does not
+	// know (a stale codec after a switch), parsed all the same: observe it.
+	if err == nil && (n > 0 || len(pkt.Payload) > 0) && s.observer != nil {
 		cp := *pkt
 		if pkt.Payload != nil {
 			cp.Payload = append([]byte(nil), pkt.Payload...)

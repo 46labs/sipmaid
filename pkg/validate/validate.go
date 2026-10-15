@@ -38,7 +38,7 @@ var dialogRefRE = regexp.MustCompile(`\{dialog\.([^.}]+)\.[^}]+\}`)
 
 // validMediaProperties is the set of known property keys for @assert.media.
 var validMediaProperties = map[string]bool{
-	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true,
+	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true, "rtp_codec": true,
 }
 
 // validMediaChecks is the set of known check names for @assert.media.
@@ -46,7 +46,7 @@ var validMediaChecks = map[string]bool{
 	"ssrc_stable": true, "ssrc_nonzero": true, "bidirectional": true,
 	"no_clipping": true, "cn_present": true, "rtcp_present": true,
 	"rtcp_generated": true, "rtcp_passthrough": true, "rtcp_terminated": true,
-	"rtcp_absent": true, "rtcp_mux": true, "srtcp_present": true,
+	"rtcp_absent":     true,
 	"rtcp_sr_present": true, "rtcp_rr_present": true,
 	"rtcp_pli_present": true, "rtcp_fir_present": true, "rtcp_nack_present": true,
 	"dtmf_telephone_event": true,
@@ -576,6 +576,13 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 							Message: fmt.Sprintf("step %d: unknown media property %q in @assert.media %s", i, propKey, mar.Participant),
 						})
 					}
+				}
+				if c, ok := mar.Properties["rtp_codec"]; ok && (c == "" || strings.EqualFold(c, "telephone-event") || strings.EqualFold(c, "CN")) {
+					errs = append(errs, Error{
+						Line:    lineHint,
+						Rule:    "media_rtp_codec",
+						Message: fmt.Sprintf("step %d: rtp_codec needs an audio codec name, got %q", i, c),
+					})
 				}
 				for _, check := range mar.Checks {
 					if !validMediaChecks[check] {

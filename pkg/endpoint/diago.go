@@ -304,6 +304,9 @@ func (d *Diago) RequestCopies(key RequestCopy) int {
 	return d.currentCall.requestCopies(key)
 }
 
+// CommittedCodecs returns the current call's committed negotiated codecs.
+func (d *Diago) CommittedCodecs() []CommittedCodec { return d.currentCall.committedCodecs() }
+
 // LastRequestURI returns the Request-URI of the last request this endpoint
 // sent (sent=true) or received on the current call.
 func (d *Diago) LastRequestURI(sent bool) string { return d.currentCall.lastRequestURI(sent) }
@@ -2646,6 +2649,11 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 					respDialog.ClearOfferSnapshot(respCSeq, string(method))
 				case res.StatusCode >= 300:
 					respDialog.RollbackOfferIfPending(respCSeq, string(method))
+				}
+				// Kept only when the offer was answered, by this 2xx or a
+				// reliable 18x: a 2xx that never answered leaves media as is.
+				if method == sip.INVITE {
+					c.settleOfferSDP(req, res.StatusCode, respDialog.InviteOACompleted())
 				}
 			}
 			// Clean up saved INVITE on any final response (2xx-6xx) — the
@@ -5301,9 +5309,68 @@ func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
 	// unchanged so downstream inspection (e.g. rtcp_mux_negotiated)
 	// keeps seeing the actual O/A body.
 	if sdp := sdpFromBody(hdrs["Content-Type"], body); len(sdp) > 0 {
-		c.localNegotiatedSDP = sdp
+		owner := inboundReq{}
+		if req != nil && req.Method == sip.INVITE {
+			owner = sentOfferKey(req)
+			if c.sentOffers == nil {
+				c.sentOffers = map[inboundReq]sentOffer{}
+			}
+			c.sentOffers[owner] = sentOffer{before: c.localNegotiatedSDP, beforeOwner: c.localOwner}
+		}
+		c.localNegotiatedSDP, c.localOwner = sdp, owner
 	}
 	c.mu.Unlock()
+}
+
+// sentOffer is the local SDP, and the INVITE that owned it, before an
+// INVITE offered.
+type sentOffer struct {
+	before      []byte
+	beforeOwner inboundReq
+}
+
+// sentOfferKey identifies an INVITE's offer: Call-ID, CSeq and the To-tag,
+// which tells forked branches (one Call-ID and CSeq counter) apart.
+func sentOfferKey(req *sip.Request) inboundReq {
+	tag := ""
+	if to := req.To(); to != nil {
+		tag, _ = to.Params.Get("tag")
+	}
+	return inboundReq{callID: msgCallID(req), cseq: cseqNo(req), dialog: tag}
+}
+
+// settleOfferSDP closes the offer of the INVITE req on a final: kept when
+// its offer/answer cycle completed; otherwise the local SDP rolls back when
+// that offer still owns it (another dialog's later offer stays). An
+// unanswered 2xx to an initial INVITE settles nothing: another fork branch
+// may still answer it.
+func (c *call) settleOfferSDP(req *sip.Request, status int, completed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := sentOfferKey(req)
+	o, ok := c.sentOffers[key]
+	if !ok {
+		return
+	}
+	success := status >= 200 && status < 300
+	if success && !completed && key.dialog == "" {
+		return
+	}
+	delete(c.sentOffers, key)
+	if success && completed {
+		return
+	}
+	if c.localOwner == key {
+		c.localNegotiatedSDP, c.localOwner = o.before, o.beforeOwner
+	}
+	// An offer sent after this one has it as its predecessor; it never
+	// took effect, so that offer falls back further.
+	for k, other := range c.sentOffers {
+		if other.beforeOwner == key {
+			other.before, other.beforeOwner = o.before, o.beforeOwner
+			c.sentOffers[k] = other
+		}
+	}
 }
 
 // hasSDPShape returns true when body starts with an SDP v-line

@@ -688,6 +688,25 @@ rather than the scenario file.
 | `rtcp_passthrough` | SBC forwards SR/RR with same source SSRCs end-to-end | cross-leg (use `@assert.media both`) |
 | `rtcp_terminated` | SBC observed on both legs but with zero SSRC overlap (transcoding) | cross-leg (use `@assert.media both`) |
 
+`rtp_codec=<name>` is a property, not a check: it passes when every audio
+packet the participant sent and received during the step carried that
+codec's payload type, at least one each way. Comfort noise and
+telephone-event packets are ignored. The name maps to its payload type
+through the codecs the committed media session negotiated, so a rejected or
+unanswered re-INVITE does not move it; on an endpoint that cannot report
+those, through the last SDP each way (static PCMU, PCMA and G722 without an
+rtpmap).
+Unlike `codec=`, which reads the SDP, it reads the RTP itself, so it proves
+which codec a re-INVITE moved each side to.
+
+```
+%% @media sendrecv 3s
+%% @media.play UAC=audio/tone-440.wav
+%% @media.play UAS=audio/tone-880.wav
+%% @assert.media both rtp_codec=PCMA
+Note over UAC,UAS: RTP Media
+```
+
 ### DUT (device under test)
 
 ```

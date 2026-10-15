@@ -1,9 +1,14 @@
 package runner
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -37,4 +42,75 @@ func TestEvaluateRURI(t *testing.T) {
 			assert.Equal(t, tc.pass, r.evaluateRURI(tc.step, tc.rule).Passed)
 		})
 	}
+}
+
+// TestMediaParticipantsUnscopedBoth: an unscoped `both` (no Note, no active
+// dialog) resolves RTP-reading properties as their evaluation does, so the
+// collectors attach; plain checks keep the scoped resolution.
+func TestMediaParticipantsUnscopedBoth(t *testing.T) {
+	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": endpoint.NewMock("UAC"), "UAS": endpoint.NewMock("UAS")}, variables.New())
+	step := func(ma types.MediaAssertRule) types.Step {
+		return types.Step{Type: types.StepTypeMedia, Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{ma}}}
+	}
+	got := r.mediaParticipants(step(types.MediaAssertRule{Participant: "both", Properties: map[string]string{"rtp_codec": "PCMA"}}))
+	assert.ElementsMatch(t, []string{"UAC", "UAS"}, got)
+	assert.Empty(t, r.mediaParticipants(step(types.MediaAssertRule{Participant: "both", Checks: []string{"bidirectional"}})))
+}
+
+// stalledMedia never finishes its media handshake.
+type stalledMedia struct{ *endpoint.Mock }
+
+func (stalledMedia) AwaitMedia(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestUnscopedRTPAssertionAwaitsTargets: an unscoped `both rtp_codec` step
+// waits for every endpoint it resolves to, bounded by the step timeout.
+func TestUnscopedRTPAssertionAwaitsTargets(t *testing.T) {
+	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{
+		"UAC": stalledMedia{endpoint.NewMock("UAC")}, "UAS": stalledMedia{endpoint.NewMock("UAS")},
+	}, variables.New())
+	step := types.Step{Type: types.StepTypeMedia, Timeout: 50 * time.Millisecond, Media: &types.MediaConfig{
+		Assertions: []types.MediaAssertRule{{Participant: "both", Properties: map[string]string{"rtp_codec": "PCMA"}}},
+	}}
+	sr := r.executeMedia(context.Background(), step, time.Now())
+	require.Error(t, sr.Error)
+	assert.Contains(t, sr.Error.Error(), "media on")
+}
+
+// mismatchRecorder records a tone the peer did not play.
+type mismatchRecorder struct {
+	*endpoint.Mock
+	dir string
+}
+
+func (m mismatchRecorder) StopRecording() (string, error) {
+	b, err := os.ReadFile("../../audio/tone-880.wav")
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Join(m.dir, m.Name()+".wav")
+	return p, os.WriteFile(p, b, 0o644)
+}
+
+func (mismatchRecorder) NegotiatedCodec() string { return "PCMU" }
+
+// TestRTPReadingRecordingIsNotVerified: the recording an rtp_codec assertion
+// starts only drives the RTP read path; without @media.verify no audio is
+// compared, whatever the participants play.
+func TestRTPReadingRecordingIsNotVerified(t *testing.T) {
+	dir := t.TempDir()
+	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{
+		"UAC": mismatchRecorder{endpoint.NewMock("UAC"), dir}, "UAS": mismatchRecorder{endpoint.NewMock("UAS"), dir},
+	}, variables.New())
+	step := types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Timeout: time.Second, Media: &types.MediaConfig{
+		PlayFiles:  map[string]string{"UAC": "../../audio/tone-440.wav", "UAS": "../../audio/tone-440.wav"},
+		Assertions: []types.MediaAssertRule{{Participant: "both", Properties: map[string]string{"rtp_codec": "PCMU"}}},
+	}}
+	sr := r.executeMedia(context.Background(), step, time.Now())
+	if sr.Error != nil {
+		assert.NotContains(t, sr.Error.Error(), "audio match")
+	}
+	assert.Zero(t, sr.AudioScore, "no audio comparison ran")
 }

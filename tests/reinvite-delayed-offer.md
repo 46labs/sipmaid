@@ -37,6 +37,7 @@ sequenceDiagram
   %% @media.play UAS=audio/tone-880.wav
   %% @media.verify both
   %% @assert.media both bidirectional
+  %% @assert.media both rtp_codec=PCMA
   Note over UAC,UAS: RTP Media
 
   UAC->>UAS: BYE

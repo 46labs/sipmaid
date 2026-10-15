@@ -129,5 +129,19 @@ recording, collectors, SRTP) is traced before this phase is sized.
 - crypto, telephone-event and video check their operator before their input:
   the agreement test found each reporting a valid operator as unsupported, or
   an unsupported one as a plain miss, depending on the SDP.
+- `validate` accepted two media checks no evaluator implements, `rtcp_mux` and
+  `srtcp_present` (both listed since v2, used by no scenario), so they could
+  only fail at run time. Both are removed; a test now holds the accepted
+  checks to the evaluators. Phase 4 brings `rtcp_mux` back implemented;
+  `srtcp_present` needs SRTCP inspection and is out of scope.
+- A recording started only to read RTP (for `dtmf=` or `rtp_codec`) is never
+  compared with a play file: before, it silently turned on audio
+  verification, or widened `verify=uac`/`uas` to the other side.
+- The RTP observer sees a packet diago parses but drops for an unknown
+  payload type, so a stale codec after a switch is counted.
+- `rtp_codec` maps codec names through the committed media session's
+  negotiated codecs, not the sticky last-SDP accessors: those also hold
+  offers that were rejected or never answered (a bodyless re-INVITE whose
+  ACK omits the answer), while RTP stayed on the committed session.
 - `rtp_codec` checks both directions: the receiver getting the codec proves
   the far end switched, the sender writing it proves this side did.

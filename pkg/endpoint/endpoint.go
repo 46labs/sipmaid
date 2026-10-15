@@ -45,6 +45,19 @@ type RequestURIReporter interface {
 	LastRequestURI(sent bool) string
 }
 
+// CommittedCodecReporter is implemented by endpoints that report the codecs
+// their committed media session negotiated: what RTP actually carries, which
+// a rejected or unanswered exchange does not change (`rtp_codec`).
+type CommittedCodecReporter interface {
+	CommittedCodecs() []CommittedCodec
+}
+
+// CommittedCodec is a negotiated codec's name and payload type.
+type CommittedCodec struct {
+	Name        string
+	PayloadType uint8
+}
+
 // Endpoint abstracts a SIP endpoint that can send and receive messages.
 // Implementations include Mock (for testing) and Diago (for real SIP).
 type Endpoint interface {
