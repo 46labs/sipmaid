@@ -129,10 +129,9 @@ participant attribute `rtcp_mux=true` makes it real on a plain RTP call:
    attach rule, scenarios including the bodyless re-INVITE codec change.
 4. rtcp-mux on the wire (3b above).
 5. Media step follow-ups found in phase 4: `@media.playCount` with
-   `@media.verify` fails (the runner sleeps a second between plays, so the
-   recording holds gaps a single reference cannot match), `bidirectional`
-   without `@media.verify` reads no RTP, and the README names the key
-   `play_count` while the parser reads `playCount`.
+   `@media.verify` always fails, `bidirectional` without `@media.verify`
+   reads no RTP, and the README names the key `play_count` while the parser
+   reads `playCount`.
 6. CI: runner pin, `dut` workflow.
 
 ## Decisions
@@ -175,5 +174,24 @@ participant attribute `rtcp_mux=true` makes it real on a plain RTP call:
   §4); masked, an RTP packet with payload type 64-95 and no marker passed
   for RTCP. The SDP side of the mux reads the audio section only, as the
   transport does.
+- Verify after `@media.playCount` compares with what the far end records:
+  the plays back to back, since no RTP flows in the second between them,
+  cut by the media window (`audio.Playback`). A single reference failed the
+  length check, and after the window closed each remaining play still slept
+  its second; the loop now stops with the window.
+- Received-RTP checks (`media.ReadsRTP`, held to the evaluators by a test)
+  start a reader themselves: diago reads RTP only for a consumer, so
+  `bidirectional` without `@media.verify` saw no packets. RTCP checks need
+  none; diago reads RTCP on its own.
+- A single-leg check whose `both` resolves to no participant fails, as the
+  target rule always meant; it passed over nobody.
+- `@media.echoMode` already reads both sides' RTP, so it feeds the
+  received-RTP checks and no recorder starts beside it: a second reader took
+  every packet from the echo. Its readers wait for the endpoint to arm
+  (they gave up when the step began before the ACK was handled, failing 2
+  runs in 6) and end with their step, unblocked by a read deadline that is
+  set until they return, since another reader can clear a connection's
+  deadline, and cleared after so the next echo step can read. Before, they spun on a closed session and outlived the step.
+  `validate` rejects `@media.verify` with it.
 - `rtp_codec` checks both directions: the receiver getting the codec proves
   the far end switched, the sender writing it proves this side did.

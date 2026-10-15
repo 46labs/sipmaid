@@ -547,6 +547,13 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 			})
 		}
 
+		// echoMode reads both sides' RTP itself; a verify recorder would take
+		// packets from it and from the echo.
+		if step.Media != nil && step.Media.EchoMode && step.Media.Verify != "" && step.Media.Verify != types.MediaVerifyNone {
+			errs = append(errs, Error{Line: lineHint, Rule: "media_verify_echo",
+				Message: fmt.Sprintf("step %d: @media.verify cannot record while @media.echoMode reads the RTP", i)})
+		}
+
 		// 3. Media assertion participant references, properties, and checks.
 		if step.Media != nil {
 			for _, mar := range step.Media.Assertions {

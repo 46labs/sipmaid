@@ -420,6 +420,15 @@ func ssrcOverlap(a, b map[uint32]int) bool {
 	return false
 }
 
+// ReadsRTP reports a check judged from the RTP this side received.
+func ReadsRTP(check string) bool {
+	switch check {
+	case "ssrc_stable", "ssrc_nonzero", "bidirectional", "no_clipping", "cn_present", "dtmf_telephone_event":
+		return true
+	}
+	return false
+}
+
 // IsCrossLegCheck reports whether the named check requires comparing two legs
 // and therefore cannot be evaluated by a single Collector.
 func IsCrossLegCheck(check string) bool {

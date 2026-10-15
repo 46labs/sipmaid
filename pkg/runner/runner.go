@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"os"
 	"slices"
 	"sort"
@@ -359,7 +358,17 @@ func (r *Runner) Run(ctx context.Context) Result {
 							}
 							continue
 						}
-						// Single-leg check: evaluate per participant.
+						// Single-leg check: evaluate per participant. None in
+						// scope fails rather than passing over nobody.
+						if len(checkParticipants) == 0 {
+							ar := assertpkg.Result{
+								Rule:  types.AssertRule{Domain: types.AssertMedia, Subject: check, Operator: types.AssertPresent},
+								Error: "no controlled participant in scope: scope the media step with a Note or a @dialog",
+							}
+							result.Assertions = append(result.Assertions, AssertResult{StepIndex: step.Index, Dialog: r.dm.ActiveName(), Result: ar})
+							failed = true
+							result.Passed = false
+						}
 						for _, pName := range checkParticipants {
 							stats := r.getCollectorStats(pName)
 							ar := mediapkg.EvaluateCheck(check, stats)
@@ -710,48 +719,56 @@ func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout tim
 	}
 }
 
-func processUasPackets(e endpoint.Endpoint) {
-	for {
-		buf := make([]byte, media.RTPBufSize)
-		pkt := &rtp.Packet{}
-
+// echoRTP reads e's RTP until ctx ends or the session closes, writing each
+// packet back when echo is set (the UAS of @media.echoMode); stopEchoes
+// unblocks its read. An endpoint arms RTP when the ACK lands, in its own
+// handler, so it may start unarmed.
+func echoRTP(ctx context.Context, e endpoint.Endpoint, echo bool) {
+	buf := make([]byte, media.RTPBufSize)
+	var pkt rtp.Packet
+	for ctx.Err() == nil {
 		reader := e.RtpReader()
 		if reader == nil {
-			return // media never armed (a failed WebRTC handshake)
-		}
-		_, err := reader.Reader().ReadRTP(buf, pkt)
-
-		if err != nil {
-			if !errors.Is(err, net.ErrClosed) {
-				println("UAS RTP", "read error", err.Error())
+			select {
+			case <-ctx.Done():
+			case <-time.After(mediaArmPoll):
 			}
 			continue
 		}
-
-		if err := e.RtpWriter().Writer().WriteRTP(pkt); err != nil {
-			if !errors.Is(err, net.ErrClosed) {
-				println("UAS RTP", "echo write error", err.Error())
+		pkt.Payload = pkt.Payload[:0]
+		if _, err := reader.Reader().ReadRTP(buf, &pkt); err != nil {
+			if ctx.Err() == nil && errors.Is(err, os.ErrDeadlineExceeded) {
+				continue
 			}
+			return
+		}
+		if echo {
+			_ = e.RtpWriter().Writer().WriteRTP(&pkt)
 		}
 	}
 }
 
-func processUacPackets(e endpoint.Endpoint) {
-	for {
-		buf := make([]byte, media.RTPBufSize)
-		pkt := &rtp.Packet{}
-
-		reader := e.RtpReader()
-		if reader == nil {
-			return // media never armed (a failed WebRTC handshake)
-		}
-		_, err := reader.Reader().ReadRTP(buf, pkt)
-
-		if err != nil {
-			if !errors.Is(err, net.ErrClosed) {
-				println("UAC RTP", "read error", err.Error())
+// stopEchoes unblocks the cancelled echo readers until they return, then
+// clears the deadline for the next reader (an echo reader sets none). The
+// deadline is the connection's, so another reader can clear one set once;
+// it is set again until they are gone.
+func stopEchoes(echoes *sync.WaitGroup, endpoints map[string]endpoint.Endpoint, readers map[string]bool) {
+	done := make(chan struct{})
+	go func() { echoes.Wait(); close(done) }()
+	sessions := func(f func(*media.MediaSession)) {
+		for name := range readers {
+			if sess := endpoints[name].RTPSession(); sess != nil {
+				f(sess.Sess)
 			}
-			continue
+		}
+	}
+	for {
+		sessions(func(s *media.MediaSession) { _ = s.StopRTP(1, 0) })
+		select {
+		case <-done:
+			sessions(func(s *media.MediaSession) { _ = s.StartRTP(1) })
+			return
+		case <-time.After(mediaArmPoll):
 		}
 	}
 }
@@ -846,15 +863,29 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// verify=both bidirectional recording.
 	var playEP endpoint.Endpoint
 	var echoModeEP endpoint.Endpoint
+	// echoReaders already read their RTP; a second reader would take
+	// datagrams from them (and from the echo).
+	echoReaders := map[string]bool{}
 
 	if mc.EchoMode {
-		if ep, ok := r.endpoints[step.From]; ok {
-			echoModeEP = ep
-			go processUacPackets(ep)
-		}
-
-		if ep, ok := r.endpoints[step.To]; ok {
-			go processUasPackets(ep)
+		// The readers end with the step, or they would take packets from
+		// the next step's readers.
+		echoCtx, cancelEcho := context.WithCancel(ctx)
+		var echoes sync.WaitGroup
+		defer func() {
+			cancelEcho()
+			stopEchoes(&echoes, r.endpoints, echoReaders)
+		}()
+		for name, echo := range map[string]bool{step.From: false, step.To: true} {
+			ep, ok := r.endpoints[name]
+			if !ok {
+				continue
+			}
+			if !echo {
+				echoModeEP = ep
+			}
+			echoReaders[name] = true
+			echoes.Go(func() { echoRTP(echoCtx, ep, echo) })
 		}
 	}
 
@@ -927,16 +958,16 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// step. A media step placed directly after an ACK step therefore races
 	// that handler and used to fail outright on the first attempt, so retry
 	// briefly instead of demanding the endpoint already be armed.
-	// `dtmf=` and `rtp_codec=` need the asserting side to read its RTP;
-	// without a recording nothing reads and the collector sees nothing.
-	// Record (and discard) on every participant that asserts either.
+	// An assertion judged from received RTP (readsRTP) needs the asserting
+	// side to read it; without a recording nothing reads and the collector
+	// sees nothing. Record (and discard) on every such participant.
 	for _, ma := range mc.Assertions {
 		if !readsRTP(ma) {
 			continue
 		}
 		for _, name := range r.assertionTargets(step, ma) {
 			ep, ok := r.endpoints[name]
-			if !ok {
+			if !ok || echoReaders[name] {
 				continue
 			}
 			already := false
@@ -1008,7 +1039,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		mediaCtx := ctx
 		if mc.Duration > 0 {
 			var cancel context.CancelFunc
-			mediaCtx, cancel = context.WithTimeout(ctx, mc.Duration+500*time.Millisecond)
+			mediaCtx, cancel = context.WithTimeout(ctx, mediaWindow(mc.Duration))
 			defer cancel()
 		}
 		// Drive plays in parallel — each side's PlayAudio blocks for the
@@ -1030,6 +1061,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 					repeat = mc.PlayCount
 				}
 
+			plays:
 				for i := range repeat {
 					err := p.ep.PlayAudio(playCtx, p.file)
 					// Same arming race as the recording start above: a
@@ -1080,8 +1112,13 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 						}
 					}
 
-					if repeat > 1 {
-						time.Sleep(time.Second)
+					// No play starts once the window closes.
+					if i+1 < repeat {
+						select {
+						case <-playCtx.Done():
+							break plays
+						case <-time.After(playGap):
+						}
 					}
 				}
 
@@ -1179,11 +1216,15 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	if threshold == 0 {
 		threshold = 0.7
 	}
+	playback := audio.Playback{Count: int(mc.PlayCount), Gap: playGap}
+	if mc.Duration > 0 {
+		playback.Window = mediaWindow(mc.Duration)
+	}
 	// Score every recording, then remove every file, then judge: a failing
 	// first comparison must not leave the later recordings behind.
 	var verifyErr error
 	for _, vj := range verifies {
-		score, err := audio.CompareWAVFiles(vj.reference, vj.recorded)
+		score, err := audio.CompareWAVFiles(vj.reference, vj.recorded, playback)
 		switch {
 		case verifyErr != nil:
 		case err != nil:
@@ -1840,6 +1881,13 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 	return stats
 }
 
+// playGap separates repeated plays (@media.playCount). A var for tests.
+var playGap = time.Second
+
+// mediaWindow is how long a media step with a duration plays: the duration
+// plus slack for the first packet.
+func mediaWindow(d time.Duration) time.Duration { return d + 500*time.Millisecond }
+
 // dtmfSettle bounds how long a step waits for asserted digits after sending
 // them. A relay that regenerates RFC 4733 events paces them itself (FreeSWITCH
 // sends each digit over about a quarter second), so the far end is still
@@ -1888,7 +1936,7 @@ func (r *Runner) awaitDTMF(ctx context.Context, step types.Step, mc *types.Media
 // evaluation does (propertyTargets), so an unscoped step still gets them.
 func (r *Runner) assertionTargets(step types.Step, ma types.MediaAssertRule) []string {
 	switch {
-	case ma.Participant == "both" && readsRTP(ma):
+	case ma.Participant == "both" && rtpProperty(ma):
 		return r.propertyTargets(step)
 	case ma.Participant == "both":
 		return r.bothTargets(step)
@@ -1915,12 +1963,19 @@ func rtpCodecTables(ep endpoint.Endpoint, codec string) (recv, sent mediapkg.Pay
 	return mediapkg.TableFromSDP(codec, ep.LocalNegotiatedSDP()), mediapkg.TableFromSDP(codec, ep.RemoteNegotiatedSDP())
 }
 
-// readsRTP reports a media assertion whose properties are judged from the
-// RTP the participant reads: it needs a collector and a reader.
-func readsRTP(ma types.MediaAssertRule) bool {
+// rtpProperty reports a media assertion with a property judged from the RTP
+// the participant reads.
+func rtpProperty(ma types.MediaAssertRule) bool {
 	_, dtmf := ma.Properties["dtmf"]
 	_, rtpCodec := ma.Properties["rtp_codec"]
 	return dtmf || rtpCodec
+}
+
+// readsRTP reports a media assertion judged from the RTP the participant
+// reads, a property or a check: it needs a collector and a reader, since
+// diago reads RTP only for someone (RTCP it reads on its own).
+func readsRTP(ma types.MediaAssertRule) bool {
+	return rtpProperty(ma) || slices.ContainsFunc(ma.Checks, mediapkg.ReadsRTP)
 }
 
 func (r *Runner) mediaParticipants(step types.Step) []string {

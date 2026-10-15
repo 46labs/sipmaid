@@ -5,6 +5,9 @@ import (
 	"math"
 	"math/rand"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
 )
 
 // generateSine creates a mono PCM16 sine wave at the given frequency.
@@ -135,7 +138,7 @@ func TestCompareOddLength(t *testing.T) {
 
 func TestCompareWAVFiles(t *testing.T) {
 	wavPath := "../../audio/reference.wav"
-	score, err := CompareWAVFiles(wavPath, wavPath)
+	score, err := CompareWAVFiles(wavPath, wavPath, Playback{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,5 +159,34 @@ func TestReadWAVPCM(t *testing.T) {
 	// 2 seconds at 8kHz mono 16-bit = 32000 bytes
 	if len(data) != 32000 {
 		t.Errorf("data length: got %d, want 32000", len(data))
+	}
+}
+
+// TestPlaybackExpected: repeated plays recorded back to back, the window
+// cutting the play it closes on and dropping any that would start after it.
+func TestPlaybackExpected(t *testing.T) {
+	const rate = 1000
+	ref := make([]byte, 2*1500) // 1.5s
+	for i := range ref {
+		ref[i] = byte(i)
+	}
+	sec := func(b []byte) float64 { return float64(len(b)/2) / rate }
+	tests := []struct {
+		name string
+		p    Playback
+		want float64
+	}{
+		{"zero is one play", Playback{}, 1.5},
+		{"four plays, no window", Playback{Count: 4, Gap: time.Second}, 6},
+		{"window cuts the third", Playback{Count: 4, Gap: time.Second, Window: 6 * time.Second}, 4},
+		{"window inside the first", Playback{Count: 2, Window: time.Second}, 1},
+		{"window ends in a gap", Playback{Count: 3, Gap: time.Second, Window: 2 * time.Second}, 1.5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.p.Expected(ref, rate)
+			assert.InDelta(t, tt.want, sec(got), 0.001)
+			assert.Equal(t, ref[:min(len(ref), len(got))], got[:min(len(ref), len(got))], "starts with the reference")
+		})
 	}
 }

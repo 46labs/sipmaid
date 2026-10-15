@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"time"
 
 	"github.com/go-audio/wav"
 )
@@ -116,8 +117,43 @@ func bestCorrelation(a, b []float64, maxLag int) (best float64, silentA, silentB
 	return best, false, false
 }
 
-// CompareWAVFiles reads two WAV files and returns a similarity score in [0, 1].
-func CompareWAVFiles(referencePath, recordedPath string) (float64, error) {
+// Playback is how a reference was played: Count times (0 means once), Gap
+// apart, within Window (0 means unbounded). No RTP flows in a gap, so the
+// far end records the plays back to back.
+type Playback struct {
+	Count       int
+	Gap, Window time.Duration
+}
+
+// Expected is what the far end records of ref: each play that starts inside
+// the window, the last cut where the window closes.
+func (p Playback) Expected(ref []byte, rate int) []byte {
+	samples := time.Duration(len(ref)/2) * time.Second / time.Duration(rate)
+	var out []byte
+	var t time.Duration
+	for i := range max(p.Count, 1) {
+		if i > 0 {
+			t += p.Gap
+		}
+		play := ref
+		if p.Window > 0 {
+			left := p.Window - t
+			if left <= 0 {
+				break
+			}
+			if left < samples {
+				play = ref[:2*int(left*time.Duration(rate)/time.Second)]
+			}
+		}
+		out = append(out, play...)
+		t += samples
+	}
+	return out
+}
+
+// CompareWAVFiles scores a recording against the reference as p played it,
+// in [0, 1].
+func CompareWAVFiles(referencePath, recordedPath string, p Playback) (float64, error) {
 	refData, refRate, err := ReadWAVPCM(referencePath)
 	if err != nil {
 		return 0, fmt.Errorf("reading reference %s: %w", referencePath, err)
@@ -132,7 +168,7 @@ func CompareWAVFiles(referencePath, recordedPath string) (float64, error) {
 		return 0, fmt.Errorf("sample rate mismatch: reference=%d recorded=%d", refRate, recRate)
 	}
 
-	return ComparePCM(refData, recData, refRate)
+	return ComparePCM(p.Expected(refData, refRate), recData, refRate)
 }
 
 // ReadWAVPCM reads a WAV file and returns raw PCM16 little-endian bytes and

@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1441,5 +1442,49 @@ func TestRTCPMuxCheckUnscopedBoth(t *testing.T) {
 				assert.NotContains(t, rules, "rtcp_mux_check_participant")
 			}
 		})
+	}
+}
+
+// TestReadsRTPAgreesWithEvaluators: a single-leg check is in ReadsRTP exactly
+// when what this side received over RTP changes its outcome; such a check
+// needs a reader, which nothing else starts.
+func TestReadsRTPAgreesWithEvaluators(t *testing.T) {
+	sent := mediapkg.Stats{SSRCSent: []uint32{7}, PacketsSent: 50, EnergySent: 9000, VoicedSent: 40, CNSent: true, PayloadSent: map[uint8]int{0: 50}}
+	received := sent
+	received.SSRCRecv = []uint32{0, 9}
+	received.PacketsRecv = 50
+	received.EnergyRecv = 9000
+	received.VoicedRecv = 40
+	received.CNDetected = true
+	received.Clipping = true
+	received.PayloadRecv = map[uint8]int{0: 50}
+	received.DTMFEvents = []mediapkg.DTMFEvent{{Event: 1, EndOfEvent: true}}
+	for check := range validMediaChecks {
+		if mediapkg.IsCrossLegCheck(check) {
+			continue
+		}
+		before, after := mediapkg.EvaluateCheck(check, sent), mediapkg.EvaluateCheck(check, received)
+		changes := before.Passed != after.Passed || before.Actual != after.Actual
+		assert.Equal(t, changes, mediapkg.ReadsRTP(check), "check %q", check)
+	}
+}
+
+func TestMediaVerifyEcho(t *testing.T) {
+	for _, tc := range []struct {
+		verify types.MediaVerify
+		echo   bool
+		want   bool
+	}{{types.MediaVerifyBoth, true, true}, {types.MediaVerifyBoth, false, false}, {"", true, false}} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060"}, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+			Steps: []types.Step{{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
+				Direction: types.MediaDirectionSendRecv, Verify: tc.verify, EchoMode: tc.echo,
+			}}},
+		}
+		var rules []string
+		for _, e := range Validate(td) {
+			rules = append(rules, e.Rule)
+		}
+		assert.Equal(t, tc.want, slices.Contains(rules, "media_verify_echo"), "verify=%q echo=%v", tc.verify, tc.echo)
 	}
 }

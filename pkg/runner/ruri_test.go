@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,4 +114,32 @@ func TestRTPReadingRecordingIsNotVerified(t *testing.T) {
 		assert.NotContains(t, sr.Error.Error(), "audio match")
 	}
 	assert.Zero(t, sr.AudioScore, "no audio comparison ran")
+}
+
+// countingPlayer counts plays; each returns at once, as a finished file does.
+type countingPlayer struct {
+	*endpoint.Mock
+	plays atomic.Int32
+}
+
+func (c *countingPlayer) PlayAudio(context.Context, string) error {
+	c.plays.Add(1)
+	return nil
+}
+
+// TestPlayCountStopsWithWindow: repeated plays end with the media window;
+// none waits out its gap or starts after it closes.
+func TestPlayCountStopsWithWindow(t *testing.T) {
+	gap := playGap
+	playGap = 10 * time.Second
+	t.Cleanup(func() { playGap = gap })
+	uac := &countingPlayer{Mock: endpoint.NewMock("UAC")}
+	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": uac, "UAS": endpoint.NewMock("UAS")}, variables.New())
+	step := types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
+		Direction: types.MediaDirectionSendRecv, Duration: time.Millisecond, PlayCount: 5,
+		PlayFiles: map[string]string{"UAC": "../../audio/tone-440.wav"},
+	}}
+	sr := r.executeMedia(context.Background(), step, time.Now())
+	require.NoError(t, sr.Error)
+	assert.Equal(t, int32(1), uac.plays.Load(), "the window closes in the first gap")
 }

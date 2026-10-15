@@ -585,7 +585,7 @@ PCMA, telephone-event). Playback follows the negotiated codec: a WAV is
 encoded to PCMU or PCMA as negotiated, and an Opus endpoint plays a
 pre-encoded Ogg Opus file once (`@media.play UAC=audio/tone-1khz.opus`,
 each packet paced by its own duration, payload type from the answer;
-`@media.play_count` repeats it). A WAV on an Opus call or an Opus file on
+`@media.playCount` repeats it). A WAV on an Opus call or an Opus file on
 a G.711 call is refused. What arrives as Opus is counted, not decoded: on
 that leg only packet-based checks such as `ssrc_stable` apply, and its
 recording is not compared. The far end's G.711 recording is compared with
@@ -619,6 +619,11 @@ side's recording with the tone the other side played (best cross-correlation
 over a half-second lag window, so packet loss and start offsets do not
 score a tone by its phase). Playing a different tone per side, as above,
 is what proves the DUT bridged the legs rather than looping each one back.
+
+`@media.playCount N` plays the file N times, a second apart, within the
+step's duration plus half a second; a play the window closes on is cut, and
+none starts after it. No RTP flows between plays, so verify compares the
+recording with the plays that fit, back to back.
 
 ## Test syntax
 
@@ -685,6 +690,8 @@ rather than the scenario file.
 | `@media.play` | `audio/reference.wav`, `UAC=audio/tone-440.wav` | WAV (or Ogg Opus) file to play, optionally per participant |
 | `@media.dtmf` | `UAC=1234*#` | RFC 4733 digits to send after playback |
 | `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both` |
+| `@media.playCount` | `3` | Play the file N times, a second apart |
+| `@media.echoMode` | `true` | The step's To writes back every RTP packet it reads, and From must get at least as many as it sent, less 5. Exclusive with `@media.verify` |
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
 | `@reliable` | | Send this 1xx reliably (RSeq, `Require: 100rel`); needs `reliable100rel=true` on the sender and 100rel in the peer's INVITE |
 | `@retransmit` | `count=1 delay=1ms` | After this request, write N exact copies (same Via branch, CSeq, body) outside the transaction, each after the delay. UDP only; not on ACK or CANCEL |
@@ -712,6 +719,12 @@ rather than the scenario file.
 | `rtcp_mux` | `rtcp_mux_negotiated`, and the peer's RTCP arrived on the RTP port; needs `rtcp_mux=true` | single-leg |
 | `rtcp_passthrough` | SBC forwards SR/RR with same source SSRCs end-to-end | cross-leg (use `@assert.media both`) |
 | `rtcp_terminated` | SBC observed on both legs but with zero SSRC overlap (transcoding) | cross-leg (use `@assert.media both`) |
+
+Checks on received RTP (`ssrc_stable`, `ssrc_nonzero`, `bidirectional`,
+`no_clipping`, `cn_present`, `dtmf_telephone_event`) make the participant
+read its RTP for the step, without `@media.verify`. `both` names the media
+step's Note participants, else the controlled participants of the active
+`@dialog`; a check that resolves to no one fails.
 
 `rtp_codec=<name>` is a property, not a check: it passes when every audio
 packet the participant sent and received during the step carried that
