@@ -1150,10 +1150,13 @@ func TestParseCSeqOverride(t *testing.T) {
 	})
 }
 
-func TestParseUnknownAssertWarning(t *testing.T) {
+// TestParseUnplacedAssertions: an assertion the parser cannot parse, or that
+// comes before any step, is recorded for validate instead of dropped.
+func TestParseUnplacedAssertions(t *testing.T) {
 	input := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @assert.header Contact present
 
   participant UAC
   participant UAS
@@ -1161,11 +1164,23 @@ func TestParseUnknownAssertWarning(t *testing.T) {
   UAC->>UAS: INVITE
   %% @assert.headr Contact present
   %% @assert.unknown foo bar
+  %% @assert.media
+  Note over UAC: @assert.headr Via present
+  Note over UAC: @assert.header Via count 1
+  Note over UAC: @assert.mediax UAC srtp=sdes
 `
 	td, err := Parse(input)
 	require.NoError(t, err)
-	assert.NotEmpty(t, td.Warnings, "should have warnings for unrecognized assertions")
-	assert.Len(t, td.Steps[0].Assertions, 0, "unrecognized assertions should not be added")
+	assert.Equal(t, []string{
+		"@assert.header Contact present comes before any step",
+		"@assert.headr Contact present is not a valid assertion",
+		"@assert.unknown foo bar is not a valid assertion",
+		"@assert.media  is not a valid assertion",
+		"@assert.headr Via present is not a valid assertion",
+		"@assert.mediax UAC srtp=sdes is not a valid assertion",
+	}, td.Unplaced)
+	require.Len(t, td.Steps[0].Assertions, 1, "a Note assertion joins the step above")
+	assert.Equal(t, "Via", td.Steps[0].Assertions[0].Subject)
 }
 
 func TestParseMediaWithoutNote(t *testing.T) {
@@ -1720,9 +1735,11 @@ func TestParseAssertRURI(t *testing.T) {
   UAC->>UAS: INVITE
   %% @assert.ruri contains anonymous.invalid
   %% @assert.ruri sip:uas@example.com
+  %% @assert.ruri.user format ^\+1
 `)
 	require.NoError(t, err)
-	require.Len(t, td.Steps[0].Assertions, 2)
+	require.Len(t, td.Steps[0].Assertions, 3)
+	assert.Equal(t, types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI.user", Operator: types.AssertFormat, Value: `^\+1`}, td.Steps[0].Assertions[2])
 	assert.Equal(t, types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI", Operator: types.AssertContains, Value: "anonymous.invalid"}, td.Steps[0].Assertions[0])
 	assert.Equal(t, types.AssertEquals, td.Steps[0].Assertions[1].Operator)
 	assert.Equal(t, "sip:uas@example.com", td.Steps[0].Assertions[1].Value)

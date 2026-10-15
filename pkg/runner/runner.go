@@ -72,6 +72,9 @@ type Runner struct {
 	vars                *variables.Variables
 	dialogParticipants  map[string]map[string]bool // dialog name -> set of controlled participant names
 	lastMediaCollectors map[string]*mediapkg.Collector
+	// srtpWindow is each collector participant's SRTP counts over its last
+	// media step.
+	srtpWindow map[string]mediapkg.SRTPCounts
 
 	// cseqPending tracks unfinalized requests per (active dialog,
 	// sender → receiver) so each response step can infer the request it
@@ -182,6 +185,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 		// Set up media collectors BEFORE executing media steps with check assertions.
 		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
 			r.lastMediaCollectors = make(map[string]*mediapkg.Collector)
+			r.srtpWindow = make(map[string]mediapkg.SRTPCounts)
 			participants := r.mediaParticipants(step)
 			for _, name := range participants {
 				c := mediapkg.New(name)
@@ -191,6 +195,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 				}
 				c.Start()
 				r.lastMediaCollectors[name] = c
+				r.srtpWindow[name] = r.srtpCounts(name)
 			}
 		}
 
@@ -200,6 +205,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
 			for name, c := range r.lastMediaCollectors {
 				c.Stop()
+				r.srtpWindow[name] = r.srtpCounts(name).Sub(r.srtpWindow[name])
 				if ep, ok := r.endpoints[name]; ok {
 					ep.SetRTPObserver(nil)
 					ep.SetRTCPHandlers(nil, nil)
@@ -239,35 +245,41 @@ func (r *Runner) Run(ctx context.Context) Result {
 
 			for _, rule := range resolvedStep.Assertions {
 				var ar assertpkg.Result
-				switch rule.Domain {
-				case types.AssertHeader:
+				value, refErr := assertpkg.ResolveMessageRefs(rule.Value, headers)
+				if refErr == nil {
+					rule.Value = value
+				}
+				switch {
+				case refErr != nil:
+					ar = assertpkg.Result{Rule: rule, Error: refErr.Error()}
+				case rule.Domain == types.AssertHeader:
 					ar = assertpkg.EvaluateHeader(rule, headers)
-				case types.AssertAllow:
+				case rule.Domain == types.AssertAllow:
 					allow := ""
 					if headers != nil {
-						allow = headers["Allow"]
+						allow = headerValue(headers, "Allow")
 					}
 					ar = assertpkg.EvaluateAllow(rule, allow)
-				case types.AssertSDP:
+				case rule.Domain == types.AssertSDP:
 					ct := ""
 					if headers != nil {
-						ct = headers["Content-Type"]
+						ct = headerValue(headers, "Content-Type")
 					}
 					ar = assertpkg.EvaluateSDPIn(rule, ct, body)
-				case types.AssertBody:
+				case rule.Domain == types.AssertBody:
 					contentType := ""
 					if headers != nil {
-						contentType = headers["Content-Type"]
+						contentType = headerValue(headers, "Content-Type")
 					}
 					ar = assertpkg.EvaluateBody(rule, contentType, string(body))
-				case types.AssertTLS:
+				case rule.Domain == types.AssertTLS:
 					tc := r.getTransportContext(step)
 					ar = assertpkg.EvaluateTLS(rule, tc.TLS)
-				case types.AssertIdentity:
+				case rule.Domain == types.AssertIdentity:
 					ar = assertpkg.EvaluateIdentity(rule, r.getSTIRResult(step))
-				case types.AssertRURI:
+				case rule.Domain == types.AssertRURI:
 					ar = r.evaluateRURI(step, rule)
-				case types.AssertCopies:
+				case rule.Domain == types.AssertCopies:
 					// Counted after the last step: a copy a DUT forwards
 					// can land after the step that received the original.
 					if pc, err := r.pendingCopies(step, rule); err != nil {
@@ -444,7 +456,7 @@ func (r *Runner) evaluateRURI(step types.Step, rule types.AssertRule) assertpkg.
 	uri := rep.LastRequestURI(sent)
 	headers := map[string]string{}
 	if uri != "" {
-		headers[rule.Subject] = uri
+		headers["Request-URI"] = uri
 	}
 	return assertpkg.EvaluateHeader(rule, headers)
 }
@@ -1592,10 +1604,8 @@ func isG711(codec string) bool {
 
 // headerValue reads a header from a possibly-nil header map.
 func headerValue(headers map[string]string, name string) string {
-	if headers == nil {
-		return ""
-	}
-	return headers[name]
+	v, _ := assertpkg.HeaderValue(headers, name)
+	return v
 }
 
 // getAssertionContext returns the headers and body to evaluate assertions
@@ -1772,9 +1782,9 @@ func (r *Runner) getSTIRResult(step types.Step) *types.STIRResult {
 		// pattern as getAssertionContext above.
 		cseqHeader := ""
 		if recv, ok := r.endpoints[step.To]; ok {
-			cseqHeader = recv.LastReceivedHeaders()["CSeq"]
+			cseqHeader = headerValue(recv.LastReceivedHeaders(), "CSeq")
 		} else if sender, ok := r.endpoints[step.From]; ok {
-			cseqHeader = sender.LastSentHeaders()["CSeq"]
+			cseqHeader = headerValue(sender.LastSentHeaders(), "CSeq")
 		}
 		if cseqMethod(cseqHeader) != "INVITE" {
 			return nil
@@ -1869,7 +1879,15 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 			stats.RTCPOnRTPPort = rep.RTCPOnRTPPort()
 		}
 	}
+	stats.SRTP = r.srtpWindow[participant]
 	return stats
+}
+
+func (r *Runner) srtpCounts(participant string) mediapkg.SRTPCounts {
+	if rep, ok := r.endpoints[participant].(endpoint.SRTPReporter); ok {
+		return rep.SRTPCounts()
+	}
+	return mediapkg.SRTPCounts{}
 }
 
 // playGap separates repeated plays (@media.playCount). A var for tests.

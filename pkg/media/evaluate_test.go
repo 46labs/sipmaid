@@ -612,3 +612,23 @@ func TestEvaluate_Bidirectional_VoicedOpaque(t *testing.T) {
 	stats.VoicedRecv = 0
 	assert.False(t, media.EvaluateCheck("bidirectional", stats).Passed)
 }
+
+func TestEvaluateSRTPChecks(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		c             media.SRTPCounts
+		secure, srtcp bool
+	}{
+		{"authenticated both", media.SRTPCounts{RTPOK: 100, RTCPOK: 1}, true, true},
+		{"no SRTCP yet", media.SRTPCounts{RTPOK: 100}, true, false},
+		{"one bad RTP", media.SRTPCounts{RTPOK: 100, RTPBad: 1}, false, false},
+		{"one bad RTCP", media.SRTPCounts{RTPOK: 100, RTCPOK: 1, RTCPBad: 1}, false, true},
+		{"nothing keyed", media.SRTPCounts{}, false, false},
+		{"hold: SRTCP only", media.SRTPCounts{RTCPOK: 1}, false, true},
+	} {
+		stats := media.Stats{SRTP: tt.c}
+		assert.Equal(t, tt.secure, media.EvaluateCheck("srtp_secure", stats).Passed, tt.name+" srtp_secure")
+		assert.Equal(t, tt.srtcp, media.EvaluateCheck("srtcp_present", stats).Passed, tt.name+" srtcp_present")
+	}
+	assert.Equal(t, media.SRTPCounts{RTPOK: 2, RTCPBad: 1}, media.SRTPCounts{RTPOK: 5, RTCPBad: 1}.Sub(media.SRTPCounts{RTPOK: 3}))
+}

@@ -34,6 +34,7 @@ sequenceDiagram
   %% @assert.media UAS ssrc_stable
   %% @assert.media UAC ssrc_stable
   %% @assert.media both bidirectional
+  %% @assert.media both srtp_secure
   Note over UAC,UAS: SRTP Media
 
   UAC->>DUT: BYE

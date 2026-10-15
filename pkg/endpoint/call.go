@@ -121,7 +121,7 @@ type call struct {
 	// session and the handshake state. nil on a plain RTP call.
 	webrtc *webrtcLeg
 	// rtcpMux is set for a plain RTP call with rtcp_mux=true.
-	rtcpMux *rtcpMux
+	wire *rtpTransport
 
 	// externalRTCPRead / externalRTCPWrite are the runner-provided RTCP
 	// handlers from SetRTCPHandlers. Diago internally owns the
@@ -364,11 +364,18 @@ func (c *call) requestCopies(key RequestCopy) int {
 }
 
 // rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
+func (c *call) srtpCounts() mediapkg.SRTPCounts {
+	if c == nil {
+		return mediapkg.SRTPCounts{}
+	}
+	return c.wire.srtpCounts()
+}
+
 func (c *call) rtcpOnRTPPort() int64 {
-	if c == nil || c.rtcpMux == nil {
+	if c == nil || c.wire == nil {
 		return 0
 	}
-	return c.rtcpMux.onRTPPort.Load()
+	return c.wire.onRTPPort.Load()
 }
 
 // committedCodecs is the committed session's common codecs plus its

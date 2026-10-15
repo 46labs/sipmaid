@@ -29,7 +29,7 @@ func readFrom(t *testing.T, c net.PacketConn) ([]byte, *net.UDPAddr) {
 // RTP port only; it goes out on P+1 until the remote description carries
 // a=rtcp-mux, then on P to the peer's RTP port.
 func TestRTCPMuxTransport(t *testing.T) {
-	m, err := newRTCPMux(net.IPv4(127, 0, 0, 1))
+	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = m.pair.Close() })
 	p := m.rtp.LocalAddr().(*net.UDPAddr).Port
@@ -73,7 +73,7 @@ func TestRTCPMuxTransport(t *testing.T) {
 	assert.Equal(t, testRTCP, b)
 	assert.Equal(t, p, from.Port, "muxed RTCP leaves the RTP socket for the peer's RTP port")
 
-	var nilMux *rtcpMux
+	var nilMux *rtpTransport
 	nilMux.follow(nil)
 }
 

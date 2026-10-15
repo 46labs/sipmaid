@@ -60,6 +60,9 @@ type TestDefinition struct {
 	From          *GenerateConfig
 	To            *GenerateConfig
 	Warnings      []string
+	// Unplaced are assertion annotations the parser could not place; validate
+	// rejects them.
+	Unplaced []string
 
 	// CaptureDisabled is set when the scenario carries `%% @capture none`.
 	// When false (default), the runner opens a per-endpoint pcap file

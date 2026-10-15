@@ -1,297 +1,149 @@
-//go:build integration
-
 package endpoint
 
 import (
 	"context"
-	"os"
+	"encoding/base64"
+	"net"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/emiago/diago/media"
+	"github.com/pion/rtp"
+	"github.com/pion/srtp/v3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-// TestDiagoSDESSRTPBothSides verifies that two SRTP-enabled endpoints can
-// negotiate SDES, exchange encrypted media, and decrypt it correctly.
-func TestDiagoSDESSRTPBothSides(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+var testKey = []byte("0123456789abcdef0123456789abcd") // 16-byte key, 14-byte salt
 
-	recFile := "/tmp/sipmaid-test-srtp-both-rec.wav"
-
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	// Both sides use SDES-SRTP.
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	err := uas.Start(ctx, types.Participant{
-		Name:       "UAS",
-		Bind:       uasAddr,
-		Transport:  "udp",
-		SRTP:       "sdes",
-		SRTPCrypto: "AES_CM_128_HMAC_SHA1_80",
-	})
-	if err != nil {
-		t.Fatalf("UAS start: %v", err)
-	}
-	defer func() { _ = uas.Stop() }()
-
-	uac := NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	err = uac.Start(ctx, types.Participant{
-		Name:       "UAC",
-		Bind:       uacAddr,
-		Transport:  "udp",
-		SRTP:       "sdes",
-		SRTPCrypto: "AES_CM_128_HMAC_SHA1_80",
-	})
-	if err != nil {
-		t.Fatalf("UAC start: %v", err)
-	}
-	defer func() { _ = uac.Stop() }()
-
-	// INVITE / 200 / ACK
-	err = uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend})
-	if err != nil {
-		t.Fatalf("UAC send INVITE: %v", err)
-	}
-	_, err = uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	if err != nil {
-		t.Fatalf("UAS expect INVITE: %v", err)
-	}
-	err = uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
-	if err != nil {
-		t.Fatalf("UAS send 200: %v", err)
-	}
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	if err != nil {
-		t.Fatalf("UAC expect 200: %v", err)
-	}
-	err = uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend})
-	if err != nil {
-		t.Fatalf("UAC send ACK: %v", err)
-	}
-
-	time.Sleep(200 * time.Millisecond)
-
-	if !uac.RTPReady() {
-		t.Fatal("UAC RTP not ready")
-	}
-	if !uas.RTPReady() {
-		t.Fatal("UAS RTP not ready")
-	}
-
-	// Play + record.
-	err = uas.RecordAudio(ctx, recFile)
-	if err != nil {
-		t.Fatalf("UAS RecordAudio: %v", err)
-	}
-
-	err = uac.PlayAudio(ctx, "../../audio/reference.wav")
-	if err != nil {
-		t.Fatalf("UAC PlayAudio: %v", err)
-	}
-	time.Sleep(200 * time.Millisecond)
-
-	outFile, err := uas.StopRecording()
-	if err != nil {
-		t.Fatalf("UAS StopRecording: %v", err)
-	}
-
-	info, err := os.Stat(outFile)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	if info.Size() < 1000 {
-		t.Fatalf("recording too small: %d bytes", info.Size())
-	}
-	t.Logf("Recording: %d bytes — SRTP decryption working", info.Size())
-
-	// BYE
-	err = uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "BYE", Type: types.StepTypeSend})
-	if err != nil {
-		t.Fatalf("BYE: %v", err)
-	}
-	_, err = uas.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 5*time.Second)
-	if err != nil {
-		t.Fatalf("expect BYE: %v", err)
-	}
-	err = uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
-	if err != nil {
-		t.Fatalf("200 for BYE: %v", err)
-	}
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	if err != nil {
-		t.Fatalf("expect 200 for BYE: %v", err)
-	}
-
-	_ = os.Remove(recFile)
-	t.Log("SDES-SRTP both sides test passed")
+func sdesAudio(keyParams string) []byte {
+	return []byte("v=0\r\nm=audio 4000 RTP/SAVP 0\r\n" +
+		"a=crypto:1 AES_CM_128_HMAC_SHA1_32 inline:" + base64.StdEncoding.EncodeToString(testKey[:30]) + "\r\n" +
+		"a=crypto:2 AES_CM_128_HMAC_SHA1_80 inline:" + keyParams + "\r\n")
 }
 
-// TestDiagoSDESSRTP verifies that two endpoints can establish a call with
-// SDES-SRTP media encryption, exchange RTP (encrypted), and tear down cleanly.
-func TestDiagoSDESSRTP(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	recFile := "/tmp/sipmaid-test-srtp-rec.wav"
-
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	// UAS — plain RTP (no SRTP).
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	err := uas.Start(ctx, types.Participant{
-		Name:      "UAS",
-		Bind:      uasAddr,
-		Transport: "udp",
-	})
-	if err != nil {
-		t.Fatalf("UAS start: %v", err)
+func TestSDESContext(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(testKey)
+	p80 := srtp.ProtectionProfileAes128CmHmacSha1_80
+	for _, tt := range []struct {
+		name   string
+		params string
+		ok     bool
+	}{
+		{"plain key", key, true},
+		{"lifetime", key + "|2^31", true},
+		{"lifetime and MKI", key + "|2^31|1:1", true},
+		{"MKI only", key + "|1:4", true},
+		{"bad MKI length", key + "|1:9", false},
+		{"bad MKI value", key + "|x:1", false},
+		{"bad base64", "!!!", false},
+		{"short key", base64.StdEncoding.EncodeToString(testKey[:20]), false},
+	} {
+		got := sdesContext(sdesAudio(tt.params), p80)
+		assert.Equal(t, tt.ok, got != nil, tt.name)
 	}
-	defer func() { _ = uas.Stop() }()
+	assert.Nil(t, sdesContext([]byte("v=0\r\nm=audio 4000 RTP/AVP 0\r\n"), p80), "no crypto line")
+	assert.Nil(t, sdesContext(sdesAudio(key), srtp.ProtectionProfileAeadAes128Gcm), "no line of that suite")
+}
 
-	// UAC — SDES-SRTP.
-	uac := NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	err = uac.Start(ctx, types.Participant{
-		Name:       "UAC",
-		Bind:       uacAddr,
-		Transport:  "udp",
-		SRTP:       "sdes",
-		SRTPCrypto: "AES_CM_128_HMAC_SHA1_80",
-	})
-	if err != nil {
-		t.Fatalf("UAC start: %v", err)
+// TestSDESKeysForDiago: diago fails a key carrying a lifetime; the
+// normalized description is one it accepts.
+func TestSDESKeysForDiago(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(testKey)
+	in := sdesAudio(key + "|2^31|1:1")
+	out := sdesKeysForDiago(in)
+	assert.Contains(t, string(out), "a=crypto:2 AES_CM_128_HMAC_SHA1_80 inline:"+key+"|1:1\r\n", "the MKI stays")
+	assert.NotContains(t, string(out), "2^31")
+	in = sdesAudio(key + "|2^31")
+	out = sdesKeysForDiago(in)
+	assert.Contains(t, string(out), "a=crypto:2 AES_CM_128_HMAC_SHA1_80 inline:"+key+"\r\n")
+
+	sess := func() *media.MediaSession {
+		ms, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ms.Close() })
+		ms.SecureRTP, ms.SRTPAlg = 1, uint16(srtp.ProtectionProfileAes128CmHmacSha1_80)
+		return ms
 	}
-	defer func() { _ = uac.Stop() }()
+	offer := append([]byte("o=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"), in[len("v=0\r\n"):]...)
+	offer = append([]byte("v=0\r\n"), offer...)
+	assert.Error(t, sess().RemoteSDP(offer), "diago rejects inline:KEY|lifetime")
+	assert.NoError(t, remoteSDP(sess(), offer))
+}
 
-	// 3. INVITE / 200 OK / ACK flow.
-	t.Log("UAC sending INVITE (with SRTP SDP offer)")
-	err = uac.Send(ctx, types.Step{
-		From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
-	})
-	if err != nil {
-		t.Fatalf("UAC send INVITE: %v", err)
+// TestRTPTransportVerifiesSRTP: inbound RTP and RTCP count as authenticated
+// under the committed remote key, plaintext and other keys as not.
+func TestRTPTransportVerifiesSRTP(t *testing.T) {
+	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), false, srtp.ProtectionProfileAes128CmHmacSha1_80)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.pair.Close() })
+	p := m.rtp.LocalAddr().(*net.UDPAddr).Port
+	peer, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = peer.Close() })
+	send := func(b []byte, port int) {
+		_, err := peer.WriteTo(b, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		require.NoError(t, err)
 	}
-
-	t.Log("UAS expecting INVITE")
-	_, err = uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	if err != nil {
-		t.Fatalf("UAS expect INVITE: %v", err)
-	}
-
-	t.Log("UAS sending 200 OK")
-	err = uas.Send(ctx, types.Step{
-		From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
-	})
-	if err != nil {
-		t.Fatalf("UAS send 200 OK: %v", err)
-	}
-
-	t.Log("UAC expecting 200 OK")
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	if err != nil {
-		t.Fatalf("UAC expect 200: %v", err)
+	encrypt := func(key []byte) (rtpPkt, rtcpPkt []byte) {
+		ctx, err := srtp.CreateContext(key[:16], key[16:30], srtp.ProtectionProfileAes128CmHmacSha1_80)
+		require.NoError(t, err)
+		raw, err := (&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 1, SSRC: 1}, Payload: []byte{1, 2, 3}}).Marshal()
+		require.NoError(t, err)
+		rtpPkt, err = ctx.EncryptRTP(nil, raw, nil)
+		require.NoError(t, err)
+		rtcpPkt, err = ctx.EncryptRTCP(nil, testRTCP, nil)
+		require.NoError(t, err)
+		return rtpPkt, rtcpPkt
 	}
 
-	t.Log("UAC sending ACK")
-	err = uac.Send(ctx, types.Step{
-		From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend,
-	})
-	if err != nil {
-		t.Fatalf("UAC send ACK: %v", err)
-	}
+	send(testRTP, p) // before a key: not counted
+	readFrom(t, m.pair.RTP())
+	m.follow(sdesAudio(base64.StdEncoding.EncodeToString(testKey)))
 
-	time.Sleep(200 * time.Millisecond)
+	goodRTP, goodRTCP := encrypt(testKey)
+	other := append([]byte("ffffffffffffffff"), testKey[16:]...)
+	badRTP, badRTCP := encrypt(other)
+	send(goodRTP, p)
+	send(goodRTCP, p+1)
+	send(testRTP, p)
+	send(badRTP, p)
+	send(testRTCP, p+1)
+	send(badRTCP, p+1)
+	want := struct{ RTPOK, RTPBad, RTCPOK, RTCPBad int64 }{1, 2, 1, 2}
+	require.Eventually(t, func() bool {
+		c := m.srtpCounts()
+		return c.RTPOK == want.RTPOK && c.RTPBad == want.RTPBad && c.RTCPOK == want.RTCPOK && c.RTCPBad == want.RTCPBad
+	}, 2*time.Second, 5*time.Millisecond, "counts %+v", m.srtpCounts())
+}
 
-	if !uac.RTPReady() {
-		t.Fatal("UAC RTP not ready after ACK")
-	}
-	if !uas.RTPReady() {
-		t.Fatal("UAS RTP not ready after ACK")
-	}
+// TestSDESContextMKI: a key with an MKI authenticates packets carrying it.
+func TestSDESContextMKI(t *testing.T) {
+	ctx := sdesContext(sdesAudio(base64.StdEncoding.EncodeToString(testKey)+"|2^31|5:2"), srtp.ProtectionProfileAes128CmHmacSha1_80)
+	require.NotNil(t, ctx)
+	sender, err := srtp.CreateContext(testKey[:16], testKey[16:30], srtp.ProtectionProfileAes128CmHmacSha1_80, srtp.MasterKeyIndicator([]byte{0, 5}))
+	require.NoError(t, err)
+	raw, err := (&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 1, SSRC: 1}, Payload: []byte{1}}).Marshal()
+	require.NoError(t, err)
+	enc, err := sender.EncryptRTP(nil, raw, nil)
+	require.NoError(t, err)
+	_, err = ctx.DecryptRTP(nil, enc, nil)
+	assert.NoError(t, err)
+}
 
-	// 4. Play audio from UAC (SRTP encrypted) and record on UAS.
-	t.Log("UAS starting recording")
-	err = uas.RecordAudio(ctx, recFile)
-	if err != nil {
-		t.Fatalf("UAS RecordAudio: %v", err)
+// TestSDESHostnameBindRejected: a hostname bind has no IP for the RTP
+// socket; an srtp=sdes participant is refused as a plain one is, rather
+// than binding the wildcard.
+func TestSDESHostnameBindRejected(t *testing.T) {
+	for _, srtpMode := range []string{"", "sdes"} {
+		port := strings.TrimPrefix(freeUDPPort(t), "127.0.0.1:")
+		d := NewDiago("UAC")
+		err := d.Start(context.Background(), types.Participant{Name: "UAC", Bind: "localhost:" + port, Transport: "udp", SRTP: srtpMode})
+		_ = d.Stop()
+		require.Error(t, err, "srtp=%q", srtpMode)
+		assert.Contains(t, err.Error(), "local addr must be set", "srtp=%q", srtpMode)
 	}
-
-	t.Log("UAC playing reference.wav (encrypted via SRTP)")
-	err = uac.PlayAudio(ctx, "../../audio/reference.wav")
-	if err != nil {
-		t.Fatalf("UAC PlayAudio: %v", err)
-	}
-
-	time.Sleep(200 * time.Millisecond)
-
-	t.Log("UAS stopping recording")
-	outFile, err := uas.StopRecording()
-	if err != nil {
-		t.Fatalf("UAS StopRecording: %v", err)
-	}
-
-	// 5. Verify recording file has substantial content.
-	info, err := os.Stat(outFile)
-	if err != nil {
-		t.Fatalf("stat recording file: %v", err)
-	}
-	t.Logf("Recording file size: %d bytes", info.Size())
-	if info.Size() < 1000 {
-		t.Fatalf("recording file too small: %d bytes (expected > 1000)", info.Size())
-	}
-
-	// 6. Clean teardown: BYE / 200.
-	t.Log("UAC sending BYE")
-	err = uac.Send(ctx, types.Step{
-		From: "UAC", To: "UAS", Method: "BYE", Type: types.StepTypeSend,
-	})
-	if err != nil {
-		t.Fatalf("UAC send BYE: %v", err)
-	}
-
-	_, err = uas.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 5*time.Second)
-	if err != nil {
-		t.Fatalf("UAS expect BYE: %v", err)
-	}
-
-	err = uas.Send(ctx, types.Step{
-		From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
-	})
-	if err != nil {
-		t.Fatalf("UAS send 200 OK for BYE: %v", err)
-	}
-
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	if err != nil {
-		t.Fatalf("UAC expect 200 for BYE: %v", err)
-	}
-
-	_ = os.Remove(recFile)
-	t.Log("SDES-SRTP media exchange test completed successfully")
 }

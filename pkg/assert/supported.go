@@ -8,13 +8,16 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-var headerOps = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}
+var (
+	ruriOps   = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}
+	headerOps = append(slices.Clone(ruriOps), types.AssertCount)
+)
 
 // supportedOps lists the operators each domain and subject evaluates; an
 // empty subject key covers a free subject (a header name).
 var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 	types.AssertHeader: {"": headerOps},
-	types.AssertRURI:   {"": headerOps},
+	types.AssertRURI:   {"": ruriOps},
 	types.AssertAllow:  {"": {types.AssertContains, types.AssertAbsent}},
 	types.AssertBody: {
 		"type":    {types.AssertEquals, types.AssertContains, types.AssertPresent},
@@ -54,6 +57,14 @@ var (
 // SupportedOps returns the operators rule's subject evaluates, and whether
 // the subject is listed (media, copies and unknown subjects are not).
 func SupportedOps(rule types.AssertRule) ([]types.AssertOp, bool) {
+	if rule.Domain == types.AssertHeader {
+		if hs, err := parseHeaderSubject(rule.Subject); err == nil && hs.hasSelectorOrPart() {
+			if hs.sel == "*" && hs.part == "" {
+				return headerOps, true // X-A.B[*] count N
+			}
+			return ruriOps, true
+		}
+	}
 	if rule.Domain == types.AssertBody {
 		switch {
 		case rule.Subject == "parts":

@@ -88,6 +88,30 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 	lastStepIndex := -1
 	stepIdx := 0
 
+	// placeAssertion attaches a %% or Note @assert.* to the step above (media
+	// ones to the next media step), or records it for validate.
+	placeAssertion := func(attr attribute) {
+		unplaced := func(why string) {
+			td.Unplaced = append(td.Unplaced, fmt.Sprintf("@%s %s %s", attr.key, attr.value, why))
+		}
+		switch {
+		case attr.key == "assert.media":
+			if rule, ok := parseMediaAssertAnnotation(attr.value); ok {
+				pendingMediaAssertions = append(pendingMediaAssertions, rule)
+			} else {
+				unplaced("is not a valid assertion")
+			}
+		case lastStepIndex < 0:
+			unplaced("comes before any step")
+		default:
+			if rule, ok := parseAssertAnnotation(attr.key, attr.value); ok {
+				td.Steps[lastStepIndex].Assertions = append(td.Steps[lastStepIndex].Assertions, rule)
+			} else {
+				unplaced("is not a valid assertion")
+			}
+		}
+	}
+
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
 
@@ -99,23 +123,8 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 
 		// Check for %% @keyword attribute.
 		if attr, ok := parseAttribute(line); ok {
-			// Post-message assertions attach to lastStepIndex.
 			if strings.HasPrefix(attr.key, "assert.") {
-				if strings.HasPrefix(attr.key, "assert.media") {
-					// Pre-media assertion — buffer until Note creates media step.
-					if rule, ok := parseMediaAssertAnnotation(attr.value); ok {
-						pendingMediaAssertions = append(pendingMediaAssertions, rule)
-					} else {
-						td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized assertion %q %q", attr.key, attr.value))
-					}
-				} else if lastStepIndex >= 0 {
-					// Post-message assertion — attach to most recent step.
-					if rule, ok := parseAssertAnnotation(attr.key, attr.value); ok {
-						td.Steps[lastStepIndex].Assertions = append(td.Steps[lastStepIndex].Assertions, rule)
-					} else {
-						td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized assertion %q %q", attr.key, attr.value))
-					}
-				}
+				placeAssertion(attr)
 				continue
 			}
 			// Dialog annotation updates carry-forward state.
@@ -202,7 +211,11 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		// Check for Note lines.
 		if isNote(line) {
 			if attr, ok := parseNoteAttribute(line); ok {
-				pending = append(pending, attr)
+				if strings.HasPrefix(attr.key, "assert.") {
+					placeAssertion(attr)
+				} else {
+					pending = append(pending, attr)
+				}
 				continue
 			}
 			// Note without @attribute — check if pending has media attrs.
@@ -1026,10 +1039,11 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 		}, true
 	}
 
-	// assert.ruri OP VALUE
-	if rest == "ruri" {
+	// assert.ruri[.PART] OP VALUE
+	if rest == "ruri" || strings.HasPrefix(rest, "ruri.") {
 		op, val := parseAssertOpValue(value)
-		return types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI", Operator: op, Value: val}, true
+		subject := "Request-URI" + strings.TrimPrefix(rest, "ruri")
+		return types.AssertRule{Domain: types.AssertRURI, Subject: subject, Operator: op, Value: val}, true
 	}
 
 	// assert.copies N

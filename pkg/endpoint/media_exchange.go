@@ -3,6 +3,7 @@ package endpoint
 import (
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,9 +44,9 @@ func (x *exchange) answering(ds *dialog.State, cseq uint32, dir dialog.Role) boo
 }
 
 // forkable reports whether a re-INVITE can reach this call's media: RTP is
-// armed, and no SRTP or WebRTC state that Fork would drop. Owner goroutine.
+// armed, and no DTLS state that Fork would drop. Owner goroutine.
 func forkable(c *call, v *mediaView) bool {
-	return v.rtp != nil && v.sess != nil && v.sess.SecureRTP == 0 && c.webrtc == nil
+	return v.rtp != nil && v.sess != nil && v.sess.SecureRTP != 2 && c.webrtc == nil
 }
 
 // startFork forks the running session for re-INVITE cseq, or returns nil
@@ -59,7 +60,10 @@ func (d *Diago) startFork(c *call, cseq uint32) *media.MediaSession {
 		log.Printf("diago %q: re-INVITE CSeq %d while CSeq %d is open; not applied to media", d.name, cseq, c.media.pending.cseq)
 		return nil
 	}
-	return v.sess.Fork()
+	// Fork drops SDES; the fork keys itself from the exchange's offer or answer.
+	fork := v.sess.Fork()
+	fork.SecureRTP, fork.SRTPAlg = v.sess.SecureRTP, v.sess.SRTPAlg
+	return fork
 }
 
 // closeExchange clears the pending exchange. An offer this side sent went
@@ -81,6 +85,11 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 	var capabilities []media.Codec
 	if !c.media.do(func() {
 		if fork = d.startFork(c, cseq); fork != nil {
+			// The fork renders the direction asked for (a hold), so its
+			// render can be the wire.
+			if step.SDP != nil && step.SDP.Direction != "" {
+				fork.Mode = step.SDP.Direction
+			}
 			capabilities = slices.Clone(fork.Codecs)
 			body = fork.LocalSDP()
 		}
@@ -88,12 +97,22 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 		return nil, false, fmt.Errorf("diago %q: %w", d.name, errMediaStopped)
 	}
 	if fork != nil {
-		wire := d.withRTCPMux(d.advertiseSDPOrigin(body), SDPRoleOffer, nil)
-		if step.SDP != nil {
-			wire = applySDP(wire, step.SDP)
+		edit := func(b []byte) []byte {
+			b = d.withRTCPMux(d.advertiseSDPOrigin(b), SDPRoleOffer, nil)
+			if step.SDP != nil {
+				b = applySDP(b, step.SDP)
+			}
+			return b
 		}
+		wire := edit(body)
 		fork.Codecs = offeredCodecs(fork.Codecs, wire)
-		if len(fork.Codecs) > 0 && sameAudio(wire, d.withRTCPMux(d.advertiseSDPOrigin(fork.LocalSDP()), SDPRoleOffer, nil)) {
+		again := d.withRTCPMux(d.advertiseSDPOrigin(fork.LocalSDP()), SDPRoleOffer, nil)
+		if fork.SecureRTP != 0 {
+			// Each render keys anew: the last one is what the fork encrypts
+			// with, so it is the one sent.
+			wire = edit(again)
+		}
+		if len(fork.Codecs) > 0 && sameAudio(withoutCrypto(wire), withoutCrypto(again)) {
 			c.media.do(func() {
 				if c.media.pending == nil {
 					c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, fork: fork, capabilities: capabilities}
@@ -119,7 +138,7 @@ func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir d
 			return
 		}
 		audio, _, _ := sdp.AudioOnly(offer)
-		if err := fork.RemoteSDP(audio); err != nil {
+		if err := remoteSDP(fork, audio); err != nil {
 			log.Printf("diago %q: re-INVITE CSeq %d offer not applicable: %v", d.name, cseq, err)
 			return
 		}
@@ -141,7 +160,7 @@ func (d *Diago) narrowExchange(c *call, ds *dialog.State, cseq uint32, dir dialo
 		capabilities := slices.Clone(x.fork.Codecs)
 		x.fork.Codecs = offeredCodecs(x.fork.Codecs, wire)
 		audio, _, _ := sdp.AudioOnly(x.offer)
-		if len(x.fork.Codecs) == 0 || x.fork.RemoteSDP(audio) != nil {
+		if len(x.fork.Codecs) == 0 || remoteSDP(x.fork, audio) != nil {
 			closeExchange(c)
 			return
 		}
@@ -197,7 +216,7 @@ func (d *Diago) commitOnAnswer(c *call, ds *dialog.State, cseq uint32, dir dialo
 			closeExchange(c)
 			return
 		}
-		if err := x.fork.RemoteSDP(audio); err != nil {
+		if err := remoteSDP(x.fork, audio); err != nil {
 			log.Printf("diago %q: re-INVITE CSeq %d answer not applicable, media unchanged: %v", d.name, cseq, err)
 			closeExchange(c)
 			return
@@ -206,7 +225,7 @@ func (d *Diago) commitOnAnswer(c *call, ds *dialog.State, cseq uint32, dir dialo
 		addPeerTelephoneEvent(x.fork, audio)
 		x.fork.Codecs = mergeCodecs(x.capabilities, x.fork.Codecs)
 		d.switchMedia(c, x.fork)
-		c.rtcpMux.follow(audio)
+		c.wire.follow(audio)
 		committed = true
 	})
 	return open, committed
@@ -220,7 +239,7 @@ func (d *Diago) commitAnswerSent(c *call, ds *dialog.State, cseq uint32, dir dia
 			c.media.pending = nil
 			d.switchMedia(c, x.fork)
 			audio, _, _ := sdp.AudioOnly(x.offer)
-			c.rtcpMux.follow(audio)
+			c.wire.follow(audio)
 		}
 	})
 }
@@ -293,6 +312,14 @@ func offeredCodecs(codecs []media.Codec, wire []byte) []media.Codec {
 // sameAudio reports whether a and b describe the same audio stream: equal
 // session lines apart from o= (a fork's version runs ahead), and equal first
 // audio sections.
+// withoutCrypto blanks the SDES key material, which every render makes
+// anew; the tag and suite still compare.
+func withoutCrypto(b []byte) []byte {
+	return sdesKey.ReplaceAll(b, []byte("${1}inline:"))
+}
+
+var sdesKey = regexp.MustCompile(`(?m)^(a=crypto:\S+ \S+ )inline:\S+`)
+
 func sameAudio(a, b []byte) bool {
 	sa, ma := sdp.Split(a)
 	sb, mb := sdp.Split(b)
@@ -302,5 +329,6 @@ func sameAudio(a, b []byte) bool {
 	}
 	xa, oka := sdp.Audio(ma)
 	xb, okb := sdp.Audio(mb)
-	return oka && okb && xa.Line == xb.Line && slices.Equal(xa.Attrs, xb.Attrs)
+	// Attribute order carries no meaning; applySDP appends what it edits.
+	return oka && okb && xa.Line == xb.Line && slices.Equal(slices.Sorted(slices.Values(xa.Attrs)), slices.Sorted(slices.Values(xb.Attrs)))
 }

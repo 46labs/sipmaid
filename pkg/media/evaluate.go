@@ -169,6 +169,25 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 				stats.LocalSDPRTCPMux, stats.RemoteSDPRTCPMux, stats.RTCPOnRTPPort),
 		}
 
+	case "srtp_secure":
+		// Every inbound datagram authenticated under the negotiated key.
+		s := stats.SRTP
+		res := assert.Result{Rule: rule, Passed: true, Actual: s.String()}
+		switch {
+		case s.RTPBad+s.RTCPBad > 0:
+			res.Passed, res.Error = false, fmt.Sprintf("%d datagram(s) failed SRTP authentication under the negotiated key", s.RTPBad+s.RTCPBad)
+		case s.RTPOK == 0:
+			res.Passed, res.Error = false, "no SRTP authenticated under the negotiated key"
+		}
+		return res
+
+	case "srtcp_present":
+		res := assert.Result{Rule: rule, Passed: stats.SRTP.RTCPOK > 0, Actual: stats.SRTP.String()}
+		if !res.Passed {
+			res.Error = "no SRTCP authenticated under the negotiated key"
+		}
+		return res
+
 	case "dtmf_telephone_event":
 		// Cluster 5 #4: passes when at least one RFC 4733 telephone-
 		// event was observed on the receive side. The Collector's

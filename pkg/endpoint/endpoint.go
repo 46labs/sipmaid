@@ -52,6 +52,12 @@ type CommittedCodecReporter interface {
 	CommittedCodecs() []mediapkg.CodecPT
 }
 
+// SRTPReporter is implemented by endpoints that count inbound datagrams by
+// whether they authenticated under the committed remote SDES key.
+type SRTPReporter interface {
+	SRTPCounts() mediapkg.SRTPCounts
+}
+
 // RTCPMuxReporter is implemented by endpoints that count the RTCP packets
 // that arrived on the call's RTP port (`rtcp_mux=true`, RFC 5761).
 type RTCPMuxReporter interface {
