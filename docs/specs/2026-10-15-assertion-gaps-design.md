@@ -194,8 +194,9 @@ participant attribute `rtcp_mux=true` makes it real on a plain RTP call:
   deadline, and cleared after so the next echo step can read. Before, they spun on a closed session and outlived the step.
   `validate` rejects `@media.verify` with it.
 - The `dut` workflow runs the compose DUT and `just -f e2e/justfile test`, as
-  a local run does. rtpengine is a private ghcr.io/46labs image, so the
-  package must grant this repository Actions read access; it is pinned by
+  a local run does. rtpengine is a private ghcr.io/46labs image, pulled
+  with `JMACHINE_PAT` (read:packages) as PEE's e2e does, else `GITHUB_TOKEN`
+  once the package grants this repository Actions read access; it is pinned by
   digest since `latest-14` moves. It skips fork pull requests: their
   checkout runs after the registry login. Action majors match `ci.yml`.
 - `rtp_codec` checks both directions: the receiver getting the codec proves
