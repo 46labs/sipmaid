@@ -125,6 +125,11 @@ func (d *Diago) newWebRTCMediaSession(bindIP, advertiseIP net.IP) (*media.MediaS
 // awaitWebRTC waits for a WebRTC leg to settle before a media operation;
 // a no-op on a plain RTP call.
 func (d *Diago) awaitWebRTC(ctx context.Context, c *call) error {
+	// Every media step comes through here: a failed re-INVITE media
+	// update is reported by the next one, whatever it checks.
+	if err := c.media.load().err; err != nil {
+		return err
+	}
 	if c.webrtc == nil {
 		return nil
 	}
@@ -195,7 +200,7 @@ func (d *Diago) startWebRTC(c *call, body []byte, controlling bool) {
 		}
 		// Finalize runs the handshake on the RTP conn. It is unbounded;
 		// Stop closes the demux, which fails the read and returns it.
-		if err := c.mediaSess.Finalize(); err != nil {
+		if err := c.mediaSession().Finalize(); err != nil {
 			leg.fail(fmt.Errorf("dtls: %w", err))
 			return
 		}

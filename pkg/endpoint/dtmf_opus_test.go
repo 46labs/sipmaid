@@ -35,7 +35,7 @@ func TestApplyPeerTelephoneEvent(t *testing.T) {
 	sess, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sess.Close() })
-	c := &call{mediaSess: sess}
+	c := callWithMedia(t, sess)
 	before := len(sess.Codecs)
 
 	applyPeerTelephoneEvent(c, []byte("a=rtpmap:101 telephone-event/8000\r\n"))
@@ -53,7 +53,7 @@ func TestApplyPeerTelephoneEvent(t *testing.T) {
 	applyPeerTelephoneEvent(c, []byte("a=rtpmap:0 PCMU/8000\r\n"))
 	assert.Len(t, sess.Codecs, before+1, "no event announced, nothing added")
 
-	applyPeerTelephoneEvent(&call{}, []byte("a=rtpmap:126 telephone-event/8000\r\n"))
+	applyPeerTelephoneEvent(newCall(), []byte("a=rtpmap:126 telephone-event/8000\r\n"))
 }
 
 func TestCodecsFor(t *testing.T) {
@@ -78,4 +78,8 @@ func TestCodecsFor(t *testing.T) {
 		assert.Equal(t, tt.first, codecs[0].Name)
 		assert.Equal(t, uint8(101), codecs[1].PayloadType, "telephone-event rides along")
 	}
+}
+
+func applyPeerTelephoneEvent(c *call, body []byte) {
+	c.media.do(func() { addPeerTelephoneEvent(c.media.load().sess, body) })
 }

@@ -103,8 +103,8 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 // observer slot added there (capture, metrics, etc.) flows here too —
 // no manual duplication of the fan-out logic (codex round 7 M2).
 func (d *Diago) emitCN(ssrc, seq, ts uint32, payload []byte) bool {
+	rtpSess := d.currentCall.media.load().rtp
 	d.currentCall.mu.Lock()
-	rtpSess := d.currentCall.rtpSess
 	composite := d.buildRTPObserverLocked()
 	d.currentCall.mu.Unlock()
 	if rtpSess == nil || rtpSess.Sess == nil {

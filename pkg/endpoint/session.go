@@ -3,7 +3,6 @@ package endpoint
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"maps"
 	"time"
 
@@ -32,6 +31,10 @@ type Session struct {
 }
 
 var _ Endpoint = (*Session)(nil)
+var _ CopyCounter = (*Session)(nil)
+var _ CopyCounter = (*Diago)(nil)
+var _ RetransmitWaiter = (*Diago)(nil)
+var _ RetransmitWaiter = (*Session)(nil)
 
 // initCall returns fully-initialized per-call state on this endpoint: its own
 // dialog manager, transaction tables, and (if the endpoint has a media IP) a
@@ -44,8 +47,8 @@ func (d *Diago) initCall(name string, withMedia bool) *call {
 	c := newCall()
 	c.dialogs = dialog.NewManager()
 	c.dialogs.Set(name)
-	c.pendingTx = make(map[string]pendingTransaction)
-	c.pendingInvites = make(map[*dialog.State]*sip.Request)
+	c.pendingTx = make(map[string][]pendingTransaction)
+	c.pendingInvites = make(map[*dialog.State][]*sip.Request)
 	c.inviteAckRouting = make(map[inviteAckKey]*dialog.State)
 	// Media gating: bind an RTP socket only when the call actually carries
 	// media. Signaling-only calls (the benchmark's unsampled bulk) skip it, so
@@ -60,7 +63,7 @@ func (d *Diago) initCall(name string, withMedia bool) *call {
 			if codecs, cerr := codecsFor(d.cfg.Codec); cerr == nil && codecs != nil {
 				ms.Codecs = codecs
 			}
-			c.mediaSess = ms
+			c.setMediaSession(ms)
 		}
 	}
 	return c
@@ -142,6 +145,20 @@ func inboundDialog(dialogs *dialog.Manager, req *sip.Request) *dialog.State {
 }
 
 func (s *Session) Name() string { return s.d.name }
+
+// RequestCopies reports how many times the request reached the transport on
+// this session's call.
+func (s *Session) RequestCopies(key RequestCopy) int { return s.c.requestCopies(key) }
+
+// AwaitRetransmits waits for this call's @retransmit copies.
+func (s *Session) AwaitRetransmits() error { return s.c.awaitRetransmits() }
+
+// CountCopies turns on arrival counting on the shared endpoint.
+func (s *Session) CountCopies() { s.d.CountCopies() }
+
+// LastRequestCopy returns the identity of the last request this session's
+// call sent (sent=true) or received.
+func (s *Session) LastRequestCopy(sent bool) RequestCopy { return s.c.lastRequestCopy(sent) }
 
 // InitialInviteUsers returns the From/To user parts of the INVITE that
 // server-created this call. Both are empty for a client-created call.
@@ -236,17 +253,9 @@ func (s *Session) LastReceivedSTIR() *types.STIRResult {
 func (s *Session) LastReceivedTransport() TransportContext { return s.d.LastReceivedTransport() }
 func (s *Session) LastSentTransport() TransportContext     { return s.d.LastSentTransport() }
 
-func (s *Session) RtpReader() *media.RTPPacketReader {
-	s.c.mu.Lock()
-	defer s.c.mu.Unlock()
-	return s.c.rtpReader
-}
+func (s *Session) RtpReader() *media.RTPPacketReader { return s.c.media.load().reader }
 
-func (s *Session) RtpWriter() *media.RTPPacketWriter {
-	s.c.mu.Lock()
-	defer s.c.mu.Unlock()
-	return s.c.rtpWriter
-}
+func (s *Session) RtpWriter() *media.RTPPacketWriter { return s.c.media.load().writer }
 
 func (s *Session) PlayAudio(ctx context.Context, file string) error {
 	return s.d.playAudio(ctx, s.c, file)
@@ -255,23 +264,7 @@ func (s *Session) PlayAudio(ctx context.Context, file string) error {
 func (s *Session) NegotiatedCodec() string { return negotiatedCodec(s.c) }
 
 func (s *Session) RecordAudio(ctx context.Context, file string) error {
-	s.c.mu.Lock()
-	rw := s.c.rtpRW
-	mSess := s.c.mediaSess
-	s.c.mu.Unlock()
-	if mSess == nil {
-		return fmt.Errorf("diago %q: %w", s.d.name, ErrMediaDisabled)
-	}
-	if rw == nil {
-		return fmt.Errorf("diago %q: %w", s.d.name, ErrRTPNotInitialized)
-	}
-	cancel, err := startRecordRTP(ctx, file, rw, mSess)
-	if err != nil {
-		return err
-	}
-	s.c.recordCancel = cancel
-	s.c.recordFile = file
-	return nil
+	return s.d.recordAudio(ctx, s.c, file)
 }
 
 func (s *Session) StopRecording() (string, error) {
@@ -288,12 +281,8 @@ func (s *Session) SetRTPObserver(obs RTPObserver) { s.d.SetRTPObserver(obs) }
 func (s *Session) SetRTCPHandlers(onRead, onWrite func(rtcp.Packet)) {
 	s.d.SetRTCPHandlers(onRead, onWrite)
 }
-func (s *Session) SetCapture(w *capture.Writer) { s.d.SetCapture(w) }
-func (s *Session) RTPSession() *media.RTPSession {
-	s.c.mu.Lock()
-	defer s.c.mu.Unlock()
-	return s.c.rtpSess
-}
+func (s *Session) SetCapture(w *capture.Writer)  { s.d.SetCapture(w) }
+func (s *Session) RTPSession() *media.RTPSession { return s.c.media.load().rtp }
 
 // WebRTCState is always zero here: the validator refuses media=webrtc in
 // benchmark runs, which are the only users of Session.
@@ -309,8 +298,6 @@ func (s *Session) SendDTMF(ctx context.Context, digits string) error {
 // the call's media. The shared socket/UserAgent stays up for other sessions.
 func (s *Session) Stop() error {
 	s.c.mu.Lock()
-	rtpS := s.c.rtpSess
-	mediaS := s.c.mediaSess
 	s.c.inviteAckRouting = nil
 	s.c.mu.Unlock()
 
@@ -319,11 +306,6 @@ func (s *Session) Stop() error {
 			s.d.removeCall(cid)
 		}
 	}
-	if rtpS != nil {
-		_ = rtpS.Close()
-	}
-	if mediaS != nil {
-		_ = mediaS.Close()
-	}
+	s.c.closeMedia()
 	return nil
 }

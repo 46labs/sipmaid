@@ -165,11 +165,27 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 				step.Reliable = v == "" || v == "true" || v == "1"
 				continue
 			}
+			// @retransmit [count=N] [delay=D] (post-step): exact copies of
+			// the request above, defaults one copy after 1ms.
+			if attr.key == "retransmit" {
+				if lastStepIndex < 0 {
+					td.Warnings = append(td.Warnings, "@retransmit before any step; ignored")
+					continue
+				}
+				count, delay, err := parseRetransmit(attr.value)
+				if err != nil {
+					td.Warnings = append(td.Warnings, fmt.Sprintf("@retransmit on step %d: %v; ignored", td.Steps[lastStepIndex].Index, err))
+					continue
+				}
+				td.Steps[lastStepIndex].Retransmit = count
+				td.Steps[lastStepIndex].RetransmitDelay = delay
+				continue
+			}
 			// Codex v2 MEDIUM 6: @allow_illegal opts a step out of the
 			// runtime's RFC-legality gates so negative scenarios can
 			// put an illegal message on the wire and assert the peer
-			// reject path. Currently affects outbound UPDATE pre-1xx
-			// (RFC 3311 §5.1); future expansion may cover other gates.
+			// reject path. Affects outbound UPDATE pre-1xx (RFC 3311
+			// §5.1) and @reliable 1xx without peer 100rel (RFC 3262 §3).
 			if attr.key == "allow_illegal" {
 				if lastStepIndex < 0 {
 					td.Warnings = append(td.Warnings, "@allow_illegal before any step; ignored")
@@ -739,12 +755,12 @@ func applyStepAttrs(step *types.Step, attrs []attribute, warnings *[]string) {
 		case "sdp.mode":
 			mode := strings.ToLower(strings.TrimSpace(a.value))
 			switch mode {
-			case types.SDPModeEarly, types.SDPModeDelayed:
+			case types.SDPModeEarly, types.SDPModeDelayed, types.SDPModeNone:
 				ensureSDP(step)
 				step.SDP.Mode = mode
 			default:
 				if warnings != nil {
-					*warnings = append(*warnings, fmt.Sprintf("unrecognized @sdp.mode value %q; expected early|delayed", a.value))
+					*warnings = append(*warnings, fmt.Sprintf("unrecognized @sdp.mode value %q; expected early|delayed|none", a.value))
 				}
 			}
 		case "sdp.crypto":
@@ -1005,6 +1021,15 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 			Subject:  subject,
 			Operator: op,
 			Value:    val,
+		}, true
+	}
+
+	// assert.copies N
+	if rest == "copies" {
+		return types.AssertRule{
+			Domain:   types.AssertCopies,
+			Operator: types.AssertEquals,
+			Value:    strings.TrimSpace(value),
 		}, true
 	}
 
@@ -1352,4 +1377,33 @@ func parseSipfragStatusLine(v string) (string, bool) {
 		return "", false
 	}
 	return line, true
+}
+
+// parseRetransmit reads `[count=N] [delay=D]`: count defaults to 1, delay to
+// 1ms.
+func parseRetransmit(value string) (int, time.Duration, error) {
+	count, delay := 1, time.Millisecond
+	for _, field := range strings.Fields(value) {
+		k, v, ok := strings.Cut(field, "=")
+		if !ok {
+			return 0, 0, fmt.Errorf("expected count=N or delay=D, got %q", field)
+		}
+		switch k {
+		case "count":
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return 0, 0, fmt.Errorf("count must be a positive integer, got %q", v)
+			}
+			count = n
+		case "delay":
+			d, err := time.ParseDuration(v)
+			if err != nil || d < 0 {
+				return 0, 0, fmt.Errorf("delay must be a duration, got %q", v)
+			}
+			delay = d
+		default:
+			return 0, 0, fmt.Errorf("unknown parameter %q", k)
+		}
+	}
+	return count, delay, nil
 }

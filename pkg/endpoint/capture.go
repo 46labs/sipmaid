@@ -50,7 +50,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo/sip"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -85,26 +84,9 @@ const (
 func (d *Diago) SetCapture(w *capture.Writer) {
 	d.captureWriter.Store(w)
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.currentCall.rtpSess == nil {
-		return
-	}
-	// Late SetCapture after RTP init — rebuild the reader/writer pair
-	// so the captureRTPObserver enters the chain. Mirrors
-	// SetRTPObserver's pattern.
-	codec := media.CodecAudioFromSession(d.currentCall.mediaSess)
-	combined := d.buildRTPObserverLocked()
-	if combined != nil {
-		wrapper := &ObservingRTPSession{inner: d.currentCall.rtpSess, observer: combined}
-		d.currentCall.rtpRW = wrapper
-		d.currentCall.rtpReader = media.NewRTPPacketReader(wrapper, codec)
-		d.currentCall.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
-	} else {
-		d.currentCall.rtpRW = d.currentCall.rtpSess
-		d.currentCall.rtpReader = media.NewRTPPacketReaderSession(d.currentCall.rtpSess)
-		d.currentCall.rtpWriter = media.NewRTPPacketWriterSession(d.currentCall.rtpSess)
-	}
+	// Late SetCapture after RTP init: the captureRTPObserver joins the
+	// packet path. Mirrors SetRTPObserver.
+	d.refreshObserver(d.currentCall)
 }
 
 // captureSIPMessage writes a SIP request or response as an IPv4+UDP
@@ -190,9 +172,7 @@ func (d *Diago) captureRTP(direction string, pkt *rtp.Packet, ts time.Time) {
 	if d.cfg.SRTP != "" {
 		return
 	}
-	d.mu.Lock()
-	mSess := d.currentCall.mediaSess
-	d.mu.Unlock()
+	mSess := d.currentCall.mediaSession()
 	if mSess == nil || mSess.Laddr.IP == nil || mSess.Raddr.IP == nil {
 		return
 	}
@@ -225,9 +205,7 @@ func (d *Diago) captureRTCP(direction string, pkt rtcp.Packet, ts time.Time) {
 	if d.cfg.SRTP != "" {
 		return
 	}
-	d.mu.Lock()
-	mSess := d.currentCall.mediaSess
-	d.mu.Unlock()
+	mSess := d.currentCall.mediaSession()
 	if mSess == nil || mSess.Laddr.IP == nil || mSess.Raddr.IP == nil {
 		return
 	}

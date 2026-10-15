@@ -37,11 +37,12 @@ product's repository, against that product's DUT.
 | Basic call, transports | `dut-basic-udp`, `dut-basic-tls`, `dut-basic-wss` (browser-style UAC: Origin, Via WSS, digest on the INVITE, in-dialog BYE back over the client's connection) |
 | Browser path (WSS, digest) | `dut-wss-register`, `dut-wss-register-rejected`, `dut-wss-register-other-aor`, `dut-wss-register-wrong-header`, `dut-wss-invite-auth` (forged identity stripped, REFER refused) |
 | WebRTC media | `dut-webrtc-media-udp` (ICE, DTLS-SRTP, rtcp-mux from a UDP UAC, rtpengine terminates toward plain RTP), `dut-webrtc-wss` (the whole browser path: WSS, digest, WebRTC media, far-end BYE over the WebSocket), `dut-webrtc-opus` (Opus-only browser offer transcoded to G.711 both ways), `dut-webrtc-dtmf` (RFC 4733 digits from the browser side reach the UAS), `dut-webrtc-video` (a bundled receive-only video section offered beside the audio is declined with port 0 end to end) |
-| SDP offer/answer | `dut-delayed-offer` (offer in the 2xx, answer in the ACK), `dut-reinvite-hold` |
+| SDP offer/answer | `dut-delayed-offer` (offer in the 2xx, answer in the ACK), `dut-reinvite-delayed-offer` (bodyless re-INVITE, anchored, codec change), `dut-ack-sdp-stripped` (SDP in an ACK that answers no offer), `dut-delayed-offer-early-media` (an unreliable 183 previews the delayed offer), `dut-reinvite-hold` |
 | Media | `dut-media-anchored`, `dut-comfort-noise`, `dut-rtcp-mux`, `dut-srtp-passthrough` |
 | Forking | `dut-fork-invite-multi-180`, `dut-fork-480-disconnect` |
 | Teardown | `dut-cancel`, `dut-cancel-inbound-before-answer`, `dut-cancel-outbound-before-answer`, `dut-bye-inbound-connected` |
 | Topology, OPTIONS | `dut-topology-hiding`, `dut-options` |
+| Identity | `dut-anonymous-from` (anonymous From, `P-Asserted-Identity` and `Privacy` forwarded, BYE keeps the dialog's From) |
 | Multipart bodies | `ng911-pidf-passthrough`, `ng911-duplicate-sdp-part` |
 
 ## Adding a scenario

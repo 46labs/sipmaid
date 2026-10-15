@@ -24,7 +24,7 @@ type Transport struct {
 	dm    *demux
 	local Local
 
-	state     atomic.Int32 // ice.ConnectionState
+	state atomic.Int32 // ice.ConnectionState
 }
 
 const gatherTimeout = 5 * time.Second

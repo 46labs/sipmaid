@@ -535,10 +535,11 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 	// dialogHasInvite tracks which dialog names have seen an INVITE step.
 	dialogHasInvite := make(map[string]bool)
 
-	// participantTypeByName for DUT checks.
 	participantType := make(map[string]types.ParticipantType, len(td.Participants))
+	byName := make(map[string]types.Participant, len(td.Participants))
 	for _, p := range td.Participants {
 		participantType[p.Name] = p.Type
+		byName[p.Name] = p
 	}
 
 	for i, step := range td.Steps {
@@ -701,6 +702,25 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 		errs = append(errs, checkDialogRefs(step, i, lineHint, dialogHasInvite)...)
 		errs = append(errs, checkMultipart(step, i, lineHint)...)
 		errs = append(errs, checkAssertCount(step, i, lineHint)...)
+		// `none` leaves a 2xx's offer unanswered; only an ACK owes that
+		// answer. An INVITE that withholds its offer is `delayed`.
+		if step.SDP != nil && step.SDP.Mode == types.SDPModeNone && !strings.EqualFold(step.Method, "ACK") {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "sdp_mode_none_ack",
+				Message: fmt.Sprintf("step %d: @sdp.mode none applies to an ACK only; use delayed to withhold an offer", i),
+			})
+		}
+		// A WebRTC leg arms RTP from its own handshake once the 2xx's offer
+		// arrives, so withholding the answer would not keep media down.
+		if step.SDP != nil && step.SDP.Mode == types.SDPModeNone && strings.EqualFold(byName[step.From].Media, "webrtc") {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "sdp_mode_none_webrtc",
+				Message: fmt.Sprintf("step %d: @sdp.mode none is not supported from a media=webrtc participant", i),
+			})
+		}
+		errs = append(errs, checkFromOverrides(step, i, lineHint)...)
 
 		// Mark this dialog as having seen an INVITE after ref checks.
 		if step.Dialog != "" && step.Method == "INVITE" {
@@ -753,6 +773,51 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 				})
 			}
 		}
+
+		// 8. Retransmission: an outbound request from a controlled
+		// participant. ACK and CANCEL have no transaction to repeat into.
+		if step.Retransmit > 0 {
+			// Requests are retransmitted on unreliable transports only
+			// (RFC 3261 §17.1.1.2); sipgo's WebSocket writes are also
+			// unlocked, so a background copy could interleave frames.
+			if t := strings.ToLower(byName[step.From].Transport); t != "" && t != types.TransportUDP && !types.WellFormedPlaceholder(t) {
+				errs = append(errs, Error{
+					Line:    lineHint,
+					Rule:    "retransmit_transport",
+					Message: fmt.Sprintf("step %d: @retransmit needs transport=udp, %s has %s", i, step.From, t),
+				})
+			}
+			method := strings.ToUpper(step.Method)
+			if step.Type != types.StepTypeSend || method == "ACK" || method == "CANCEL" ||
+				participantType[step.From] == types.ParticipantTypeDUT {
+				errs = append(errs, Error{
+					Line:    lineHint,
+					Rule:    "retransmit_step",
+					Message: fmt.Sprintf("step %d: @retransmit applies to a request a controlled participant sends, not ACK or CANCEL", i),
+				})
+			}
+		}
+		for _, a := range step.Assertions {
+			if a.Domain != types.AssertCopies {
+				continue
+			}
+			// A {var} count resolves after setup; Runner checks it then.
+			if n, err := strconv.Atoi(a.Value); !types.WellFormedPlaceholder(a.Value) && (err != nil || n < 0) {
+				errs = append(errs, Error{Line: lineHint, Rule: "assert_copies_value",
+					Message: fmt.Sprintf("step %d: @assert.copies needs a count, got %q", i, a.Value)})
+			}
+			// A non-2xx ACK is sent by sipgo on the INVITE's branch, not
+			// the step's, so its copies cannot be keyed from the step.
+			if step.Type != types.StepTypeSend || strings.EqualFold(step.Method, "ACK") ||
+				participantType[step.To] == types.ParticipantTypeDUT {
+				errs = append(errs, Error{Line: lineHint, Rule: "assert_copies_step",
+					Message: fmt.Sprintf("step %d: @assert.copies applies to a request other than ACK that a controlled participant receives", i)})
+			}
+			if td.Benchmark != nil {
+				errs = append(errs, Error{Line: lineHint, Rule: "assert_copies_benchmark",
+					Message: fmt.Sprintf("step %d: @assert.copies is not supported in benchmark runs", i)})
+			}
+		}
 	}
 
 	return errs
@@ -789,6 +854,32 @@ func checkDialogRefs(step types.Step, stepIdx, lineHint int, dialogHasInvite map
 	}
 
 	return errs
+}
+
+// checkFromOverrides rejects a From-Display that cannot be quoted and a
+// From-Host that is not a host or host:port. Placeholders resolve later.
+func checkFromOverrides(step types.Step, stepIdx, lineHint int) []Error {
+	if v, ok := step.Headers["From-Display"]; ok {
+		if _, err := types.QuoteDisplayName(v); err != nil {
+			return []Error{{
+				Line:    lineHint,
+				Rule:    "from_display",
+				Message: fmt.Sprintf("step %d: invalid From-Display %q: %v", stepIdx, v, err),
+			}}
+		}
+	}
+	v, ok := step.Headers["From-Host"]
+	if !ok || types.WellFormedPlaceholder(v) {
+		return nil
+	}
+	if _, _, err := types.SplitAdvertiseSIP(v, 0); err != nil {
+		return []Error{{
+			Line:    lineHint,
+			Rule:    "from_host",
+			Message: fmt.Sprintf("step %d: invalid From-Host %q: %v", stepIdx, v, err),
+		}}
+	}
+	return nil
 }
 
 // checkMultipart validates @body.part construction on a step.
@@ -858,11 +949,11 @@ func checkMultipart(step types.Step, stepIdx, lineHint int) []Error {
 	// suppression @sdp.mode delayed asks for. Other part types coexist
 	// with delayed mode: a bodyless-offer INVITE carrying only PIDF-LO is
 	// a real shape.
-	if generated > 0 && step.SDP.DelayedSDP() {
+	if generated > 0 && step.SDP.SuppressSDP() {
 		errs = append(errs, Error{
 			Line:    lineHint,
 			Rule:    "sdp_mode_generated_part",
-			Message: fmt.Sprintf("step %d: @sdp.mode delayed cannot be combined with a generated SDP part", stepIdx),
+			Message: fmt.Sprintf("step %d: @sdp.mode %s cannot be combined with a generated SDP part", stepIdx, step.SDP.Mode),
 		})
 	}
 

@@ -35,6 +35,16 @@ func (s Section) Mid() string {
 	return ""
 }
 
+// Audio returns the first audio section.
+func Audio(sections []Section) (Section, bool) {
+	for _, s := range sections {
+		if s.Media() == "audio" {
+			return s, true
+		}
+	}
+	return Section{}, false
+}
+
 // Split returns the session-level lines and the media sections.
 func Split(body []byte) (session []string, sections []Section) {
 	for line := range strings.Lines(string(body)) {

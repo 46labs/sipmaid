@@ -1,7 +1,11 @@
 package runner
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -96,6 +100,72 @@ func TestRunnerPairsCSeqByDialog(t *testing.T) {
 		}
 	})
 
+	t.Run("overlapping re-INVITEs pair with their own ordinal", func(t *testing.T) {
+		r := newRunnerForCSeqTest()
+		out := stampCSeq(t, r, []types.Step{
+			{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+			{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse},
+			{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend},
+			{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+			{From: "UAS", To: "UAC", StatusCode: 100, Type: types.StepTypeResponse},
+			{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+			{From: "UAS", To: "UAC", StatusCode: 500, Type: types.StepTypeResponse},
+			{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend},
+			{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse},
+		})
+		// The ACK to the 500 must not retire the still-open re-INVITE:
+		// the 200 after it pairs with that re-INVITE.
+		for _, c := range []struct{ step, want int }{{1, 1}, {4, 2}, {6, 3}, {8, 2}} {
+			if got := out[c.step].ExpectedRequestOrdinal; got != c.want {
+				t.Errorf("step %d: ExpectedRequestOrdinal=%d, want %d", c.step, got, c.want)
+			}
+		}
+		if got := out[8].ExpectedCSeqMethod; got != "INVITE" {
+			t.Errorf("200 to the open re-INVITE: ExpectedCSeqMethod=%q, want INVITE", got)
+		}
+		// The 100 is stamped before the second re-INVITE is sent, the
+		// 500 and 200 after.
+		for _, c := range []struct{ step, want int }{{4, 2}, {6, 3}, {8, 3}} {
+			if got := out[c.step].ExpectedRequestsSent; got != c.want {
+				t.Errorf("step %d: ExpectedRequestsSent=%d, want %d", c.step, got, c.want)
+			}
+		}
+	})
+
+	t.Run("487 without a scripted 200 to CANCEL pairs with the INVITE", func(t *testing.T) {
+		r := newRunnerForCSeqTest()
+		out := stampCSeq(t, r, []types.Step{
+			{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+			{From: "UAS", To: "UAC", StatusCode: 100, Type: types.StepTypeResponse},
+			{From: "UAC", To: "UAS", Method: "CANCEL", Type: types.StepTypeSend},
+			{From: "UAS", To: "UAC", StatusCode: 487, Type: types.StepTypeResponse},
+			{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend},
+			{From: "UAC", To: "UAS", Method: "OPTIONS", Type: types.StepTypeSend},
+			{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse},
+		})
+		if out[3].ExpectedCSeqMethod != "INVITE" || out[3].ExpectedRequestOrdinal != 1 {
+			t.Errorf("487: ExpectedCSeqMethod=%q ordinal=%d, want INVITE 1", out[3].ExpectedCSeqMethod, out[3].ExpectedRequestOrdinal)
+		}
+		if out[6].ExpectedCSeqMethod != "OPTIONS" {
+			t.Errorf("later 200: ExpectedCSeqMethod=%q, want OPTIONS (the CANCEL is retired)", out[6].ExpectedCSeqMethod)
+		}
+	})
+
+	t.Run("ordinals count per dialog", func(t *testing.T) {
+		r := newRunnerForCSeqTest()
+		out := stampCSeq(t, r, []types.Step{
+			{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Dialog: "callA"},
+			{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Dialog: "callB"},
+			{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Dialog: "callB"},
+			{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Dialog: "callA"},
+		})
+		for _, i := range []int{2, 3} {
+			if out[i].ExpectedRequestOrdinal != 1 || out[i].ExpectedRequestsSent != 1 {
+				t.Errorf("step %d: ordinal=%d sent=%d, want 1 and 1", i, out[i].ExpectedRequestOrdinal, out[i].ExpectedRequestsSent)
+			}
+		}
+	})
+
 	t.Run("parallel @dialog flows pair independently", func(t *testing.T) {
 		r := newRunnerForCSeqTest()
 		// Two named dialogs between the SAME parties — without per-
@@ -159,5 +229,67 @@ func TestRunnerCSeqOverrideStamping(t *testing.T) {
 	// precedence in Diago.matchMsg.
 	if out[1].ExpectedCSeqMethod != "INVITE" {
 		t.Errorf("inferred ExpectedCSeqMethod should still stamp alongside override: got %q", out[1].ExpectedCSeqMethod)
+	}
+}
+
+// A controlled UAS's 200 to a CANCEL is sent by the transaction layer, so
+// assertions on it toward an uncontrolled receiver have nothing to read and
+// must fail instead of passing vacuously.
+func TestCancelOKAssertionsTowardDUTFail(t *testing.T) {
+	r := New(&types.TestDefinition{},
+		map[string]endpoint.Endpoint{"UAS": endpoint.NewMock("UAS")},
+		variables.New())
+	step := types.Step{
+		From: "UAS", To: "DUT", StatusCode: 200, Type: types.StepTypeResponse,
+		ExpectedCSeqMethod: "CANCEL",
+	}
+	if res := r.executeResponse(context.Background(), step, time.Now()); !res.Passed {
+		t.Fatalf("no assertions: %v, want pass", res.Error)
+	}
+	step.Assertions = []types.AssertRule{{Domain: types.AssertHeader, Subject: "X-Foo", Operator: types.AssertAbsent}}
+	if res := r.executeResponse(context.Background(), step, time.Now()); res.Passed || res.Error == nil {
+		t.Fatal("assertions on the transaction layer's 200 passed")
+	}
+}
+
+type fakeCopies struct{ n int }
+
+func (f fakeCopies) CountCopies()                              {}
+func (f fakeCopies) RequestCopies(endpoint.RequestCopy) int    { return f.n }
+func (f fakeCopies) LastRequestCopy(bool) endpoint.RequestCopy { return endpoint.RequestCopy{} }
+
+func TestCopiesCheckEvaluate(t *testing.T) {
+	rule := types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertEquals, Value: "1"}
+	key := endpoint.RequestCopy{Branch: "z9hG4bK.x", CSeq: 2, Method: "INVITE"}
+	for _, tc := range []struct {
+		got  int
+		pass bool
+	}{{1, true}, {2, false}, {0, false}} {
+		ar := copiesCheck{rule: rule, receiver: fakeCopies{tc.got}, key: key}.evaluate()
+		if ar.Passed != tc.pass {
+			t.Errorf("%d arrivals: passed=%v, want %v (%s)", tc.got, ar.Passed, tc.pass, ar.Error)
+		}
+	}
+}
+
+type failingRetransmits struct{ *endpoint.Mock }
+
+func (failingRetransmits) AwaitRetransmits() error { return errors.New("write: connection refused") }
+
+// A @retransmit copy that fails to go out fails the scenario.
+func TestRetransmitErrorFailsScenario(t *testing.T) {
+	td := &types.TestDefinition{
+		Name: "retransmit-error",
+		Steps: []types.Step{
+			{From: "UAC", To: "UAS", Method: "OPTIONS", Type: types.StepTypeSend, Retransmit: 1},
+		},
+	}
+	r := New(td, map[string]endpoint.Endpoint{
+		"UAC": failingRetransmits{endpoint.NewMock("UAC")},
+		"UAS": endpoint.NewMock("UAS"),
+	}, variables.New())
+	res := r.Run(context.Background())
+	if res.Passed || res.Error == nil || !strings.Contains(res.Error.Error(), "connection refused") {
+		t.Fatalf("passed=%v err=%v, want the copy's write error", res.Passed, res.Error)
 	}
 }

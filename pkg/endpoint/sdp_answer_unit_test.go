@@ -21,7 +21,7 @@ func TestBuildLocalSDPDeclinesPerDialog(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sess.Close() })
 	d := &Diago{}
-	c := &call{mediaSess: sess}
+	c := callWithMedia(t, sess)
 	a, b := dialog.NewState("a"), dialog.NewState("b")
 	d.noteInboundSDP(c, a, []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"+
 		"m=video 9 RTP/AVP 97\r\na=mid:v\r\na=recvonly\r\n"+
@@ -43,7 +43,7 @@ func TestBuildLocalSDPDeclinesPerDialog(t *testing.T) {
 		{"audio first", c, SDPRoleAnswer, b, []string{"", "video 0 RTP/AVP 97", "application 0 UDP/DTLS/SCTP webrtc-datachannel"}, []string{"", "1", "2"}},
 		{"unknown dialog answers the latest offer", c, SDPRoleAnswer, dialog.NewState("c"), []string{"", "video 0 RTP/AVP 97", "application 0 UDP/DTLS/SCTP webrtc-datachannel"}, nil},
 		{"offer adds nothing", c, SDPRoleOffer, b, []string{""}, nil},
-		{"nothing noted", &call{mediaSess: sess}, SDPRoleAnswer, a, []string{""}, nil},
+		{"nothing noted", callWithMedia(t, sess), SDPRoleAnswer, a, []string{""}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

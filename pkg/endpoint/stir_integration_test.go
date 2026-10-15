@@ -98,23 +98,6 @@ func TestDiagoSTIRSignVerify(t *testing.T) {
 	uacAddr := freeUDPPort(t)
 	uasAddr := freeUDPPort(t)
 
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	if err := uas.Start(ctx, types.Participant{
-		Name:                 "UAS",
-		Bind:                 uasAddr,
-		Transport:            "udp",
-		STIRTrustAnchorsFile: caFile,
-	}); err != nil {
-		t.Fatalf("UAS start: %v", err)
-	}
-	defer func() { _ = uas.Stop() }()
-
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
@@ -135,13 +118,26 @@ func TestDiagoSTIRSignVerify(t *testing.T) {
 	}
 	defer func() { _ = uac.Stop() }()
 
-	// The verifier needs to resolve x5u to the signer's cert. Inject
-	// the signer's cert into the verifier so the FileFetchCert path
-	// hits in-memory rather than reaching out over HTTPS.
-	uas.mu.Lock()
+	// Inject the signer's cert before the verifier starts: x5u resolves in
+	// memory, and no inbound handler reads the fields while they are written.
+	uas := NewDiago("UAS")
 	uas.stirCert = uac.stirCert
 	uas.stirCertURL = uac.stirCertURL
-	uas.mu.Unlock()
+	uas.SetTargetResolver(func(name string) string {
+		if name == "UAC" {
+			return uacAddr
+		}
+		return ""
+	})
+	if err := uas.Start(ctx, types.Participant{
+		Name:                 "UAS",
+		Bind:                 uasAddr,
+		Transport:            "udp",
+		STIRTrustAnchorsFile: caFile,
+	}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer func() { _ = uas.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
@@ -192,16 +188,6 @@ func TestDiagoSTIRWrongTrustAnchorRejects(t *testing.T) {
 	uacAddr := freeUDPPort(t)
 	uasAddr := freeUDPPort(t)
 
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string { return uacAddr })
-	if err := uas.Start(ctx, types.Participant{
-		Name: "UAS", Bind: uasAddr, Transport: "udp",
-		STIRTrustAnchorsFile: wrongCA,
-	}); err != nil {
-		t.Fatalf("UAS start: %v", err)
-	}
-	defer func() { _ = uas.Stop() }()
-
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
 		if name == "UAS" {
@@ -218,10 +204,18 @@ func TestDiagoSTIRWrongTrustAnchorRejects(t *testing.T) {
 	}
 	defer func() { _ = uac.Stop() }()
 
-	uas.mu.Lock()
+	// Injected before Start; see TestDiagoSTIRSignVerify.
+	uas := NewDiago("UAS")
 	uas.stirCert = uac.stirCert
 	uas.stirCertURL = uac.stirCertURL
-	uas.mu.Unlock()
+	uas.SetTargetResolver(func(name string) string { return uacAddr })
+	if err := uas.Start(ctx, types.Participant{
+		Name: "UAS", Bind: uasAddr, Transport: "udp",
+		STIRTrustAnchorsFile: wrongCA,
+	}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer func() { _ = uas.Stop() }()
 
 	if err := uac.Send(ctx, types.Step{
 		From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
@@ -243,4 +237,59 @@ func TestDiagoSTIRWrongTrustAnchorRejects(t *testing.T) {
 	if got.Error == nil {
 		t.Errorf("expected an Error explaining the failure")
 	}
+}
+
+// TestDiagoSTIRSignsRestoredFrom: a re-INVITE carries the dialog's From
+// (here an E.164 From-User set only on the INVITE), so its PASSporT must
+// sign that origin, not the participant name, and verify at the UAS.
+func TestDiagoSTIRSignsRestoredFrom(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	certFile, keyFile, caFile := makeSTIRMaterial(t, t.TempDir())
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(string) string { return uasAddr })
+	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp",
+		STIRCertFile: certFile, STIRKeyFile: keyFile, STIRCertURL: "https://test.example/leaf.pem", STIRAttest: "A"}); err != nil {
+		t.Fatalf("UAC start: %v", err)
+	}
+	defer func() { _ = uac.Stop() }()
+	// Injected before Start, so no inbound handler reads it mid-write.
+	uas := NewDiago("UAS")
+	uas.stirCert = uac.stirCert
+	uas.stirCertURL = uac.stirCertURL
+	uas.SetTargetResolver(func(string) string { return uacAddr })
+	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", STIRTrustAnchorsFile: caFile}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer func() { _ = uas.Stop() }()
+
+	exchange := func(headers map[string]string) {
+		t.Helper()
+		if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Headers: headers}); err != nil {
+			t.Fatalf("INVITE: %v", err)
+		}
+		if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+			t.Fatalf("UAS expect INVITE: %v", err)
+		}
+		if got := uas.LastReceivedSTIR(); got == nil || !got.Verified {
+			t.Fatalf("UAS STIR = %+v, want verified", got)
+		}
+		if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}); err != nil {
+			t.Fatalf("200: %v", err)
+		}
+		if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
+			t.Fatalf("UAC expect 200: %v", err)
+		}
+		if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
+			t.Fatalf("ACK: %v", err)
+		}
+		if _, err := uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+			t.Fatalf("UAS expect ACK: %v", err)
+		}
+	}
+	exchange(map[string]string{"From-User": "+15551234567", "To-User": "+18005551234"})
+	exchange(nil) // the re-INVITE: no override, the dialog's From is signed
 }

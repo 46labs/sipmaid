@@ -30,18 +30,20 @@ sequenceDiagram
   %% @assert.body.content equals
 
   %% The offer originates at the far end and travels back through the
-  %% DUT, which must anchor it: the address the UAC sees has to be the
-  %% media engine's, never the UAS pod's.
+  %% DUT, which must anchor it: the port the UAC sees has to be the
+  %% media engine's (30000-30099), never the UAS's own.
   UAS->>DUT: 200 OK
   DUT->>UAC: 200 OK
   %% @assert.sdp.direction sendrecv
   %% @assert.sdp.codec contains PCMU
+  %% @assert.body.content contains m=audio 300
 
   %% The answer rides the ACK and the DUT must carry it through, with
   %% the same anchoring applied in the opposite direction.
   UAC->>DUT: ACK
   DUT->>UAS: ACK
   %% @assert.sdp.direction sendrecv
+  %% @assert.body.content contains m=audio 300
 
   %% Two-way audio is the end-to-end proof: it requires the UAC to have
   %% applied the 200's offer, the UAS to have applied the ACK's answer,

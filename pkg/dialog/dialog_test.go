@@ -542,6 +542,35 @@ func TestReInviteReceivedAndAccepted(t *testing.T) {
 		"updatingDirection cleared on Updating exit")
 }
 
+// TestOwnsUpdate: the earliest re-INVITE of an overlapping set owns
+// PhaseUpdating whatever order the handlers ran in; ownership ends with the
+// update.
+func TestOwnsUpdate(t *testing.T) {
+	s := NewState("uas")
+	require.NoError(t, s.Transition(EventInviteReceived))
+	require.NoError(t, s.Transition(EventAnswerSent))
+	require.NoError(t, s.Transition(EventAckReceived))
+	assert.False(t, s.OwnsUpdate(RoleUAS, 2), "no update open")
+
+	// The overlapping CSeq 3 reaches its handler first.
+	require.NoError(t, s.EnterUpdate(EventReInviteReceived, 3))
+	require.NoError(t, s.EnterUpdate(EventReInviteReceived, 2), "the earlier re-INVITE takes ownership")
+	assert.Error(t, s.EnterUpdate(EventReInviteReceived, 4), "a later re-INVITE opens nothing")
+	assert.True(t, s.OwnsUpdate(RoleUAS, 2))
+	assert.False(t, s.OwnsUpdate(RoleUAS, 3), "overlapping re-INVITE")
+	assert.False(t, s.OwnsUpdate(RoleUAS, 4), "overlapping re-INVITE")
+	assert.False(t, s.OwnsUpdate(RoleUAC, 2), "other direction")
+
+	require.NoError(t, s.Transition(EventReInviteRejected))
+	assert.False(t, s.OwnsUpdate(RoleUAS, 2), "cleared when the update ends")
+
+	require.NoError(t, s.Transition(EventReInviteReceived))
+	assert.True(t, s.OwnsUpdate(RoleUAS, 9), "entered without a CSeq: any final resolves it")
+
+	var nilState *State
+	assert.False(t, nilState.OwnsUpdate(RoleUAS, 2))
+}
+
 // TestReInviteReceivedRejectedRestoresPreUpdatePhase pins the v6 fix:
 // re-INVITE-received from Held, then rejected, must restore Held —
 // not Answered (the default reject target).
@@ -816,7 +845,37 @@ func TestStateIdentityFieldsConcurrentReadWrite(t *testing.T) {
 		}
 	}()
 
+	// SetLocalFrom (INVITE send) against Identity readers.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters; i++ {
+			s.SetLocalFrom(FromIdentity{Display: "Anonymous", URI: "sip:anonymous@anonymous.invalid"})
+		}
+	}()
+
 	wg.Wait()
+}
+
+// TestLocalFromRecordedAndInherited covers the From the dialog-creating
+// request sent: Identity reports it, and a sibling fork branch inherits it.
+func TestLocalFromRecordedAndInherited(t *testing.T) {
+	want := FromIdentity{Display: "Anonymous", URI: "sip:anonymous@anonymous.invalid:5080"}
+
+	m := NewManager()
+	m.Set("default")
+	parent := m.Get("default")
+	assert.False(t, parent.Identity().LocalFrom.Recorded(), "nothing recorded on a new dialog")
+	parent.SetLocalFrom(want)
+	assert.Equal(t, want, parent.Identity().LocalFrom)
+	remote := FromIdentity{Display: "Bob", URI: "sip:+18005551234@carrier.example"}
+	parent.SetRemoteParty(remote)
+
+	m.ResolveOrCreateBranch("default", "A", func() string { return "tag-a" })
+	sibling, _ := m.ResolveOrCreateBranch("default", "B", func() string { return "tag-b" })
+	require.NotSame(t, parent, sibling)
+	assert.Equal(t, want, sibling.Identity().LocalFrom)
+	assert.Equal(t, remote, sibling.Identity().RemoteParty)
 }
 
 // TestManagerConcurrentAccess deliberately exercises the

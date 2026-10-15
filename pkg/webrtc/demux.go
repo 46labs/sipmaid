@@ -122,15 +122,14 @@ func isRTCP(b []byte) bool {
 	return pt >= 64 && pt <= 95
 }
 
-// Close stops both sides once: readers get net.ErrClosed, and onClose
-// releases the ICE conn, agent and socket. diago closes both PacketConns in
-// MediaSession.Close, so the second call must be a no-op.
+// Close stops both sides once, releasing ICE before readers see
+// net.ErrClosed. diago closes both PacketConns, so a second call is a no-op.
 func (d *demux) Close() error {
 	d.closeOnce.Do(func() {
-		close(d.closed)
 		if d.onClose != nil {
 			d.onClose()
 		}
+		close(d.closed)
 	})
 	return nil
 }

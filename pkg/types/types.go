@@ -3,6 +3,7 @@
 package types
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -305,6 +306,12 @@ type Step struct {
 	//   4. otherwise              → no validation
 	ExpectedCSeqMethod string
 
+	// ExpectedRequestOrdinal is the paired request's 1-based position among
+	// that method's requests to the responder; ExpectedRequestsSent how many
+	// were sent by this step. 0 when unpaired.
+	ExpectedRequestOrdinal int
+	ExpectedRequestsSent   int
+
 	// CSeqOverride is the scenario's optional `@cseq <method>`
 	// annotation. Empty for the default transparent path. Special
 	// value "skip" disables CSeq validation entirely for the step.
@@ -334,9 +341,18 @@ type Step struct {
 	//   - Outbound UPDATE pre-1xx + pre-Answered (RFC 3311 §5.1):
 	//     normally returns an error; with AllowIllegal the request is
 	//     sent and the EventUpdateRejected is logged for assertion.
+	//   - @reliable 1xx to an INVITE that did not advertise 100rel
+	//     (RFC 3262 §3): normally sent unreliable; with AllowIllegal it
+	//     carries RSeq, Require: 100rel and SDP.
 	// Defaults to false — the legality gates remain hard for normal
 	// scenarios so authors don't silently ship illegal traffic.
 	AllowIllegal bool
+
+	// Retransmit is how many byte-exact copies of this request the sender
+	// writes after it, RetransmitDelay before each (`@retransmit count=N
+	// delay=D`), outside the client transaction as a UDP retransmission.
+	Retransmit      int
+	RetransmitDelay time.Duration
 }
 
 // IsProvisional returns true if this step is a provisional SIP response (1xx).
@@ -385,6 +401,9 @@ const (
 	AssertICE      AssertDomain = "ice"
 	AssertBody     AssertDomain = "body"
 	AssertIdentity AssertDomain = "identity"
+	// AssertCopies counts arrivals of the step's request at the receiver's
+	// transport, retransmissions included (`@assert.copies N`).
+	AssertCopies AssertDomain = "copies"
 )
 
 // AssertOp identifies the comparison operation for an assertion.
@@ -444,7 +463,10 @@ type SDPConfig struct {
 	// Mode selects early- or delayed-offer for the step, via
 	// `@sdp.mode`. SDPModeDelayed suppresses the auto-generated session
 	// description so the offer rides a later message (RFC 3261 §13.2.1,
-	// RFC 6337 §2.1 pattern 2). Empty means SDPModeEarly.
+	// RFC 6337 §2.1 pattern 2). SDPModeNone suppresses it with nothing
+	// later to carry it: an ACK that leaves the 2xx's offer unanswered
+	// (validation allows it on an ACK only).
+	// Empty means SDPModeEarly.
 	//
 	// Suppression covers SDP *generation* only: an explicit body from
 	// @body / @body.file / a file-backed part is still applied, and
@@ -459,11 +481,20 @@ const (
 	SDPModeEarly = "early"
 	// SDPModeDelayed sends the message without a session description.
 	SDPModeDelayed = "delayed"
+	// SDPModeNone sends the message without a session description and
+	// arms nothing that would carry one later.
+	SDPModeNone = "none"
 )
 
 // DelayedSDP reports whether the step opted into delayed-offer mode.
 func (s *SDPConfig) DelayedSDP() bool {
 	return s != nil && s.Mode == SDPModeDelayed
+}
+
+// SuppressSDP reports whether the step withholds the generated session
+// description: delayed or none.
+func (s *SDPConfig) SuppressSDP() bool {
+	return s != nil && (s.Mode == SDPModeDelayed || s.Mode == SDPModeNone)
 }
 
 // --- Body Config ---
@@ -580,3 +611,24 @@ const (
 	TransportWS  = "ws"
 	TransportWSS = "wss"
 )
+
+// QuoteDisplayName escapes a display name for the quoted-string form sipgo
+// writes it in (RFC 3261 §25.1: backslash and double quote become
+// quoted-pairs). Control characters other than tab cannot appear there.
+func QuoteDisplayName(v string) (string, error) {
+	var b strings.Builder
+	for _, r := range v {
+		switch {
+		case r == '\\' || r == '"':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\t':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+			return "", fmt.Errorf("control character %U in a display name", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String(), nil
+}

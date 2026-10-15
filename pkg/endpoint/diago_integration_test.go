@@ -203,10 +203,10 @@ func TestDiagoSDPExchange(t *testing.T) {
 	defer func() { _ = uas.Stop() }()
 
 	// Verify media session was created on start.
-	if uas.currentCall.mediaSess == nil {
+	if uas.currentCall.mediaSession() == nil {
 		t.Fatal("UAS mediaSess is nil after Start")
 	}
-	t.Logf("UAS media session created, local RTP addr: %s", uas.currentCall.mediaSess.Laddr.String())
+	t.Logf("UAS media session created, local RTP addr: %s", uas.currentCall.mediaSession().Laddr.String())
 
 	uac := NewDiago("UAC")
 	uac.SetTargetResolver(func(name string) string {
@@ -225,10 +225,10 @@ func TestDiagoSDPExchange(t *testing.T) {
 	}
 	defer func() { _ = uac.Stop() }()
 
-	if uac.currentCall.mediaSess == nil {
+	if uac.currentCall.mediaSession() == nil {
 		t.Fatal("UAC mediaSess is nil after Start")
 	}
-	t.Logf("UAC media session created, local RTP addr: %s", uac.currentCall.mediaSess.Laddr.String())
+	t.Logf("UAC media session created, local RTP addr: %s", uac.currentCall.mediaSession().Laddr.String())
 
 	// 3. UAC sends INVITE (with SDP offer) to UAS
 	t.Log("UAC sending INVITE with SDP")
@@ -256,10 +256,10 @@ func TestDiagoSDPExchange(t *testing.T) {
 	}
 
 	// After receiving INVITE with SDP, UAS should have remote address set.
-	if uas.currentCall.mediaSess.Raddr.IP == nil {
+	if uas.currentCall.mediaSession().Raddr.IP == nil {
 		t.Fatal("UAS mediaSess.Raddr is nil after receiving INVITE with SDP")
 	}
-	t.Logf("UAS remote RTP addr from INVITE SDP: %s", uas.currentCall.mediaSess.Raddr.String())
+	t.Logf("UAS remote RTP addr from INVITE SDP: %s", uas.currentCall.mediaSession().Raddr.String())
 
 	// 5. UAS sends 200 OK (with SDP answer)
 	t.Log("UAS sending 200 OK with SDP")
@@ -288,10 +288,10 @@ func TestDiagoSDPExchange(t *testing.T) {
 	}
 
 	// After receiving 200 OK with SDP, UAC should have remote address set.
-	if uac.currentCall.mediaSess.Raddr.IP == nil {
+	if uac.currentCall.mediaSession().Raddr.IP == nil {
 		t.Fatal("UAC mediaSess.Raddr is nil after receiving 200 OK with SDP")
 	}
-	t.Logf("UAC remote RTP addr from 200 OK SDP: %s", uac.currentCall.mediaSess.Raddr.String())
+	t.Logf("UAC remote RTP addr from 200 OK SDP: %s", uac.currentCall.mediaSession().Raddr.String())
 
 	// 7. UAC sends ACK — this triggers initRTP on UAC side
 	t.Log("UAC sending ACK")
