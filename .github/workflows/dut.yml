@@ -28,8 +28,9 @@ on:
 
 permissions:
   contents: read
-  # rtpengine is a private ghcr.io/46labs image; the package must grant this
-  # repository Actions read access.
+  # rtpengine and opensips are private ghcr.io/46labs images, pulled with
+  # JMACHINE_PAT (read:packages) when set, else GITHUB_TOKEN, which needs both
+  # packages to grant this repository Actions read access.
   packages: read
 
 jobs:
@@ -53,10 +54,10 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ secrets.JMACHINE_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Start the DUT
-        run: docker compose -f e2e/compose.yaml up -d --wait --build
+        run: docker compose -f e2e/compose.yaml up -d --wait
 
       - name: Scenarios
         run: just -f e2e/justfile test
