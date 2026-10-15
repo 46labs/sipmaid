@@ -72,6 +72,9 @@ type Runner struct {
 	vars                *variables.Variables
 	dialogParticipants  map[string]map[string]bool // dialog name -> set of controlled participant names
 	lastMediaCollectors map[string]*mediapkg.Collector
+	// tsEnded names participants that took part in a BYE since the last
+	// media step with checks: their RTP continuity state is not handed on.
+	tsEnded map[string]bool
 
 	// cseqPending tracks unfinalized requests per (active dialog,
 	// sender → receiver) so each response step can infer the request it
@@ -181,10 +184,8 @@ func (r *Runner) Run(ctx context.Context) Result {
 
 		// Set up media collectors BEFORE executing media steps with check assertions.
 		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
-			prevTS := make(map[string]mediapkg.TimestampState, len(r.lastMediaCollectors))
-			for name, c := range r.lastMediaCollectors {
-				prevTS[name] = c.TimestampState()
-			}
+			prevTS := carryTimestamps(r.lastMediaCollectors, r.tsEnded)
+			r.tsEnded = nil
 			r.lastMediaCollectors = make(map[string]*mediapkg.Collector)
 			participants := r.mediaParticipants(step)
 			for _, name := range participants {
@@ -200,6 +201,14 @@ func (r *Runner) Run(ctx context.Context) Result {
 		}
 
 		sr := r.executeStep(ctx, resolvedStep)
+
+		if step.Type != types.StepTypeMedia && step.StatusCode == 0 && strings.EqualFold(step.Method, "BYE") {
+			if r.tsEnded == nil {
+				r.tsEnded = make(map[string]bool)
+			}
+			r.tsEnded[step.From] = true
+			r.tsEnded[step.To] = true
+		}
 
 		// Stop collectors AFTER media step execution.
 		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
@@ -1795,6 +1804,21 @@ func (r *Runner) getSTIRResult(step types.Step) *types.STIRResult {
 		return ep.LastReceivedSTIR()
 	}
 	return nil
+}
+
+// carryTimestamps is each participant's RTP continuity state from the
+// previous media step's collectors, for the next step's to resume, so a
+// source spliced onto an SSRC between steps is judged. A participant that
+// took part in a BYE since then starts fresh: its next stream belongs to
+// another call.
+func carryTimestamps(prev map[string]*mediapkg.Collector, ended map[string]bool) map[string]mediapkg.TimestampState {
+	out := make(map[string]mediapkg.TimestampState, len(prev))
+	for name, c := range prev {
+		if !ended[name] {
+			out[name] = c.Timestamps()
+		}
+	}
+	return out
 }
 
 // cseqMethod extracts the method portion of a CSeq header value per

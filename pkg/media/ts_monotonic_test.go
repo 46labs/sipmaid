@@ -121,10 +121,80 @@ func TestTSMonotonic_SpliceBetweenStepsFails(t *testing.T) {
 	first := media.New("UAC")
 	feed(first, stream(1, 100, 5000, 0, 10))
 	second := media.New("UAC")
-	second.ResumeTimestamps(first.TimestampState())
+	second.ResumeTimestamps(first.Timestamps())
 	feed(second, stream(1, 110, 5000+9*160+1_188_908_873, 4000, 10))
 	r := media.EvaluateCheck("ts_monotonic", second.Stats())
 	assert.False(t, r.Passed, r.Actual)
+}
+
+func TestTSMonotonic_SpliceAtALostPacketFails(t *testing.T) {
+	// seq 110 is lost at the splice: 111 is still judged against 109.
+	pkts := append(stream(1, 100, 5000, 0, 10), stream(1, 111, 999_000_000, 220, 10)...)
+	ok, actual, jumps := evalTS(t, pkts)
+	assert.False(t, ok, actual)
+	require.Len(t, jumps, 1)
+	assert.Equal(t, uint16(111), jumps[0].Seq)
+}
+
+func TestTSMonotonic_SpliceAfterUnreadBacklogFails(t *testing.T) {
+	// 50 packets nobody observed between two steps, then a new base.
+	first := media.New("UAC")
+	feed(first, stream(1, 100, 5000, 0, 10))
+	second := media.New("UAC")
+	second.ResumeTimestamps(first.Timestamps())
+	feed(second, stream(1, 160, 160, 3000, 10))
+	r := media.EvaluateCheck("ts_monotonic", second.Stats())
+	assert.False(t, r.Passed, r.Actual)
+}
+
+func TestTSMonotonic_EveryOtherPacketLostStillJudged(t *testing.T) {
+	// Timestamps going backwards with every other packet lost.
+	var pkts []tsPacket
+	for i := 0; i < 10; i++ {
+		pkts = append(pkts, tsPacket{ssrc: 1, seq: uint16(100 + 2*i), ts: uint32(50_000_000 - i*1_000_000), ms: i * 40})
+	}
+	ok, actual, _ := evalTS(t, pkts)
+	assert.False(t, ok, actual)
+}
+
+func TestTSMonotonic_PCMUForwardSpliceWithinFortyThousandTicksFails(t *testing.T) {
+	// 40,000 ticks is 5 s of PCMU, after 20 ms: under a 48 kHz bound it passed.
+	pkts := append(stream(1, 100, 5000, 0, 10), stream(1, 110, 5000+9*160+40_000, 200, 10)...)
+	ok, actual, _ := evalTS(t, pkts)
+	assert.False(t, ok, actual)
+}
+
+func TestTSMonotonic_OnePacketJudgesNothing(t *testing.T) {
+	ok, actual, _ := evalTS(t, stream(1, 100, 5000, 0, 1))
+	assert.False(t, ok, actual)
+	assert.Contains(t, actual, "pairs=0")
+}
+
+func TestSSRCContinues(t *testing.T) {
+	first := media.New("UAC")
+	feed(first, stream(1, 100, 5000, 0, 10))
+
+	same := media.New("UAC")
+	same.ResumeTimestamps(first.Timestamps())
+	feed(same, stream(1, 110, 5000+10*160+8000, 1200, 10))
+	r := media.EvaluateCheck("ssrc_continues", same.Stats())
+	assert.True(t, r.Passed, r.Actual)
+	r = media.EvaluateCheck("ts_monotonic", same.Stats())
+	assert.True(t, r.Passed, r.Actual)
+
+	// A new SSRC after the gap: nothing judged across it.
+	fresh := media.New("UAC")
+	fresh.ResumeTimestamps(first.Timestamps())
+	feed(fresh, stream(2, 7, 160, 1200, 10))
+	r = media.EvaluateCheck("ssrc_continues", fresh.Stats())
+	assert.False(t, r.Passed, r.Actual)
+}
+
+func TestTSMonotonic_SeqRestartIsNotJudged(t *testing.T) {
+	// A step beyond 3000 in sequence restarts the state.
+	pkts := append(stream(1, 100, 5000, 0, 10), stream(1, 20000, 160, 200, 10)...)
+	ok, actual, _ := evalTS(t, pkts)
+	assert.True(t, ok, actual)
 }
 
 func TestTSMonotonic_NoPacketsFails(t *testing.T) {

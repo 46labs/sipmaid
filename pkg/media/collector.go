@@ -56,9 +56,13 @@ type Collector struct {
 	payloadRecv         map[uint8]int
 	cnDetected          bool
 	clipping            bool
-	// tsRecv is the last packet seen per inbound SSRC, for ts_monotonic.
-	tsRecv  map[uint32]tsPoint
-	tsJumps []TimestampJump
+	// ts_monotonic: highest packet per inbound SSRC, the pairs judged, the
+	// pairs whose earlier packet came from a previous media step, and jumps.
+	tsRecv      map[uint32]tsPoint
+	tsPairs     int
+	tsSpans     int
+	tsJumpCount int
+	tsJumps     []TimestampJump
 
 	// outbound tracking
 	ssrcSent            map[uint32]struct{}
@@ -160,27 +164,30 @@ func (c *Collector) Stats() Stats {
 	copy(dtmfEvents, c.dtmfEvents)
 
 	return Stats{
-		PayloadRecv:     maps.Clone(c.payloadRecv),
-		PayloadSent:     maps.Clone(c.payloadSent),
-		Participant:     c.participant,
-		Duration:        dur,
-		SSRCRecv:        ssrcRecv,
-		SSRCSent:        ssrcSent,
-		PacketsRecv:     c.packetsRecv,
-		PacketsSent:     c.packetsSent,
-		RTCPRecv:        c.rtcpRecv,
-		RTCPSent:        c.rtcpSent,
-		RTCPSourcesRecv: sourcesRecv,
-		RTCPSourcesSent: sourcesSent,
-		EnergyRecv:      energyRecv,
-		EnergySent:      energySent,
-		VoicedRecv:      c.voicedRecv,
-		VoicedSent:      c.voicedSent,
-		CNDetected:      c.cnDetected,
-		CNSent:          c.cnSent,
-		Clipping:        c.clipping,
-		DTMFEvents:      dtmfEvents,
-		TimestampJumps:  slices.Clone(c.tsJumps),
+		PayloadRecv:        maps.Clone(c.payloadRecv),
+		PayloadSent:        maps.Clone(c.payloadSent),
+		Participant:        c.participant,
+		Duration:           dur,
+		SSRCRecv:           ssrcRecv,
+		SSRCSent:           ssrcSent,
+		PacketsRecv:        c.packetsRecv,
+		PacketsSent:        c.packetsSent,
+		RTCPRecv:           c.rtcpRecv,
+		RTCPSent:           c.rtcpSent,
+		RTCPSourcesRecv:    sourcesRecv,
+		RTCPSourcesSent:    sourcesSent,
+		EnergyRecv:         energyRecv,
+		EnergySent:         energySent,
+		VoicedRecv:         c.voicedRecv,
+		VoicedSent:         c.voicedSent,
+		CNDetected:         c.cnDetected,
+		CNSent:             c.cnSent,
+		Clipping:           c.clipping,
+		DTMFEvents:         dtmfEvents,
+		TimestampJumps:     slices.Clone(c.tsJumps),
+		TimestampJumpCount: c.tsJumpCount,
+		TimestampPairs:     c.tsPairs,
+		TimestampSpans:     c.tsSpans,
 	}
 }
 
@@ -258,20 +265,23 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	}
 }
 
-// tsPoint is the last packet of one inbound SSRC.
+// tsPoint is the highest-sequence packet seen of one inbound SSRC.
 type tsPoint struct {
 	seq     uint16
 	ts      uint32
 	arrival time.Time
+	// resumed marks a point handed over from an earlier media step.
+	resumed bool
 }
 
-// TimestampState is the last packet seen per inbound SSRC. The runner hands
-// it from one media step's collector to the next, so a source spliced onto
-// the SSRC between steps (a transfer, an answer) is judged across the gap.
+// TimestampState is the highest-sequence packet seen per inbound SSRC. The
+// runner hands it from one media step's collector to the next, so a source
+// spliced onto the SSRC between steps (a transfer, an answer) is judged
+// across the gap.
 type TimestampState map[uint32]tsPoint
 
-// TimestampState returns a copy of the per-SSRC continuity state.
-func (c *Collector) TimestampState() TimestampState {
+// Timestamps returns a copy of the per-SSRC continuity state.
+func (c *Collector) Timestamps() TimestampState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return maps.Clone(TimestampState(c.tsRecv))
@@ -282,11 +292,15 @@ func (c *Collector) TimestampState() TimestampState {
 func (c *Collector) ResumeTimestamps(s TimestampState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.tsRecv = maps.Clone(map[uint32]tsPoint(s))
+	c.tsRecv = make(map[uint32]tsPoint, len(s))
+	for ssrc, p := range s {
+		p.resumed = true
+		c.tsRecv[ssrc] = p
+	}
 }
 
-// TimestampJump is one ts_monotonic violation: inside one SSRC, the next
-// packet in sequence carried a timestamp that went backwards, or that
+// TimestampJump is one ts_monotonic violation: inside one SSRC, a packet
+// ahead in sequence carried a timestamp that went backwards, or that
 // advanced further than the time since the previous packet allows.
 type TimestampJump struct {
 	SSRC    uint32
@@ -294,39 +308,77 @@ type TimestampJump struct {
 	FromTS  uint32
 	ToTS    uint32
 	Delta   int64 // RTP clock ticks, signed
-	Arrival time.Duration
+	Elapsed time.Duration
 }
 
 const (
-	// tsMaxClock is the highest RTP clock rate a voice codec uses (Opus,
-	// RFC 7587 §4.1). Bounding by it keeps the check codec-agnostic: no
-	// real advance is larger than elapsed time at this rate.
-	tsMaxClock = 48000
+	// tsMaxSeqStep is the furthest ahead in sequence a packet is still
+	// judged against the previous one: 60 s at 20 ms. Beyond it the stream
+	// is taken to have restarted (RFC 3550 A.1 uses 3000 as MAX_DROPOUT).
+	tsMaxSeqStep = 3000
 	// tsSlack absorbs jitter and sender bursts.
-	tsSlack = time.Second
+	tsSlack = 200 * time.Millisecond
+	// tsMaxJumpsKept bounds the jumps stored; tsJumpCount counts them all.
+	tsMaxJumpsKept = 20
 )
 
-// trackTimestampLocked records a ts_monotonic violation when the packet
-// that follows the previous one in sequence (RFC 3550 §5.1: "the timestamp
-// ... MUST increase linearly and monotonically in time") moves its
-// timestamp backwards or ahead of elapsed time. Reordered and lost packets
-// are skipped, not judged. Caller must hold c.mu.
+// clockRate is the RTP clock of a payload type: 8000 for the static audio
+// types PEE-style SBCs carry (RFC 3551 §6; G.722 is 8000 by that table's
+// erratum), 48000 for any dynamic type, the highest voice clock (Opus,
+// RFC 7587 §4.1), so the bound stays an upper bound when the rtpmap is
+// unknown.
+func clockRate(pt uint8) float64 {
+	switch pt {
+	case 0, 3, 4, 5, 7, 8, 9, 12, 13, 15, 18:
+		return 8000
+	case 6:
+		return 16000
+	case 10, 11:
+		return 44100
+	}
+	return 48000
+}
+
+// trackTimestampLocked judges a packet ahead in sequence of the SSRC's
+// highest one so far (RFC 3550 §5.1: "the timestamp ... MUST increase
+// linearly and monotonically in time"): its timestamp must not go
+// backwards, nor advance further than the time since that packet at the
+// payload's clock, plus slack. Lost packets in between do not stop the
+// judgment. Reordered and duplicate packets are skipped, and a step beyond
+// tsMaxSeqStep restarts the state unjudged. Caller must hold c.mu.
 func (c *Collector) trackTimestampLocked(pkt *rtp.Packet, arrival time.Time) {
 	if c.tsRecv == nil {
 		c.tsRecv = make(map[uint32]tsPoint)
 	}
+	next := tsPoint{seq: pkt.SequenceNumber, ts: pkt.Timestamp, arrival: arrival}
 	prev, ok := c.tsRecv[pkt.SSRC]
-	c.tsRecv[pkt.SSRC] = tsPoint{seq: pkt.SequenceNumber, ts: pkt.Timestamp, arrival: arrival}
-	if !ok || pkt.SequenceNumber != prev.seq+1 {
+	if !ok {
+		c.tsRecv[pkt.SSRC] = next
 		return
+	}
+	step := int16(pkt.SequenceNumber - prev.seq)
+	if step <= 0 {
+		return
+	}
+	c.tsRecv[pkt.SSRC] = next
+	if step > tsMaxSeqStep {
+		return
+	}
+	c.tsPairs++
+	if prev.resumed {
+		c.tsSpans++
 	}
 	delta := int64(int32(pkt.Timestamp - prev.ts))
 	elapsed := arrival.Sub(prev.arrival)
-	limit := int64((elapsed + tsSlack).Seconds() * tsMaxClock)
-	if delta < 0 || delta > limit {
+	limit := int64((elapsed + tsSlack).Seconds() * clockRate(pkt.PayloadType))
+	if delta >= 0 && delta <= limit {
+		return
+	}
+	c.tsJumpCount++
+	if len(c.tsJumps) < tsMaxJumpsKept {
 		c.tsJumps = append(c.tsJumps, TimestampJump{
 			SSRC: pkt.SSRC, Seq: pkt.SequenceNumber,
-			FromTS: prev.ts, ToTS: pkt.Timestamp, Delta: delta, Arrival: elapsed,
+			FromTS: prev.ts, ToTS: pkt.Timestamp, Delta: delta, Elapsed: elapsed,
 		})
 	}
 }

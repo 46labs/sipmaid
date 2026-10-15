@@ -706,7 +706,8 @@ rather than the scenario file.
 | `ssrc_nonzero` | All SSRCs are non-zero | single-leg |
 | `bidirectional` | Sound in both directions: G.711 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | No energy spike at call start | single-leg |
-| `ts_monotonic` | Inside each inbound SSRC, every packet that follows the previous one in sequence advances its RTP timestamp, by no more than the time since that packet (at 48 kHz) plus 1 s (RFC 3550 §5.1); catches a source spliced onto a live SSRC. Telephone-events, reordered and lost packets are not judged | single-leg |
+| `ts_monotonic` | Inside each inbound SSRC, a packet ahead in sequence (up to 3000, lost packets in between allowed) does not move its RTP timestamp backwards, nor ahead of the time since the previous one at the payload's clock (8 kHz static audio types, 48 kHz dynamic) plus 200 ms (RFC 3550 §5.1). Fails if no pair was judged. The state carries over from the previous media step with checks, so a splice between steps is judged; a participant in a BYE starts fresh. Telephone-events, reordered and duplicate packets are not judged | single-leg |
+| `ssrc_continues` | An inbound SSRC of the previous media step continued into this one: `ts_monotonic` judged at least one pair across the gap. Pair with `ts_monotonic` to prove a re-bridge was judged rather than missed | single-leg |
 | `rtcp_present` | RTCP packets received (any type) | single-leg |
 | `rtcp_generated` | RTCP packets sent (any type) | single-leg |
 | `rtcp_absent` | No RTCP packets received | single-leg |
@@ -722,10 +723,12 @@ rather than the scenario file.
 | `rtcp_terminated` | SBC observed on both legs but with zero SSRC overlap (transcoding) | cross-leg (use `@assert.media both`) |
 
 Checks on received RTP (`ssrc_stable`, `ssrc_nonzero`, `bidirectional`,
-`no_clipping`, `cn_present`, `dtmf_telephone_event`, `ts_monotonic`) make the participant
+`no_clipping`, `cn_present`, `dtmf_telephone_event`, `ts_monotonic`, `ssrc_continues`) make the participant
 read its RTP for the step, without `@media.verify`. `both` names the media
 step's Note participants, else the controlled participants of the active
 `@dialog`; a check that resolves to no one fails.
+
+`ts_monotonic` measures elapsed time when sipmaid reads a packet, not when it arrived. sipmaid reads RTP only while a media step runs, so packets queued between steps are read in a burst. A real pause inside that queue (hold, DTX) then looks like no elapsed time, and a timestamp that advanced with it can fail the check. Keep steps that assert it close to the event they bracket.
 
 `rtp_codec=<name>` is a property, not a check: it passes when every audio
 packet the participant sent and received during the step carried that
