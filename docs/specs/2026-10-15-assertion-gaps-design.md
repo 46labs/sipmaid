@@ -1,0 +1,129 @@
+# Assertion gaps before the PEE #1007 scenarios
+
+Status: Draft, 2026-10-15. Follows v0.1.46 (sipmaid #36).
+
+## Goal
+
+Close the assertion gaps that would let a PEE #1007 scenario pass without
+proving its point, before those 12 scenarios are written in PEE:
+
+1. An operator a subject does not support is caught by `validate`, not by a
+   confusing failure at run time.
+2. A scenario can assert on the Request-URI a party received or sent.
+3. A scenario can assert the codec RTP actually carried, not only what the
+   SDP offered.
+
+Plus two CI items found on the way: the runner image is pinned, and the
+compose DUT e2e runs in CI.
+
+## Constraints
+
+- sipmaid only. PEE is written after the tag, from steps proven here.
+- No `time.Sleep` in tests; table-driven Go tests.
+- Each new assertion fails when the property does not hold: every one gets a
+  negative check (break the property, watch the scenario fail).
+
+## Design
+
+### 1. Operator validation
+
+An annotation's first word is its operator only when it names one; otherwise
+the whole value is compared with `equals` (`@assert.sdp.direction sendrecv`).
+So a misspelled operator (`not_contains PCMU`) becomes `equals "not_contains
+PCMU"`, which fails at run time with "unsupported operator equals for codec",
+or never matches.
+
+`pkg/assert` gains `Supported(rule) bool`: the operators each domain and
+subject evaluates, kept beside the evaluators. A test runs every subject
+against every operator, on an input with its target and one without, and
+requires the table to agree with the evaluator on both, so the two cannot
+drift. `validate` reports an unsupported pair with the subject's operators
+listed (rule `assert_operator`). It replaces the per-domain operator checks
+validate kept for header, allow, body and TLS, which disagreed with the
+evaluators (`allow equals` passed validation and failed at run time;
+`body.type contains` was refused though evaluated). Multipart selectors keep
+their own rules.
+
+### 2. `@assert.ruri`
+
+```
+DUT->>UAS: INVITE
+%% @assert.ruri contains anonymous.invalid
+```
+
+A new domain, `ruri`, with the header operators (`equals`, `contains`,
+`matches`, `format`, `present`, `absent`). It evaluates against the
+Request-URI of the request the step's assertions read (receiver's last
+received, else sender's last sent, as `getAssertionContext` picks), through
+`EvaluateHeader` with a one-entry map. The received-headers map stays headers
+only: its readers (Content-Type lookups, the header domain) are unchanged.
+
+The endpoint interface gains `LastReceivedRequestURI()` and
+`LastSentRequestURI()`, recorded where the last request is captured. A
+response step has no Request-URI; the assertion fails with that reason.
+
+### 3. Codec on the wire
+
+```
+%% @media sendrecv 3s
+%% @assert.media UAS rtp_codec=PCMA
+```
+
+The collector counts RTP packets per payload type, sent and received.
+`rtp_codec=<name>` passes when every audio packet the participant sent and
+received during the step carried that codec's payload type, and at least one
+did each way. Comfort noise (13) and telephone-event packets are not audio
+and are ignored. The name maps to a payload type through the participant's
+negotiated SDP (`a=rtpmap`), and the static table (PCMU 0, PCMA 8, G722 9)
+when the SDP has no rtpmap for it.
+
+A `rtp_codec` property attaches a collector to the step like a check does.
+The existing `codec=` property is unchanged: it reads the SDP.
+
+### 3b. rtcp-mux on the wire
+
+`@sdp.rtcp-mux true` edits the SDP only: diago opens a separate RTCP socket on
+port+1 and never multiplexes. When mux is negotiated on a plain RTP call, RTP
+and RTCP share the RTP socket through the RFC 5761/7983 demux `pkg/webrtc`
+already runs for `media=webrtc`. `@assert.media X rtcp_mux` passes when RTCP
+arrived on the RTP port during the step; `rtcp_mux_negotiated` stays the SDP
+echo check. Every consumer of the RTP and RTCP conns (monitor, CN, DTMF,
+recording, collectors, SRTP) is traced before this phase is sized.
+
+### 4. CI
+
+- `runs-on: ubuntu-24.04` instead of `ubuntu-latest`, which moves to Ubuntu 26
+  on 2026-10-19.
+- A `dut` workflow builds the compose DUT and runs `just -f e2e/justfile test`
+  on pull requests that touch `e2e/**`, `pkg/**` or `cmd/**`, and on main.
+
+## Out of scope
+
+- Overriding the Request-URI. RFC 3323 anonymity hides the From (with PAI and
+  Privacy); the Request-URI addresses the target.
+- An `@retransmit` for ACK, 408/481 on re-INVITE, re-INVITE media on SRTP and
+  WebRTC, and UPDATE/PRACK offers after the ACK: tracked, not needed by the
+  PEE #1007 scenarios.
+
+## Phases
+
+1. Operator validation: `assert.Supported`, the agreement test, the
+   `validate` rule.
+2. `@assert.ruri`: endpoint accessors (Diago, Session, Mock), parser,
+   runner, validate, a two-party and a DUT scenario.
+3. `rtp_codec`: collector payload-type counts, runner property, collector
+   attach rule, scenarios including the bodyless re-INVITE codec change.
+4. rtcp-mux on the wire (3b above).
+5. CI: runner pin, `dut` workflow.
+
+## Decisions
+
+- Operator support lives in `pkg/assert` with an agreement test, not in
+  `validate`: a table copied there would drift from the evaluators.
+- `@assert.ruri` is its own domain rather than a `Request-URI` pseudo-header,
+  so no reader of the headers map sees a header that was never on the wire.
+- crypto, telephone-event and video check their operator before their input:
+  the agreement test found each reporting a valid operator as unsupported, or
+  an unsupported one as a plain miss, depending on the SDP.
+- `rtp_codec` checks both directions: the receiver getting the codec proves
+  the far end switched, the sender writing it proves this side did.

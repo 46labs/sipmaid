@@ -869,7 +869,7 @@ func TestValidTLSAssertion(t *testing.T) {
 	errs := Validate(td)
 	for _, e := range errs {
 		assert.NotEqual(t, "tls_unknown_subject", e.Rule)
-		assert.NotEqual(t, "tls_invalid_operator", e.Rule)
+		assert.NotEqual(t, "assert_operator", e.Rule)
 	}
 }
 
@@ -917,11 +917,11 @@ func TestTLSAssertionBadOperator(t *testing.T) {
 	errs := Validate(td)
 	found := false
 	for _, e := range errs {
-		if e.Rule == "tls_invalid_operator" {
+		if e.Rule == "assert_operator" {
 			found = true
 		}
 	}
-	assert.True(t, found, "expected tls_invalid_operator error, got: %v", errs)
+	assert.True(t, found, "expected assert_operator error, got: %v", errs)
 }
 
 func TestSDPModeDelayedWithGeneratedPart(t *testing.T) {
@@ -1218,5 +1218,62 @@ func TestFromHost(t *testing.T) {
 				assert.NotContains(t, rules, "from_host")
 			}
 		})
+	}
+}
+
+// TestAssertOperatorRule: an operator its subject does not evaluate fails
+// validation; a bare value (equals) on a subject that takes equals passes.
+func TestAssertOperatorRule(t *testing.T) {
+	tests := []struct {
+		name string
+		rule types.AssertRule
+		want bool
+	}{
+		{"codec contains", types.AssertRule{Domain: types.AssertSDP, Subject: "codec", Operator: types.AssertContains, Value: "PCMU"}, false},
+		{"codec misspelled operator", types.AssertRule{Domain: types.AssertSDP, Subject: "codec", Operator: types.AssertEquals, Value: "not_contains PCMU"}, true},
+		{"bare direction", types.AssertRule{Domain: types.AssertSDP, Subject: "direction", Operator: types.AssertEquals, Value: "sendrecv"}, false},
+		{"crypto matches", types.AssertRule{Domain: types.AssertSDP, Subject: "crypto", Operator: types.AssertMatches, Value: "AES*"}, true},
+		{"telephone-event absent", types.AssertRule{Domain: types.AssertSDP, Subject: "telephone-event", Operator: types.AssertAbsent}, false},
+		{"allow equals", types.AssertRule{Domain: types.AssertAllow, Operator: types.AssertEquals, Value: "INVITE"}, true},
+		{"body type contains", types.AssertRule{Domain: types.AssertBody, Subject: "type", Operator: types.AssertContains, Value: "sdp"}, false},
+		{"header format", types.AssertRule{Domain: types.AssertHeader, Subject: "CSeq", Operator: types.AssertFormat, Value: "^[0-9]+ INVITE$"}, false},
+		{"tls version count", types.AssertRule{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertCount, Value: "1"}, true},
+		{"part content count", types.AssertRule{Domain: types.AssertBody, Subject: "content", Selector: "application/sdp", Operator: types.AssertCount, Value: "1"}, false},
+		{"part header count", types.AssertRule{Domain: types.AssertBody, Subject: "header:Content-ID", Selector: "application/sdp", Operator: types.AssertCount, Value: "1"}, true},
+		{"parts contains", types.AssertRule{Domain: types.AssertBody, Subject: "parts", Operator: types.AssertContains, Value: "x"}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}},
+				Steps:        []types.Step{{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Assertions: []types.AssertRule{tc.rule}}},
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tc.want {
+				assert.Contains(t, rules, "assert_operator")
+			} else {
+				assert.NotContains(t, rules, "assert_operator")
+			}
+		})
+	}
+}
+
+// TestAssertOperatorSingleDiagnostic: one unsupported operator is one error,
+// whichever domain it is in.
+func TestAssertOperatorSingleDiagnostic(t *testing.T) {
+	for _, rule := range []types.AssertRule{
+		{Domain: types.AssertHeader, Subject: "X-Test", Operator: types.AssertStable},
+		{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertContains, Value: "1.3"},
+		{Domain: types.AssertBody, Subject: "content", Operator: types.AssertFormat, Value: "x"},
+	} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Transport: "tls"}, {Name: "UAS", Transport: "tls"}},
+			Steps:        []types.Step{{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Assertions: []types.AssertRule{rule}}},
+		}
+		errs := Validate(td)
+		assert.Len(t, errs, 1, "%s.%s %s: %v", rule.Domain, rule.Subject, rule.Operator, errs)
 	}
 }

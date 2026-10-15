@@ -413,6 +413,13 @@ Assert on SIP headers, SDP attributes, TLS transport, and media streams:
 %% @assert.media UAC bidirectional ssrc_stable rtcp_present
 ```
 
+The first word is the operator when it names one (`present`, `absent`,
+`equals`, `contains`, `matches`, `format`, `range`, `count`, `stable`);
+otherwise the whole value is compared with `equals`, as in
+`@assert.sdp.direction sendrecv`. `validate` rejects an operator the
+subject does not take (rule `assert_operator`), so a misspelled one such as
+`not_contains` fails before the run.
+
 ### Media collectors
 
 Per-participant RTP/RTCP observation during media phases:

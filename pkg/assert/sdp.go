@@ -59,6 +59,11 @@ func splitSDPLines(body []byte) []string {
 
 // sdpCrypto checks a=crypto: lines for the suite in rule.Value.
 func sdpCrypto(rule types.AssertRule, lines []string) Result {
+	switch rule.Operator {
+	case types.AssertEquals, types.AssertContains, types.AssertPresent, types.AssertAbsent:
+	default:
+		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for crypto", rule.Operator)}
+	}
 	for _, l := range lines {
 		if !strings.HasPrefix(l, "a=crypto:") {
 			continue
@@ -192,6 +197,11 @@ func sdpCodec(rule types.AssertRule, lines []string) Result {
 // sdpTelephoneEvent finds a=rtpmap:N telephone-event/... and checks N is within the given range.
 // rule.Value format: "96-127"
 func sdpTelephoneEvent(rule types.AssertRule, lines []string) Result {
+	switch rule.Operator {
+	case types.AssertRange, types.AssertPresent, types.AssertEquals, types.AssertAbsent:
+	default:
+		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for telephone-event", rule.Operator)}
+	}
 	for _, l := range lines {
 		if !strings.HasPrefix(l, "a=rtpmap:") {
 			continue
@@ -227,8 +237,8 @@ func sdpTelephoneEvent(rule types.AssertRule, lines []string) Result {
 				return Result{Rule: rule, Passed: true, Actual: actual}
 			}
 			return Result{Rule: rule, Passed: false, Actual: actual, Error: fmt.Sprintf("expected payload type %q, got %q", rule.Value, actual)}
-		default:
-			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for telephone-event", rule.Operator)}
+		default: // AssertAbsent
+			return Result{Rule: rule, Passed: false, Actual: actual, Error: "telephone-event present but expected absent"}
 		}
 	}
 	if rule.Operator == types.AssertAbsent {
@@ -302,6 +312,11 @@ func sdpProfile(rule types.AssertRule, lines []string) Result {
 // sdpVideo reads the first m=video line: present, absent, or `declined` for
 // a section answered with port 0 (RFC 3264 §6).
 func sdpVideo(rule types.AssertRule, body []byte) Result {
+	switch rule.Operator {
+	case types.AssertPresent, types.AssertAbsent, types.AssertEquals:
+	default:
+		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for video", rule.Operator)}
+	}
 	_, sections := sdp.Split(body)
 	i := slices.IndexFunc(sections, func(s sdp.Section) bool { return s.Media() == "video" })
 	if i < 0 {
@@ -317,7 +332,7 @@ func sdpVideo(rule types.AssertRule, body []byte) Result {
 		return Result{Rule: rule, Passed: true, Actual: line}
 	case types.AssertAbsent:
 		return Result{Rule: rule, Passed: false, Actual: line, Error: "m=video present but expected absent"}
-	case types.AssertEquals:
+	default: // AssertEquals
 		switch {
 		case rule.Value != "declined":
 			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported video value %q (declined)", rule.Value)}
@@ -326,8 +341,6 @@ func sdpVideo(rule types.AssertRule, body []byte) Result {
 		default:
 			return Result{Rule: rule, Passed: false, Actual: line, Error: "video section not declined, port " + video.Port()}
 		}
-	default:
-		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for video", rule.Operator)}
 	}
 }
 

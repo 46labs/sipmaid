@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	assertpkg "github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/generate"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -35,36 +36,6 @@ var dialogNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 // dialogRefRE matches template variables like {dialog.NAME.field}.
 var dialogRefRE = regexp.MustCompile(`\{dialog\.([^.}]+)\.[^}]+\}`)
 
-// validHeaderOps is the set of operators valid for header assertions.
-var validHeaderOps = map[types.AssertOp]bool{
-	types.AssertPresent:  true,
-	types.AssertAbsent:   true,
-	types.AssertEquals:   true,
-	types.AssertMatches:  true,
-	types.AssertContains: true,
-	types.AssertFormat:   true,
-}
-
-// validBodyContentOps is the set of operators valid for body content assertions.
-var validBodyContentOps = map[types.AssertOp]bool{
-	types.AssertEquals:   true,
-	types.AssertMatches:  true,
-	types.AssertContains: true,
-	types.AssertAbsent:   true,
-}
-
-// validBodyPartOps is the operator set for @assert.body.part and
-// @assert.body.parts, which add existence and cardinality to the flat
-// body content operators.
-var validBodyPartOps = map[types.AssertOp]bool{
-	types.AssertEquals:   true,
-	types.AssertMatches:  true,
-	types.AssertContains: true,
-	types.AssertPresent:  true,
-	types.AssertAbsent:   true,
-	types.AssertCount:    true,
-}
-
 // validMediaProperties is the set of known property keys for @assert.media.
 var validMediaProperties = map[string]bool{
 	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true,
@@ -83,12 +54,9 @@ var validMediaChecks = map[string]bool{
 	"rtcp_mux_negotiated":  true,
 }
 
-// validTLSSubjectOps maps TLS assertion subjects to their valid operators.
-var validTLSSubjectOps = map[string]map[types.AssertOp]bool{
-	"version": {types.AssertEquals: true, types.AssertRange: true},
-	"cipher":  {types.AssertEquals: true, types.AssertContains: true},
-	"sni":     {types.AssertEquals: true, types.AssertContains: true, types.AssertMatches: true},
-}
+// validTLSSubjects are the TLS assertion subjects; their operators are
+// checked with the others (checkAssertOperators).
+var validTLSSubjects = map[string]bool{"version": true, "cipher": true, "sni": true}
 
 // Validate checks a TestDefinition for correctness before execution.
 // It returns all validation errors found; an empty slice means the definition is valid.
@@ -637,51 +605,9 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 			}
 		}
 
-		// 4. Assertion operator validity.
+		// 4. Assertion subjects; operators are checked by checkAssertOperators.
 		for _, a := range step.Assertions {
 			switch a.Domain {
-			case types.AssertHeader, types.AssertAllow:
-				if !validHeaderOps[a.Operator] {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "assert_header_op",
-						Message: fmt.Sprintf("step %d: operator %q not valid for %s assertions", i, a.Operator, a.Domain),
-					})
-				}
-			case types.AssertBody:
-				// Part rules reuse subject "content" but carry their own
-				// operator set, so the flat-body checks below do not apply.
-				if a.Selector != "" || a.Subject == "parts" {
-					if !validBodyPartOps[a.Operator] {
-						errs = append(errs, Error{
-							Line:    lineHint,
-							Rule:    "assert_body_part_op",
-							Message: fmt.Sprintf("step %d: operator %q not valid for multipart body assertions", i, a.Operator),
-						})
-					}
-					if a.Subject == "parts" && a.Operator != types.AssertCount {
-						errs = append(errs, Error{
-							Line:    lineHint,
-							Rule:    "assert_body_parts_op",
-							Message: fmt.Sprintf("step %d: @assert.body.parts takes only 'count', got %q", i, a.Operator),
-						})
-					}
-					continue
-				}
-				if a.Subject == "type" && a.Operator != types.AssertEquals {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "assert_body_type_op",
-						Message: fmt.Sprintf("step %d: body.type assertion must use operator 'equals', got %q", i, a.Operator),
-					})
-				}
-				if a.Subject == "content" && !validBodyContentOps[a.Operator] {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "assert_body_content_op",
-						Message: fmt.Sprintf("step %d: operator %q not valid for body.content assertions", i, a.Operator),
-					})
-				}
 			case types.AssertSDP:
 				validSDPSubjects := map[string]bool{
 					"crypto": true, "codec": true, "direction": true, "rtcp-mux": true,
@@ -702,6 +628,7 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 		errs = append(errs, checkDialogRefs(step, i, lineHint, dialogHasInvite)...)
 		errs = append(errs, checkMultipart(step, i, lineHint)...)
 		errs = append(errs, checkAssertCount(step, i, lineHint)...)
+		errs = append(errs, checkAssertOperators(step, i, lineHint)...)
 		// `none` leaves a 2xx's offer unanswered; only an ACK owes that
 		// answer. An INVITE that withholds its offer is `delayed`.
 		if step.SDP != nil && step.SDP.Mode == types.SDPModeNone && !strings.EqualFold(step.Method, "ACK") {
@@ -738,13 +665,9 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					})
 					break
 				}
-				validOps, subjectKnown := validTLSSubjectOps[a.Subject]
-				if !subjectKnown {
+				if !validTLSSubjects[a.Subject] {
 					errs = append(errs, Error{Line: lineHint, Rule: "tls_unknown_subject",
 						Message: fmt.Sprintf("step %d: unknown TLS assertion subject %q (valid: version, cipher, sni)", i, a.Subject)})
-				} else if !validOps[a.Operator] {
-					errs = append(errs, Error{Line: lineHint, Rule: "tls_invalid_operator",
-						Message: fmt.Sprintf("step %d: operator %q not valid for TLS subject %q", i, a.Operator, a.Subject)})
 				}
 			}
 		}
@@ -962,6 +885,30 @@ func checkMultipart(step types.Step, stepIdx, lineHint int) []Error {
 
 // checkAssertCount rejects a count assertion whose value is not a
 // non-negative integer, which would otherwise fail at runtime.
+// checkAssertOperators rejects an operator its subject does not evaluate. A
+// first word that is not an operator is compared with equals, so a
+// misspelled one lands here rather than failing obscurely at run time.
+func checkAssertOperators(step types.Step, stepIdx, lineHint int) []Error {
+	var errs []Error
+	for _, rule := range step.Assertions {
+		if assertpkg.Supported(rule) {
+			continue
+		}
+		ops, _ := assertpkg.SupportedOps(rule)
+		names := make([]string, len(ops))
+		for i, op := range ops {
+			names[i] = string(op)
+		}
+		errs = append(errs, Error{
+			Line: lineHint,
+			Rule: "assert_operator",
+			Message: fmt.Sprintf("step %d: @assert.%s.%s does not take %s %q; it takes %s",
+				stepIdx, rule.Domain, rule.Subject, rule.Operator, rule.Value, strings.Join(names, ", ")),
+		})
+	}
+	return errs
+}
+
 func checkAssertCount(step types.Step, stepIdx, lineHint int) []Error {
 	var errs []Error
 	for _, rule := range step.Assertions {

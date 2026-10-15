@@ -16,6 +16,20 @@ const headerSubjectPrefix = "header:"
 // "parts" for whole-body cardinality, otherwise "content" or
 // "header:NAME" applied to the parts matching rule.Selector.
 func EvaluateBodyPart(rule types.AssertRule, contentType string, body []byte) Result {
+	isHeader := strings.HasPrefix(rule.Subject, headerSubjectPrefix)
+	switch {
+	case rule.Subject == "parts" && rule.Operator == types.AssertCount:
+	case rule.Subject == "parts":
+		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for body parts: only count", rule.Operator)}
+	case isHeader && rule.Operator == types.AssertCount:
+		return Result{Rule: rule, Passed: false, Error: `unsupported operator "count" for a part header: count applies to parts`}
+	default:
+		switch rule.Operator {
+		case types.AssertCount, types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches:
+		default:
+			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for a body part", rule.Operator)}
+		}
+	}
 	if !sipmime.IsMultipart(contentType) {
 		return Result{
 			Rule:   rule,
@@ -32,14 +46,7 @@ func EvaluateBodyPart(rule types.AssertRule, contentType string, body []byte) Re
 	}
 
 	matches := sipmime.Select(parts, rule.Selector)
-	isHeader := strings.HasPrefix(rule.Subject, headerSubjectPrefix)
-
 	if rule.Operator == types.AssertCount {
-		// Counting parts under a header subject would silently answer a
-		// different question than the one written.
-		if isHeader {
-			return Result{Rule: rule, Passed: false, Error: "count applies to parts, not to a part header"}
-		}
 		return countResult(rule, len(matches), rule.Selector, parseErr)
 	}
 
