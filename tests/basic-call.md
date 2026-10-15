@@ -12,6 +12,7 @@ sequenceDiagram
 
   %% @timeout 5s
   UAC->>UAS: INVITE
+  %% @assert.ruri equals sip:uas@127.0.0.1:15062
   UAS-->>UAC: 100 Trying
   UAS->>UAC: 200 OK
   UAC->>UAS: ACK

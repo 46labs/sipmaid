@@ -1,7 +1,7 @@
 ```mermaid
 sequenceDiagram
   %% @name dut-anonymous-from
-  %% @description DUT forwards an anonymous From, asserted identity and Privacy, and the BYE keeps the From
+  %% @description DUT forwards an anonymous From, asserted identity and Privacy to the real target's Request-URI, and the BYE keeps the From
   %% @tags dut, signaling, identity
   %% @timeout 20s
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
@@ -23,6 +23,7 @@ sequenceDiagram
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
   %% @assert.header From contains "Anonymous" <sip:anonymous@anonymous.invalid>
+  %% @assert.ruri equals sip:+18005551234@127.0.0.1:15062
   %% @assert.header P-Asserted-Identity contains +15551234567@carrier.example
   %% @assert.header Privacy contains id
   UAS->>DUT: 200 OK

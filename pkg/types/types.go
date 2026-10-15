@@ -404,6 +404,9 @@ const (
 	// AssertCopies counts arrivals of the step's request at the receiver's
 	// transport, retransmissions included (`@assert.copies N`).
 	AssertCopies AssertDomain = "copies"
+	// AssertRURI checks the Request-URI of the step's request
+	// (`@assert.ruri OP VALUE`), with the header operators.
+	AssertRURI AssertDomain = "ruri"
 )
 
 // AssertOp identifies the comparison operation for an assertion.

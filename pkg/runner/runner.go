@@ -265,6 +265,8 @@ func (r *Runner) Run(ctx context.Context) Result {
 					ar = assertpkg.EvaluateTLS(rule, tc.TLS)
 				case types.AssertIdentity:
 					ar = assertpkg.EvaluateIdentity(rule, r.getSTIRResult(step))
+				case types.AssertRURI:
+					ar = r.evaluateRURI(step, rule)
 				case types.AssertCopies:
 					// Counted after the last step: a copy a DUT forwards
 					// can land after the step that received the original.
@@ -414,6 +416,29 @@ func (r *Runner) Run(ctx context.Context) Result {
 	result.DialogTransitions = r.dm.Transitions()
 	result.Duration = time.Since(start)
 	return result
+}
+
+// evaluateRURI checks the Request-URI of the step's request: what a
+// controlled sender wrote, else what the controlled receiver got. Between two
+// controlled endpoints the receiver never consumes the request (no Expect).
+func (r *Runner) evaluateRURI(step types.Step, rule types.AssertRule) assertpkg.Result {
+	if step.Type != types.StepTypeSend {
+		return assertpkg.Result{Rule: rule, Error: "a response has no Request-URI"}
+	}
+	ep, sent := r.endpoints[step.From], true
+	if ep == nil {
+		ep, sent = r.endpoints[step.To], false
+	}
+	rep, ok := ep.(endpoint.RequestURIReporter)
+	if !ok {
+		return assertpkg.Result{Rule: rule, Error: "endpoint cannot report a Request-URI"}
+	}
+	uri := rep.LastRequestURI(sent)
+	headers := map[string]string{}
+	if uri != "" {
+		headers[rule.Subject] = uri
+	}
+	return assertpkg.EvaluateHeader(rule, headers)
 }
 
 // copiesCheck is an @assert.copies rule with the request it counts, taken

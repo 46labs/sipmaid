@@ -32,6 +32,9 @@ type Session struct {
 
 var _ Endpoint = (*Session)(nil)
 var _ CopyCounter = (*Session)(nil)
+var _ RequestURIReporter = (*Session)(nil)
+var _ RequestURIReporter = (*Diago)(nil)
+var _ RequestURIReporter = (*Mock)(nil)
 var _ CopyCounter = (*Diago)(nil)
 var _ RetransmitWaiter = (*Diago)(nil)
 var _ RetransmitWaiter = (*Session)(nil)
@@ -159,6 +162,10 @@ func (s *Session) CountCopies() { s.d.CountCopies() }
 // LastRequestCopy returns the identity of the last request this session's
 // call sent (sent=true) or received.
 func (s *Session) LastRequestCopy(sent bool) RequestCopy { return s.c.lastRequestCopy(sent) }
+
+// LastRequestURI returns the Request-URI of the last request this session's
+// call sent (sent=true) or received.
+func (s *Session) LastRequestURI(sent bool) string { return s.c.lastRequestURI(sent) }
 
 // InitialInviteUsers returns the From/To user parts of the INVITE that
 // server-created this call. Both are empty for a client-created call.

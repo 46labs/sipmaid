@@ -167,6 +167,9 @@ type call struct {
 	// lastSentReq / lastReceivedReq identify the last request sent and
 	// received, by top Via. Guarded by call.mu.
 	lastSentReq, lastReceivedReq RequestCopy
+	// lastSentURI / lastReceivedURI are those requests' Request-URIs.
+	// Guarded by call.mu.
+	lastSentURI, lastReceivedURI string
 
 	// inboundOrder lists received requests per method in send order (see
 	// noteInbound), for Step.ExpectedRequestOrdinal. Guarded by call.mu.
@@ -349,6 +352,15 @@ func (c *call) requestCopies(key RequestCopy) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.arrivals[key]
+}
+
+func (c *call) lastRequestURI(sent bool) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sent {
+		return c.lastSentURI
+	}
+	return c.lastReceivedURI
 }
 
 func (c *call) lastRequestCopy(sent bool) RequestCopy {

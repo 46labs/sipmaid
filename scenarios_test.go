@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ func TestScenarios(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(src, []byte("type=passthrough")) {
+		if needsDUT(src) {
 			continue
 		}
 		p := filepath.Join(dir, filepath.Base(f))
@@ -48,6 +49,35 @@ func TestScenarios(t *testing.T) {
 		t.Fatalf("scenarios failed: %v\n%s", err, out.String())
 	}
 }
+
+// needsDUT reports a passthrough participant aimed at a real DUT. One whose
+// target is another participant's bind is a relay that relays nothing, run
+// here like any other scenario.
+func needsDUT(src []byte) bool {
+	binds := map[string]bool{}
+	var targets []string
+	for _, m := range participantRE.FindAllSubmatch(src, -1) {
+		attrs := map[string]string{}
+		for _, f := range strings.Fields(string(m[1])) {
+			if k, v, ok := strings.Cut(f, "="); ok {
+				attrs[k] = v
+			}
+		}
+		if attrs["type"] == "passthrough" {
+			targets = append(targets, attrs["target"])
+		} else if attrs["bind"] != "" {
+			binds[attrs["bind"]] = true
+		}
+	}
+	for _, t := range targets {
+		if !binds[t] {
+			return true
+		}
+	}
+	return false
+}
+
+var participantRE = regexp.MustCompile(`(?m)@participant\.\S+ (.*)$`)
 
 // freeUDPAddr returns a free loopback UDP address in 25000-29999: below the
 // ephemeral range and rtpengine's 30000-30099, and off pkg/endpoint's
@@ -69,4 +99,20 @@ func freeUDPAddr(t *testing.T, used map[string]bool) string {
 	}
 	t.Fatal("no free UDP port")
 	return ""
+}
+
+func TestNeedsDUT(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		want      bool
+	}{
+		{"relay to a participant", "%% @participant.UAS bind=127.0.0.1:2\n%% @participant.R type=passthrough target=127.0.0.1:2\n", false},
+		{"relay, attributes reordered", "%% @participant.UAS transport=udp bind=127.0.0.1:2\n%% @participant.R target=127.0.0.1:2 transport=udp type=passthrough\n", false},
+		{"real DUT", "%% @participant.UAS bind=127.0.0.1:2\n%% @participant.DUT target=127.0.0.1:5060 type=passthrough\n", true},
+		{"no passthrough", "%% @participant.UAS bind=127.0.0.1:2\n", false},
+	} {
+		if got := needsDUT([]byte(tc.src)); got != tc.want {
+			t.Errorf("%s: needsDUT = %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }

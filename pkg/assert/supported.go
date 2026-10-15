@@ -14,6 +14,7 @@ var headerOps = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.
 // domain whose subject is free (a header name).
 var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 	types.AssertHeader: {"": headerOps},
+	types.AssertRURI:   {"": headerOps},
 	types.AssertAllow:  {"": {types.AssertContains, types.AssertAbsent}},
 	types.AssertBody: {
 		"type":    {types.AssertEquals, types.AssertContains, types.AssertPresent},

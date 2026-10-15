@@ -1712,3 +1712,18 @@ func TestParseRetransmit(t *testing.T) {
 		})
 	}
 }
+
+func TestParseAssertRURI(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @assert.ruri contains anonymous.invalid
+  %% @assert.ruri sip:uas@example.com
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps[0].Assertions, 2)
+	assert.Equal(t, types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI", Operator: types.AssertContains, Value: "anonymous.invalid"}, td.Steps[0].Assertions[0])
+	assert.Equal(t, types.AssertEquals, td.Steps[0].Assertions[1].Operator)
+	assert.Equal(t, "sip:uas@example.com", td.Steps[0].Assertions[1].Value)
+}

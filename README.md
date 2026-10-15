@@ -400,7 +400,12 @@ UAC->>DUT: INVITE
 DUT->>UAS: INVITE
 %% @assert.header From contains anonymous@anonymous.invalid
 %% @assert.header Privacy contains id
+%% @assert.ruri equals sip:+18005551234@127.0.0.1:15062
 ```
+
+`@assert.ruri` checks the Request-URI of the step's request, with the header
+operators: the receiver's when it is controlled, otherwise the sender's. The
+anonymity hides the From; the Request-URI still addresses the target.
 
 ### Assertion framework
 
@@ -645,6 +650,7 @@ rather than the scenario file.
 | `@timeout` | `5s` | Max wait for this step |
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
 | `@assert.header` | `Contact contains example.com` | Assert on received header |
+| `@assert.ruri` | `contains anonymous.invalid` | Assert on the request's Request-URI (request steps only) |
 | `@sdp.mode` | `delayed` | `early` (default), `delayed` (withhold the offer so it rides a later message) or `none` (withhold it with nothing later to carry it) |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80`, `video declined` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |

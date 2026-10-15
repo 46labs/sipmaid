@@ -39,6 +39,12 @@ type CopyCounter interface {
 	LastRequestCopy(sent bool) RequestCopy
 }
 
+// RequestURIReporter is implemented by endpoints that record the
+// Request-URI of the last request they sent and received (`@assert.ruri`).
+type RequestURIReporter interface {
+	LastRequestURI(sent bool) string
+}
+
 // Endpoint abstracts a SIP endpoint that can send and receive messages.
 // Implementations include Mock (for testing) and Diago (for real SIP).
 type Endpoint interface {
@@ -173,6 +179,7 @@ type Mock struct {
 	negotiatedSDP    []byte // sticky REMOTE-side SDP (see RemoteNegotiatedSDP)
 	localNegSDP      []byte // sticky LOCAL-side SDP (cluster-5 #7 followup)
 	lastReceivedSTIR *types.STIRResult
+	lastURI          [2]string // [received, sent] Request-URI
 	mu               sync.Mutex
 }
 
@@ -384,6 +391,27 @@ func (m *Mock) LastReceivedSTIR() *types.STIRResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.lastReceivedSTIR
+}
+
+// SetLastRequestURI sets the Request-URI LastRequestURI reports.
+func (m *Mock) SetLastRequestURI(sent bool, uri string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastURI[boolIndex(sent)] = uri
+}
+
+// LastRequestURI returns the Request-URI set with SetLastRequestURI.
+func (m *Mock) LastRequestURI(sent bool) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastURI[boolIndex(sent)]
+}
+
+func boolIndex(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // SetLastReceivedSTIR injects a STIR verification result on the mock

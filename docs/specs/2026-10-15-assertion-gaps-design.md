@@ -120,6 +120,10 @@ recording, collectors, SRTP) is traced before this phase is sized.
 
 - Operator support lives in `pkg/assert` with an agreement test, not in
   `validate`: a table copied there would drift from the evaluators.
+- Scenarios in `tests/` whose passthrough target is another participant's
+  bind (a relay that relays nothing) now run in TestScenarios; before, every
+  passthrough scenario was skipped, so `tests/anonymous-from.md` never ran in
+  the suite.
 - `@assert.ruri` is its own domain rather than a `Request-URI` pseudo-header,
   so no reader of the headers map sees a header that was never on the wire.
 - crypto, telephone-event and video check their operator before their input:

@@ -629,6 +629,12 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 		errs = append(errs, checkMultipart(step, i, lineHint)...)
 		errs = append(errs, checkAssertCount(step, i, lineHint)...)
 		errs = append(errs, checkAssertOperators(step, i, lineHint)...)
+		for _, a := range step.Assertions {
+			if a.Domain == types.AssertRURI && step.Type != types.StepTypeSend {
+				errs = append(errs, Error{Line: lineHint, Rule: "assert_ruri_step",
+					Message: fmt.Sprintf("step %d: @assert.ruri applies to a request; a response has no Request-URI", i)})
+			}
+		}
 		// `none` leaves a 2xx's offer unanswered; only an ACK owes that
 		// answer. An INVITE that withholds its offer is `delayed`.
 		if step.SDP != nil && step.SDP.Mode == types.SDPModeNone && !strings.EqualFold(step.Method, "ACK") {

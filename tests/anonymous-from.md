@@ -24,6 +24,7 @@ sequenceDiagram
   UAC->>RELAY: INVITE
   RELAY->>UAS: INVITE
   %% @assert.header From contains "Anonymous" <sip:anonymous@anonymous.invalid>
+  %% @assert.ruri equals sip:relay@127.0.0.1:15062
   %% @assert.header P-Asserted-Identity contains <sip:+15551234567@carrier.example>
   %% @assert.header Privacy contains id
   UAS->>RELAY: 200 OK

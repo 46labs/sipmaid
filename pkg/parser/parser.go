@@ -1024,6 +1024,12 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 		}, true
 	}
 
+	// assert.ruri OP VALUE
+	if rest == "ruri" {
+		op, val := parseAssertOpValue(value)
+		return types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI", Operator: op, Value: val}, true
+	}
+
 	// assert.copies N
 	if rest == "copies" {
 		return types.AssertRule{

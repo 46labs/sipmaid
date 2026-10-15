@@ -304,6 +304,10 @@ func (d *Diago) RequestCopies(key RequestCopy) int {
 	return d.currentCall.requestCopies(key)
 }
 
+// LastRequestURI returns the Request-URI of the last request this endpoint
+// sent (sent=true) or received on the current call.
+func (d *Diago) LastRequestURI(sent bool) string { return d.currentCall.lastRequestURI(sent) }
+
 // LastRequestCopy returns the identity of the last request this endpoint
 // sent (sent=true) or received on the current call.
 func (d *Diago) LastRequestCopy(sent bool) RequestCopy {
@@ -353,7 +357,8 @@ type inviteGate struct {
 	done     chan struct{}
 	status   int
 	err      error
-	observed bool // the response path forwarded a non-2xx final; under inviteFinalsMu
+	observed bool   // the response path forwarded a non-2xx final; under inviteFinalsMu
+	uri      string // the INVITE's Request-URI, which a non-2xx ACK repeats
 }
 
 // retransmitHooks are test seams, nil in production.
@@ -2284,6 +2289,13 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			return gateErr
 		}
 		acked := gate != nil && gate.status >= 300
+		if acked {
+			// sipgo's transaction sent this ACK, with the INVITE's
+			// Request-URI (RFC 3261 §17.1.1.3), not the one built here.
+			c.mu.Lock()
+			c.lastSentURI = gate.uri
+			c.mu.Unlock()
+		}
 		// An ACK leaving this INVITE's 2xx offer unanswered (owed: not a
 		// later UPDATE's). Suppressed by the step, it arms no RTP: this side
 		// never agreed to the offer.
@@ -2436,7 +2448,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	var gate *inviteGate
 	gateKey := inviteFinalKey{callID: id.CallID, cseq: cseqVal}
 	if method == sip.INVITE {
-		gate = &inviteGate{done: make(chan struct{})}
+		gate = &inviteGate{done: make(chan struct{}), uri: req.Recipient.String()}
 		d.inviteFinalsMu.Lock()
 		d.inviteFinals[gateKey] = gate
 		d.inviteFinalsMu.Unlock()
@@ -5170,6 +5182,7 @@ func (d *Diago) captureLastReceivedOn(c *call, callID string, req *sip.Request, 
 	c.lastBody = body
 	if req != nil {
 		c.lastReceivedReq = requestCopyOf(req)
+		c.lastReceivedURI = req.Recipient.String()
 	}
 	c.mu.Unlock()
 	d.registerCall(callID, c)
@@ -5279,6 +5292,7 @@ func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
 	c.lastSentBody = body
 	if req != nil {
 		c.lastSentReq = requestCopyOf(req)
+		c.lastSentURI = req.Recipient.String()
 	}
 	// Sticky LOCAL SDP: latch when the sent body carries an SDP payload.
 	// RFC 4566 §5: SDP MUST begin with `v=0` on its own line — a body

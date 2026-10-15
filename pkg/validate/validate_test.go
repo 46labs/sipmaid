@@ -1277,3 +1277,26 @@ func TestAssertOperatorSingleDiagnostic(t *testing.T) {
 		assert.Len(t, errs, 1, "%s.%s %s: %v", rule.Domain, rule.Subject, rule.Operator, errs)
 	}
 }
+
+// TestAssertRURIStep: @assert.ruri on a response step is refused.
+func TestAssertRURIStep(t *testing.T) {
+	ruri := []types.AssertRule{{Domain: types.AssertRURI, Subject: "Request-URI", Operator: types.AssertContains, Value: "x"}}
+	for _, tc := range []struct {
+		step types.Step
+		want bool
+	}{
+		{types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Assertions: ruri}, false},
+		{types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Assertions: ruri}, true},
+	} {
+		td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: []types.Step{tc.step}}
+		var rules []string
+		for _, e := range Validate(td) {
+			rules = append(rules, e.Rule)
+		}
+		if tc.want {
+			assert.Contains(t, rules, "assert_ruri_step")
+		} else {
+			assert.NotContains(t, rules, "assert_ruri_step")
+		}
+	}
+}
