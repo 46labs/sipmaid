@@ -2,7 +2,8 @@ name: sipmaid-dut
 
 services:
   rtpengine:
-    image: ghcr.io/46labs/rtpengine:latest-14
+    # Pinned by digest: the tag moves.
+    image: ghcr.io/46labs/rtpengine:latest-14@sha256:d7e68edce9103827b6ffd1b977b5c646e342107fae72241ba9c3b1eb62fc4f1c
     network_mode: host
     volumes:
       - ./rtpengine/rtpengine.conf:/etc/rtpengine/rtpengine.conf:ro

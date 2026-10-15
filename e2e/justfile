@@ -1,4 +1,4 @@
-# sipmaid e2e DUT recipes — gitignored, local-only.
+# sipmaid e2e DUT recipes, run locally and by the DUT workflow.
 # Run from the repo root: `just -f e2e/justfile test`
 
 set shell := ["bash", "-cu"]
