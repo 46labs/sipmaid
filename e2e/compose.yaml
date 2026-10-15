@@ -19,9 +19,11 @@ services:
     restart: unless-stopped
 
   opensips:
-    build: ./opensips
+    # 46labs build of OpenSIPS 3.6 at 549bcf0a5c, the commit PEE runs (it
+    # carries the proto_wss TLS-handshake fix). Pinned by digest.
+    image: ghcr.io/46labs/opensips:3.6.9-20261006-549bcf0a5c-b528ace@sha256:5addbe92e5561be082b588d90b1c0de49c6bf94481fe528c5d8160cd125cbee9
     network_mode: host
-    user: "0:0"   # Dockerfile sets USER opensips; we need root for entrypoint and cert dir
+    user: "0:0"   # root for the entrypoint and cert dir
     depends_on:
       rtpengine:
         condition: service_healthy
@@ -29,13 +31,14 @@ services:
       - ./opensips/opensips.cfg:/etc/opensips/opensips.cfg:ro
       - ./opensips/routes.cfg:/etc/opensips/routes.cfg:ro
       - ./opensips/entrypoint.sh:/entrypoint.sh:ro
+      - ./opensips/healthcheck.py:/healthcheck.py:ro
       - opensips-certs:/etc/opensips/certs
     entrypoint: ["/entrypoint.sh"]
     # OPTIONS over UDP plus a listen-state check on the wss socket, so --wait
     # does not pass with proto_wss missing from the build. A connect probe
     # would make proto_wss log a failed TLS accept every interval.
     healthcheck:
-      test: ["CMD-SHELL", "sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null 2>&1 && ss -lnt | grep -q ':5063 '"]
+      test: ["CMD-SHELL", "python3 /healthcheck.py 5060 && ss -lnt | grep -q ':5063 '"]
       interval: 2s
       timeout: 1s
       retries: 15
@@ -47,7 +50,7 @@ services:
   # and sits behind a profile so `up -d` and the smoke suite never start it.
   # Bring it up with: docker compose -f e2e/compose.yaml --profile resilience up -d --wait
   opensips-recycle:
-    build: ./opensips
+    image: ghcr.io/46labs/opensips:3.6.9-20261006-549bcf0a5c-b528ace@sha256:5addbe92e5561be082b588d90b1c0de49c6bf94481fe528c5d8160cd125cbee9
     profiles: ["resilience"]
     network_mode: host
     user: "0:0"
@@ -65,10 +68,11 @@ services:
       - ./opensips/opensips-recycle.cfg:/etc/opensips/opensips.cfg:ro
       - ./opensips/routes.cfg:/etc/opensips/routes.cfg:ro
       - ./opensips/entrypoint.sh:/entrypoint.sh:ro
+      - ./opensips/healthcheck.py:/healthcheck.py:ro
       - opensips-certs:/etc/opensips/certs
     entrypoint: ["/entrypoint.sh"]
     healthcheck:
-      test: ["CMD-SHELL", "sipsak -s sip:healthcheck@127.0.0.1:5070 >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "python3 /healthcheck.py 5070"]
       interval: 2s
       timeout: 1s
       retries: 15

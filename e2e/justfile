@@ -15,8 +15,7 @@ default:
 test pattern='':
     @docker compose -f e2e/compose.yaml ps --status running --quiet \
         | grep -q . || docker compose -f e2e/compose.yaml up -d --wait
-    @docker compose -f e2e/compose.yaml exec -T opensips \
-        sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null \
+    @docker compose -f e2e/compose.yaml exec -T opensips python3 /healthcheck.py 5060 \
         || (echo "DUT not responding" && exit 1)
     go build -o e2e/.sipmaid ./cmd/sipmaid
     @if [ -z "{{pattern}}" ]; then \
@@ -31,8 +30,7 @@ test pattern='':
 bench pattern='':
     @docker compose -f e2e/compose.yaml ps --status running --quiet \
         | grep -q . || docker compose -f e2e/compose.yaml up -d --wait
-    @docker compose -f e2e/compose.yaml exec -T opensips \
-        sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null \
+    @docker compose -f e2e/compose.yaml exec -T opensips python3 /healthcheck.py 5060 \
         || (echo "DUT not responding" && exit 1)
     go build -o e2e/.sipmaid ./cmd/sipmaid
     @if [ -z "{{pattern}}" ]; then \
@@ -46,8 +44,7 @@ bench pattern='':
 long pattern='':
     @docker compose -f e2e/compose.yaml ps --status running --quiet \
         | grep -q . || docker compose -f e2e/compose.yaml up -d --wait
-    @docker compose -f e2e/compose.yaml exec -T opensips \
-        sipsak -s sip:healthcheck@127.0.0.1:5060 >/dev/null \
+    @docker compose -f e2e/compose.yaml exec -T opensips python3 /healthcheck.py 5060 \
         || (echo "DUT not responding" && exit 1)
     go build -o e2e/.sipmaid ./cmd/sipmaid
     @if [ -z "{{pattern}}" ]; then \
@@ -61,8 +58,7 @@ long pattern='':
 # a compose profile so it never starts for the smoke suite.
 resilience pattern='':
     docker compose -f e2e/compose.yaml --profile resilience up -d --wait
-    @docker compose -f e2e/compose.yaml exec -T opensips-recycle \
-        sipsak -s sip:healthcheck@127.0.0.1:5070 >/dev/null \
+    @docker compose -f e2e/compose.yaml exec -T opensips-recycle python3 /healthcheck.py 5070 \
         || (echo "recycle DUT not responding" && exit 1)
     go build -o e2e/.sipmaid ./cmd/sipmaid
     @if [ -z "{{pattern}}" ]; then \
@@ -82,7 +78,7 @@ down:
 logs:
     docker compose -f e2e/compose.yaml logs -f
 
-# Force-rebuild opensips image (cert iteration, sipsak change, etc.)
-rebuild:
-    docker compose -f e2e/compose.yaml build --no-cache opensips
-    docker compose -f e2e/compose.yaml up -d --wait
+# Recreate the DUT, e.g. after a config change (a plain restart can leave
+# opensips stopped)
+recreate:
+    docker compose -f e2e/compose.yaml up -d --wait --force-recreate
