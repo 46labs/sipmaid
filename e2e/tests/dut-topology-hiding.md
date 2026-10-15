@@ -19,10 +19,14 @@ sequenceDiagram
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
   %% @assert.header Via contains :5060
+  %% @assert.header Via count 1
+  %% @assert.header Record-Route count 0
   %% @assert.header Contact contains did=
   %% @assert.header Call-ID matches SIPMAID_*
   UAS->>DUT: 200 OK
   DUT->>UAC: 200 OK
+  %% @assert.header Via count 1
+  %% @assert.header Record-Route count 0
   UAC->>DUT: ACK
   DUT->>UAS: ACK
 

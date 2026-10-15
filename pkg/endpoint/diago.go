@@ -36,6 +36,7 @@ import (
 	"github.com/pion/srtp/v3"
 	"golang.org/x/sync/singleflight"
 
+	assertpkg "github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/capture"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 
@@ -5182,19 +5183,16 @@ func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
 // currentCall fallback cannot store the headers on, and re-bind the stale
 // Call-ID to, whatever scenario is now current.
 func (d *Diago) captureLastReceivedOn(c *call, callID string, req *sip.Request, res *sip.Response) {
-	hdrs := make(map[string]string)
+	var hdrs map[string]string
 	var body []byte
 	if res != nil {
-		for _, h := range res.Headers() {
-			hdrs[h.Name()] = h.Value()
-		}
-		body = res.Body()
+		hdrs, body = messageHeaders(res.Headers()), res.Body()
 	}
 	if req != nil {
-		for _, h := range req.Headers() {
-			hdrs[h.Name()] = h.Value()
-		}
-		body = req.Body()
+		hdrs, body = messageHeaders(req.Headers()), req.Body()
+	}
+	if hdrs == nil {
+		hdrs = map[string]string{}
 	}
 	c.mu.Lock()
 	c.lastHeaders = hdrs
@@ -5289,21 +5287,16 @@ func cloneTLSStatePtr(s *tls.ConnectionState) *tls.ConnectionState {
 // captureLastSent extracts all headers and body from a sent SIP message
 // for assertion evaluation.
 func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
-	hdrs := make(map[string]string)
+	var hdrs map[string]string
 	var body []byte
-
 	if res != nil {
-		for _, h := range res.Headers() {
-			hdrs[h.Name()] = h.Value()
-		}
-		body = res.Body()
+		hdrs, body = messageHeaders(res.Headers()), res.Body()
 	}
-
 	if req != nil {
-		for _, h := range req.Headers() {
-			hdrs[h.Name()] = h.Value()
-		}
-		body = req.Body()
+		hdrs, body = messageHeaders(req.Headers()), req.Body()
+	}
+	if hdrs == nil {
+		hdrs = map[string]string{}
 	}
 
 	c.mu.Lock()
@@ -5319,7 +5312,8 @@ func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
 	// (ACK with no body, in-dialog REFER, etc.) leave the field
 	// unchanged so downstream inspection (e.g. rtcp_mux_negotiated)
 	// keeps seeing the actual O/A body.
-	if sdp := sdpFromBody(hdrs["Content-Type"], body); len(sdp) > 0 {
+	ct, _ := assertpkg.HeaderValue(hdrs, "Content-Type")
+	if sdp := sdpFromBody(ct, body); len(sdp) > 0 {
 		owner := inboundReq{}
 		if req != nil && req.Method == sip.INVITE {
 			owner = sentOfferKey(req)

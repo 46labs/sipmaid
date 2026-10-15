@@ -425,6 +425,17 @@ otherwise the whole value is compared with `equals`, as in
 subject does not take (rule `assert_operator`), so a misspelled one such as
 `not_contains` fails before the run.
 
+Header names match in any case. A list header (Via, Route, Record-Route,
+Contact, History-Info, …) that appears more than once, in separate rows or
+as a comma list, reads as one value joined by `, ` in message order (RFC
+3261 §7.3.1); any other header's repeated rows join with a newline. `count`
+gives the number of values, counting rows for a non-list header:
+
+```
+%% @assert.header Record-Route count 2
+%% @assert.header Via count 1
+```
+
 ### Media collectors
 
 Per-participant RTP/RTCP observation during media phases:

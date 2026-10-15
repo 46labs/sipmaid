@@ -1,0 +1,199 @@
+# Teams cert gaps
+
+Status: Draft, 2026-10-15. Follows v0.1.47 (sipmaid #37, #38).
+
+## Goal
+
+Let the PEE Teams Direct Routing cert scenarios (`pee/e2e/sip/tests/cert-*`,
+written against `~/SBC_Certification_Test_Plan.md`) assert what the test plan
+requires, exactly, instead of an approximation that passes without proving it.
+The plan's section 5 lists 26 cross-cutting checks; this spec closes the ones
+sipmaid cannot express today.
+
+First the gaps that weaken the 22 certs that already run (G1-G4), then the
+ones that keep pending certs from running (G5-G8).
+
+## Constraints
+
+- sipmaid only. PEE scenarios follow the tag.
+- Every new assertion fails when its property does not hold: each gets a
+  negative check (break the property, watch the scenario fail).
+- No `time.Sleep` in tests; table-driven Go tests.
+- The operator table in `pkg/assert/supported.go` stays the single source of
+  what each subject accepts.
+
+## Design
+
+### G1. Repeated headers
+
+A captured message keeps one value per header name, the last one seen
+(`hdrs[h.Name()] = h.Value()`), so an assertion on `Record-Route`,
+`History-Info` or `Via` reads the bottom entry. Lookup is case-sensitive, so
+`@assert.header X-MS-SBC present` misses a DUT that sends `x-ms-sbc:`.
+
+- Captured headers combine repeated rows in message order. A header whose
+  grammar is a comma list (RFC 3261 §20 and the extensions that define one:
+  History-Info, P-Asserted-Identity, Path, Reason, …) joins with `, `, which
+  §7.3.1 defines as equivalent. Any other header joins its rows with a
+  newline, since a comma can be part of its value (Date, and the Digest auth
+  headers §7.3.1 exempts). sipgo already splits Via, Contact, Route and
+  Record-Route into one header object per value; other headers arrive one
+  object per row.
+- Header names match case-insensitively in the evaluator; capture keeps the
+  first spelling seen, so direct lookups such as `headers["Content-Type"]`
+  keep working. Compact forms expand at capture (`m` is
+  Contact, `v` Via, `f` From, `t` To, `i` Call-ID, `l` Content-Length,
+  `c` Content-Type, `k` Supported, `s` Subject, `o` Event, `r` Refer-To,
+  `u` Allow-Events, `x` Session-Expires, `b` Referred-By).
+- `@assert.header NAME count N`: the number of values. A list header splits
+  on commas outside quotes and angle brackets; any other header counts its
+  rows. An absent header counts 0.
+  `count` is not a Request-URI operator.
+- Negative cases: a second row of the same name, a header sent in another
+  case, a compact name, a quoted display name with a comma, a wrong count.
+
+### G2. Header URI parts
+
+The plan checks the parts of a header's URI: the Contact host is the SBC
+FQDN, only the first Contact's host counts, no Record-Route carries an IP,
+Record-Route matches Contact.
+
+- A header subject takes an optional value selector and part:
+  `NAME[SEL].PART`. `SEL` is a 1-based index or `*` (every value); with no
+  selector it is `1`. `PART` is `uri` (the whole URI), `scheme`, `user`,
+  `host`, `port`, `hosttype` (`fqdn`, `ipv4` or `ipv6`), `display`, or
+  `param.NAME` for a URI parameter.
+  - `@assert.header Contact.host equals sbc.example.com`
+  - `@assert.header Record-Route[*].hosttype equals fqdn`
+- `[*]` passes when every value passes, and on a header with no values: the
+  plan's Record-Route rule applies only when Record-Route is present.
+  Presence is its own assertion (`present`, `count`).
+- `[N]` beyond the last value fails. A `param.NAME` the URI lacks fails
+  every operator but `absent`. URI parameter names match case-insensitively
+  (RFC 3261 §19.1.4). A value that does not parse fails the assertion, under
+  `[*]` too.
+- A value may reference a part of the same message: `{msg.NAME[SEL].PART}`,
+  resolved at evaluation. `@assert.header Record-Route[*].host equals
+  {msg.Contact.host}`.
+- Values parse with sipgo's `ParseAddressValue`.
+- `{msg.…}` resolves before any domain evaluates, so a TLS or Request-URI
+  assertion can use it too.
+- Negative cases: absent Record-Route, `[N]` out of range, one bad value
+  under `[*]`, an unparseable value, IPv4 and IPv6 literals.
+
+### G3. Assertions on every received message
+
+The plan requires Contact rules on every SBC request and response, and
+X-MS-SBC on every OPTIONS and INVITE. Per-step assertions miss any step the
+author forgets to annotate.
+
+- `%% @assert.every [at=PARTICIPANT] FILTER header ...` or `ruri ...`, in the
+  header before the first step; the rules live on `TestDefinition`.
+  `FILTER` is a comma list, any term matching: a method (case-insensitive),
+  a status code, a class `1xx` to `6xx`, `requests` or `responses`. `at=`
+  limits it to messages one controlled participant received, such as the
+  Teams-side leg for "inbound to Microsoft".
+  - `%% @assert.every INVITE header X-MS-SBC format ^46labs/PEE/`
+  - `%% @assert.every OPTIONS header X-MS-SBC format ^46labs/PEE/`
+  - `%% @assert.every requests,1xx,2xx header Contact.host equals {sbc_fqdn}`
+- Evaluated after the last step against every message a controlled endpoint
+  received that matches the filter. A retransmission is byte-identical to a
+  message already checked. Each failing message is reported with its method
+  or status and its position in that endpoint's log.
+- No matching message fails the rule, so a rule per method requires each
+  method: two rules for "OPTIONS and INVITE", not one union.
+- Negative cases: zero matches, one failing message among passing ones, a
+  missing OPTIONS with the INVITE present, `at=` naming the other leg.
+- The message log keeps each received message's captured headers and
+  Request-URI only when the test declares an `@assert.every`, so benchmarks
+  pay nothing.
+
+### G4. TLS certificate names
+
+The plan requires the Contact FQDN to match the CN or a SAN of the
+certificate the SBC presents, wildcards per RFC 2818 / RFC 6125.
+
+- `@assert.tls.cert_valid_for equals HOST`: `HOST` matches a DNS SAN of the
+  peer certificate, or its CN, with the single-label wildcard rule.
+  `x509.Certificate.VerifyHostname` does the SAN match; it ignores CN, so CN
+  goes through the same call on a copy of the certificate whose only DNS
+  name is the CN. An IP `HOST` fails: the plan wants an IP in Contact to
+  fail cleanly. `HOST` is usually `{msg.Contact.host}`.
+- `@assert.tls.cert_names contains NAME`: one of the certificate's CN and DNS
+  SANs equals `NAME`.
+- The SBC presents a certificate in both directions: as server when sipmaid
+  dials it, and as client when it dials sipmaid. sipmaid's TLS server
+  requests a client certificate (`tls.RequestClientCert`, unverified, so
+  tests without one still connect).
+- The state is the one of the connection the step's message used. Today it
+  is endpoint-wide (`lastReceivedTLSState`, `lastSentTLSState`); this phase
+  binds it to the message.
+- Negative cases: CN-only certificate, exact SAN, one-label wildcard, a
+  wildcard spanning two labels, a certificate for another name, no peer
+  certificate, an IP host.
+
+### G5. SDES key format
+
+`@assert.sdp crypto` checks only the suite name.
+
+- `@assert.sdp.crypto format rfc4568`: every `a=crypto` line has a numeric
+  tag, a known suite and `inline:` key params whose base64 decodes to that
+  suite's key‖salt length (30 bytes for AES_CM_128_HMAC_SHA1_80/32, 46 for
+  AES_256_CM_HMAC_SHA1_80/32, 28 for AEAD_AES_128_GCM, 44 for
+  AEAD_AES_256_GCM), with an optional lifetime (`2^n` or decimal) and
+  `MKI:length` (RFC 4568 §6.1, §9.2; RFC 6188; RFC 7714). No `a=crypto`
+  line fails.
+- `format rfc4568 lifetime` also requires the lifetime the plan's §13.2
+  shape carries. The suite itself stays `@assert.sdp.crypto contains
+  AES_CM_128_HMAC_SHA1_80`.
+- Negative cases: no crypto line, a bad second line, invalid base64, valid
+  base64 of the wrong length, a malformed or missing lifetime, a malformed
+  MKI.
+
+### G6-G8, designed before their phase
+
+- **G6. Participant without RTCP** (`rtcp=off`), for the trunk that sends no
+  RTCP in 11365-11368.
+- **G7. SRTP on the wire**: packets are encrypted with the negotiated keys,
+  and SRTCP counted (`srtcp_present`), for the "SRTP secure" check and
+  "SRTCP continues during hold" (11411-11416). The RTP observers see parsed
+  packets after decryption, so this needs the raw datagrams.
+- **G8. Audio at connect**: audio arrives within a bound after the answer,
+  for "no clipping at connect" and 11610. A new check: `no_clipping` means
+  sample saturation, not late audio.
+- **G9. Requests over a window**: requests the DUT sends on its own (OPTIONS
+  to each datacenter), their count and spacing per target, and peer-up
+  behavior, for 11111. "No call load-balancing across datacenters" is an
+  INVITE-distribution check in the same phase.
+
+## Out of scope
+
+- PEE: activating the certs whose blockers are now closed, DUT configs
+  (multi-datacenter, rtpengine transcoding), and the SBC defects behind
+  11540 and 11580.
+- Conference escalation (11910-11950) and media bypass (ICE lite, ICE
+  restart).
+
+## Phases
+
+1. G1: combined repeated headers, case-insensitive and compact names,
+   `count`.
+2. G2: header URI parts and `{msg.…}` references.
+3. G3: `@assert.every`.
+4. G4: TLS certificate names.
+5. G5: SDES key format.
+6. G6 to G9, each its own phase in that order, with its design added here
+   first.
+
+## Decisions
+
+- Repeated headers combine rather than keep a list: RFC 3261 §7.3.1 makes
+  the comma-joined form equivalent for list headers, and every existing
+  operator keeps working on it. Non-list headers keep row boundaries with a
+  newline, which an unfolded header value cannot contain.
+- Report cells escape `|` and line breaks: an SDES `inline:…|2^31` value
+  already broke the assertion table.
+- `@assert.every` reads the message log, not step contexts, so unscripted
+  messages are checked too.
+- `{msg.…}` is namespaced so it cannot collide with a scenario variable;
+  unknown `{…}` keys already survive substitution.

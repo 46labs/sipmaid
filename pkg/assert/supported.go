@@ -8,13 +8,16 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-var headerOps = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}
+var (
+	ruriOps   = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}
+	headerOps = append(slices.Clone(ruriOps), types.AssertCount)
+)
 
 // supportedOps lists the operators each domain and subject evaluates; an
 // empty subject key covers a free subject (a header name).
 var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 	types.AssertHeader: {"": headerOps},
-	types.AssertRURI:   {"": headerOps},
+	types.AssertRURI:   {"": ruriOps},
 	types.AssertAllow:  {"": {types.AssertContains, types.AssertAbsent}},
 	types.AssertBody: {
 		"type":    {types.AssertEquals, types.AssertContains, types.AssertPresent},

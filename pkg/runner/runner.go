@@ -245,19 +245,19 @@ func (r *Runner) Run(ctx context.Context) Result {
 				case types.AssertAllow:
 					allow := ""
 					if headers != nil {
-						allow = headers["Allow"]
+						allow = headerValue(headers, "Allow")
 					}
 					ar = assertpkg.EvaluateAllow(rule, allow)
 				case types.AssertSDP:
 					ct := ""
 					if headers != nil {
-						ct = headers["Content-Type"]
+						ct = headerValue(headers, "Content-Type")
 					}
 					ar = assertpkg.EvaluateSDPIn(rule, ct, body)
 				case types.AssertBody:
 					contentType := ""
 					if headers != nil {
-						contentType = headers["Content-Type"]
+						contentType = headerValue(headers, "Content-Type")
 					}
 					ar = assertpkg.EvaluateBody(rule, contentType, string(body))
 				case types.AssertTLS:
@@ -1592,10 +1592,8 @@ func isG711(codec string) bool {
 
 // headerValue reads a header from a possibly-nil header map.
 func headerValue(headers map[string]string, name string) string {
-	if headers == nil {
-		return ""
-	}
-	return headers[name]
+	v, _ := assertpkg.HeaderValue(headers, name)
+	return v
 }
 
 // getAssertionContext returns the headers and body to evaluate assertions
@@ -1772,9 +1770,9 @@ func (r *Runner) getSTIRResult(step types.Step) *types.STIRResult {
 		// pattern as getAssertionContext above.
 		cseqHeader := ""
 		if recv, ok := r.endpoints[step.To]; ok {
-			cseqHeader = recv.LastReceivedHeaders()["CSeq"]
+			cseqHeader = headerValue(recv.LastReceivedHeaders(), "CSeq")
 		} else if sender, ok := r.endpoints[step.From]; ok {
-			cseqHeader = sender.LastSentHeaders()["CSeq"]
+			cseqHeader = headerValue(sender.LastSentHeaders(), "CSeq")
 		}
 		if cseqMethod(cseqHeader) != "INVITE" {
 			return nil

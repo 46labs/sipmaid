@@ -26,6 +26,11 @@ func chooseFence(content string) string {
 	return strings.Repeat("`", n)
 }
 
+// cell keeps a value inside its markdown table cell and renders it as
+// written: the pipe and the backslash become entities, so no backslash can
+// escape what follows it.
+var cell = strings.NewReplacer(`\`, "&#92;", "|", "&#124;", "\r\n", "<br>", "\n", "<br>").Replace
+
 func RenderFunctional(r FunctionalResult) string {
 	var b strings.Builder
 
@@ -62,7 +67,7 @@ func RenderFunctional(r FunctionalResult) string {
 		if !s.Passed {
 			result = fmt.Sprintf("FAIL: %s", s.Error)
 		}
-		fmt.Fprintf(&b, "| %d | %s | %s | %s | %s |\n", s.Index, s.Dialog, s.Label, s.Duration, result)
+		fmt.Fprintf(&b, "| %d | %s | %s | %s | %s |\n", s.Index, cell(s.Dialog), cell(s.Label), s.Duration, cell(result))
 	}
 
 	if len(r.Assertions) > 0 {
@@ -76,7 +81,7 @@ func RenderFunctional(r FunctionalResult) string {
 			}
 			expected := fmt.Sprintf("%s %s %s", a.Result.Rule.Subject, a.Result.Rule.Operator, a.Result.Rule.Value)
 			fmt.Fprintf(&b, "| %d | %s | %s | %s | %s | %s |\n",
-				a.StepIndex, a.Dialog, a.Result.Rule.Domain, expected, a.Result.Actual, result)
+				a.StepIndex, cell(a.Dialog), a.Result.Rule.Domain, cell(expected), cell(a.Result.Actual), cell(result))
 		}
 	}
 
@@ -94,7 +99,7 @@ func RenderFunctional(r FunctionalResult) string {
 				ssrc = "yes"
 			}
 			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %.2f |\n",
-				m.Dialog, m.Participants, m.Duration, bidir, ssrc, m.SRTP, m.Codec, m.AudioScore)
+				cell(m.Dialog), cell(m.Participants), m.Duration, bidir, ssrc, cell(m.SRTP), cell(m.Codec), m.AudioScore)
 		}
 	}
 
@@ -103,7 +108,7 @@ func RenderFunctional(r FunctionalResult) string {
 		b.WriteString("| Dialog | Transitions |\n")
 		b.WriteString("|--------|------------|\n")
 		for _, dt := range r.DialogTransitions {
-			fmt.Fprintf(&b, "| %s | %s |\n", dt.Name, dt.Transitions)
+			fmt.Fprintf(&b, "| %s | %s |\n", cell(dt.Name), cell(dt.Transitions))
 		}
 	}
 
