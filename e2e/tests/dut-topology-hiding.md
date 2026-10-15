@@ -22,6 +22,10 @@ sequenceDiagram
   %% @assert.header Via count 1
   %% @assert.header Record-Route count 0
   %% @assert.header Contact contains did=
+  %% @assert.header Contact.uriparam.did present
+  %% @assert.header Contact[*].hosttype equals ipv4
+  %% @assert.header Via.port equals 5060
+  %% @assert.header Via.param.branch format ^z9hG4bK
   %% @assert.header Call-ID matches SIPMAID_*
   UAS->>DUT: 200 OK
   DUT->>UAC: 200 OK

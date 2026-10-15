@@ -61,23 +61,41 @@ Record-Route matches Contact.
 - A header subject takes an optional value selector and part:
   `NAME[SEL].PART`. `SEL` is a 1-based index or `*` (every value); with no
   selector it is `1`. `PART` is `uri` (the whole URI), `scheme`, `user`,
-  `host`, `port`, `hosttype` (`fqdn`, `ipv4` or `ipv6`), `display`, or
-  `param.NAME` for a URI parameter.
+  `host`, `port`, `hosttype` (`fqdn`, `ipv4` or `ipv6`), `display`,
+  `param.NAME` for a header parameter (`;tag=`, `;index=`, `;expires=`) or
+  `uriparam.NAME` for a URI parameter. `NAME[SEL]` alone is the whole value.
+  Without a selector a dot starts a part, and an unknown part fails
+  validate: reading `Contact.hostype` as a header name would make a
+  misspelled `absent` pass. A header name with a dot (legal in a token)
+  takes a selector, `X-A.B[1]`, and `X-A.B[*] count N` counts it. A
+  `NAME.PART` subject on a message that also carries a header literally
+  named `NAME.PART` fails as ambiguous. Parameter names are RFC 3261 tokens.
   - `@assert.header Contact.host equals sbc.example.com`
   - `@assert.header Record-Route[*].hosttype equals fqdn`
 - `[*]` passes when every value passes, and on a header with no values: the
   plan's Record-Route rule applies only when Record-Route is present.
   Presence is its own assertion (`present`, `count`).
-- `[N]` beyond the last value fails. A `param.NAME` the URI lacks fails
-  every operator but `absent`. URI parameter names match case-insensitively
+- `[N]` beyond the last value fails. A part the value lacks (a parameter,
+  or an omitted user, port, display name or host) fails every operator but
+  `absent`; a `{msg.…}` reference to one fails. Parameter names match case-insensitively
   (RFC 3261 §19.1.4). A value that does not parse fails the assertion, under
-  `[*]` too.
+  `[*]` too. `count` reads a header, not a part.
+- `@assert.ruri.PART` takes the same parts on the Request-URI, parsed as an
+  addr-spec (`sip.ParseUri`), so `;user=phone` is a URI parameter there:
+  `@assert.ruri.user format ^\+1` and `@assert.ruri.uriparam.user equals
+  phone` are the plan's §12.2.1.2 and §12.9 checks.
 - A value may reference a part of the same message: `{msg.NAME[SEL].PART}`,
   resolved at evaluation. `@assert.header Record-Route[*].host equals
   {msg.Contact.host}`.
-- Values parse with sipgo's `ParseAddressValue`.
+- Values parse with sipgo's `ParseAddressValue`, Via with sipgo's Via
+  parser (`scheme` is the transport there).
 - `{msg.…}` resolves before any domain evaluates, so a TLS or Request-URI
   assertion can use it too.
+- `validate` rejects a malformed subject (`assert_header_subject`), a
+  `{msg.…}` reference that names `[*]` or a malformed subject
+  (`assert_msg_ref`), and any assertion annotation the parser cannot parse
+  or that comes before the first step (`assert_unplaced`). Before, the last
+  two were parse warnings and the assertion vanished, so a typo passed.
 - Negative cases: absent Record-Route, `[N]` out of range, one bad value
   under `[*]`, an unparseable value, IPv4 and IPv6 literals.
 
@@ -156,8 +174,12 @@ certificate the SBC presents, wildcards per RFC 2818 / RFC 6125.
   RTCP in 11365-11368.
 - **G7. SRTP on the wire**: packets are encrypted with the negotiated keys,
   and SRTCP counted (`srtcp_present`), for the "SRTP secure" check and
-  "SRTCP continues during hold" (11411-11416). The RTP observers see parsed
-  packets after decryption, so this needs the raw datagrams.
+  "SRTCP continues during hold" (11411-11416). diago authenticates and
+  decrypts every SRTP packet before an observer sees it, returning pion's
+  `srtp.ErrFailedToVerifyAuthTag` through `%w` for one that fails, so a
+  plaintext or wrong-key packet is countable with `errors.Is`. pion's
+  `DecryptRTCP` returns no data on failure, so RTCP that reaches the
+  handlers on an SRTP session was authenticated SRTCP.
 - **G8. Audio at connect**: audio arrives within a bound after the answer,
   for "no clipping at connect" and 11610. A new check: `no_clipping` means
   sample saturation, not late audio.
@@ -176,14 +198,24 @@ certificate the SBC presents, wildcards per RFC 2818 / RFC 6125.
 
 ## Phases
 
+Ordered by how many cert-plan tests each unblocks, after the two that make
+the running certs exact:
+
 1. G1: combined repeated headers, case-insensitive and compact names,
    `count`.
-2. G2: header URI parts and `{msg.…}` references.
-3. G3: `@assert.every`.
-4. G4: TLS certificate names.
-5. G5: SDES key format.
-6. G6 to G9, each its own phase in that order, with its design added here
-   first.
+2. G2: header URI parts and `{msg.…}` references; unplaced assertions fail
+   validate.
+3. G7: SRTP on the wire and SRTCP (the hold family 11411-11416, and §5.8 on
+   every media cert).
+4. G6: participant without RTCP (11365-11368).
+5. G8: audio at connect (11610).
+6. G3: `@assert.every` (11320, 11121).
+7. G4: TLS certificate names (11320).
+8. G5: SDES key format.
+9. G9: requests over a window (11111, also blocked on a three-datacenter
+   DUT in PEE).
+10. Simplicity pass over the branch: duplication, complexity, stdlib over
+    hand-rolled code, comments cut.
 
 ## Decisions
 
@@ -197,3 +229,8 @@ certificate the SBC presents, wildcards per RFC 2818 / RFC 6125.
   messages are checked too.
 - `{msg.…}` is namespaced so it cannot collide with a scenario variable;
   unknown `{…}` keys already survive substitution.
+- `[*]` passes with no values (universal quantification) rather than
+  failing: the plan's Record-Route rule is conditional on presence, and
+  header assertions have no OR. A required header pairs it with `present`.
+- An unplaced assertion is a validate error, not a warning: a misspelled
+  annotation used to drop the check and pass.

@@ -83,3 +83,14 @@ func TestConcurrentAccess(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestResolveLeavesMsgNamespace: {msg.…} belongs to the assertion's message,
+// so a variable of that name does not replace it.
+func TestResolveLeavesMsgNamespace(t *testing.T) {
+	v := New()
+	v.Set("msg.Contact.host", "setup")
+	v.Set("host", "h")
+	if got := v.Resolve("{msg.Contact.host} {host}"); got != "{msg.Contact.host} h" {
+		t.Errorf("Resolve = %q", got)
+	}
+}

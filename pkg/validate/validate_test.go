@@ -1304,6 +1304,51 @@ func TestAssertRURIStep(t *testing.T) {
 	}
 }
 
+// TestUnplacedAssertions: every assertion the parser could not place is an
+// error, not a warning that leaves the step unchecked.
+func TestUnplacedAssertions(t *testing.T) {
+	td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}}, Unplaced: []string{"a", "b"}}
+	var n int
+	for _, e := range Validate(td) {
+		if e.Rule == "assert_unplaced" {
+			n++
+		}
+	}
+	assert.Equal(t, 2, n)
+}
+
+// TestHeaderSubjectRules: a malformed NAME[SEL].PART subject and a {msg.…}
+// reference that cannot resolve fail validate; well-formed ones pass.
+func TestHeaderSubjectRules(t *testing.T) {
+	for _, tc := range []struct {
+		rule types.AssertRule
+		want string
+	}{
+		{types.AssertRule{Domain: types.AssertHeader, Subject: "Record-Route[*].host", Operator: types.AssertEquals, Value: "{msg.Contact.host}"}, ""},
+		{types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI.user", Operator: types.AssertFormat, Value: `^\+`}, ""},
+		{types.AssertRule{Domain: types.AssertHeader, Subject: "Contact[1].nope", Operator: types.AssertPresent}, "assert_header_subject"},
+		{types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI[0]", Operator: types.AssertPresent}, "assert_header_subject"},
+		{types.AssertRule{Domain: types.AssertHeader, Subject: "Contact.host", Operator: types.AssertEquals, Value: "{msg.Record-Route[*].host}"}, "assert_msg_ref"},
+		{types.AssertRule{Domain: types.AssertTLS, Subject: "sni", Operator: types.AssertEquals, Value: "{msg.Contact[x].host}"}, "assert_msg_ref"},
+		{types.AssertRule{Domain: types.AssertHeader, Subject: "Contact[*].host", Operator: types.AssertCount, Value: "1"}, "assert_operator"},
+		{types.AssertRule{Domain: types.AssertHeader, Subject: "Diversion[*].host", Operator: types.AssertFormat, Value: "["}, "assert_pattern"},
+		{types.AssertRule{Domain: types.AssertHeader, Subject: "Contact.user", Operator: types.AssertFormat, Value: `^\+1[0-9]{10}$`}, ""},
+		{types.AssertRule{Domain: types.AssertHeader, Subject: "Contact.host", Operator: types.AssertFormat, Value: "^{sbc}$"}, ""},
+	} {
+		step := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Assertions: []types.AssertRule{tc.rule}}
+		td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC", Transport: "tls"}, {Name: "UAS", Transport: "tls"}}, Steps: []types.Step{step}}
+		var rules []string
+		for _, e := range Validate(td) {
+			rules = append(rules, e.Rule)
+		}
+		if tc.want == "" {
+			assert.Empty(t, rules, "%+v", tc.rule)
+		} else {
+			assert.Contains(t, rules, tc.want, "%+v", tc.rule)
+		}
+	}
+}
+
 // TestMediaChecksAreEvaluated: every media check validate accepts is one the
 // evaluator implements.
 func TestMediaChecksAreEvaluated(t *testing.T) {

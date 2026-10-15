@@ -239,35 +239,41 @@ func (r *Runner) Run(ctx context.Context) Result {
 
 			for _, rule := range resolvedStep.Assertions {
 				var ar assertpkg.Result
-				switch rule.Domain {
-				case types.AssertHeader:
+				value, refErr := assertpkg.ResolveMessageRefs(rule.Value, headers)
+				if refErr == nil {
+					rule.Value = value
+				}
+				switch {
+				case refErr != nil:
+					ar = assertpkg.Result{Rule: rule, Error: refErr.Error()}
+				case rule.Domain == types.AssertHeader:
 					ar = assertpkg.EvaluateHeader(rule, headers)
-				case types.AssertAllow:
+				case rule.Domain == types.AssertAllow:
 					allow := ""
 					if headers != nil {
 						allow = headerValue(headers, "Allow")
 					}
 					ar = assertpkg.EvaluateAllow(rule, allow)
-				case types.AssertSDP:
+				case rule.Domain == types.AssertSDP:
 					ct := ""
 					if headers != nil {
 						ct = headerValue(headers, "Content-Type")
 					}
 					ar = assertpkg.EvaluateSDPIn(rule, ct, body)
-				case types.AssertBody:
+				case rule.Domain == types.AssertBody:
 					contentType := ""
 					if headers != nil {
 						contentType = headerValue(headers, "Content-Type")
 					}
 					ar = assertpkg.EvaluateBody(rule, contentType, string(body))
-				case types.AssertTLS:
+				case rule.Domain == types.AssertTLS:
 					tc := r.getTransportContext(step)
 					ar = assertpkg.EvaluateTLS(rule, tc.TLS)
-				case types.AssertIdentity:
+				case rule.Domain == types.AssertIdentity:
 					ar = assertpkg.EvaluateIdentity(rule, r.getSTIRResult(step))
-				case types.AssertRURI:
+				case rule.Domain == types.AssertRURI:
 					ar = r.evaluateRURI(step, rule)
-				case types.AssertCopies:
+				case rule.Domain == types.AssertCopies:
 					// Counted after the last step: a copy a DUT forwards
 					// can land after the step that received the original.
 					if pc, err := r.pendingCopies(step, rule); err != nil {
@@ -444,7 +450,7 @@ func (r *Runner) evaluateRURI(step types.Step, rule types.AssertRule) assertpkg.
 	uri := rep.LastRequestURI(sent)
 	headers := map[string]string{}
 	if uri != "" {
-		headers[rule.Subject] = uri
+		headers["Request-URI"] = uri
 	}
 	return assertpkg.EvaluateHeader(rule, headers)
 }

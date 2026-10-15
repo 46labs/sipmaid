@@ -35,6 +35,10 @@ func (e Error) String() string {
 
 var dialogNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
+// variableRef matches a {name} the run substitutes, which validate cannot
+// see through; a regex quantifier such as {10} starts with a digit.
+var variableRef = regexp.MustCompile(`\{[A-Za-z_][^{}]*\}`)
+
 // dialogRefRE matches template variables like {dialog.NAME.field}.
 var dialogRefRE = regexp.MustCompile(`\{dialog\.([^.}]+)\.[^}]+\}`)
 
@@ -64,6 +68,10 @@ func Validate(td *types.TestDefinition) []Error {
 
 	participantSet := buildParticipantSet(td)
 	transportByName := buildTransportMap(td)
+
+	for _, u := range td.Unplaced {
+		errs = append(errs, Error{Rule: "assert_unplaced", Message: u})
+	}
 
 	errs = append(errs, checkPassthrough(td)...)
 	errs = append(errs, checkTransports(td)...)
@@ -639,6 +647,20 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					Rule:    "assert_sdp_subject",
 					Message: fmt.Sprintf("step %d: unknown SDP assertion subject %q", i, a.Subject),
 				})
+			}
+			if a.Domain == types.AssertHeader || a.Domain == types.AssertRURI {
+				if err := assertpkg.CheckHeaderSubject(a.Domain, a.Subject); err != nil {
+					errs = append(errs, Error{Line: lineHint, Rule: "assert_header_subject",
+						Message: fmt.Sprintf("step %d: @assert.%s: %v", i, a.Domain, err)})
+				}
+			}
+			if err := assertpkg.CheckPattern(a); err != nil && !variableRef.MatchString(a.Value) {
+				errs = append(errs, Error{Line: lineHint, Rule: "assert_pattern",
+					Message: fmt.Sprintf("step %d: @assert.%s: %v", i, a.Domain, err)})
+			}
+			if err := assertpkg.CheckMessageRefs(a.Value); err != nil {
+				errs = append(errs, Error{Line: lineHint, Rule: "assert_msg_ref",
+					Message: fmt.Sprintf("step %d: @assert.%s: %v", i, a.Domain, err)})
 			}
 			if a.Domain == types.AssertRURI && step.Type != types.StepTypeSend {
 				errs = append(errs, Error{Line: lineHint, Rule: "assert_ruri_step",

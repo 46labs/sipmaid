@@ -436,6 +436,27 @@ gives the number of values, counting rows for a non-list header:
 %% @assert.header Via count 1
 ```
 
+A header subject can name one value and a part of it, `NAME[SEL].PART`.
+`SEL` is an index from 1 or `*` for every value (default 1); `PART` is
+`uri`, `scheme`, `user`, `host`, `port`, `hosttype` (`fqdn`, `ipv4`,
+`ipv6`), `display`, `param.NAME` (header parameter) or `uriparam.NAME` (URI
+parameter). A part the value omits counts as absent. `[*]` passes when
+every value does, and on a header with none. A header name containing a dot
+takes a selector: `X-A.B[1]`, and `X-A.B[*] count N` counts it.
+`@assert.ruri.PART` reads the Request-URI the same way. A value can name a
+part of the same message as `{msg.NAME[SEL].PART}`:
+
+```
+%% @assert.header Contact.host equals sbc.example.com
+%% @assert.header Record-Route[*].host equals {msg.Contact.host}
+%% @assert.header History-Info[2].param.index equals 1.1
+%% @assert.ruri.user format ^\+1[0-9]{10}$
+%% @assert.ruri.uriparam.user equals phone
+```
+
+An assertion annotation the parser cannot read, or one written before the
+first step, fails `validate` (rule `assert_unplaced`).
+
 ### Media collectors
 
 Per-participant RTP/RTCP observation during media phases:
@@ -688,8 +709,8 @@ rather than the scenario file.
 | `@dialog` | `original` | Switch dialog context |
 | `@timeout` | `5s` | Max wait for this step |
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
-| `@assert.header` | `Contact contains example.com` | Assert on received header |
-| `@assert.ruri` | `contains anonymous.invalid` | Assert on the request's Request-URI (request steps only) |
+| `@assert.header` | `Contact contains example.com`, `Record-Route[*].host equals {msg.Contact.host}` | Assert on a header, or a part of its values (`NAME[SEL].PART`) |
+| `@assert.ruri[.PART]` | `contains anonymous.invalid`, `.user format ^\+1` | Assert on the request's Request-URI or a part of it (request steps only) |
 | `@sdp.mode` | `delayed` | `early` (default), `delayed` (withhold the offer so it rides a later message) or `none` (withhold it with nothing later to carry it) |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80`, `video declined` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |

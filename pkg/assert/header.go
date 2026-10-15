@@ -11,27 +11,45 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
+// EvaluateHeader checks a header, or with a NAME[SEL].PART subject the
+// parts of its values.
 func EvaluateHeader(rule types.AssertRule, headers map[string]string) Result {
 	if !Supported(rule) {
 		return unsupported(rule)
 	}
+	hs, err := parseHeaderSubject(rule.Subject)
+	if err != nil {
+		return Result{Rule: rule, Error: err.Error()}
+	}
+	if hs.hasSelectorOrPart() {
+		return evaluateHeaderValues(rule, hs, headers)
+	}
 	value, exists := HeaderValue(headers, rule.Subject)
+	if rule.Operator != types.AssertCount {
+		return compareHeader(rule, value, exists)
+	}
+	var values []string
+	if exists {
+		values = HeaderValues(rule.Subject, value)
+	}
+	return countValues(rule, rule.Subject, values)
+}
 
+func countValues(rule types.AssertRule, name string, values []string) Result {
+	want, err := strconv.Atoi(rule.Value)
+	if err != nil {
+		return Result{Rule: rule, Error: fmt.Sprintf("count needs an integer, got %q", rule.Value)}
+	}
+	if got := len(values); got != want {
+		return Result{Rule: rule, Actual: strconv.Itoa(got), Error: fmt.Sprintf("expected %d %s value(s), got %d", want, name, got)}
+	}
+	return Result{Rule: rule, Passed: true, Actual: strconv.Itoa(want)}
+}
+
+// compareHeader applies a value operator to a header value, or to a part of
+// one.
+func compareHeader(rule types.AssertRule, value string, exists bool) Result {
 	switch rule.Operator {
-	case types.AssertCount:
-		want, err := strconv.Atoi(rule.Value)
-		if err != nil {
-			return Result{Rule: rule, Error: fmt.Sprintf("count needs an integer, got %q", rule.Value)}
-		}
-		got := 0
-		if exists {
-			got = len(HeaderValues(rule.Subject, value))
-		}
-		if got != want {
-			return Result{Rule: rule, Actual: strconv.Itoa(got), Error: fmt.Sprintf("expected %d %s value(s), got %d", want, rule.Subject, got)}
-		}
-		return Result{Rule: rule, Passed: true, Actual: strconv.Itoa(got)}
-
 	case types.AssertPresent:
 		if !exists {
 			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("header %q not present", rule.Subject)}
