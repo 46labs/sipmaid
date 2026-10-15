@@ -113,8 +113,9 @@ WebRTC decoration; `diago.go:5201`). The owner compares the final wire SDP's
 audio section with the fork's `LocalSDP` after the origin rewrite; when they
 differ in codecs, direction, address or port, the exchange gets no fork. That
 covers `@body`, `@body.file`, a non-`generated` multipart part, and `@sdp.*`
-edits. `dut-reinvite-hold` (`@sdp.direction sendonly`) keeps today's
-behavior. Scenario 7's G.729 offer
+edits. `@sdp.direction` is the exception since 2026-10-15
+(`2026-10-15-teams-cert-gaps-design.md`, G7): the fork renders that
+direction, so a hold re-INVITE forks and commits like any other. Scenario 7's G.729 offer
 is such a body; it is refused with 488, and media continues unchanged, which is
 the check.
 

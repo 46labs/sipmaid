@@ -72,6 +72,15 @@ func mediaPair(t *testing.T, ctx context.Context, uasCfg types.Participant) (uac
 	return uac, uas
 }
 
+// localSDP renders d's running session on its media owner goroutine, which
+// also forks and renders it.
+func localSDP(t *testing.T, d *Diago) string {
+	t.Helper()
+	var body string
+	require.True(t, d.currentCall.media.do(func() { body = string(d.currentCall.media.load().sess.LocalSDP()) }))
+	return body
+}
+
 // reInvite runs a re-INVITE from the UAC answered with status.
 func reInvite(t *testing.T, ctx context.Context, uac, uas *Diago, step types.Step, status int) {
 	t.Helper()
@@ -159,7 +168,7 @@ func TestReInviteMovesRemoteAddress(t *testing.T) {
 	relayPort := relay.LocalAddr().(*net.UDPAddr).Port
 
 	// An explicit body: the UAC sends it as signaling only, the UAS applies it.
-	offer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(string(uac.currentCall.mediaSession().LocalSDP()), "m=audio "+strconv.Itoa(relayPort))
+	offer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(localSDP(t, uac), "m=audio "+strconv.Itoa(relayPort))
 	reInvite(t, ctx, uac, uas, types.Step{StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: offer}}, 200)
 	require.Equal(t, relayPort, uas.currentCall.mediaSession().Raddr.Port)
 
@@ -248,7 +257,7 @@ func TestReInviteExplicitAnswerKeepsMedia(t *testing.T) {
 	defer cancel()
 	uac, uas := mediaPair(t, ctx, types.Participant{})
 	before := uas.currentCall.media.load()
-	answer := string(uas.currentCall.mediaSession().LocalSDP())
+	answer := localSDP(t, uas)
 
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 		SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}))
@@ -405,7 +414,7 @@ func TestBodylessReInviteMovesRemoteAddress(t *testing.T) {
 	}()
 	relayPort := relay.LocalAddr().(*net.UDPAddr).Port
 
-	offer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(string(uas.currentCall.mediaSession().LocalSDP()), "m=audio "+strconv.Itoa(relayPort))
+	offer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(localSDP(t, uas), "m=audio "+strconv.Itoa(relayPort))
 	bodylessReInvite(t, ctx, uac, uas, types.Step{StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: offer}}, types.Step{})
 	require.Equal(t, relayPort, uac.currentCall.mediaSession().Raddr.Port)
 
@@ -547,7 +556,7 @@ func TestReInviteACKLeavesUpdateOffer(t *testing.T) {
 			_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
 			require.NoError(t, err)
 
-			update := string(uas.currentCall.mediaSession().LocalSDP())
+			update := localSDP(t, uas)
 			require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "UPDATE", Type: types.StepTypeSend,
 				StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: update}}))
 			uasDialog := uas.DialogManager().Active()
@@ -555,7 +564,7 @@ func TestReInviteACKLeavesUpdateOffer(t *testing.T) {
 
 			ack := types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}
 			if ackBody {
-				ack.StructuredBody = &types.BodyConfig{ContentType: "application/sdp", Content: string(uac.currentCall.mediaSession().LocalSDP())}
+				ack.StructuredBody = &types.BodyConfig{ContentType: "application/sdp", Content: localSDP(t, uac)}
 			}
 			require.NoError(t, uac.Send(ctx, ack))
 			_, err = uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
@@ -584,7 +593,7 @@ func TestDelayedReInviteACKLeavesUpdateOffer(t *testing.T) {
 			_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
 			require.NoError(t, err)
 
-			update := string(uas.currentCall.mediaSession().LocalSDP())
+			update := localSDP(t, uas)
 			require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "UPDATE", Type: types.StepTypeSend,
 				StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: update}}))
 			_, err = uac.Expect(ctx, types.Step{Method: "UPDATE", Type: types.StepTypeSend}, 5*time.Second)
@@ -594,7 +603,7 @@ func TestDelayedReInviteACKLeavesUpdateOffer(t *testing.T) {
 
 			ack := types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}
 			if ackBody {
-				ack.StructuredBody = &types.BodyConfig{ContentType: "application/sdp", Content: string(uac.currentCall.mediaSession().LocalSDP())}
+				ack.StructuredBody = &types.BodyConfig{ContentType: "application/sdp", Content: localSDP(t, uac)}
 			}
 			require.NoError(t, uac.Send(ctx, ack))
 			if !ackBody {
@@ -612,7 +621,7 @@ func TestDelayedReInviteACKLeavesUpdateOffer(t *testing.T) {
 func TestUnreliable183IsPreview(t *testing.T) {
 	preview := func(d *Diago) types.Step {
 		return types.Step{From: d.name, StatusCode: 183, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE",
-			StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: string(d.currentCall.mediaSession().LocalSDP())}}
+			StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: localSDP(t, d)}}
 	}
 	for _, delayed := range []bool{true, false} {
 		t.Run(map[bool]string{true: "delayed offer", false: "early offer"}[delayed], func(t *testing.T) {

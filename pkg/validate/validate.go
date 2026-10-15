@@ -59,6 +59,8 @@ var validMediaChecks = map[string]bool{
 	"cn_generated":         true,
 	"rtcp_mux_negotiated":  true,
 	"rtcp_mux":             true,
+	"srtp_secure":          true,
+	"srtcp_present":        true,
 }
 
 // Validate checks a TestDefinition for correctness before execution.
@@ -74,6 +76,7 @@ func Validate(td *types.TestDefinition) []Error {
 	}
 
 	errs = append(errs, checkPassthrough(td)...)
+	errs = append(errs, checkMediaNeeds(td)...)
 	errs = append(errs, checkTransports(td)...)
 	errs = append(errs, checkMediaDTMF(td, participantSet)...)
 	errs = append(errs, checkBindConflicts(td)...)
@@ -105,7 +108,7 @@ func isTLSTransport(transport string) bool {
 // variables resolved. Validate skips placeholders; one still present here
 // has no setup variable.
 func Participants(td *types.TestDefinition) []Error {
-	errs := checkTransports(td)
+	errs := append(checkTransports(td), checkMediaNeeds(td)...)
 	for i := range td.Participants {
 		p := &td.Participants[i]
 		for _, s := range p.Settings() {
@@ -617,14 +620,6 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					// targets a single named participant for a cross-leg
 					// check is malformed — reject at validate time rather
 					// than emit a runner-time arity error.
-					if check == "rtcp_mux" {
-						for _, name := range muxCheckTargets(td, i, mar.Participant) {
-							if p, ok := byName[name]; ok && !p.RTCPMux {
-								errs = append(errs, Error{Line: lineHint, Rule: "rtcp_mux_check_participant",
-									Message: fmt.Sprintf("step %d: rtcp_mux checks a participant with rtcp_mux=true; %q has none", i, name)})
-							}
-						}
-					}
 					if mediapkg.IsCrossLegCheck(check) && mar.Participant != "both" {
 						errs = append(errs, Error{
 							Line: lineHint,
@@ -976,10 +971,55 @@ func checkAssertCount(step types.Step, stepIdx, lineHint int) []Error {
 	return errs
 }
 
-// muxCheckTargets mirrors Runner.bothTargets for an rtcp_mux check on step
-// i: the named participant, else the step's scope, else the active dialog's
-// controlled participants so far.
-func muxCheckTargets(td *types.TestDefinition, i int, who string) []string {
+// checkNeeds are media checks that read a transport only some participants
+// have. A placeholder is decided after setup resolves it (Participants).
+var checkNeeds = map[string]struct {
+	attr, rule string
+	has        func(types.Participant) bool
+}{
+	"rtcp_mux":      {"rtcp_mux=true", "rtcp_mux_check_participant", func(p types.Participant) bool { return p.RTCPMux }},
+	"srtp_secure":   {"srtp=sdes", "srtp_check_participant", sdes},
+	"srtcp_present": {"srtp=sdes", "srtp_check_participant", sdes},
+}
+
+func sdes(p types.Participant) bool {
+	return strings.EqualFold(p.SRTP, "sdes") || types.WellFormedPlaceholder(p.SRTP)
+}
+
+// checkMediaNeeds rejects a check on a participant without the transport it
+// reads.
+func checkMediaNeeds(td *types.TestDefinition) []Error {
+	byName := make(map[string]types.Participant, len(td.Participants))
+	for _, p := range td.Participants {
+		byName[p.Name] = p
+	}
+	var errs []Error
+	for i, step := range td.Steps {
+		if step.Media == nil {
+			continue
+		}
+		for _, mar := range step.Media.Assertions {
+			for _, check := range mar.Checks {
+				need, ok := checkNeeds[check]
+				if !ok {
+					continue
+				}
+				for _, name := range checkTargets(td, i, mar.Participant) {
+					if p, ok := byName[name]; ok && !need.has(p) {
+						errs = append(errs, Error{Line: step.Index, Rule: need.rule,
+							Message: fmt.Sprintf("step %d: %s checks a participant with %s; %q has none", i, check, need.attr, name)})
+					}
+				}
+			}
+		}
+	}
+	return errs
+}
+
+// checkTargets mirrors Runner.bothTargets for a check on step i: the named
+// participant, else the step's scope, else the active dialog's controlled
+// participants so far.
+func checkTargets(td *types.TestDefinition, i int, who string) []string {
 	if who != "both" {
 		return []string{who}
 	}

@@ -749,6 +749,8 @@ rather than the scenario file.
 | `cn_present` | Comfort noise (PT 13) detected | single-leg |
 | `rtcp_mux_negotiated` | Local and remote negotiated SDP both carry `a=rtcp-mux` | single-leg |
 | `rtcp_mux` | `rtcp_mux_negotiated`, and the peer's RTCP arrived on the RTP port; needs `rtcp_mux=true` | single-leg |
+| `srtp_secure` | Every RTP and RTCP datagram received in the step authenticated under the negotiated SDES key, checked independently of diago, and at least one RTP; needs `srtp=sdes` | single-leg |
+| `srtcp_present` | SRTCP authenticated under the negotiated key arrived in the step, as through an `a=inactive` hold; needs `srtp=sdes` | single-leg |
 | `rtcp_passthrough` | SBC forwards SR/RR with same source SSRCs end-to-end | cross-leg (use `@assert.media both`) |
 | `rtcp_terminated` | SBC observed on both legs but with zero SSRC overlap (transcoding) | cross-leg (use `@assert.media both`) |
 

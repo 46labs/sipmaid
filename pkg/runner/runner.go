@@ -72,6 +72,9 @@ type Runner struct {
 	vars                *variables.Variables
 	dialogParticipants  map[string]map[string]bool // dialog name -> set of controlled participant names
 	lastMediaCollectors map[string]*mediapkg.Collector
+	// srtpWindow is each collector participant's SRTP counts over its last
+	// media step.
+	srtpWindow map[string]mediapkg.SRTPCounts
 
 	// cseqPending tracks unfinalized requests per (active dialog,
 	// sender → receiver) so each response step can infer the request it
@@ -182,6 +185,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 		// Set up media collectors BEFORE executing media steps with check assertions.
 		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
 			r.lastMediaCollectors = make(map[string]*mediapkg.Collector)
+			r.srtpWindow = make(map[string]mediapkg.SRTPCounts)
 			participants := r.mediaParticipants(step)
 			for _, name := range participants {
 				c := mediapkg.New(name)
@@ -191,6 +195,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 				}
 				c.Start()
 				r.lastMediaCollectors[name] = c
+				r.srtpWindow[name] = r.srtpCounts(name)
 			}
 		}
 
@@ -200,6 +205,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
 			for name, c := range r.lastMediaCollectors {
 				c.Stop()
+				r.srtpWindow[name] = r.srtpCounts(name).Sub(r.srtpWindow[name])
 				if ep, ok := r.endpoints[name]; ok {
 					ep.SetRTPObserver(nil)
 					ep.SetRTCPHandlers(nil, nil)
@@ -1873,7 +1879,15 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 			stats.RTCPOnRTPPort = rep.RTCPOnRTPPort()
 		}
 	}
+	stats.SRTP = r.srtpWindow[participant]
 	return stats
+}
+
+func (r *Runner) srtpCounts(participant string) mediapkg.SRTPCounts {
+	if rep, ok := r.endpoints[participant].(endpoint.SRTPReporter); ok {
+		return rep.SRTPCounts()
+	}
+	return mediapkg.SRTPCounts{}
 }
 
 // playGap separates repeated plays (@media.playCount). A var for tests.

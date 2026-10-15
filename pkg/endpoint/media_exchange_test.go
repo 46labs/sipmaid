@@ -127,16 +127,46 @@ func TestOutboundExchange(t *testing.T) {
 		require.Equal(t, uint32(2), pending(c).cseq)
 	})
 
-	t.Run("a wire the fork would not produce gets no fork", func(t *testing.T) {
+	t.Run("a direction edit forks rendering that direction", func(t *testing.T) {
 		d, c, _ := armedCall(t)
 		wire := offer(t, d, c, ds, 2, &types.SDPConfig{Direction: "sendonly"})
-		require.Nil(t, pending(c), "a direction edit keeps today's re-INVITE")
+		x := pending(c)
+		require.NotNil(t, x, "a hold re-INVITE reaches media")
+		require.Equal(t, "sendonly", x.fork.Mode)
 		require.Contains(t, string(wire), "a=sendonly")
 	})
 
-	t.Run("an SRTP call gets no fork", func(t *testing.T) {
+	t.Run("a wire the fork would not produce gets no fork", func(t *testing.T) {
 		d, c, _ := armedCall(t)
-		c.mediaSession().SecureRTP = 1
+		offer(t, d, c, ds, 2, &types.SDPConfig{Codecs: []string{"G729"}})
+		require.Nil(t, pending(c), "a codec the fork does not have")
+	})
+
+	t.Run("an SDES call forks and keeps SDES", func(t *testing.T) {
+		d, c, _ := armedCall(t)
+		c.media.do(func() {
+			c.media.load().sess.SecureRTP, c.media.load().sess.SRTPAlg = 1, media.SRTPProfileAes128CmHmacSha1_80
+		})
+		wire := offer(t, d, c, ds, 2, &types.SDPConfig{Direction: "inactive"})
+		x := pending(c)
+		require.NotNil(t, x)
+		require.Equal(t, 1, x.fork.SecureRTP)
+		require.Contains(t, string(wire), "a=crypto:")
+		require.Contains(t, string(wire), "a=inactive")
+	})
+
+	t.Run("an SDES suite change gets no fork", func(t *testing.T) {
+		d, c, _ := armedCall(t)
+		c.media.do(func() {
+			c.media.load().sess.SecureRTP, c.media.load().sess.SRTPAlg = 1, media.SRTPProfileAes128CmHmacSha1_80
+		})
+		offer(t, d, c, ds, 2, &types.SDPConfig{Crypto: "AES_CM_128_HMAC_SHA1_32"})
+		require.Nil(t, pending(c), "the fork keys with the session's suite, not the wire's")
+	})
+
+	t.Run("a DTLS call gets no fork", func(t *testing.T) {
+		d, c, _ := armedCall(t)
+		c.media.do(func() { c.media.load().sess.SecureRTP = 2 })
 		offer(t, d, c, ds, 2, nil)
 		require.Nil(t, pending(c))
 	})

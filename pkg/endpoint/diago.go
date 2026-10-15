@@ -312,6 +312,8 @@ func (d *Diago) CommittedCodecs() []mediapkg.CodecPT { return d.currentCall.comm
 
 func (d *Diago) RTCPOnRTPPort() int64 { return d.currentCall.rtcpOnRTPPort() }
 
+func (d *Diago) SRTPCounts() mediapkg.SRTPCounts { return d.currentCall.srtpCounts() }
+
 // LastRequestURI returns the Request-URI of the last request this endpoint
 // sent (sent=true) or received on the current call.
 func (d *Diago) LastRequestURI(sent bool) string { return d.currentCall.lastRequestURI(sent) }
@@ -989,7 +991,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		if err != nil {
 			return fmt.Errorf("diago %q: create media session: %w", d.name, err)
 		}
-		d.currentCall.rtcpMux = mux
+		d.currentCall.wire = mux
 		// The socket bound the bind IP above; the SDP must carry the advertised
 		// one. ExternalIP drives the c= line (diago media_session.go); the o=
 		// line is rewritten in advertiseSDPOrigin on the way out.
@@ -1009,11 +1011,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// Configure SDES-SRTP if requested.
 	if cfg.SRTP == "sdes" {
 		ms.SecureRTP = 1
-		crypto := cfg.SRTPCrypto
-		if crypto == "" {
-			crypto = "AES_CM_128_HMAC_SHA1_80"
-		}
-		ms.SRTPAlg = srtpAlgFromString(crypto)
+		ms.SRTPAlg = srtpAlgFromString(d.sdesSuite())
 	}
 	d.currentCall.setMediaSession(ms)
 
@@ -5750,6 +5748,20 @@ func reasonPhrase(code int) string {
 }
 
 // srtpAlgFromString maps an SRTP algorithm name to pion/srtp ProtectionProfile.
+// sdesSuite is the participant's SDES suite, AES_CM_128_HMAC_SHA1_80 by
+// default.
+func (d *Diago) sdesSuite() string {
+	if d.cfg.SRTPCrypto == "" {
+		return "AES_CM_128_HMAC_SHA1_80"
+	}
+	return d.cfg.SRTPCrypto
+}
+
+// remoteSDP applies a remote audio description to sess.
+func remoteSDP(sess *media.MediaSession, audio []byte) error {
+	return sess.RemoteSDP(sdesKeysForDiago(audio))
+}
+
 func srtpAlgFromString(alg string) uint16 {
 	switch alg {
 	case "AES_CM_128_HMAC_SHA1_80":
@@ -5905,12 +5917,19 @@ func (d *Diago) serve(ctx context.Context, transport, bind string) {
 }
 
 // newPlainMediaSession builds a plain RTP session, muxed for rtcp_mux=true.
-func (d *Diago) newPlainMediaSession() (*media.MediaSession, *rtcpMux, error) {
-	if !d.cfg.RTCPMux {
+func (d *Diago) newPlainMediaSession() (*media.MediaSession, *rtpTransport, error) {
+	var profile srtp.ProtectionProfile
+	if d.cfg.SRTP == "sdes" {
+		profile = srtp.ProtectionProfile(srtpAlgFromString(d.sdesSuite()))
+	}
+	if !d.cfg.RTCPMux && profile == 0 {
 		ms, err := media.NewMediaSession(d.mediaIP, 0)
 		return ms, nil, err
 	}
-	m, err := newRTCPMux(d.mediaIP)
+	if d.mediaIP == nil {
+		return nil, nil, errors.New("media session: local addr must be set") // as NewMediaSession
+	}
+	m, err := newRTPTransport(d.mediaIP, d.cfg.RTCPMux, profile)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -6031,9 +6050,9 @@ func (d *Diago) applyRemoteSDP(c *call, body []byte, startLeg, controlling bool)
 	var err error
 	if !c.media.do(func() {
 		sess := c.media.load().sess
-		if err = sess.RemoteSDP(audio); err == nil {
+		if err = remoteSDP(sess, audio); err == nil {
 			addPeerTelephoneEvent(sess, audio)
-			c.rtcpMux.follow(audio)
+			c.wire.follow(audio)
 		}
 	}) {
 		err = errMediaStopped

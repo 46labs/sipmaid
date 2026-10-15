@@ -1304,6 +1304,57 @@ func TestAssertRURIStep(t *testing.T) {
 	}
 }
 
+// TestSRTPCheckParticipant: srtp_secure and srtcp_present read the SDES tap,
+// which only an srtp=sdes participant has.
+func TestSRTPCheckParticipant(t *testing.T) {
+	for _, tc := range []struct {
+		srtp string
+		want bool
+	}{{"sdes", false}, {"", true}, {"{media_security}", false}} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", SRTP: tc.srtp}, {Name: "UAS", SRTP: "sdes"}},
+			Steps: []types.Step{{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{{Participant: "UAC", Checks: []string{"srtp_secure", "srtcp_present"}}},
+			}}},
+		}
+		var n int
+		for _, e := range Validate(td) {
+			if e.Rule == "srtp_check_participant" {
+				n++
+			}
+		}
+		if tc.want {
+			assert.Equal(t, 2, n, "srtp=%q", tc.srtp)
+		} else {
+			assert.Zero(t, n, "srtp=%q", tc.srtp)
+		}
+	}
+}
+
+// TestMediaNeedsPlaceholders: an srtp placeholder defers only the SRTP
+// checks, and once setup resolves it Participants decides.
+func TestMediaNeedsPlaceholders(t *testing.T) {
+	td := func(srtp string, rtcpMux bool, check string) *types.TestDefinition {
+		return &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", SRTP: srtp, RTCPMux: rtcpMux}, {Name: "UAS"}},
+			Steps: []types.Step{{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
+				Assertions: []types.MediaAssertRule{{Participant: "UAC", Checks: []string{check}}},
+			}}},
+		}
+	}
+	rules := func(errs []Error) []string {
+		var out []string
+		for _, e := range errs {
+			out = append(out, e.Rule)
+		}
+		return out
+	}
+	assert.Contains(t, rules(Validate(td("{mode}", false, "rtcp_mux"))), "rtcp_mux_check_participant", "an srtp placeholder does not exempt rtcp_mux")
+	assert.NotContains(t, rules(Validate(td("{mode}", false, "srtp_secure"))), "srtp_check_participant")
+	assert.Contains(t, rules(Participants(td("", false, "srtp_secure"))), "srtp_check_participant", "resolved to no SDES")
+	assert.NotContains(t, rules(Participants(td("sdes", false, "srtp_secure"))), "srtp_check_participant")
+}
+
 // TestUnplacedAssertions: every assertion the parser could not place is an
 // error, not a warning that leaves the step unchecked.
 func TestUnplacedAssertions(t *testing.T) {

@@ -172,14 +172,38 @@ certificate the SBC presents, wildcards per RFC 2818 / RFC 6125.
 
 - **G6. Participant without RTCP** (`rtcp=off`), for the trunk that sends no
   RTCP in 11365-11368.
-- **G7. SRTP on the wire**: packets are encrypted with the negotiated keys,
-  and SRTCP counted (`srtcp_present`), for the "SRTP secure" check and
-  "SRTCP continues during hold" (11411-11416). diago authenticates and
-  decrypts every SRTP packet before an observer sees it, returning pion's
-  `srtp.ErrFailedToVerifyAuthTag` through `%w` for one that fails, so a
-  plaintext or wrong-key packet is countable with `errors.Is`. pion's
-  `DecryptRTCP` returns no data on failure, so RTCP that reaches the
-  handlers on an SRTP session was authenticated SRTCP.
+- **G7. SRTP on the wire** (built): the "SRTP secure" check (§5.8) and
+  "SRTCP continues during hold" (11411-11416).
+  - An `srtp=sdes` call runs on sipmaid's own sockets (the rtcp-mux
+    transport, mux off unless `rtcp_mux=true`). At each commit point the
+    transport keys its own pion context from the remote `a=crypto` line
+    diago keys from (the first of the session's suite) and decrypts a copy
+    of every inbound datagram, counting authenticated and failed RTP and
+    RTCP. diago drops an SRTCP that fails silently, so this is the only
+    place a plaintext or wrong-key RTCP shows.
+  - The runner reports the counts between a media step's start and end.
+  - `srtp_secure`: authenticated RTP and no failure in the step.
+    `srtcp_present`: authenticated SRTCP in the step. Both need `srtp=sdes`
+    (`srtp_check_participant`).
+  - A re-INVITE on an SDES call now reaches media. diago's `Fork` drops
+    `SecureRTP` and `SRTPAlg`, which is why SDES calls were not forkable;
+    the fork now inherits them and keys itself from the exchange. Before,
+    the answer to an `a=inactive` hold came from the running session as
+    `sendrecv` (RFC 3264 §6.1 requires `inactive`).
+  - diago base64-decodes everything after `inline:`, so a key with a
+    lifetime or MKI (`inline:KEY|2^31`, the plan's §13.2 shape) failed the
+    call. sipmaid strips them before diago sees the description; the
+    transport reads the full form.
+  - A hold re-INVITE now reaches media in both directions. The fork renders
+    the `@sdp.direction` asked for, so its render can be the wire; before,
+    a direction edit kept the old re-INVITE, and on an SDES call the
+    offerer then never took the answerer's new key (resumed audio failed
+    to decrypt on loopback). An SDES offer sends the fork's last render,
+    the key the fork encrypts with, and compares renders without their
+    `a=crypto` lines.
+  - Upstream (diago): `Fork` drops SDES state, keys in `inline:` cannot
+    carry a lifetime, AES-256 is spelled `AES_CM_256_HMAC_SHA1_80`, and only
+    30-byte keys are accepted.
 - **G8. Audio at connect**: audio arrives within a bound after the answer,
   for "no clipping at connect" and 11610. A new check: `no_clipping` means
   sample saturation, not late audio.

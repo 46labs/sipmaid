@@ -2,7 +2,10 @@
 // and media-quality check evaluation for sipmaid test scenarios.
 package media
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // RTCPTypeCounts breaks down RTCP packets observed in one direction
 // (read or write) by RTCP packet type. Cluster 5 #1: replaces the
@@ -108,4 +111,24 @@ type Stats struct {
 	// RTCPOnRTPPort counts RTCP that arrived on the RTP port over the call,
 	// from an endpoint with rtcp_mux=true. Set by the runner.
 	RTCPOnRTPPort int64
+
+	// SRTP counts the step's inbound datagrams on an srtp=sdes endpoint by
+	// whether they authenticated under the committed remote key. Set by the
+	// runner.
+	SRTP SRTPCounts
+}
+
+// SRTPCounts are inbound RTP and RTCP datagrams by whether they
+// authenticated under the committed remote SDES key.
+type SRTPCounts struct {
+	RTPOK, RTPBad, RTCPOK, RTCPBad int64
+}
+
+func (c SRTPCounts) String() string {
+	return fmt.Sprintf("srtp ok=%d bad=%d srtcp ok=%d bad=%d", c.RTPOK, c.RTPBad, c.RTCPOK, c.RTCPBad)
+}
+
+// Sub is c's counts since base.
+func (c SRTPCounts) Sub(base SRTPCounts) SRTPCounts {
+	return SRTPCounts{c.RTPOK - base.RTPOK, c.RTPBad - base.RTPBad, c.RTCPOK - base.RTCPOK, c.RTCPBad - base.RTCPBad}
 }
