@@ -60,8 +60,8 @@ type TestDefinition struct {
 	From          *GenerateConfig
 	To            *GenerateConfig
 	Warnings      []string
-	// Unplaced are assertion annotations the parser could not parse or
-	// attach to a step; validate rejects them.
+	// Unplaced are assertion annotations the parser could not place; validate
+	// rejects them.
 	Unplaced []string
 
 	// CaptureDisabled is set when the scenario carries `%% @capture none`.

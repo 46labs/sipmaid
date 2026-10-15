@@ -82,3 +82,31 @@ func TestRURICount(t *testing.T) {
 	assert.False(t, res.Passed)
 	assert.Contains(t, res.Error, "unsupported operator")
 }
+
+// TestHeaderOperators: each value operator passes on a match and fails on a
+// miss.
+func TestHeaderOperators(t *testing.T) {
+	headers := map[string]string{"Server": "PEE/1.0"}
+	for _, tt := range []struct {
+		op    types.AssertOp
+		value string
+		pass  bool
+	}{
+		{types.AssertPresent, "", true},
+		{types.AssertEquals, "PEE/1.0", true},
+		{types.AssertEquals, "PEE", false},
+		{types.AssertContains, "PEE", true},
+		{types.AssertContains, "SBC", false},
+		{types.AssertMatches, "PEE/*", true},
+		{types.AssertMatches, "SBC/*", false},
+		{types.AssertMatches, "[", false},
+		{types.AssertFormat, `^PEE/[0-9.]+$`, true},
+		{types.AssertFormat, `^SBC`, false},
+		{types.AssertFormat, `(`, false},
+		{types.AssertAbsent, "", false},
+	} {
+		rule := types.AssertRule{Domain: types.AssertHeader, Subject: "Server", Operator: tt.op, Value: tt.value}
+		res := EvaluateHeader(rule, headers)
+		assert.Equal(t, tt.pass, res.Passed, "%s %q: %s", tt.op, tt.value, res.Error)
+	}
+}

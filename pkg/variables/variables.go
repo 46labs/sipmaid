@@ -33,8 +33,7 @@ func (v *Variables) Get(key string) string {
 }
 
 // Resolve replaces {key} patterns in the input string with their values.
-// Unknown keys are left as-is (e.g. "{unknown}" stays "{unknown}"), and so
-// is the msg. namespace, which an assertion resolves against its message.
+// Unknown keys and the msg. namespace (resolved per message) are left as-is.
 func (v *Variables) Resolve(input string) string {
 	v.mu.RLock()
 	defer v.mu.RUnlock()

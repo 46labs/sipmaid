@@ -88,9 +88,8 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 	lastStepIndex := -1
 	stepIdx := 0
 
-	// placeAssertion attaches an @assert.* annotation, %% or Note form: a
-	// media one buffers for the next media step, any other joins the step
-	// above. One it cannot parse or place is recorded for validate.
+	// placeAssertion attaches a %% or Note @assert.* to the step above (media
+	// ones to the next media step), or records it for validate.
 	placeAssertion := func(attr attribute) {
 		unplaced := func(why string) {
 			td.Unplaced = append(td.Unplaced, fmt.Sprintf("@%s %s %s", attr.key, attr.value, why))

@@ -60,7 +60,7 @@ func SupportedOps(rule types.AssertRule) ([]types.AssertOp, bool) {
 	if rule.Domain == types.AssertHeader {
 		if hs, err := parseHeaderSubject(rule.Subject); err == nil && hs.hasSelectorOrPart() {
 			if hs.sel == "*" && hs.part == "" {
-				return headerOps, true // NAME[*] counts a header a dot keeps from NAME
+				return headerOps, true // X-A.B[*] count N
 			}
 			return ruriOps, true
 		}

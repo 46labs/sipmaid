@@ -26,9 +26,8 @@ func chooseFence(content string) string {
 	return strings.Repeat("`", n)
 }
 
-// cell keeps a value inside its markdown table cell and renders it as
-// written: the pipe and the backslash become entities, so no backslash can
-// escape what follows it.
+// cell renders a value as written in a markdown table cell; entities, so a
+// backslash cannot escape the pipe.
 var cell = strings.NewReplacer(`\`, "&#92;", "|", "&#124;", "\r\n", "<br>", "\n", "<br>").Replace
 
 func RenderFunctional(r FunctionalResult) string {

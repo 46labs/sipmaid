@@ -40,10 +40,9 @@ func isPart(p string) bool {
 	return slices.Contains(headerParts, p)
 }
 
-// parseHeaderSubject splits a subject into name, selector and part. A
-// subject with neither is a plain header name. Before a selector the name
-// may hold dots (`X-A.B[1]`); without one a dot starts a part, so a
-// misspelled part cannot pass as an absent header named after it.
+// parseHeaderSubject splits NAME[SEL].PART. Without a selector a dot starts a
+// part, so a misspelled part cannot pass as an absent header; X-A.B[1] names
+// a dotted header.
 func parseHeaderSubject(s string) (headerSubject, error) {
 	if i := strings.IndexByte(s, '['); i >= 0 {
 		j := strings.IndexByte(s[i:], ']')
@@ -82,6 +81,19 @@ func parseHeaderSubject(s string) (headerSubject, error) {
 // hasSelectorOrPart reports a subject that reads values, not the header.
 func (hs headerSubject) hasSelectorOrPart() bool { return hs.sel != "" || hs.part != "" }
 
+// value is the value [N] selects (the first with no selector), or the error
+// naming the index the header lacks.
+func (hs headerSubject) value(values []string) (string, error) {
+	n := 1
+	if hs.sel != "" {
+		n, _ = strconv.Atoi(hs.sel)
+	}
+	if n > len(values) {
+		return "", fmt.Errorf("%s has %d value(s), no value %d", hs.name, len(values), n)
+	}
+	return values[n-1], nil
+}
+
 // errAbsent is a part the value does not carry: a parameter, or an omitted
 // user, port, display name or host.
 var errAbsent = errors.New("not present")
@@ -116,8 +128,7 @@ func headerPart(name, value, part string) (string, error) {
 		display = d
 	}
 	wildcard := uri.Wildcard || uri.Host == "*"
-	// Bare, as sipgo's Via parser gives it, so hosts compare across headers.
-	uri.Host = strings.Trim(uri.Host, "[]")
+	uri.Host = strings.Trim(uri.Host, "[]") // bare, as sipgo's Via parser gives it
 	switch {
 	case wildcard && part == "uri":
 		return "*", nil
@@ -191,8 +202,8 @@ func param(params sip.HeaderParams, name string) (string, error) {
 	return "", errAbsent
 }
 
-// evaluateHeaderValues checks a NAME[SEL].PART subject: the selected value,
-// or with [*] every value (none passes: presence is its own assertion).
+// evaluateHeaderValues checks the selected value, or with [*] every value
+// (none passes: presence is its own assertion).
 func evaluateHeaderValues(rule types.AssertRule, hs headerSubject, headers map[string]string) Result {
 	if err := ambiguous(rule.Subject, hs, headers); err != nil {
 		return Result{Rule: rule, Error: err.Error()}
@@ -214,7 +225,7 @@ func evaluateHeaderValues(rule types.AssertRule, hs headerSubject, headers map[s
 		}
 		actual := make([]string, 0, len(values))
 		for i, v := range values {
-			res := evaluateHeaderValue(rule, hs, v, true)
+			res := evaluateHeaderValue(rule, hs, v)
 			actual = append(actual, res.Actual)
 			if !res.Passed {
 				res.Error = fmt.Sprintf("value %d: %s", i+1, res.Error)
@@ -223,22 +234,17 @@ func evaluateHeaderValues(rule types.AssertRule, hs headerSubject, headers map[s
 		}
 		return Result{Rule: rule, Passed: true, Actual: strings.Join(actual, ", ")}
 	}
-	n := 1
-	if hs.sel != "" {
-		n, _ = strconv.Atoi(hs.sel)
-	}
+	v, err := hs.value(values)
 	switch {
-	case n <= len(values):
-	case hs.sel != "":
-		// An explicit index names a value that must exist.
-		return Result{Rule: rule, Error: fmt.Sprintf("%s has %d value(s), no value %d", hs.name, len(values), n)}
-	default:
+	case err != nil && hs.sel != "": // an explicit index names a value that must exist
+		return Result{Rule: rule, Error: err.Error()}
+	case err != nil:
 		return compareHeader(rule, "", false)
 	}
-	return evaluateHeaderValue(rule, hs, values[n-1], true)
+	return evaluateHeaderValue(rule, hs, v)
 }
 
-func evaluateHeaderValue(rule types.AssertRule, hs headerSubject, value string, exists bool) Result {
+func evaluateHeaderValue(rule types.AssertRule, hs headerSubject, value string) Result {
 	got, err := headerPart(hs.name, value, hs.part)
 	switch {
 	case errors.Is(err, errAbsent):
@@ -246,7 +252,7 @@ func evaluateHeaderValue(rule types.AssertRule, hs headerSubject, value string, 
 	case err != nil:
 		return Result{Rule: rule, Actual: value, Error: fmt.Sprintf("%s value %q: %v", hs.name, value, err)}
 	}
-	return compareHeader(rule, got, exists)
+	return compareHeader(rule, got, true)
 }
 
 // CheckPattern reports a matches glob or format regex that does not compile.
@@ -264,8 +270,7 @@ func CheckPattern(rule types.AssertRule) error {
 	return nil
 }
 
-// ambiguous reports a NAME.PART subject the message also carries as a header
-// literally named that: it could mean either.
+// ambiguous reports a NAME.PART subject that is also a header in the message.
 func ambiguous(subject string, hs headerSubject, headers map[string]string) error {
 	if hs.sel != "" || hs.part == "" {
 		return nil
@@ -286,8 +291,7 @@ func incompleteRef(value string) error {
 	return nil
 }
 
-// ResolveMessageRefs replaces each {msg.SUBJECT} in value with that subject's
-// value in headers (one value: no [*]).
+// ResolveMessageRefs replaces each {msg.SUBJECT} with its value in headers.
 func ResolveMessageRefs(value string, headers map[string]string) (string, error) {
 	if err := incompleteRef(value); err != nil {
 		return value, err
@@ -304,13 +308,19 @@ func ResolveMessageRefs(value string, headers map[string]string) (string, error)
 	return out, firstErr
 }
 
-func resolveMessageRef(subject string, headers map[string]string) (string, error) {
+// parseRef parses a {msg.SUBJECT} subject, which names one value.
+func parseRef(subject string) (headerSubject, error) {
 	hs, err := parseHeaderSubject(subject)
+	if err == nil && hs.sel == "*" {
+		err = errors.New("a reference names one value, not [*]")
+	}
+	return hs, err
+}
+
+func resolveMessageRef(subject string, headers map[string]string) (string, error) {
+	hs, err := parseRef(subject)
 	if err != nil {
 		return "", err
-	}
-	if hs.sel == "*" {
-		return "", errors.New("a reference names one value, not [*]")
 	}
 	if err := ambiguous(subject, hs, headers); err != nil {
 		return "", err
@@ -319,19 +329,15 @@ func resolveMessageRef(subject string, headers map[string]string) (string, error
 	if !ok {
 		return "", fmt.Errorf("no %s header", hs.name)
 	}
-	values := HeaderValues(hs.name, raw)
-	n := 1
-	if hs.sel != "" {
-		n, _ = strconv.Atoi(hs.sel)
+	v, err := hs.value(HeaderValues(hs.name, raw))
+	if err != nil {
+		return "", err
 	}
-	if n > len(values) {
-		return "", fmt.Errorf("%s has %d value(s), no value %d", hs.name, len(values), n)
-	}
-	return headerPart(hs.name, values[n-1], hs.part)
+	return headerPart(hs.name, v, hs.part)
 }
 
-// CheckHeaderSubject reports a malformed NAME[SEL].PART subject, or for the
-// Request-URI anything but Request-URI[.PART], for validate.
+// CheckHeaderSubject reports a malformed subject; a Request-URI one takes a
+// part only.
 func CheckHeaderSubject(domain types.AssertDomain, subject string) error {
 	hs, err := parseHeaderSubject(subject)
 	if err == nil && domain == types.AssertRURI && (hs.name != requestURI || hs.sel != "") {
@@ -340,19 +346,14 @@ func CheckHeaderSubject(domain types.AssertDomain, subject string) error {
 	return err
 }
 
-// CheckMessageRefs reports a {msg.…} reference in value that could never
-// resolve, for validate.
+// CheckMessageRefs reports a {msg.…} reference that can never resolve.
 func CheckMessageRefs(value string) error {
 	if err := incompleteRef(value); err != nil {
 		return err
 	}
 	for _, m := range msgRef.FindAllStringSubmatch(value, -1) {
-		hs, err := parseHeaderSubject(m[1])
-		if err != nil {
+		if _, err := parseRef(m[1]); err != nil {
 			return fmt.Errorf("%s: %w", m[0], err)
-		}
-		if hs.sel == "*" {
-			return fmt.Errorf("%s: a reference names one value, not [*]", m[0])
 		}
 	}
 	return nil

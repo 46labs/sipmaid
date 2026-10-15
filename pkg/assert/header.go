@@ -49,66 +49,41 @@ func countValues(rule types.AssertRule, name string, values []string) Result {
 // compareHeader applies a value operator to a header value, or to a part of
 // one.
 func compareHeader(rule types.AssertRule, value string, exists bool) Result {
+	switch {
+	case rule.Operator == types.AssertAbsent && exists:
+		return Result{Rule: rule, Actual: value, Error: fmt.Sprintf("header %q present but expected absent", rule.Subject)}
+	case rule.Operator == types.AssertAbsent:
+		return Result{Rule: rule, Passed: true}
+	case !exists:
+		return Result{Rule: rule, Error: fmt.Sprintf("header %q not present", rule.Subject)}
+	}
+	if err := CheckPattern(rule); err != nil {
+		return Result{Rule: rule, Actual: value, Error: err.Error()}
+	}
+	var ok bool
 	switch rule.Operator {
 	case types.AssertPresent:
-		if !exists {
-			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("header %q not present", rule.Subject)}
-		}
-		return Result{Rule: rule, Passed: true, Actual: value}
-
-	case types.AssertAbsent:
-		if exists {
-			return Result{Rule: rule, Passed: false, Actual: value, Error: fmt.Sprintf("header %q present but expected absent", rule.Subject)}
-		}
-		return Result{Rule: rule, Passed: true}
-
+		ok = true
 	case types.AssertEquals:
-		if !exists {
-			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("header %q not present", rule.Subject)}
-		}
-		if value != rule.Value {
-			return Result{Rule: rule, Passed: false, Actual: value, Error: fmt.Sprintf("expected %q, got %q", rule.Value, value)}
-		}
-		return Result{Rule: rule, Passed: true, Actual: value}
-
+		ok = value == rule.Value
 	case types.AssertContains:
-		if !exists {
-			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("header %q not present", rule.Subject)}
-		}
-		if !strings.Contains(value, rule.Value) {
-			return Result{Rule: rule, Passed: false, Actual: value, Error: fmt.Sprintf("header %q does not contain %q", rule.Subject, rule.Value)}
-		}
-		return Result{Rule: rule, Passed: true, Actual: value}
-
+		ok = strings.Contains(value, rule.Value)
 	case types.AssertMatches:
-		if !exists {
-			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("header %q not present", rule.Subject)}
-		}
-		matched, err := filepath.Match(rule.Value, value)
-		if err != nil {
-			return Result{Rule: rule, Passed: false, Actual: value, Error: fmt.Sprintf("invalid glob pattern: %v", err)}
-		}
-		if !matched {
-			return Result{Rule: rule, Passed: false, Actual: value, Error: fmt.Sprintf("header %q value %q does not match pattern %q", rule.Subject, value, rule.Value)}
-		}
-		return Result{Rule: rule, Passed: true, Actual: value}
-
+		ok, _ = filepath.Match(rule.Value, value)
 	case types.AssertFormat:
-		if !exists {
-			return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("header %q not present", rule.Subject)}
-		}
-		matched, err := regexp.MatchString(rule.Value, value)
-		if err != nil {
-			return Result{Rule: rule, Passed: false, Actual: value, Error: fmt.Sprintf("invalid format regex: %v", err)}
-		}
-		if !matched {
-			return Result{Rule: rule, Passed: false, Actual: value, Error: fmt.Sprintf("header %q value %q does not match format %q", rule.Subject, value, rule.Value)}
-		}
-		return Result{Rule: rule, Passed: true, Actual: value}
-
+		ok = regexp.MustCompile(rule.Value).MatchString(value)
 	default:
-		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for header assertion", rule.Operator)}
+		return unsupported(rule)
 	}
+	if !ok {
+		return Result{Rule: rule, Actual: value, Error: fmt.Sprintf("header %q value %q does not %s %q", rule.Subject, value, verbs[rule.Operator], rule.Value)}
+	}
+	return Result{Rule: rule, Passed: true, Actual: value}
+}
+
+var verbs = map[types.AssertOp]string{
+	types.AssertEquals: "equal", types.AssertContains: "contain",
+	types.AssertMatches: "match pattern", types.AssertFormat: "match format",
 }
 
 // HeaderValue looks name up case-insensitively (RFC 3261 §7.3.1).
@@ -190,51 +165,20 @@ func splitHeaderValues(v string) []string {
 }
 
 func EvaluateAllow(rule types.AssertRule, allow string) Result {
-	methods := parseCSV(allow)
-
+	methods := splitHeaderValues(allow)
 	switch rule.Operator {
 	case types.AssertContains:
-		required := parseCSV(rule.Value)
-		var missing []string
-		for _, r := range required {
-			found := false
-			for _, m := range methods {
-				if m == r {
-					found = true
-					break
-				}
-			}
-			if !found {
-				missing = append(missing, r)
-			}
-		}
+		missing := slices.DeleteFunc(splitHeaderValues(rule.Value), func(m string) bool { return slices.Contains(methods, m) })
 		if len(missing) > 0 {
-			return Result{Rule: rule, Passed: false, Actual: allow, Error: fmt.Sprintf("Allow missing: %s", strings.Join(missing, ", "))}
+			return Result{Rule: rule, Actual: allow, Error: fmt.Sprintf("Allow missing: %s", strings.Join(missing, ", "))}
 		}
 		return Result{Rule: rule, Passed: true, Actual: allow}
-
 	case types.AssertAbsent:
-		check := strings.TrimSpace(rule.Value)
-		for _, m := range methods {
-			if m == check {
-				return Result{Rule: rule, Passed: false, Actual: allow, Error: fmt.Sprintf("Allow contains %q but expected absent", check)}
-			}
+		if m := strings.TrimSpace(rule.Value); slices.Contains(methods, m) {
+			return Result{Rule: rule, Actual: allow, Error: fmt.Sprintf("Allow contains %q but expected absent", m)}
 		}
 		return Result{Rule: rule, Passed: true, Actual: allow}
-
 	default:
-		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for allow assertion", rule.Operator)}
+		return unsupported(rule)
 	}
-}
-
-func parseCSV(s string) []string {
-	parts := strings.Split(s, ",")
-	result := make([]string, 0, len(parts))
-	for _, p := range parts {
-		trimmed := strings.TrimSpace(p)
-		if trimmed != "" {
-			result = append(result, trimmed)
-		}
-	}
-	return result
 }

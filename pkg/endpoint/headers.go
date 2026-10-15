@@ -18,10 +18,8 @@ var compactHeaders = map[string]string{
 	"v": "Via", "x": "Session-Expires", "y": "Identity",
 }
 
-// messageHeaders is a message's headers by name, for assertions. Repeated
-// rows join in message order under the first spelling seen: a list header's
-// with ", " (RFC 3261 §7.3.1), any other's with a newline. Compact names
-// expand.
+// messageHeaders maps headers by full name. Repeated rows join under the
+// first spelling: ", " for a list header (RFC 3261 §7.3.1), else a newline.
 func messageHeaders(hs []sip.Header) map[string]string {
 	out := make(map[string]string, len(hs))
 	keys := make(map[string]string, len(hs))
