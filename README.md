@@ -706,6 +706,7 @@ rather than the scenario file.
 | `ssrc_nonzero` | All SSRCs are non-zero | single-leg |
 | `bidirectional` | Sound in both directions: G.711 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | No energy spike at call start | single-leg |
+| `ts_monotonic` | Inside each inbound SSRC, every packet that follows the previous one in sequence advances its RTP timestamp, by no more than the time since that packet (at 48 kHz) plus 1 s (RFC 3550 §5.1); catches a source spliced onto a live SSRC. Telephone-events, reordered and lost packets are not judged | single-leg |
 | `rtcp_present` | RTCP packets received (any type) | single-leg |
 | `rtcp_generated` | RTCP packets sent (any type) | single-leg |
 | `rtcp_absent` | No RTCP packets received | single-leg |
@@ -721,7 +722,7 @@ rather than the scenario file.
 | `rtcp_terminated` | SBC observed on both legs but with zero SSRC overlap (transcoding) | cross-leg (use `@assert.media both`) |
 
 Checks on received RTP (`ssrc_stable`, `ssrc_nonzero`, `bidirectional`,
-`no_clipping`, `cn_present`, `dtmf_telephone_event`) make the participant
+`no_clipping`, `cn_present`, `dtmf_telephone_event`, `ts_monotonic`) make the participant
 read its RTP for the step, without `@media.verify`. `both` names the media
 step's Note participants, else the controlled participants of the active
 `@dialog`; a check that resolves to no one fails.

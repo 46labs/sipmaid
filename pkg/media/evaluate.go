@@ -3,6 +3,7 @@ package media
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -68,6 +69,19 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 			Rule:   rule,
 			Passed: !stats.Clipping,
 			Actual: fmt.Sprintf("clipping=%v", stats.Clipping),
+		}
+
+	case "ts_monotonic":
+		actual := fmt.Sprintf("packets=%d jumps=%d", stats.PacketsRecv, len(stats.TimestampJumps))
+		if len(stats.TimestampJumps) > 0 {
+			j := stats.TimestampJumps[0]
+			actual += fmt.Sprintf(" first: ssrc=%d seq=%d ts %d->%d delta=%d ticks after %s",
+				j.SSRC, j.Seq, j.FromTS, j.ToTS, j.Delta, j.Arrival.Round(time.Millisecond))
+		}
+		return assert.Result{
+			Rule:   rule,
+			Passed: stats.PacketsRecv > 0 && len(stats.TimestampJumps) == 0,
+			Actual: actual,
 		}
 
 	case "rtcp_present":
@@ -423,7 +437,7 @@ func ssrcOverlap(a, b map[uint32]int) bool {
 // ReadsRTP reports a check judged from the RTP this side received.
 func ReadsRTP(check string) bool {
 	switch check {
-	case "ssrc_stable", "ssrc_nonzero", "bidirectional", "no_clipping", "cn_present", "dtmf_telephone_event":
+	case "ssrc_stable", "ssrc_nonzero", "bidirectional", "no_clipping", "cn_present", "dtmf_telephone_event", "ts_monotonic":
 		return true
 	}
 	return false

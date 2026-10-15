@@ -47,6 +47,7 @@ var validMediaProperties = map[string]bool{
 var validMediaChecks = map[string]bool{
 	"ssrc_stable": true, "ssrc_nonzero": true, "bidirectional": true,
 	"no_clipping": true, "cn_present": true, "rtcp_present": true,
+	"ts_monotonic":   true,
 	"rtcp_generated": true, "rtcp_passthrough": true, "rtcp_terminated": true,
 	"rtcp_absent":     true,
 	"rtcp_sr_present": true, "rtcp_rr_present": true,

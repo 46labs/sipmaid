@@ -99,6 +99,9 @@ type Stats struct {
 	// new (SSRC, StartTimestamp) pair is seen the event is appended;
 	// subsequent packets for the same pair update the existing entry.
 	DTMFEvents []DTMFEvent
+	// TimestampJumps lists the inbound packets whose RTP timestamp broke
+	// continuity inside their SSRC (ts_monotonic).
+	TimestampJumps []TimestampJump
 
 	// LocalSDPRTCPMux and RemoteSDPRTCPMux are true when the endpoint's
 	// negotiated local and remote SDP carry `a=rtcp-mux`. Set by the runner.

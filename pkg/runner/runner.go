@@ -181,10 +181,15 @@ func (r *Runner) Run(ctx context.Context) Result {
 
 		// Set up media collectors BEFORE executing media steps with check assertions.
 		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
+			prevTS := make(map[string]mediapkg.TimestampState, len(r.lastMediaCollectors))
+			for name, c := range r.lastMediaCollectors {
+				prevTS[name] = c.TimestampState()
+			}
 			r.lastMediaCollectors = make(map[string]*mediapkg.Collector)
 			participants := r.mediaParticipants(step)
 			for _, name := range participants {
 				c := mediapkg.New(name)
+				c.ResumeTimestamps(prevTS[name])
 				if ep, ok := r.endpoints[name]; ok {
 					ep.SetRTPObserver(c)
 					ep.SetRTCPHandlers(c.OnRTCPRead, c.OnRTCPWrite)

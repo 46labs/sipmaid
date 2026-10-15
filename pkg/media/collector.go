@@ -3,6 +3,7 @@ package media
 import (
 	"maps"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -55,6 +56,9 @@ type Collector struct {
 	payloadRecv         map[uint8]int
 	cnDetected          bool
 	clipping            bool
+	// tsRecv is the last packet seen per inbound SSRC, for ts_monotonic.
+	tsRecv  map[uint32]tsPoint
+	tsJumps []TimestampJump
 
 	// outbound tracking
 	ssrcSent            map[uint32]struct{}
@@ -176,6 +180,7 @@ func (c *Collector) Stats() Stats {
 		CNSent:          c.cnSent,
 		Clipping:        c.clipping,
 		DTMFEvents:      dtmfEvents,
+		TimestampJumps:  slices.Clone(c.tsJumps),
 	}
 }
 
@@ -245,6 +250,84 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	}
 	if isVoicedOpaque(pt, pkt.Payload, len(events) > 0) {
 		c.voicedRecv++
+	}
+	// A telephone-event packet carries its event's start timestamp
+	// (RFC 4733 §2.3.1), so it is left out of the continuity check.
+	if len(events) == 0 {
+		c.trackTimestampLocked(pkt, ts)
+	}
+}
+
+// tsPoint is the last packet of one inbound SSRC.
+type tsPoint struct {
+	seq     uint16
+	ts      uint32
+	arrival time.Time
+}
+
+// TimestampState is the last packet seen per inbound SSRC. The runner hands
+// it from one media step's collector to the next, so a source spliced onto
+// the SSRC between steps (a transfer, an answer) is judged across the gap.
+type TimestampState map[uint32]tsPoint
+
+// TimestampState returns a copy of the per-SSRC continuity state.
+func (c *Collector) TimestampState() TimestampState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(TimestampState(c.tsRecv))
+}
+
+// ResumeTimestamps seeds the continuity state from an earlier collector of
+// the same participant.
+func (c *Collector) ResumeTimestamps(s TimestampState) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tsRecv = maps.Clone(map[uint32]tsPoint(s))
+}
+
+// TimestampJump is one ts_monotonic violation: inside one SSRC, the next
+// packet in sequence carried a timestamp that went backwards, or that
+// advanced further than the time since the previous packet allows.
+type TimestampJump struct {
+	SSRC    uint32
+	Seq     uint16
+	FromTS  uint32
+	ToTS    uint32
+	Delta   int64 // RTP clock ticks, signed
+	Arrival time.Duration
+}
+
+const (
+	// tsMaxClock is the highest RTP clock rate a voice codec uses (Opus,
+	// RFC 7587 §4.1). Bounding by it keeps the check codec-agnostic: no
+	// real advance is larger than elapsed time at this rate.
+	tsMaxClock = 48000
+	// tsSlack absorbs jitter and sender bursts.
+	tsSlack = time.Second
+)
+
+// trackTimestampLocked records a ts_monotonic violation when the packet
+// that follows the previous one in sequence (RFC 3550 §5.1: "the timestamp
+// ... MUST increase linearly and monotonically in time") moves its
+// timestamp backwards or ahead of elapsed time. Reordered and lost packets
+// are skipped, not judged. Caller must hold c.mu.
+func (c *Collector) trackTimestampLocked(pkt *rtp.Packet, arrival time.Time) {
+	if c.tsRecv == nil {
+		c.tsRecv = make(map[uint32]tsPoint)
+	}
+	prev, ok := c.tsRecv[pkt.SSRC]
+	c.tsRecv[pkt.SSRC] = tsPoint{seq: pkt.SequenceNumber, ts: pkt.Timestamp, arrival: arrival}
+	if !ok || pkt.SequenceNumber != prev.seq+1 {
+		return
+	}
+	delta := int64(int32(pkt.Timestamp - prev.ts))
+	elapsed := arrival.Sub(prev.arrival)
+	limit := int64((elapsed + tsSlack).Seconds() * tsMaxClock)
+	if delta < 0 || delta > limit {
+		c.tsJumps = append(c.tsJumps, TimestampJump{
+			SSRC: pkt.SSRC, Seq: pkt.SequenceNumber,
+			FromTS: prev.ts, ToTS: pkt.Timestamp, Delta: delta, Arrival: elapsed,
+		})
 	}
 }
 
