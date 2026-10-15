@@ -29,9 +29,7 @@ sequenceDiagram
   UAC->>UAS: ACK
 
   %% Audio both ways over the PCMA session proves the ACK carried the
-  %% answer and both sides applied it. (An assertion on the ACK would read
-  %% the UAS's last received message, which between two controlled
-  %% endpoints may still be the re-INVITE.)
+  %% answer and both sides applied it.
   %% @media sendrecv 3s
   %% @media.play UAC=audio/tone-440.wav
   %% @media.play UAS=audio/tone-880.wav

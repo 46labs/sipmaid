@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/46labs/sipmaid/pkg/capture"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/sdp"
@@ -307,6 +309,8 @@ func (d *Diago) RequestCopies(key RequestCopy) int {
 // CommittedCodecs returns the current call's committed negotiated codecs.
 func (d *Diago) CommittedCodecs() []CommittedCodec { return d.currentCall.committedCodecs() }
 
+func (d *Diago) RTCPOnRTPPort() int64 { return d.currentCall.rtcpOnRTPPort() }
+
 // LastRequestURI returns the Request-URI of the last request this endpoint
 // sent (sent=true) or received on the current call.
 func (d *Diago) LastRequestURI(sent bool) string { return d.currentCall.lastRequestURI(sent) }
@@ -360,8 +364,11 @@ type inviteGate struct {
 	done     chan struct{}
 	status   int
 	err      error
-	observed bool   // the response path forwarded a non-2xx final; under inviteFinalsMu
-	uri      string // the INVITE's Request-URI, which a non-2xx ACK repeats
+	observed bool // the response path forwarded a non-2xx final; under inviteFinalsMu
+	// invite is the request sipgo's transaction sent, final its first final:
+	// what sipgo's ACK to a non-2xx is built from.
+	invite *sip.Request
+	final  *sip.Response
 }
 
 // retransmitHooks are test seams, nil in production.
@@ -977,10 +984,11 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		ms = mediaSess
 		d.currentCall.webrtc = leg
 	} else {
-		mediaSess, err := media.NewMediaSession(d.mediaIP, 0)
+		mediaSess, mux, err := d.newPlainMediaSession()
 		if err != nil {
 			return fmt.Errorf("diago %q: create media session: %w", d.name, err)
 		}
+		d.currentCall.rtcpMux = mux
 		// The socket bound the bind IP above; the SDP must carry the advertised
 		// one. ExternalIP drives the c= line (diago media_session.go); the o=
 		// line is rewritten in advertiseSDPOrigin on the way out.
@@ -2262,8 +2270,11 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		req.AppendHeader(sip.NewHeader("Identity", identity))
 	}
 
-	// Capture sent headers and body for assertion evaluation.
-	d.captureLastSent(c, req, nil)
+	// Capture sent headers and body for assertion evaluation. An ACK is
+	// captured once its gate says which ACK goes on the wire.
+	if method != sip.ACK {
+		d.captureLastSent(c, req, nil)
+	}
 
 	// Override destination for hostnames that won't resolve locally (e.g.,
 	// Contact/Record-Route hostnames from the DUT in local dev).
@@ -2286,19 +2297,18 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		c.mu.Lock()
 		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
 		c.mu.Unlock()
-		d.captureSIPMessage(captureDirectionOutbound, req)
 		gate, gateErr := d.takeInviteGate(ctx, inviteFinalKey{callID: id.CallID, cseq: cseqVal})
 		if gateErr != nil {
 			return gateErr
 		}
 		acked := gate != nil && gate.status >= 300
+		wire := req
 		if acked {
-			// sipgo's transaction sent this ACK, with the INVITE's
-			// Request-URI (RFC 3261 §17.1.1.3), not the one built here.
-			c.mu.Lock()
-			c.lastSentURI = gate.uri
-			c.mu.Unlock()
+			// sipgo's transaction sent this ACK, not the one built here.
+			wire = failureAck(gate.invite, gate.final)
 		}
+		d.captureLastSent(c, wire, nil)
+		d.captureSIPMessage(captureDirectionOutbound, wire)
 		// An ACK leaving this INVITE's 2xx offer unanswered (owed: not a
 		// later UPDATE's). Suppressed by the step, it arms no RTP: this side
 		// never agreed to the offer.
@@ -2451,7 +2461,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	var gate *inviteGate
 	gateKey := inviteFinalKey{callID: id.CallID, cseq: cseqVal}
 	if method == sip.INVITE {
-		gate = &inviteGate{done: make(chan struct{}), uri: req.Recipient.String()}
+		gate = &inviteGate{done: make(chan struct{}), invite: req}
 		d.inviteFinalsMu.Lock()
 		d.inviteFinals[gateKey] = gate
 		d.inviteFinalsMu.Unlock()
@@ -2468,6 +2478,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 					continue
 				}
 				pending.status = res.StatusCode
+				pending.final = res
 				if webSocket && res.StatusCode >= 300 {
 					tx.Terminate()
 				}
@@ -5617,8 +5628,8 @@ func applySDP(sdp []byte, cfg *types.SDPConfig) []byte {
 		toInsert = append(toInsert, "a="+cfg.Direction)
 	}
 
-	// Add rtcp-mux if true.
-	if cfg.RTCPMux != nil && *cfg.RTCPMux {
+	// Add rtcp-mux if true and not already there.
+	if cfg.RTCPMux != nil && *cfg.RTCPMux && !slices.Contains(result, "a=rtcp-mux") {
 		toInsert = append(toInsert, "a=rtcp-mux")
 	}
 
@@ -5903,6 +5914,30 @@ func (d *Diago) serve(ctx context.Context, transport, bind string) {
 	}
 }
 
+// newPlainMediaSession builds a plain RTP media session, on an rtcp-mux
+// transport when the participant asks for one.
+func (d *Diago) newPlainMediaSession() (*media.MediaSession, *rtcpMux, error) {
+	if !d.cfg.RTCPMux {
+		ms, err := media.NewMediaSession(d.mediaIP, 0)
+		return ms, nil, err
+	}
+	return newMuxedSession(d.mediaIP)
+}
+
+// withRTCPMux adds a=rtcp-mux for a participant with rtcp_mux=true: on an
+// offer, or on an answer to an offer whose audio section carries it (RFC
+// 5761 §5.1.1); the transport follows that section only.
+func (d *Diago) withRTCPMux(body []byte, role SDPRole, offer []byte) []byte {
+	if !d.cfg.RTCPMux {
+		return body
+	}
+	if audio, _, _ := sdp.AudioOnly(offer); role == SDPRoleAnswer && !mediapkg.HasSDPRTCPMux(audio) {
+		return body
+	}
+	on := true
+	return applySDP(body, &types.SDPConfig{RTCPMux: &on})
+}
+
 // buildLocalSDP renders the call's description for the wire: diago's local
 // SDP with the advertised origin, the step's `@sdp` edits, the WebRTC
 // attributes and video section of a WebRTC leg, and in an answer the
@@ -5917,7 +5952,9 @@ func (d *Diago) buildLocalSDP(c *call, step types.Step, role SDPRole, ds *dialog
 // codec narrowing drop the exchange and answer from the running session.
 func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds *dialog.State, xcseq uint32, xdir dialog.Role) (body []byte, fromFork bool, err error) {
 	var mid string
+	var offer []byte
 	var extra []sdp.Section
+	local := func(b []byte) []byte { return d.withRTCPMux(d.advertiseSDPOrigin(b), role, offer) }
 	generate := func(useFork bool) bool {
 		return c.media.do(func() {
 			fromFork = false
@@ -5928,8 +5965,8 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 				body = c.media.load().sess.LocalSDP()
 			}
 			if role == SDPRoleAnswer {
-				offer, ok := c.media.inbound[ds]
-				if !ok {
+				var ok bool
+				if offer, ok = c.media.inbound[ds]; !ok {
 					offer = c.media.inbound[nil]
 				}
 				_, mid, extra = sdp.AudioOnly(offer)
@@ -5939,14 +5976,14 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 	if !generate(true) {
 		return nil, false, fmt.Errorf("diago %q: %w", d.name, errMediaStopped)
 	}
-	body = d.advertiseSDPOrigin(body)
+	body = local(body)
 	if step.SDP != nil {
 		edited := applySDP(body, step.SDP)
 		if fromFork && !sameAudio(body, edited) {
 			// A codec narrowing re-negotiates the fork; any other edit
 			// leaves the answer signaling only, from the running session.
 			if d.narrowExchange(c, xds, xcseq, xdir, edited) && generate(true) && fromFork {
-				body = d.advertiseSDPOrigin(body)
+				body = local(body)
 				edited = applySDP(body, step.SDP)
 			}
 			if !fromFork || !sameAudio(body, edited) {
@@ -5954,7 +5991,7 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 				if !generate(false) {
 					return nil, false, fmt.Errorf("diago %q: %w", d.name, errMediaStopped)
 				}
-				edited = applySDP(d.advertiseSDPOrigin(body), step.SDP)
+				edited = applySDP(local(body), step.SDP)
 			}
 		}
 		body = edited
@@ -5994,6 +6031,7 @@ func (d *Diago) applyRemoteSDP(c *call, body []byte, startLeg, controlling bool)
 		sess := c.media.load().sess
 		if err = sess.RemoteSDP(audio); err == nil {
 			addPeerTelephoneEvent(sess, audio)
+			c.rtcpMux.follow(audio)
 		}
 	}) {
 		err = errMediaStopped
@@ -6181,4 +6219,29 @@ func newSelfSignedCert(host string) (tls.Certificate, error) {
 		Certificate: [][]byte{certDER},
 		PrivateKey:  key,
 	}, nil
+}
+
+// failureAck is the ACK sipgo's INVITE transaction sends to a non-2xx final,
+// as its unexported newAckRequestNon2xx builds it (RFC 3261 §17.1.1.3).
+func failureAck(invite *sip.Request, final *sip.Response) *sip.Request {
+	ack := sip.NewRequest(sip.ACK, *invite.Recipient.Clone())
+	ack.SipVersion = invite.SipVersion
+	sip.CopyHeaders("Via", invite, ack)
+	sip.CopyHeaders("Route", invite, ack)
+	maxForwards := sip.MaxForwardsHeader(70)
+	ack.AppendHeader(&maxForwards)
+	sip.CopyHeaders("From", invite, ack)
+	sip.CopyHeaders("To", final, ack)
+	sip.CopyHeaders("Call-ID", invite, ack)
+	sip.CopyHeaders("CSeq", invite, ack)
+	if cseq := ack.CSeq(); cseq != nil {
+		cseq.MethodName = sip.ACK
+	}
+	sip.CopyHeaders("Contact", invite, ack)
+	ack.SetBody(nil)
+	ack.SetTransport(invite.Transport())
+	ack.SetSource(invite.Source())
+	ack.SetDestination(invite.Destination())
+	ack.Laddr = invite.Laddr
+	return ack
 }

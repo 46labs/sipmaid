@@ -120,6 +120,8 @@ type call struct {
 	// webrtc is set for media=webrtc: the ICE transport under the media
 	// session and the handshake state. nil on a plain RTP call.
 	webrtc *webrtcLeg
+	// rtcpMux is set for a plain RTP call with rtcp_mux=true.
+	rtcpMux *rtcpMux
 
 	// externalRTCPRead / externalRTCPWrite are the runner-provided RTCP
 	// handlers from SetRTCPHandlers. Diago internally owns the
@@ -359,6 +361,14 @@ func (c *call) requestCopies(key RequestCopy) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.arrivals[key]
+}
+
+// rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
+func (c *call) rtcpOnRTPPort() int64 {
+	if c == nil || c.rtcpMux == nil {
+		return 0
+	}
+	return c.rtcpMux.onRTPPort.Load()
 }
 
 // committedCodecs is the committed media session's negotiated codec list,

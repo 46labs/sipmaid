@@ -23,7 +23,7 @@ func pipeDemux(t *testing.T) (*demux, net.Conn, *atomic.Int32) {
 	return d, theirs, &closes
 }
 
-func readSide(t *testing.T, s *side) []byte {
+func readSide(t *testing.T, s net.PacketConn) []byte {
 	t.Helper()
 	require.NoError(t, s.SetReadDeadline(time.Now().Add(2*time.Second)))
 	buf := make([]byte, 1500)

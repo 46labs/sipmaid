@@ -13,8 +13,9 @@ import (
 )
 
 // TestNon2xxACKRequestURI: sipgo's transaction ACKs a rejected INVITE with
-// the INVITE's Request-URI (RFC 3261 §17.1.1.3). The ACK step records that,
-// not the in-dialog URI a tagged provisional's Contact would give it.
+// the INVITE's Request-URI (RFC 3261 §17.1.1.3). The ACK step records that
+// ACK, not the in-dialog URI a tagged provisional's Contact would give it,
+// nor the step's own headers.
 func TestNon2xxACKRequestURI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -39,6 +40,13 @@ func TestNon2xxACKRequestURI(t *testing.T) {
 	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 486, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE"}))
 	_, err = uac.Expect(ctx, types.Step{StatusCode: 486, Type: types.StepTypeResponse}, 5*time.Second)
 	require.NoError(t, err)
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend,
+		Headers: map[string]string{"X-Scripted": "never sent"}}))
 	require.Equal(t, invite, uac.LastRequestURI(true), "the ACK on the wire repeats the INVITE's Request-URI")
+
+	// What the UAC records as sent is the ACK the UAS got, not the scripted one.
+	_, err = uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, uas.LastReceivedHeaders(), uac.LastSentHeaders())
+	require.NotContains(t, uac.LastSentHeaders(), "X-Scripted")
 }

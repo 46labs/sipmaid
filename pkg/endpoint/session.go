@@ -35,6 +35,8 @@ var _ CopyCounter = (*Session)(nil)
 var _ RequestURIReporter = (*Session)(nil)
 var _ CommittedCodecReporter = (*Session)(nil)
 var _ CommittedCodecReporter = (*Diago)(nil)
+var _ RTCPMuxReporter = (*Session)(nil)
+var _ RTCPMuxReporter = (*Diago)(nil)
 var _ RequestURIReporter = (*Diago)(nil)
 var _ RequestURIReporter = (*Mock)(nil)
 var _ CopyCounter = (*Diago)(nil)
@@ -61,7 +63,8 @@ func (d *Diago) initCall(name string, withMedia bool) *call {
 	// which also keeps them out of the DUT's rtpengine path. See the
 	// stress-scaling spec.
 	if d.mediaIP != nil && withMedia {
-		if ms, err := media.NewMediaSession(d.mediaIP, 0); err == nil {
+		if ms, mux, err := d.newPlainMediaSession(); err == nil {
+			c.rtcpMux = mux
 			ms.ExternalIP = d.advMediaIP
 			// codec= narrows the per-call offer the same way Start narrows
 			// currentCall's; the attribute was validated at Start.
@@ -167,6 +170,8 @@ func (s *Session) LastRequestCopy(sent bool) RequestCopy { return s.c.lastReques
 
 // CommittedCodecs returns this session's call's committed negotiated codecs.
 func (s *Session) CommittedCodecs() []CommittedCodec { return s.c.committedCodecs() }
+
+func (s *Session) RTCPOnRTPPort() int64 { return s.c.rtcpOnRTPPort() }
 
 // LastRequestURI returns the Request-URI of the last request this session's
 // call sent (sent=true) or received.

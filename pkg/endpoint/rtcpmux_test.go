@@ -1,0 +1,130 @@
+package endpoint
+
+import (
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/emiago/sipgo/sip"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var (
+	testRTP  = []byte{0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1}
+	testRTCP = []byte{0x81, 201, 0, 1, 0, 0, 0, 1}
+)
+
+func readFrom(t *testing.T, c net.PacketConn) ([]byte, *net.UDPAddr) {
+	t.Helper()
+	require.NoError(t, c.SetReadDeadline(time.Now().Add(2*time.Second)))
+	buf := make([]byte, 64)
+	n, from, err := c.ReadFrom(buf)
+	require.NoError(t, err)
+	return buf[:n], from.(*net.UDPAddr)
+}
+
+// TestRTCPMuxTransport: RTCP is read from both ports and counted on the
+// RTP port only; it goes out on P+1 until the remote description carries
+// a=rtcp-mux, then on P to the peer's RTP port.
+func TestRTCPMuxTransport(t *testing.T) {
+	m, err := newRTCPMux(net.IPv4(127, 0, 0, 1))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.pair.Close() })
+	p := m.rtp.LocalAddr().(*net.UDPAddr).Port
+	require.Equal(t, p+1, m.rtcp.LocalAddr().(*net.UDPAddr).Port)
+
+	peer, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = peer.Close() })
+	send := func(b []byte, port int) {
+		_, err := peer.WriteTo(b, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		require.NoError(t, err)
+	}
+
+	send(testRTP, p)
+	b, _ := readFrom(t, m.pair.RTP())
+	assert.Equal(t, testRTP, b)
+
+	send(testRTCP, p+1)
+	b, _ = readFrom(t, m.pair.RTCP())
+	assert.Equal(t, testRTCP, b)
+	assert.Zero(t, m.onRTPPort.Load(), "RTCP on P+1 is not muxed")
+
+	send(testRTCP, p)
+	b, _ = readFrom(t, m.pair.RTCP())
+	assert.Equal(t, testRTCP, b)
+	assert.EqualValues(t, 1, m.onRTPPort.Load())
+
+	peerRTP := peer.LocalAddr().(*net.UDPAddr)
+	diagoAddr := &net.UDPAddr{IP: peerRTP.IP, Port: peerRTP.Port + 1}
+
+	m.follow([]byte("v=0\r\nm=audio 4000 RTP/AVP 0\r\n"))
+	_, err = m.WriteRTCP(testRTCP, peerRTP)
+	require.NoError(t, err)
+	_, from := readFrom(t, peer)
+	assert.Equal(t, p+1, from.Port, "without mux RTCP leaves the RTCP socket")
+
+	m.follow([]byte("v=0\r\nm=audio 4000 RTP/AVP 0\r\na=rtcp-mux\r\n"))
+	_, err = m.WriteRTCP(testRTCP, diagoAddr)
+	require.NoError(t, err)
+	b, from = readFrom(t, peer)
+	assert.Equal(t, testRTCP, b)
+	assert.Equal(t, p, from.Port, "muxed RTCP leaves the RTP socket for the peer's RTP port")
+
+	var nilMux *rtcpMux
+	nilMux.follow(nil)
+}
+
+// TestWithRTCPMux: an rtcp_mux participant offers a=rtcp-mux and answers
+// with it only when the offer had it (RFC 5761 §5.1.1); others are untouched.
+func TestWithRTCPMux(t *testing.T) {
+	body := []byte("v=0\r\nm=audio 4000 RTP/AVP 0\r\na=sendrecv\r\n")
+	muxed := []byte("v=0\r\nm=audio 5000 RTP/AVP 0\r\na=rtcp-mux\r\n")
+	tests := []struct {
+		name  string
+		on    bool
+		role  SDPRole
+		offer []byte
+		want  bool
+	}{
+		{"offer", true, SDPRoleOffer, nil, true},
+		{"answer to a muxed offer", true, SDPRoleAnswer, muxed, true},
+		{"answer to a plain offer", true, SDPRoleAnswer, body, false},
+		{"answer with no offer", true, SDPRoleAnswer, nil, false},
+		{"answer to mux under video only", true, SDPRoleAnswer, []byte("v=0\r\nm=audio 5000 RTP/AVP 0\r\nm=video 5002 RTP/AVP 96\r\na=rtcp-mux\r\n"), false},
+		{"attribute off", false, SDPRoleOffer, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &Diago{name: "UAC"}
+			d.cfg.RTCPMux = tt.on
+			got := d.withRTCPMux(body, tt.role, tt.offer)
+			assert.Equal(t, tt.want, strings.Contains(string(got), "a=rtcp-mux"), string(got))
+			assert.Equal(t, 1, strings.Count(string(d.withRTCPMux(muxed, SDPRoleOffer, nil)), "a=rtcp-mux"), "never doubled")
+		})
+	}
+}
+
+// TestFailureAck: the ACK sipgo's transaction sends to a non-2xx, down to
+// where it goes, so captures record the real peer.
+func TestFailureAck(t *testing.T) {
+	invite := sip.NewRequest(sip.INVITE, sip.Uri{User: "bob", Host: "unresolved.example"})
+	invite.AppendHeader(sip.NewHeader("Via", "SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-1"))
+	invite.AppendHeader(sip.NewHeader("From", "<sip:alice@a.example>;tag=f"))
+	invite.AppendHeader(sip.NewHeader("To", "<sip:bob@unresolved.example>"))
+	invite.AppendHeader(sip.NewHeader("Call-ID", "c1"))
+	invite.AppendHeader(sip.NewHeader("CSeq", "7 INVITE"))
+	invite.AppendHeader(sip.NewHeader("X-Scripted", "1"))
+	invite.SetDestination("10.0.0.9:5099")
+	invite.SetSource("127.0.0.1:5060")
+	final := sip.NewResponseFromRequest(invite, 486, "Busy Here", nil)
+
+	ack := failureAck(invite, final)
+	assert.Equal(t, "10.0.0.9:5099", ack.Destination())
+	assert.Equal(t, "127.0.0.1:5060", ack.Source())
+	assert.Equal(t, "7 ACK", ack.CSeq().Value())
+	assert.Equal(t, final.To().Value(), ack.To().Value(), "the final's tagged To")
+	assert.Nil(t, ack.GetHeader("X-Scripted"))
+}

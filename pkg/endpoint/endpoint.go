@@ -52,6 +52,12 @@ type CommittedCodecReporter interface {
 	CommittedCodecs() []CommittedCodec
 }
 
+// RTCPMuxReporter is implemented by endpoints that count the RTCP packets
+// that arrived on the call's RTP port (`rtcp_mux=true`, RFC 5761).
+type RTCPMuxReporter interface {
+	RTCPOnRTPPort() int64
+}
+
 // CommittedCodec is a negotiated codec's name and payload type.
 type CommittedCodec struct {
 	Name        string

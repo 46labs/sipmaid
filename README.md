@@ -554,6 +554,29 @@ DUT->>UAC: 200 OK
 %% @assert.sdp.video declined
 ```
 
+### RTCP multiplexing
+
+`rtcp_mux=true` multiplexes RTCP with RTP on a plain RTP call (RFC 5761).
+The endpoint binds RTP on port P and RTCP on P+1 and reads RTCP from both.
+Its offers carry `a=rtcp-mux`, and its answers carry it when the offer did.
+While the committed remote description carries `a=rtcp-mux`, RTCP goes out
+on P to the peer's RTP port; otherwise it goes out on P+1 as usual. A
+re-INVITE that moves media (see Re-INVITE and media) moves the mux with it.
+
+```
+%% @participant.UAC bind=127.0.0.1:15060 transport=udp rtcp_mux=true
+...
+%% @assert.media both rtcp_mux
+```
+
+`@assert.media X rtcp_mux` passes when both negotiated descriptions carry
+`a=rtcp-mux` and RTCP from the peer arrived on X's RTP port during the call;
+it needs `rtcp_mux=true` on X. diago reports RTCP every 5 seconds, so the
+media step has to run longer than that. `rtcp_mux_negotiated` checks the
+SDP only, and `@sdp.rtcp-mux true` edits the SDP without changing the
+transport. `validate` rejects `rtcp_mux=true` with `media=webrtc`, which
+multiplexes already, and with `@sdp.rtcp-mux false` from that participant.
+
 ### Codecs, Opus and DTMF
 
 `codec=pcmu|pcma|opus` narrows what a participant offers to that codec plus
@@ -685,6 +708,8 @@ rather than the scenario file.
 | `rtcp_fir_present` | At least one inbound Full Intra Request (RFC 5104 PSFB) | single-leg |
 | `rtcp_nack_present` | At least one inbound Generic NACK (RFC 4585 RTPFB) | single-leg |
 | `cn_present` | Comfort noise (PT 13) detected | single-leg |
+| `rtcp_mux_negotiated` | Local and remote negotiated SDP both carry `a=rtcp-mux` | single-leg |
+| `rtcp_mux` | `rtcp_mux_negotiated`, and the peer's RTCP arrived on the RTP port; needs `rtcp_mux=true` | single-leg |
 | `rtcp_passthrough` | SBC forwards SR/RR with same source SSRCs end-to-end | cross-leg (use `@assert.media both`) |
 | `rtcp_terminated` | SBC observed on both legs but with zero SSRC overlap (transcoding) | cross-leg (use `@assert.media both`) |
 
@@ -731,6 +756,7 @@ pkg/generate/      Number generation (patterns, file pools)
 pkg/report/        Markdown report rendering
 pkg/audio/         PCM audio comparison, Ogg Opus demuxing
 pkg/webrtc/        ICE transport, RTP/RTCP demux and WebRTC SDP for media=webrtc
+pkg/rtpmux/        RTP and RTCP PacketConns over one flow (WebRTC, rtcp_mux=true)
 pkg/sdp/           SDP media sections: audio for diago, the rest declined in the answer
 pkg/variables/     {variable} resolution
 pkg/setup/         Setup/teardown interface

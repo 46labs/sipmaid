@@ -1338,3 +1338,108 @@ func TestRTPCodecValue(t *testing.T) {
 		}
 	}
 }
+
+// TestRTCPMuxRules: rtcp_mux=true is for plain RTP, @sdp.rtcp-mux false
+// contradicts it, and the rtcp_mux check needs it on every target.
+func TestRTCPMuxRules(t *testing.T) {
+	off := false
+	plain := types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", RTCPMux: true}
+	check := func(who string) types.Step {
+		return types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
+			Direction: types.MediaDirectionSendRecv, Assertions: []types.MediaAssertRule{{Participant: who, Checks: []string{"rtcp_mux"}}},
+		}}
+	}
+	tests := []struct {
+		name       string
+		uac, uas   types.Participant
+		step       types.Step
+		wantRule   string
+		wantAbsent string
+	}{
+		{"plain rtp", plain, types.Participant{}, types.Step{}, "", "rtcp_mux_webrtc"},
+		{"with webrtc", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Media: "webrtc", RTCPMux: true}, types.Participant{}, types.Step{}, "rtcp_mux_webrtc", ""},
+		{"with media placeholder", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Media: "{media}", RTCPMux: true}, types.Participant{}, types.Step{}, "", "rtcp_mux_webrtc"},
+		{"sdp edit drops it", plain, types.Participant{}, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, SDP: &types.SDPConfig{RTCPMux: &off}}, "rtcp_mux_sdp_false", ""},
+		{"sdp edit from the other side", plain, types.Participant{}, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, SDP: &types.SDPConfig{RTCPMux: &off}}, "", "rtcp_mux_sdp_false"},
+		{"check on a muxing participant", plain, types.Participant{}, check("UAC"), "", "rtcp_mux_check_participant"},
+		{"check without the attribute", plain, types.Participant{}, check("UAS"), "rtcp_mux_check_participant", ""},
+		{"check both with one muxing", plain, types.Participant{}, check("both"), "rtcp_mux_check_participant", ""},
+		{"check both with both muxing", plain, types.Participant{Name: "UAS", Bind: "127.0.0.1:15062", RTCPMux: true}, check("both"), "", "rtcp_mux_check_participant"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			uas := tt.uas
+			if uas.Name == "" {
+				uas = types.Participant{Name: "UAS", Bind: "127.0.0.1:15062"}
+			}
+			td := &types.TestDefinition{
+				Participants: []types.Participant{tt.uac, uas},
+				Steps:        []types.Step{{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}},
+			}
+			if tt.step.From != "" {
+				td.Steps = append(td.Steps, tt.step)
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tt.wantRule != "" {
+				assert.Contains(t, rules, tt.wantRule)
+			}
+			if tt.wantAbsent != "" {
+				assert.NotContains(t, rules, tt.wantAbsent)
+			}
+		})
+	}
+
+	td := &types.TestDefinition{Participants: []types.Participant{
+		{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Media: "webrtc", RTCPMux: true},
+		{Name: "UAS", Bind: "127.0.0.1:15062"},
+	}}
+	var rules []string
+	for _, e := range Participants(td) {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "rtcp_mux_webrtc", "a resolved media=webrtc is checked too")
+}
+
+// TestRTCPMuxCheckUnscopedBoth: with no Note, both reads the controlled
+// participants of the active dialog's steps so far, as the runner does.
+func TestRTCPMuxCheckUnscopedBoth(t *testing.T) {
+	media := types.Step{Type: types.StepTypeMedia, Media: &types.MediaConfig{
+		Direction: types.MediaDirectionSendRecv, Assertions: []types.MediaAssertRule{{Participant: "both", Checks: []string{"rtcp_mux"}}},
+	}}
+	invite := func(dlg, from, to string) types.Step {
+		return types.Step{Dialog: dlg, From: from, To: to, Method: "INVITE", Type: types.StepTypeSend}
+	}
+	tests := []struct {
+		name  string
+		steps []types.Step
+		want  bool
+	}{
+		{"active leg muxes, other dialog does not", []types.Step{invite("b", "DUT", "UAS"), invite("a", "UAC", "DUT"), media}, false},
+		{"active dialog holds the plain participant", []types.Step{invite("a", "UAC", "DUT"), invite("b", "DUT", "UAS"), media}, true},
+		{"no dialog reads none", []types.Step{invite("", "UAC", "DUT"), invite("", "DUT", "UAS"), media}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{
+					{Name: "UAC", Bind: "127.0.0.1:15060", RTCPMux: true},
+					{Name: "DUT", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"},
+					{Name: "UAS", Bind: "127.0.0.1:15062"},
+				},
+				Steps: tt.steps,
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tt.want {
+				assert.Contains(t, rules, "rtcp_mux_check_participant")
+			} else {
+				assert.NotContains(t, rules, "rtcp_mux_check_participant")
+			}
+		})
+	}
+}

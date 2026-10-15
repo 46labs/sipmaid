@@ -8,15 +8,8 @@ import (
 	"github.com/46labs/sipmaid/pkg/media"
 )
 
-// rtcp_mux_negotiated is the cluster-5 #7 (scoped) check. It is an
-// SDP-echo smoke test: it does NOT prove wire-side mux honoring
-// because diago v0.28.0 drops RTCP arriving on the RTP socket. Plan
-// documents the deferred wire-validation gap. These tests pin the
-// pass/fail logic.
-//
-// v0.1.24: the `rtcp_recv > 0` gate was dropped. The check is now
-// purely "SDP echo." rtcp_recv is still surfaced in Actual for
-// diagnostics but does not affect Pass/Fail.
+// rtcp_mux_negotiated reads the SDP only; rtcp_mux adds the wire proof,
+// RTCP that arrived on the RTP port.
 
 func makeMuxStats() media.Stats {
 	return media.Stats{
@@ -66,4 +59,25 @@ func TestEvaluate_RTCPMuxNegotiated_Pass_NoRTCP(t *testing.T) {
 		"SDP-echo-only semantics: rtcp_recv=0 must not fail the check")
 	assert.Contains(t, r.Actual, "rtcp_recv=0",
 		"rtcp_recv still reported for diagnostics")
+}
+
+func TestEvaluate_RTCPMux(t *testing.T) {
+	tests := []struct {
+		name   string
+		local  bool
+		remote bool
+		onRTP  int64
+		pass   bool
+	}{
+		{"muxed on the wire", true, true, 2, true},
+		{"negotiated but none on the rtp port", true, true, 0, false},
+		{"local sdp lacks it", false, true, 2, false},
+		{"remote sdp lacks it", true, false, 2, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := media.EvaluateCheck("rtcp_mux", media.Stats{LocalSDPRTCPMux: tt.local, RemoteSDPRTCPMux: tt.remote, RTCPOnRTPPort: tt.onRTP})
+			assert.Equal(t, tt.pass, r.Passed, r.Actual)
+		})
+	}
 }

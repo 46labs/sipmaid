@@ -83,12 +83,26 @@ The existing `codec=` property is unchanged: it reads the SDP.
 ### 3b. rtcp-mux on the wire
 
 `@sdp.rtcp-mux true` edits the SDP only: diago opens a separate RTCP socket on
-port+1 and never multiplexes. When mux is negotiated on a plain RTP call, RTP
-and RTCP share the RTP socket through the RFC 5761/7983 demux `pkg/webrtc`
-already runs for `media=webrtc`. `@assert.media X rtcp_mux` passes when RTCP
-arrived on the RTP port during the step; `rtcp_mux_negotiated` stays the SDP
-echo check. Every consumer of the RTP and RTCP conns (monitor, CN, DTMF,
-recording, collectors, SRTP) is traced before this phase is sized.
+port+1, addresses RTCP to the peer's port+1, and never multiplexes. A
+participant attribute `rtcp_mux=true` makes it real on a plain RTP call:
+
+- The session is built on sockets sipmaid opens (RTP port P, RTCP P+1). A
+  demux on P (RFC 5761 §4: second byte 192-223 is RTCP, also under SRTCP)
+  hands diago an RTP-only conn and an RTCP conn that reads RTCP from both P
+  and P+1.
+- Offers carry `a=rtcp-mux`; an answer carries it when the offer did (RFC
+  5761 §5.1.1). Mux is active once the committed remote description carries
+  it; RTCP then goes out on P to the peer's RTP port (diago addresses port+1,
+  so the write uses port-1). It follows media, not signaling: the initial
+  answer, and a re-INVITE that switches media. An offer built from the
+  running session, which leaves media as is, leaves the mux as is too.
+- RTCP arriving on P is counted. `@assert.media X rtcp_mux` passes when both
+  descriptions carry `a=rtcp-mux` and RTCP arrived on P during the call;
+  `rtcp_mux_negotiated` stays the SDP-only check. `validate` requires
+  `rtcp_mux=true` on every participant the check reads.
+- Without the attribute nothing changes. `validate` rejects it with
+  `media=webrtc` (which muxes already) and with `@sdp.rtcp-mux false` on
+  that participant.
 
 ### 4. CI
 
@@ -114,7 +128,12 @@ recording, collectors, SRTP) is traced before this phase is sized.
 3. `rtp_codec`: collector payload-type counts, runner property, collector
    attach rule, scenarios including the bodyless re-INVITE codec change.
 4. rtcp-mux on the wire (3b above).
-5. CI: runner pin, `dut` workflow.
+5. Media step follow-ups found in phase 4: `@media.playCount` with
+   `@media.verify` fails (the runner sleeps a second between plays, so the
+   recording holds gaps a single reference cannot match), `bidirectional`
+   without `@media.verify` reads no RTP, and the README names the key
+   `play_count` while the parser reads `playCount`.
+6. CI: runner pin, `dut` workflow.
 
 ## Decisions
 
@@ -143,5 +162,18 @@ recording, collectors, SRTP) is traced before this phase is sized.
   negotiated codecs, not the sticky last-SDP accessors: those also hold
   offers that were rejected or never answered (a bodyless re-INVITE whose
   ACK omits the answer), while RTP stayed on the committed session.
+- The ICE demux's PacketConn pair moved to `pkg/rtpmux`, shared by WebRTC
+  and `rtcp_mux=true`; each owner feeds it datagrams and supplies the writes.
+- An assertion on a request between two controlled endpoints reads what the
+  sender wrote. It read the receiver's last received message, which the
+  receiver never updates for that request (no Expect), so it saw a stale
+  message or none; `@assert.ruri` already read the sender (phase 2). The ACK
+  to a non-2xx is sipgo's transaction's, so the sender records that ACK,
+  rebuilt from the same INVITE and final (RFC 3261 §17.1.1.3), not the
+  scripted one; this replaces phase 2's Request-URI-only patch.
+- The RTCP classifier reads the second octet unmasked, 192-223 (RFC 5761
+  §4); masked, an RTP packet with payload type 64-95 and no marker passed
+  for RTCP. The SDP side of the mux reads the audio section only, as the
+  transport does.
 - `rtp_codec` checks both directions: the receiver getting the codec proves
   the far end switched, the sender writing it proves this side did.

@@ -5,9 +5,11 @@ package validate
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -52,6 +54,7 @@ var validMediaChecks = map[string]bool{
 	"dtmf_telephone_event": true,
 	"cn_generated":         true,
 	"rtcp_mux_negotiated":  true,
+	"rtcp_mux":             true,
 }
 
 // validTLSSubjects are the TLS assertion subjects; their operators are
@@ -173,6 +176,12 @@ func checkTransports(td *types.TestDefinition) []Error {
 			errs = append(errs, Error{
 				Rule:    "media_unknown",
 				Message: fmt.Sprintf("participant %q: unknown media %q (webrtc)", p.Name, p.Media),
+			})
+		}
+		if p.RTCPMux && strings.EqualFold(p.Media, "webrtc") {
+			errs = append(errs, Error{
+				Rule:    "rtcp_mux_webrtc",
+				Message: fmt.Sprintf("participant %q: media=webrtc multiplexes RTCP already; drop rtcp_mux", p.Name),
 			})
 		}
 		switch video := strings.ToLower(p.Video); video {
@@ -598,6 +607,14 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					// targets a single named participant for a cross-leg
 					// check is malformed — reject at validate time rather
 					// than emit a runner-time arity error.
+					if check == "rtcp_mux" {
+						for _, name := range muxCheckTargets(td, i, mar.Participant) {
+							if p, ok := byName[name]; ok && !p.RTCPMux {
+								errs = append(errs, Error{Line: lineHint, Rule: "rtcp_mux_check_participant",
+									Message: fmt.Sprintf("step %d: rtcp_mux checks a participant with rtcp_mux=true; %q has none", i, name)})
+							}
+						}
+					}
 					if mediapkg.IsCrossLegCheck(check) && mar.Participant != "both" {
 						errs = append(errs, Error{
 							Line: lineHint,
@@ -658,6 +675,13 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 				Line:    lineHint,
 				Rule:    "sdp_mode_none_webrtc",
 				Message: fmt.Sprintf("step %d: @sdp.mode none is not supported from a media=webrtc participant", i),
+			})
+		}
+		if step.SDP != nil && step.SDP.RTCPMux != nil && !*step.SDP.RTCPMux && byName[step.From].RTCPMux {
+			errs = append(errs, Error{
+				Line:    lineHint,
+				Rule:    "rtcp_mux_sdp_false",
+				Message: fmt.Sprintf("step %d: @sdp.rtcp-mux false contradicts rtcp_mux=true on %q", i, step.From),
 			})
 		}
 		errs = append(errs, checkFromOverrides(step, i, lineHint)...)
@@ -937,4 +961,47 @@ func checkAssertCount(step types.Step, stepIdx, lineHint int) []Error {
 		}
 	}
 	return errs
+}
+
+// muxCheckTargets is the participants an rtcp_mux check on step i reads, as
+// the runner resolves them: the named one; for both, the media step's scope,
+// else the controlled participants of the steps run so far in the active
+// dialog (Runner.bothTargets).
+func muxCheckTargets(td *types.TestDefinition, i int, who string) []string {
+	if who != "both" {
+		return []string{who}
+	}
+	controlled := map[string]bool{}
+	for _, p := range td.Participants {
+		controlled[p.Name] = p.Type != types.ParticipantTypeDUT
+	}
+	step := td.Steps[i]
+	if step.From != "" && step.To != "" {
+		var out []string
+		for _, name := range []string{step.From, step.To} {
+			if controlled[name] {
+				out = append(out, name)
+			}
+		}
+		return out
+	}
+	active := ""
+	inDialog := map[string]map[string]bool{}
+	for j, s := range td.Steps[:i+1] {
+		if s.Dialog != "" {
+			active = s.Dialog
+		}
+		if j == i || s.Type == types.StepTypeMedia || active == "" {
+			continue
+		}
+		if inDialog[active] == nil {
+			inDialog[active] = map[string]bool{}
+		}
+		for _, name := range []string{s.From, s.To} {
+			if controlled[name] {
+				inDialog[active][name] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(inDialog[active]))
 }

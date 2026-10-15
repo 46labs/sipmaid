@@ -22,6 +22,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
+	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/sipmime"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
@@ -1566,11 +1567,16 @@ func headerValue(headers map[string]string, name string) string {
 }
 
 // getAssertionContext returns the headers and body to evaluate assertions
-// against for a given step. If the receiver is controlled, it uses the last
-// received message. If the sender is controlled and receiver is the DUT, it
-// uses the sender's last sent message (since the DUT has no endpoint).
+// against for a given step: a controlled receiver's last received message,
+// else the controlled sender's last sent one (a DUT has no endpoint). A
+// request between two controlled endpoints is never consumed by the
+// receiver (no Expect), so it reads what the sender wrote.
 func (r *Runner) getAssertionContext(step types.Step) (map[string]string, []byte) {
-	// If the receiver is controlled, use their last received message.
+	if from, ok := r.endpoints[step.From]; ok && step.Type == types.StepTypeSend {
+		if _, ok := r.endpoints[step.To]; ok {
+			return from.LastSentHeaders(), from.LastSentBody()
+		}
+	}
 	if ep, ok := r.endpoints[step.To]; ok {
 		return ep.LastReceivedHeaders(), ep.LastReceivedBody()
 	}
@@ -1821,9 +1827,15 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 		stats.Participant = participant
 	}
 	if ep, ok := r.endpoints[participant]; ok {
-		stats.LocalSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.LocalNegotiatedSDP())
-		stats.RemoteSDPRTCPMux = mediapkg.HasSDPRTCPMux(ep.RemoteNegotiatedSDP())
+		// The audio section's: a=rtcp-mux under video does not mux audio.
+		local, _, _ := sdp.AudioOnly(ep.LocalNegotiatedSDP())
+		remote, _, _ := sdp.AudioOnly(ep.RemoteNegotiatedSDP())
+		stats.LocalSDPRTCPMux = mediapkg.HasSDPRTCPMux(local)
+		stats.RemoteSDPRTCPMux = mediapkg.HasSDPRTCPMux(remote)
 		stats.OpaqueCodec = !isG711(ep.NegotiatedCodec())
+		if rep, ok := ep.(endpoint.RTCPMuxReporter); ok {
+			stats.RTCPOnRTPPort = rep.RTCPOnRTPPort()
+		}
 	}
 	return stats
 }

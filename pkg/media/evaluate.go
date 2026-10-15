@@ -148,22 +148,8 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 		}
 
 	case "rtcp_mux_negotiated":
-		// Cluster-5 #7 (scoped): SDP-echo smoke test for RTCP-mux
-		// negotiation. Passes when this endpoint's negotiated SDP
-		// offer included `a=rtcp-mux` AND the peer's negotiated SDP
-		// answer echoed it. Does NOT prove the peer sent RTCP on the
-		// RTP port — diago v0.28.0 drops RTCP arriving on the RTP
-		// socket, so wire-side mux validation is deferred.
-		//
-		// v0.1.24: the previous `rtcp_recv > 0` gate was dropped —
-		// default RTCP interval (5s) exceeds typical media windows
-		// (2-3s), so gating on RTCP presence forced every scenario
-		// to use a 6s+ media step. Authors who want to prove RTCP
-		// flowed AS WELL should compose with
-		// `@assert.media X rtcp_present`. The check's contract is
-		// now purely "SDP echo" — cleaner separation.
-		//
-		// rtcp_recv is still reported in Actual for diagnostics.
+		// SDP only: the local and remote descriptions both carry
+		// a=rtcp-mux. rtcp_mux adds the wire proof.
 		rtcpCount := stats.RTCPRecv.Total()
 		passed := stats.LocalSDPRTCPMux && stats.RemoteSDPRTCPMux
 		return assert.Result{
@@ -171,6 +157,16 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 			Passed: passed,
 			Actual: fmt.Sprintf("local_offered=%v remote_answered=%v rtcp_recv=%d",
 				stats.LocalSDPRTCPMux, stats.RemoteSDPRTCPMux, rtcpCount),
+		}
+
+	case "rtcp_mux":
+		// Wire proof: both descriptions carry a=rtcp-mux and the peer's RTCP
+		// arrived on this side's RTP port.
+		return assert.Result{
+			Rule:   rule,
+			Passed: stats.LocalSDPRTCPMux && stats.RemoteSDPRTCPMux && stats.RTCPOnRTPPort > 0,
+			Actual: fmt.Sprintf("local_sdp=%v remote_sdp=%v rtcp_on_rtp_port=%d",
+				stats.LocalSDPRTCPMux, stats.RemoteSDPRTCPMux, stats.RTCPOnRTPPort),
 		}
 
 	case "dtmf_telephone_event":
