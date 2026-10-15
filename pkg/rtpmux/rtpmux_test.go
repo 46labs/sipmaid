@@ -119,11 +119,6 @@ func TestPairCloseOnce(t *testing.T) {
 	require.NoError(t, p.RTP().Close())
 	require.NoError(t, p.RTCP().Close())
 	assert.Equal(t, 1, *closes)
-	select {
-	case <-p.Closed():
-	default:
-		t.Fatal("Closed not signalled")
-	}
 	_, _, err := p.RTCP().ReadFrom(make([]byte, 8))
 	assert.ErrorIs(t, err, net.ErrClosed)
 	_, err = p.RTP().WriteTo([]byte{1}, nil)

@@ -57,10 +57,6 @@ var validMediaChecks = map[string]bool{
 	"rtcp_mux":             true,
 }
 
-// validTLSSubjects are the TLS assertion subjects; their operators are
-// checked with the others (checkAssertOperators).
-var validTLSSubjects = map[string]bool{"version": true, "cipher": true, "sni": true}
-
 // Validate checks a TestDefinition for correctness before execution.
 // It returns all validation errors found; an empty slice means the definition is valid.
 func Validate(td *types.TestDefinition) []Error {
@@ -547,8 +543,7 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 			})
 		}
 
-		// echoMode reads both sides' RTP itself; a verify recorder would take
-		// packets from it and from the echo.
+		// A verify recorder would race the echo readers for packets.
 		if step.Media != nil && step.Media.EchoMode && step.Media.Verify != "" && step.Media.Verify != types.MediaVerifyNone {
 			errs = append(errs, Error{Line: lineHint, Rule: "media_verify_echo",
 				Message: fmt.Sprintf("step %d: @media.verify cannot record while @media.echoMode reads the RTP", i)})
@@ -638,20 +633,16 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 
 		// 4. Assertion subjects; operators are checked by checkAssertOperators.
 		for _, a := range step.Assertions {
-			switch a.Domain {
-			case types.AssertSDP:
-				validSDPSubjects := map[string]bool{
-					"crypto": true, "codec": true, "direction": true, "rtcp-mux": true,
-					"telephone-event": true, "cn": true, "ice-ufrag": true, "ice-pwd": true,
-					"candidate": true, "profile": true, "video": true,
-				}
-				if !validSDPSubjects[a.Subject] {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "assert_sdp_subject",
-						Message: fmt.Sprintf("step %d: unknown SDP assertion subject %q", i, a.Subject),
-					})
-				}
+			if _, known := assertpkg.SupportedOps(a); a.Domain == types.AssertSDP && !known {
+				errs = append(errs, Error{
+					Line:    lineHint,
+					Rule:    "assert_sdp_subject",
+					Message: fmt.Sprintf("step %d: unknown SDP assertion subject %q", i, a.Subject),
+				})
+			}
+			if a.Domain == types.AssertRURI && step.Type != types.StepTypeSend {
+				errs = append(errs, Error{Line: lineHint, Rule: "assert_ruri_step",
+					Message: fmt.Sprintf("step %d: @assert.ruri applies to a request; a response has no Request-URI", i)})
 			}
 		}
 
@@ -660,12 +651,6 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 		errs = append(errs, checkMultipart(step, i, lineHint)...)
 		errs = append(errs, checkAssertCount(step, i, lineHint)...)
 		errs = append(errs, checkAssertOperators(step, i, lineHint)...)
-		for _, a := range step.Assertions {
-			if a.Domain == types.AssertRURI && step.Type != types.StepTypeSend {
-				errs = append(errs, Error{Line: lineHint, Rule: "assert_ruri_step",
-					Message: fmt.Sprintf("step %d: @assert.ruri applies to a request; a response has no Request-URI", i)})
-			}
-		}
 		// `none` leaves a 2xx's offer unanswered; only an ACK owes that
 		// answer. An INVITE that withholds its offer is `delayed`.
 		if step.SDP != nil && step.SDP.Mode == types.SDPModeNone && !strings.EqualFold(step.Method, "ACK") {
@@ -709,7 +694,7 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					})
 					break
 				}
-				if !validTLSSubjects[a.Subject] {
+				if _, known := assertpkg.SupportedOps(a); !known {
 					errs = append(errs, Error{Line: lineHint, Rule: "tls_unknown_subject",
 						Message: fmt.Sprintf("step %d: unknown TLS assertion subject %q (valid: version, cipher, sni)", i, a.Subject)})
 				}
@@ -927,11 +912,8 @@ func checkMultipart(step types.Step, stepIdx, lineHint int) []Error {
 	return errs
 }
 
-// checkAssertCount rejects a count assertion whose value is not a
-// non-negative integer, which would otherwise fail at runtime.
-// checkAssertOperators rejects an operator its subject does not evaluate. A
-// first word that is not an operator is compared with equals, so a
-// misspelled one lands here rather than failing obscurely at run time.
+// checkAssertOperators rejects an operator its subject does not evaluate,
+// including a misspelled one (parsed as an equals value).
 func checkAssertOperators(step types.Step, stepIdx, lineHint int) []Error {
 	var errs []Error
 	for _, rule := range step.Assertions {
@@ -953,6 +935,8 @@ func checkAssertOperators(step types.Step, stepIdx, lineHint int) []Error {
 	return errs
 }
 
+// checkAssertCount rejects a count assertion whose value is not a
+// non-negative integer, which would otherwise fail at runtime.
 func checkAssertCount(step types.Step, stepIdx, lineHint int) []Error {
 	var errs []Error
 	for _, rule := range step.Assertions {
@@ -970,10 +954,9 @@ func checkAssertCount(step types.Step, stepIdx, lineHint int) []Error {
 	return errs
 }
 
-// muxCheckTargets is the participants an rtcp_mux check on step i reads, as
-// the runner resolves them: the named one; for both, the media step's scope,
-// else the controlled participants of the steps run so far in the active
-// dialog (Runner.bothTargets).
+// muxCheckTargets mirrors Runner.bothTargets for an rtcp_mux check on step
+// i: the named participant, else the step's scope, else the active dialog's
+// controlled participants so far.
 func muxCheckTargets(td *types.TestDefinition, i int, who string) []string {
 	if who != "both" {
 		return []string{who}

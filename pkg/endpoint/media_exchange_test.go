@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -325,5 +326,5 @@ func TestExchangeKeyedByDirection(t *testing.T) {
 func TestCommittedCodecsIncludePeerTelephoneEvent(t *testing.T) {
 	_, c, _ := armedCall(t)
 	c.media.do(func() { addPeerTelephoneEvent(c.media.load().sess, []byte("a=rtpmap:126 telephone-event/8000\r\n")) })
-	require.Contains(t, c.committedCodecs(), CommittedCodec{Name: "telephone-event", PayloadType: 126})
+	require.Contains(t, c.committedCodecs(), mediapkg.CodecPT{Name: "telephone-event", PayloadType: 126})
 }

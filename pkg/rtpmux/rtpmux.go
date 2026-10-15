@@ -64,9 +64,8 @@ func (p *Pair) RTP() net.PacketConn { return p.rtp }
 // RTCP is the RTCP PacketConn.
 func (p *Pair) RTCP() net.PacketConn { return p.rtcp }
 
-// DeliverRTP queues a received datagram for the RTP side; DeliverRTCP for
-// the RTCP side. data is kept, so the caller hands over a copy. A full
-// queue drops it, as a socket would.
+// DeliverRTP and DeliverRTCP queue a datagram the caller no longer owns. A
+// full queue drops it, as a socket would.
 func (p *Pair) DeliverRTP(data []byte, from net.Addr)  { p.rtp.deliver(data, from) }
 func (p *Pair) DeliverRTCP(data []byte, from net.Addr) { p.rtcp.deliver(data, from) }
 
@@ -77,9 +76,8 @@ func (s *side) deliver(data []byte, from net.Addr) {
 	}
 }
 
-// IsRTCP reports an RTP-range datagram whose second octet, unmasked, is
-// 192-223 (RFC 5761 §4): RTCP packet types, never RTP once muxed. The octet
-// is clear under SRTCP too.
+// IsRTCP reports an RTP-range datagram whose unmasked second octet is an
+// RTCP packet type, 192-223 (RFC 5761 §4); SRTCP leaves it clear.
 func IsRTCP(b []byte) bool {
 	return len(b) >= 2 && b[0] >= 128 && b[0] <= 191 && b[1] >= 192 && b[1] <= 223
 }
@@ -95,9 +93,6 @@ func (p *Pair) Close() error {
 	})
 	return nil
 }
-
-// Closed is closed once the pair is.
-func (p *Pair) Closed() <-chan struct{} { return p.closed }
 
 func (p *Pair) isClosed() bool {
 	select {
@@ -119,35 +114,24 @@ func (s *side) ReadFrom(b []byte) (int, net.Addr, error) {
 		deadline, changed := s.deadline, s.changed
 		s.mu.Unlock()
 
-		var timer *time.Timer
 		var expired <-chan time.Time
 		if !deadline.IsZero() {
 			wait := time.Until(deadline)
 			if wait <= 0 {
 				return 0, nil, os.ErrDeadlineExceeded
 			}
-			timer = time.NewTimer(wait)
-			expired = timer.C
+			expired = time.After(wait)
 		}
 
 		select {
 		case pkt := <-s.pkts:
-			stopTimer(timer)
 			return copy(b, pkt.data), pkt.from, nil
 		case <-s.p.closed:
-			stopTimer(timer)
 			return 0, nil, net.ErrClosed
 		case <-expired:
 			return 0, nil, os.ErrDeadlineExceeded
 		case <-changed:
-			stopTimer(timer)
 		}
-	}
-}
-
-func stopTimer(t *time.Timer) {
-	if t != nil {
-		t.Stop()
 	}
 }
 

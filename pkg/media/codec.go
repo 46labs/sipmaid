@@ -16,9 +16,8 @@ import (
 // without an rtpmap.
 var staticAudio = map[string]uint8{"PCMU": 0, "PCMA": 8, "G722": 9}
 
-// rtpmapTypes maps each encoding name in the a=rtpmap lines of body's first
-// audio section, the one negotiated, upper-cased, to its payload types,
-// keeping only types its m= line lists.
+// rtpmapTypes maps each upper-cased rtpmap encoding name in body's audio
+// section to the payload types its m= line lists.
 func rtpmapTypes(body []byte) map[string][]uint8 {
 	out := map[string][]uint8{}
 	_, sections := sdp.Split(body)
@@ -77,9 +76,8 @@ func TableFromCodecs(name string, codecs []CodecPT, bundled []uint8) PayloadTabl
 	return t
 }
 
-// TableFromSDP builds name's table from a description's audio section: its
-// rtpmap entries, or its static type when it has none and the m= line lists
-// it.
+// TableFromSDP builds name's table from a description's audio section, by
+// rtpmap or, failing that, its listed static type.
 func TableFromSDP(name string, sdpBody []byte) PayloadTable {
 	mapped := rtpmapTypes(sdpBody)
 	want := slices.Clone(mapped[strings.ToUpper(name)])
@@ -91,10 +89,9 @@ func TableFromSDP(name string, sdpBody []byte) PayloadTable {
 	return PayloadTable{Want: want, Skip: append(skip, BundledFormats(sdpBody)...)}
 }
 
-// EvaluateRTPCodec checks `rtp_codec=name`: every audio packet the
-// participant received matched recv, every one it sent matched sent, and at
-// least one went each way. Payload numbers are the receiver's (RFC 3264
-// §5.1), so the two tables may differ.
+// EvaluateRTPCodec checks `rtp_codec=name`: all audio received matched recv,
+// all sent matched sent, and some went each way. Payload numbers are the
+// receiver's (RFC 3264 §5.1), so the tables may differ.
 func EvaluateRTPCodec(name string, stats Stats, recvT, sentT PayloadTable) assert.Result {
 	rule := types.AssertRule{Domain: types.AssertMedia, Subject: "rtp_codec", Operator: types.AssertEquals, Value: name}
 	if strings.EqualFold(name, "telephone-event") || strings.EqualFold(name, "CN") {

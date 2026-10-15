@@ -1,6 +1,7 @@
 package assert
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -9,9 +10,8 @@ import (
 
 var headerOps = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}
 
-// supportedOps lists the operators each domain and subject evaluates. The
-// agreement test holds it to the evaluators. An empty subject key covers a
-// domain whose subject is free (a header name).
+// supportedOps lists the operators each domain and subject evaluates; an
+// empty subject key covers a free subject (a header name).
 var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 	types.AssertHeader: {"": headerOps},
 	types.AssertRURI:   {"": headerOps},
@@ -51,9 +51,8 @@ var (
 	partContentOps = append([]types.AssertOp{types.AssertCount}, partHeaderOps...)
 )
 
-// SupportedOps returns the operators rule's domain and subject evaluate, and
-// whether they are known here. Media, copies and unknown subjects are not;
-// their evaluators report their own errors.
+// SupportedOps returns the operators rule's subject evaluates, and whether
+// the subject is listed (media, copies and unknown subjects are not).
 func SupportedOps(rule types.AssertRule) ([]types.AssertOp, bool) {
 	if rule.Domain == types.AssertBody {
 		switch {
@@ -74,6 +73,10 @@ func SupportedOps(rule types.AssertRule) ([]types.AssertOp, bool) {
 	}
 	ops, ok := subjects[rule.Subject]
 	return ops, ok
+}
+
+func unsupported(rule types.AssertRule) Result {
+	return Result{Rule: rule, Error: fmt.Sprintf("unsupported operator %q for %s %s", rule.Operator, rule.Domain, rule.Subject)}
 }
 
 // Supported reports whether rule's operator is one its subject evaluates;

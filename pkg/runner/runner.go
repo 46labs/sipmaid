@@ -358,8 +358,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 							}
 							continue
 						}
-						// Single-leg check: evaluate per participant. None in
-						// scope fails rather than passing over nobody.
+						// Single-leg check: evaluate per participant; none fails.
 						if len(checkParticipants) == 0 {
 							ar := assertpkg.Result{
 								Rule:  types.AssertRule{Domain: types.AssertMedia, Subject: check, Operator: types.AssertPresent},
@@ -428,9 +427,8 @@ func (r *Runner) Run(ctx context.Context) Result {
 	return result
 }
 
-// evaluateRURI checks the Request-URI of the step's request: what a
-// controlled sender wrote, else what the controlled receiver got. Between two
-// controlled endpoints the receiver never consumes the request (no Expect).
+// evaluateRURI checks the Request-URI a controlled sender wrote, else the one
+// the controlled receiver got.
 func (r *Runner) evaluateRURI(step types.Step, rule types.AssertRule) assertpkg.Result {
 	if step.Type != types.StepTypeSend {
 		return assertpkg.Result{Rule: rule, Error: "a response has no Request-URI"}
@@ -719,10 +717,8 @@ func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout tim
 	}
 }
 
-// echoRTP reads e's RTP until ctx ends or the session closes, writing each
-// packet back when echo is set (the UAS of @media.echoMode); stopEchoes
-// unblocks its read. An endpoint arms RTP when the ACK lands, in its own
-// handler, so it may start unarmed.
+// echoRTP reads e's RTP until ctx ends, writing it back when echo is set.
+// RTP arms when the ACK lands, so e may start unarmed.
 func echoRTP(ctx context.Context, e endpoint.Endpoint, echo bool) {
 	buf := make([]byte, media.RTPBufSize)
 	var pkt rtp.Packet
@@ -748,10 +744,9 @@ func echoRTP(ctx context.Context, e endpoint.Endpoint, echo bool) {
 	}
 }
 
-// stopEchoes unblocks the cancelled echo readers until they return, then
-// clears the deadline for the next reader (an echo reader sets none). The
-// deadline is the connection's, so another reader can clear one set once;
-// it is set again until they are gone.
+// stopEchoes expires the read deadline until the echo readers return, then
+// clears it. The deadline is per connection and other readers clear it, so
+// it is set repeatedly.
 func stopEchoes(echoes *sync.WaitGroup, endpoints map[string]endpoint.Endpoint, readers map[string]bool) {
 	done := make(chan struct{})
 	go func() { echoes.Wait(); close(done) }()
@@ -863,13 +858,11 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// verify=both bidirectional recording.
 	var playEP endpoint.Endpoint
 	var echoModeEP endpoint.Endpoint
-	// echoReaders already read their RTP; a second reader would take
-	// datagrams from them (and from the echo).
+	// Endpoints echo mode reads; a second reader would steal their packets.
 	echoReaders := map[string]bool{}
 
 	if mc.EchoMode {
-		// The readers end with the step, or they would take packets from
-		// the next step's readers.
+		// The readers end with the step.
 		echoCtx, cancelEcho := context.WithCancel(ctx)
 		var echoes sync.WaitGroup
 		defer func() {
@@ -925,8 +918,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		name      string
 		file      string
 		isPrimary bool
-		// verify: @media.verify asked for this side's audio to be compared;
-		// otherwise the recording only drives the RTP read path.
+		// verify compares the recording; otherwise it only drives RTP reads.
 		verify bool
 	}
 	var recordings []recordJob
@@ -958,9 +950,8 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	// step. A media step placed directly after an ACK step therefore races
 	// that handler and used to fail outright on the first attempt, so retry
 	// briefly instead of demanding the endpoint already be armed.
-	// An assertion judged from received RTP (readsRTP) needs the asserting
-	// side to read it; without a recording nothing reads and the collector
-	// sees nothing. Record (and discard) on every such participant.
+	// Record (and discard) on every participant whose assertions read RTP,
+	// or nothing reads it and the collector sees nothing.
 	for _, ma := range mc.Assertions {
 		if !readsRTP(ma) {
 			continue
@@ -1609,9 +1600,9 @@ func headerValue(headers map[string]string, name string) string {
 
 // getAssertionContext returns the headers and body to evaluate assertions
 // against for a given step: a controlled receiver's last received message,
-// else the controlled sender's last sent one (a DUT has no endpoint). A
-// request between two controlled endpoints is never consumed by the
-// receiver (no Expect), so it reads what the sender wrote.
+// else the controlled sender's last sent one. A request between two
+// controlled endpoints is never consumed by the receiver, so it reads the
+// sender's.
 func (r *Runner) getAssertionContext(step types.Step) (map[string]string, []byte) {
 	if from, ok := r.endpoints[step.From]; ok && step.Type == types.StepTypeSend {
 		if _, ok := r.endpoints[step.To]; ok {
@@ -1884,8 +1875,7 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 // playGap separates repeated plays (@media.playCount). A var for tests.
 var playGap = time.Second
 
-// mediaWindow is how long a media step with a duration plays: the duration
-// plus slack for the first packet.
+// mediaWindow is a media step's duration plus slack for the first packet.
 func mediaWindow(d time.Duration) time.Duration { return d + 500*time.Millisecond }
 
 // dtmfSettle bounds how long a step waits for asserted digits after sending
@@ -1929,11 +1919,8 @@ func (r *Runner) awaitDTMF(ctx context.Context, step types.Step, mc *types.Media
 	})
 }
 
-// mediaParticipants returns the distinct participant names that need collectors
-// for the media assertions on the given step.
 // assertionTargets resolves a media assertion's participants for collector
-// and reader setup. A property that reads RTP resolves `both` as its
-// evaluation does (propertyTargets), so an unscoped step still gets them.
+// and reader setup, as its evaluation will.
 func (r *Runner) assertionTargets(step types.Step, ma types.MediaAssertRule) []string {
 	switch {
 	case ma.Participant == "both" && rtpProperty(ma):
@@ -1946,38 +1933,32 @@ func (r *Runner) assertionTargets(step types.Step, ma types.MediaAssertRule) []s
 	return nil
 }
 
-// rtpCodecTables maps codec for rtp_codec, receive and send. A sipmaid
-// endpoint reports its committed media session, which a rejected or
-// unanswered exchange leaves alone; its numbers match both ways (diago
-// negotiates identical payload types). Another endpoint falls back to its
-// last SDP each way.
+// rtpCodecTables maps codec for rtp_codec, receive and send: from the
+// committed session where the endpoint reports one (diago uses the same
+// payload types both ways), else from its last SDP each way.
 func rtpCodecTables(ep endpoint.Endpoint, codec string) (recv, sent mediapkg.PayloadTable) {
 	if rep, ok := ep.(endpoint.CommittedCodecReporter); ok {
-		var codecs []mediapkg.CodecPT
-		for _, c := range rep.CommittedCodecs() {
-			codecs = append(codecs, mediapkg.CodecPT{Name: c.Name, PayloadType: c.PayloadType})
-		}
-		t := mediapkg.TableFromCodecs(codec, codecs, mediapkg.BundledFormats(ep.LocalNegotiatedSDP()))
+		t := mediapkg.TableFromCodecs(codec, rep.CommittedCodecs(), mediapkg.BundledFormats(ep.LocalNegotiatedSDP()))
 		return t, t
 	}
 	return mediapkg.TableFromSDP(codec, ep.LocalNegotiatedSDP()), mediapkg.TableFromSDP(codec, ep.RemoteNegotiatedSDP())
 }
 
-// rtpProperty reports a media assertion with a property judged from the RTP
-// the participant reads.
+// rtpProperty reports a property judged from received RTP.
 func rtpProperty(ma types.MediaAssertRule) bool {
 	_, dtmf := ma.Properties["dtmf"]
 	_, rtpCodec := ma.Properties["rtp_codec"]
 	return dtmf || rtpCodec
 }
 
-// readsRTP reports a media assertion judged from the RTP the participant
-// reads, a property or a check: it needs a collector and a reader, since
-// diago reads RTP only for someone (RTCP it reads on its own).
+// readsRTP reports an assertion judged from received RTP. It needs a
+// reader: diago reads RTP only for a consumer.
 func readsRTP(ma types.MediaAssertRule) bool {
 	return rtpProperty(ma) || slices.ContainsFunc(ma.Checks, mediapkg.ReadsRTP)
 }
 
+// mediaParticipants returns the distinct participant names that need collectors
+// for the media assertions on the given step.
 func (r *Runner) mediaParticipants(step types.Step) []string {
 	seen := make(map[string]bool)
 	if step.Media != nil {

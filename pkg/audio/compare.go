@@ -118,8 +118,8 @@ func bestCorrelation(a, b []float64, maxLag int) (best float64, silentA, silentB
 }
 
 // Playback is how a reference was played: Count times (0 means once), Gap
-// apart, within Window (0 means unbounded). No RTP flows in a gap, so the
-// far end records the plays back to back.
+// apart, within Window (0 means unbounded). The far end records the plays
+// back to back: no RTP flows in a gap.
 type Playback struct {
 	Count       int
 	Gap, Window time.Duration

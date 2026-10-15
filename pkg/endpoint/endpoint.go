@@ -16,6 +16,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/capture"
 	"github.com/46labs/sipmaid/pkg/dialog"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -46,22 +47,15 @@ type RequestURIReporter interface {
 }
 
 // CommittedCodecReporter is implemented by endpoints that report the codecs
-// their committed media session negotiated: what RTP actually carries, which
-// a rejected or unanswered exchange does not change (`rtp_codec`).
+// their committed media session negotiated (`rtp_codec`).
 type CommittedCodecReporter interface {
-	CommittedCodecs() []CommittedCodec
+	CommittedCodecs() []mediapkg.CodecPT
 }
 
 // RTCPMuxReporter is implemented by endpoints that count the RTCP packets
 // that arrived on the call's RTP port (`rtcp_mux=true`, RFC 5761).
 type RTCPMuxReporter interface {
 	RTCPOnRTPPort() int64
-}
-
-// CommittedCodec is a negotiated codec's name and payload type.
-type CommittedCodec struct {
-	Name        string
-	PayloadType uint8
 }
 
 // Endpoint abstracts a SIP endpoint that can send and receive messages.
@@ -198,7 +192,7 @@ type Mock struct {
 	negotiatedSDP    []byte // sticky REMOTE-side SDP (see RemoteNegotiatedSDP)
 	localNegSDP      []byte // sticky LOCAL-side SDP (cluster-5 #7 followup)
 	lastReceivedSTIR *types.STIRResult
-	lastURI          [2]string // [received, sent] Request-URI
+	lastURI          map[bool]string // Request-URI by sent
 	mu               sync.Mutex
 }
 
@@ -416,21 +410,17 @@ func (m *Mock) LastReceivedSTIR() *types.STIRResult {
 func (m *Mock) SetLastRequestURI(sent bool, uri string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.lastURI[boolIndex(sent)] = uri
+	if m.lastURI == nil {
+		m.lastURI = map[bool]string{}
+	}
+	m.lastURI[sent] = uri
 }
 
 // LastRequestURI returns the Request-URI set with SetLastRequestURI.
 func (m *Mock) LastRequestURI(sent bool) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.lastURI[boolIndex(sent)]
-}
-
-func boolIndex(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
+	return m.lastURI[sent]
 }
 
 // SetLastReceivedSTIR injects a STIR verification result on the mock

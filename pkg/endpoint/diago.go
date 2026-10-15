@@ -307,7 +307,7 @@ func (d *Diago) RequestCopies(key RequestCopy) int {
 }
 
 // CommittedCodecs returns the current call's committed negotiated codecs.
-func (d *Diago) CommittedCodecs() []CommittedCodec { return d.currentCall.committedCodecs() }
+func (d *Diago) CommittedCodecs() []mediapkg.CodecPT { return d.currentCall.committedCodecs() }
 
 func (d *Diago) RTCPOnRTPPort() int64 { return d.currentCall.rtcpOnRTPPort() }
 
@@ -2271,7 +2271,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	}
 
 	// Capture sent headers and body for assertion evaluation. An ACK is
-	// captured once its gate says which ACK goes on the wire.
+	// captured below, once the gate says which ACK went out.
 	if method != sip.ACK {
 		d.captureLastSent(c, req, nil)
 	}
@@ -5350,11 +5350,9 @@ func sentOfferKey(req *sip.Request) inboundReq {
 	return inboundReq{callID: msgCallID(req), cseq: cseqNo(req), dialog: tag}
 }
 
-// settleOfferSDP closes the offer of the INVITE req on a final: kept when
-// its offer/answer cycle completed; otherwise the local SDP rolls back when
-// that offer still owns it (another dialog's later offer stays). An
-// unanswered 2xx to an initial INVITE settles nothing: another fork branch
-// may still answer it.
+// settleOfferSDP keeps req's offer on a final that completed its
+// offer/answer, else rolls the local SDP back if that offer still owns it.
+// An unanswered 2xx to an initial INVITE waits: another fork may answer.
 func (c *call) settleOfferSDP(req *sip.Request, status int, completed bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -5374,8 +5372,7 @@ func (c *call) settleOfferSDP(req *sip.Request, status int, completed bool) {
 	if c.localOwner == key {
 		c.localNegotiatedSDP, c.localOwner = o.before, o.beforeOwner
 	}
-	// An offer sent after this one has it as its predecessor; it never
-	// took effect, so that offer falls back further.
+	// Later offers that would fall back to this one fall back further.
 	for k, other := range c.sentOffers {
 		if other.beforeOwner == key {
 			other.before, other.beforeOwner = o.before, o.beforeOwner
@@ -5628,7 +5625,6 @@ func applySDP(sdp []byte, cfg *types.SDPConfig) []byte {
 		toInsert = append(toInsert, "a="+cfg.Direction)
 	}
 
-	// Add rtcp-mux if true and not already there.
 	if cfg.RTCPMux != nil && *cfg.RTCPMux && !slices.Contains(result, "a=rtcp-mux") {
 		toInsert = append(toInsert, "a=rtcp-mux")
 	}
@@ -5914,19 +5910,32 @@ func (d *Diago) serve(ctx context.Context, transport, bind string) {
 	}
 }
 
-// newPlainMediaSession builds a plain RTP media session, on an rtcp-mux
-// transport when the participant asks for one.
+// newPlainMediaSession builds a plain RTP session, muxed for rtcp_mux=true.
 func (d *Diago) newPlainMediaSession() (*media.MediaSession, *rtcpMux, error) {
 	if !d.cfg.RTCPMux {
 		ms, err := media.NewMediaSession(d.mediaIP, 0)
 		return ms, nil, err
 	}
-	return newMuxedSession(d.mediaIP)
+	m, err := newRTCPMux(d.mediaIP)
+	if err != nil {
+		return nil, nil, err
+	}
+	return listenerSession(m.pair.RTP(), m.pair.RTCP()), m, nil
 }
 
-// withRTCPMux adds a=rtcp-mux for a participant with rtcp_mux=true: on an
-// offer, or on an answer to an offer whose audio section carries it (RFC
-// 5761 §5.1.1); the transport follows that section only.
+// listenerSession is NewMediaSession's session over caller-owned conns.
+// InitWithListeners takes Laddr from the RTCP conn; RemoteSDP sets Raddr.
+func listenerSession(rtp, rtcp net.PacketConn) *media.MediaSession {
+	sess := &media.MediaSession{
+		Codecs: []media.Codec{media.CodecAudioUlaw, media.CodecAudioAlaw, media.CodecTelephoneEvent8000},
+		Mode:   "sendrecv",
+	}
+	sess.InitWithListeners(rtp, rtcp, &net.UDPAddr{})
+	return sess
+}
+
+// withRTCPMux adds a=rtcp-mux for rtcp_mux=true to an offer, or to an answer
+// whose offer's audio section carries it (RFC 5761 §5.1.1).
 func (d *Diago) withRTCPMux(body []byte, role SDPRole, offer []byte) []byte {
 	if !d.cfg.RTCPMux {
 		return body
@@ -5934,8 +5943,7 @@ func (d *Diago) withRTCPMux(body []byte, role SDPRole, offer []byte) []byte {
 	if audio, _, _ := sdp.AudioOnly(offer); role == SDPRoleAnswer && !mediapkg.HasSDPRTCPMux(audio) {
 		return body
 	}
-	on := true
-	return applySDP(body, &types.SDPConfig{RTCPMux: &on})
+	return applySDP(body, &types.SDPConfig{RTCPMux: new(true)})
 }
 
 // buildLocalSDP renders the call's description for the wire: diago's local

@@ -5,8 +5,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/emiago/diago/media"
-
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/rtpmux"
 )
@@ -94,20 +92,6 @@ func (m *rtcpMux) follow(remote []byte) {
 	if m != nil {
 		m.active.Store(mediapkg.HasSDPRTCPMux(remote))
 	}
-}
-
-// newMuxedSession builds a plain media session on an rtcp-mux transport.
-func newMuxedSession(ip net.IP) (*media.MediaSession, *rtcpMux, error) {
-	m, err := newRTCPMux(ip)
-	if err != nil {
-		return nil, nil, err
-	}
-	sess := &media.MediaSession{
-		Codecs: []media.Codec{media.CodecAudioUlaw, media.CodecAudioAlaw, media.CodecTelephoneEvent8000},
-		Mode:   "sendrecv",
-	}
-	sess.InitWithListeners(m.pair.RTP(), m.pair.RTCP(), &net.UDPAddr{})
-	return sess, m, nil
 }
 
 var _ rtpmux.Writer = (*rtcpMux)(nil)

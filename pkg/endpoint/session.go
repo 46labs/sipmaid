@@ -12,6 +12,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/capture"
 	"github.com/46labs/sipmaid/pkg/dialog"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -169,7 +170,7 @@ func (s *Session) CountCopies() { s.d.CountCopies() }
 func (s *Session) LastRequestCopy(sent bool) RequestCopy { return s.c.lastRequestCopy(sent) }
 
 // CommittedCodecs returns this session's call's committed negotiated codecs.
-func (s *Session) CommittedCodecs() []CommittedCodec { return s.c.committedCodecs() }
+func (s *Session) CommittedCodecs() []mediapkg.CodecPT { return s.c.committedCodecs() }
 
 func (s *Session) RTCPOnRTPPort() int64 { return s.c.rtcpOnRTPPort() }
 

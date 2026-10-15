@@ -121,9 +121,8 @@ type Participant struct {
 	// media=webrtc. No video flows; the far end is expected to decline it.
 	Video string
 
-	// RTCPMux, `rtcp_mux=true`, multiplexes RTCP with RTP on a plain RTP
-	// call (RFC 5761): offers carry a=rtcp-mux, and once the peer's
-	// description does too, RTCP goes out on the RTP port.
+	// RTCPMux, `rtcp_mux=true`, offers a=rtcp-mux on a plain RTP call and
+	// sends RTCP on the RTP port once the peer agrees (RFC 5761).
 	RTCPMux bool
 
 	// Codec restricts what this endpoint offers: "" keeps diago's default

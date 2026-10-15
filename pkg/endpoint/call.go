@@ -12,6 +12,7 @@ import (
 	"github.com/pion/rtcp"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -91,10 +92,9 @@ type call struct {
 	// similar SDP-inspection checks can look at the actual O/A body
 	// regardless of what non-SDP message was sent last.
 	localNegotiatedSDP []byte
-	// sentOffers holds, per INVITE awaiting its final, what
-	// localNegotiatedSDP and its owner were before it offered; localOwner
-	// is the INVITE whose offer set localNegotiatedSDP, zero for any other
-	// SDP. Guarded by call.mu.
+	// sentOffers keeps, per INVITE awaiting its final, the local SDP and
+	// owner before it offered; localOwner is the INVITE that set
+	// localNegotiatedSDP. Guarded by call.mu.
 	sentOffers map[inboundReq]sentOffer
 	localOwner inboundReq
 
@@ -371,14 +371,13 @@ func (c *call) rtcpOnRTPPort() int64 {
 	return c.rtcpMux.onRTPPort.Load()
 }
 
-// committedCodecs is the committed media session's negotiated codec list,
-// plus its telephone-event and CN entries, which a peer's remapped type
-// joins (addPeerTelephoneEvent) without being common. Nil before
-// negotiation or on a media-less call.
-func (c *call) committedCodecs() []CommittedCodec {
-	var out []CommittedCodec
+// committedCodecs is the committed session's common codecs plus its
+// telephone-event and CN entries, which addPeerTelephoneEvent adds outside
+// the common set.
+func (c *call) committedCodecs() []mediapkg.CodecPT {
+	var out []mediapkg.CodecPT
 	add := func(codec media.Codec) {
-		cc := CommittedCodec{Name: codec.Name, PayloadType: codec.PayloadType}
+		cc := mediapkg.CodecPT{Name: codec.Name, PayloadType: codec.PayloadType}
 		if !slices.Contains(out, cc) {
 			out = append(out, cc)
 		}

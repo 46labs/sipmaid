@@ -20,8 +20,7 @@ import (
 // its RTP conn; 128..191 is RTP or RTCP, told apart by the payload type
 // (RFC 5761 §4). STUN never arrives, pion/ice consumes it.
 type demux struct {
-	pair      *rtpmux.Pair
-	rtp, rtcp net.PacketConn
+	pair *rtpmux.Pair
 
 	mu   sync.Mutex
 	conn net.Conn
@@ -33,7 +32,6 @@ type demux struct {
 func newDemux(local net.Addr, onClose func()) *demux {
 	d := &demux{}
 	d.pair = rtpmux.New(local, d, onClose)
-	d.rtp, d.rtcp = d.pair.RTP(), d.pair.RTCP()
 	return d
 }
 
@@ -77,9 +75,8 @@ func (d *demux) readLoop(conn net.Conn) {
 // net.ErrClosed.
 func (d *demux) Close() error { return d.pair.Close() }
 
-// WriteRTP and WriteRTCP send on the ICE conn. The address is ignored: ICE
-// fixed the pair, and diago addresses RTCP to port+1, which does not exist
-// here.
+// WriteRTP and WriteRTCP send on the ICE conn, ignoring diago's address
+// (ICE fixed the pair; RTCP's port+1 does not exist).
 func (d *demux) WriteRTP(p []byte, _ net.Addr) (int, error)  { return d.write(p) }
 func (d *demux) WriteRTCP(p []byte, _ net.Addr) (int, error) { return d.write(p) }
 

@@ -152,8 +152,8 @@ func (t *Transport) Port() int {
 
 // RTP and RTCP are the PacketConns to hand diago's InitWithListeners. They
 // exist from New and block on read until ICE connects.
-func (t *Transport) RTP() net.PacketConn  { return t.dm.rtp }
-func (t *Transport) RTCP() net.PacketConn { return t.dm.rtcp }
+func (t *Transport) RTP() net.PacketConn  { return t.dm.pair.RTP() }
+func (t *Transport) RTCP() net.PacketConn { return t.dm.pair.RTCP() }
 
 // Connect installs the peer's candidates and starts connectivity checks:
 // controlling when this endpoint sent the offer, controlled when it
