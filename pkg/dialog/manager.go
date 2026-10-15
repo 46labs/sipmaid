@@ -71,6 +71,10 @@ type forkRootSeed struct {
 	phaseHistory   []Phase
 	role           Role
 	peerName       string
+	// The From the parent INVITE sent; in-dialog requests on every branch
+	// reuse it.
+	localFrom   FromIdentity
+	remoteParty FromIdentity
 	// Request-derived identity carried into sibling branches so a UAS
 	// BYE/REFER originated from a promoted branch builds with the
 	// correct dialog context. UAC-side forking leaves these empty
@@ -320,6 +324,8 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 			phaseHistory:      p.History(),
 			role:              p.CurrentRole(),
 			peerName:          idp.PeerName,
+			localFrom:         idp.LocalFrom,
+			remoteParty:       idp.RemoteParty,
 			remoteTag:         idp.RemoteTag,
 			remoteURI:         idp.RemoteURI,
 			routeSet:          idp.RouteSet,
@@ -360,6 +366,8 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 			phaseHistory:      p.History(),
 			role:              p.CurrentRole(),
 			peerName:          idp.PeerName,
+			localFrom:         idp.LocalFrom,
+			remoteParty:       idp.RemoteParty,
 			remoteTag:         idp.RemoteTag,
 			remoteURI:         idp.RemoteURI,
 			routeSet:          idp.RouteSet,
@@ -395,6 +403,8 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 	// Carry forward parent identity that downstream code (e.g. runner
 	// cleanup BYE) reads off the active dialog after a Promote.
 	b.PeerName = seed.peerName
+	b.LocalFrom = seed.localFrom
+	b.RemoteParty = seed.remoteParty
 	// Carry forward request-derived identity captured by the parent at
 	// inbound INVITE receipt (UAS side); empty on UAC-side forking
 	// where each branch gets its own identity from its 2xx. A UAS BYE/

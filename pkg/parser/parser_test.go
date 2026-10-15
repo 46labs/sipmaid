@@ -1566,13 +1566,14 @@ func TestParseSDPModeAnnotation(t *testing.T) {
 	}{
 		{name: "delayed", value: "delayed", wantMode: "delayed", wantSDP: true},
 		{name: "early", value: "early", wantMode: "early", wantSDP: true},
+		{name: "none", value: "none", wantMode: "none", wantSDP: true},
 		{name: "case insensitive", value: "DELAYED", wantMode: "delayed", wantSDP: true},
 		{name: "padded", value: "  delayed  ", wantMode: "delayed", wantSDP: true},
 		{
 			name:     "unknown value warns and leaves the default",
 			value:    "late",
 			wantSDP:  false,
-			wantWarn: `unrecognized @sdp.mode value "late"; expected early|delayed`,
+			wantWarn: `unrecognized @sdp.mode value "late"; expected early|delayed|none`,
 		},
 	}
 
@@ -1600,6 +1601,7 @@ func TestParseSDPModeAnnotation(t *testing.T) {
 			require.NotNil(t, td.Steps[0].SDP)
 			assert.Equal(t, tc.wantMode, td.Steps[0].SDP.Mode)
 			assert.Equal(t, tc.wantMode == "delayed", td.Steps[0].SDP.DelayedSDP())
+			assert.Equal(t, tc.wantMode != "early", td.Steps[0].SDP.SuppressSDP())
 			assert.Empty(t, td.Warnings)
 		})
 	}
@@ -1664,5 +1666,49 @@ func TestParseAdvertiseParticipant(t *testing.T) {
 	}
 	if uas.AdvertiseSIP != "" || uas.AdvertiseMedia != "" {
 		t.Errorf("UAS advertise_*: expected empty, got %q / %q", uas.AdvertiseSIP, uas.AdvertiseMedia)
+	}
+}
+
+func TestParseRetransmit(t *testing.T) {
+	tests := []struct {
+		value     string
+		wantCount int
+		wantDelay time.Duration
+		wantWarn  bool
+	}{
+		{"", 1, time.Millisecond, false},
+		{"count=3", 3, time.Millisecond, false},
+		{"delay=20ms", 1, 20 * time.Millisecond, false},
+		{"count=2 delay=0s", 2, 0, false},
+		{"count=0", 0, 0, true},
+		{"delay=soon", 0, 0, true},
+		{"copies=2", 0, 0, true},
+		{"3", 0, 0, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.value, func(t *testing.T) {
+			input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @retransmit ` + tc.value + `
+  %% @assert.copies 2
+`
+			td, err := Parse(input)
+			require.NoError(t, err)
+			step := td.Steps[0]
+			if tc.wantWarn {
+				assert.Zero(t, step.Retransmit)
+				assert.NotEmpty(t, td.Warnings)
+			} else {
+				assert.Equal(t, tc.wantCount, step.Retransmit)
+				assert.Equal(t, tc.wantDelay, step.RetransmitDelay)
+			}
+			require.Len(t, step.Assertions, 1)
+			assert.Equal(t, types.AssertCopies, step.Assertions[0].Domain)
+			assert.Equal(t, "2", step.Assertions[0].Value)
+		})
 	}
 }

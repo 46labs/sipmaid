@@ -944,6 +944,12 @@ func TestSDPModeDelayedWithGeneratedPart(t *testing.T) {
 			wantRule: false,
 		},
 		{
+			name:     "none plus generated SDP part is a contradiction",
+			mode:     types.SDPModeNone,
+			parts:    []types.BodyPart{{ContentType: "application/sdp", Generated: true}},
+			wantRule: true,
+		},
+		{
 			name:     "early plus generated SDP part is the canonical shape",
 			mode:     types.SDPModeEarly,
 			parts:    []types.BodyPart{{ContentType: "application/sdp", Generated: true}},
@@ -975,6 +981,47 @@ func TestSDPModeDelayedWithGeneratedPart(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSDPModeNoneOnACKOnly(t *testing.T) {
+	for _, tc := range []struct {
+		method   string
+		wantRule bool
+	}{{"ACK", false}, {"INVITE", true}, {"UPDATE", true}} {
+		t.Run(tc.method, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}},
+				Steps: []types.Step{{
+					From: "UAC", To: "UAS", Method: tc.method, Type: types.StepTypeSend,
+					SDP: &types.SDPConfig{Mode: types.SDPModeNone},
+				}},
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tc.wantRule {
+				assert.Contains(t, rules, "sdp_mode_none_ack")
+			} else {
+				assert.NotContains(t, rules, "sdp_mode_none_ack")
+			}
+		})
+	}
+}
+
+func TestSDPModeNoneFromWebRTC(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{{Name: "UAC", Media: "webrtc"}, {Name: "UAS"}},
+		Steps: []types.Step{{
+			From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend,
+			SDP: &types.SDPConfig{Mode: types.SDPModeNone},
+		}},
+	}
+	var rules []string
+	for _, e := range Validate(td) {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "sdp_mode_none_webrtc")
 }
 
 func TestAdvertiseAddrs(t *testing.T) {
@@ -1077,6 +1124,98 @@ func TestAdvertiseAddrs(t *testing.T) {
 				assert.NotContains(t, rules, "advertise_sip")
 				assert.NotContains(t, rules, "advertise_media")
 				assert.NotContains(t, rules, "advertise_required")
+			}
+		})
+	}
+}
+
+func TestRetransmitAndCopiesRules(t *testing.T) {
+	dut := types.Participant{Name: "DUT", Type: types.ParticipantTypeDUT}
+	tests := []struct {
+		name     string
+		step     types.Step
+		bench    bool
+		wantRule string
+	}{
+		{"retransmit an INVITE", types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Retransmit: 1}, false, ""},
+		{"retransmit an ACK", types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend, Retransmit: 1}, false, "retransmit_step"},
+		{"retransmit a CANCEL", types.Step{From: "UAC", To: "UAS", Method: "CANCEL", Type: types.StepTypeSend, Retransmit: 1}, false, "retransmit_step"},
+		{"retransmit from the DUT", types.Step{From: "DUT", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Retransmit: 1}, false, "retransmit_step"},
+		{"retransmit a response", types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Retransmit: 1}, false, "retransmit_step"},
+		{"copies at a controlled receiver", types.Step{From: "DUT", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "1"}}}, false, ""},
+		{"copies on an ACK", types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend,
+			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "1"}}}, false, "assert_copies_step"},
+		{"copies at the DUT", types.Step{From: "UAC", To: "DUT", Method: "INVITE", Type: types.StepTypeSend,
+			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "1"}}}, false, "assert_copies_step"},
+		{"copies from a setup variable", types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "{expected_copies}"}}}, false, ""},
+		{"retransmit over TLS", types.Step{From: "TLSUAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Retransmit: 1}, false, "retransmit_transport"},
+		{"copies not a count", types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "two"}}}, false, "assert_copies_value"},
+		{"copies in a benchmark", types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "1"}}}, true, "assert_copies_benchmark"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}, dut, {Name: "TLSUAC", Transport: "tls"}},
+				Steps:        []types.Step{tc.step},
+			}
+			if tc.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			for _, r := range []string{"retransmit_step", "retransmit_transport", "assert_copies_step", "assert_copies_value", "assert_copies_benchmark"} {
+				if r == tc.wantRule {
+					assert.Contains(t, rules, r)
+				} else {
+					assert.NotContains(t, rules, r)
+				}
+			}
+		})
+	}
+}
+
+func TestFromHost(t *testing.T) {
+	tests := []struct {
+		name     string
+		host     string
+		wantRule bool
+	}{
+		{name: "hostname", host: "anonymous.invalid"},
+		{name: "hostname with port", host: "anonymous.invalid:5080"},
+		{name: "IPv4 with port", host: "192.0.2.1:5060"},
+		{name: "bracketed IPv6 with port", host: "[2001:db8::1]:5060"},
+		{name: "unresolved placeholder is deferred", host: "{from_host}"},
+		{name: "empty", host: "", wantRule: true},
+		{name: "space in host", host: "bad host", wantRule: true},
+		{name: "non-numeric port", host: "anonymous.invalid:sip", wantRule: true},
+		{name: "port out of range", host: "anonymous.invalid:70000", wantRule: true},
+		{name: "missing host", host: ":5060", wantRule: true},
+		{name: "stray brace is not a placeholder", host: "{host", wantRule: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}},
+				Steps: []types.Step{{
+					Index: 1, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+					Headers: map[string]string{"From-Host": tt.host},
+				}},
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			if tt.wantRule {
+				assert.Contains(t, rules, "from_host")
+			} else {
+				assert.NotContains(t, rules, "from_host")
 			}
 		})
 	}

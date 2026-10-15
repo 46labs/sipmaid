@@ -35,9 +35,7 @@ func codecsFor(name string) ([]media.Codec, error) {
 // negotiatedCodec is the audio codec the call's media session settled on,
 // empty without media.
 func negotiatedCodec(c *call) string {
-	c.mu.Lock()
-	sess := c.mediaSess
-	c.mu.Unlock()
+	sess := c.mediaSession()
 	if sess == nil {
 		return ""
 	}
@@ -52,10 +50,11 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string) error {
 	if err := d.awaitWebRTC(ctx, c); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	w := c.rtpWriter
-	sess := c.mediaSess
-	c.mu.Unlock()
+	v := c.media.load()
+	w, sess := v.writer, v.sess
+	if v.err != nil {
+		return v.err
+	}
 	if sess == nil {
 		return fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
 	}
@@ -72,11 +71,16 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string) error {
 		if !isOpusFile {
 			return fmt.Errorf("diago %q: %s on an opus call: Opus is not encoded here, play an .opus file", d.name, file)
 		}
-		return playOpusToRTP(ctx, file, w, codec.PayloadType)
+		return playOpusToRTP(ctx, file, w, codec.PayloadType, func() uint8 {
+			return media.CodecAudioFromSession(c.media.load().sess).PayloadType
+		})
 	case isOpusFile:
 		return fmt.Errorf("diago %q: %s needs a negotiated opus codec, got %s", d.name, file, codec.Name)
 	case codec.PayloadType == media.CodecAudioUlaw.PayloadType, codec.PayloadType == media.CodecAudioAlaw.PayloadType:
-		return playWAVToRTP(ctx, file, w, codec.PayloadType)
+		return playWAVFollowing(ctx, file, func() (*media.RTPPacketWriter, uint8) {
+			v := c.media.load()
+			return v.writer, media.CodecAudioFromSession(v.sess).PayloadType
+		})
 	default:
 		return fmt.Errorf("diago %q: cannot play %s as %s", d.name, file, codec.Name)
 	}
@@ -87,7 +91,7 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string) error {
 // duration from the TOC byte (RFC 6716 §3.1; 48 kHz clock, RFC 7587
 // §4.1), marker on the first. Opus is not encoded here; the file is
 // pre-encoded.
-func playOpusToRTP(ctx context.Context, path string, w *media.RTPPacketWriter, payloadType uint8) error {
+func playOpusToRTP(ctx context.Context, path string, w *media.RTPPacketWriter, payloadType uint8, currentPT func() uint8) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open opus file: %w", err)
@@ -110,6 +114,11 @@ func playOpusToRTP(ctx context.Context, path string, w *media.RTPPacketWriter, p
 			return ctx.Err()
 		case <-timer.C:
 		}
+		// Opus is not re-encoded here: a re-INVITE that moved the call
+		// off this codec ends the playback rather than mislabel it.
+		if pt := currentPT(); pt != payloadType {
+			return fmt.Errorf("%s: codec changed mid-playback to payload type %d", path, pt)
+		}
 		step := uint32(dur.Seconds() * float64(media.CodecAudioOpus.SampleRate))
 		if _, err := w.WriteSamples(pkt, step, i == 0, payloadType); err != nil {
 			return fmt.Errorf("write opus RTP: %w", err)
@@ -129,20 +138,12 @@ func playOpusToRTP(ctx context.Context, path string, w *media.RTPPacketWriter, p
 
 var telephoneEventRTPMap = regexp.MustCompile(`(?mi)^a=rtpmap:(\d+) telephone-event/8000`)
 
-// applyPeerTelephoneEvent adds the peer's telephone-event payload type to
-// the media session's codec list when it differs from ours, so diago's
-// writer accepts DTMF with that number (rtp_session.go looks the type up
-// in Sess.Codecs). Called where the peer's SDP is applied, before initRTP
-// starts the read goroutine: diago's codec list is read-only after that.
-func applyPeerTelephoneEvent(c *call, body []byte) {
+// addPeerTelephoneEvent adds the peer's telephone-event payload type to
+// sess's codecs, so diago's writer accepts DTMF with it. Owner goroutine,
+// before RTP arms: the codec list is read-only after.
+func addPeerTelephoneEvent(sess *media.MediaSession, body []byte) {
 	pt := telephoneEventPT(body)
-	if pt == 0 {
-		return
-	}
-	c.mediaMu.Lock()
-	defer c.mediaMu.Unlock()
-	sess := c.mediaSess
-	if sess == nil {
+	if pt == 0 || sess == nil {
 		return
 	}
 	for _, cod := range sess.Codecs {
@@ -182,9 +183,12 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 	if err := d.awaitWebRTC(ctx, c); err != nil {
 		return err
 	}
+	v := c.media.load()
+	w, sess := v.writer, v.sess
+	if v.err != nil {
+		return v.err
+	}
 	c.mu.Lock()
-	w := c.rtpWriter
-	sess := c.mediaSess
 	var remote []byte
 	if c.negotiatedSDP != nil {
 		remote = append([]byte(nil), c.negotiatedSDP...)

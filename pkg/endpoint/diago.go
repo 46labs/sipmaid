@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log"
 	"maps"
@@ -49,6 +50,9 @@ type LoggedMessage struct {
 	Method    string // SIP method (INVITE, BYE, ACK) or empty for responses
 	Status    int    // Status code for responses, 0 for requests
 	Consumed  bool   // True if a test step accounted for this message
+	// Retransmit marks an exact copy written by @retransmit. No step
+	// accounts for it, so the audit skips it.
+	Retransmit bool
 }
 
 // incomingMsg wraps a received SIP message (request or response) along with
@@ -66,6 +70,10 @@ type incomingMsg struct {
 	response *sip.Response
 	tx       sip.ServerTransaction
 	sdpRole  SDPRole
+	// failureAck marks an ACK to a non-2xx final, part of the INVITE
+	// server transaction (RFC 3261 §17.2.1): it carries no answer and
+	// arms no media.
+	failureAck bool
 }
 
 // Diago is a real SIP endpoint backed by the sipgo library.
@@ -98,7 +106,8 @@ type Diago struct {
 	mu sync.Mutex
 
 	// currentCall is the call the runner drives (the functional/1:1 handle).
-	// Never nil after NewDiago. See call.go.
+	// Never nil after NewDiago. See call.go. Only tests replace it after
+	// Start, under callsMu; sipgo goroutines read it through current().
 	currentCall *call
 
 	// calls is the endpoint's Call-ID -> owning call registry, populated as
@@ -174,6 +183,9 @@ type Diago struct {
 	// the moment Stop() runs without each goroutine needing its own
 	// shutdown channel.
 	ctx context.Context
+
+	// countCopies enables arrival counting (see CountCopies).
+	countCopies atomic.Bool
 	// listenDone is closed by the ListenAndServe goroutine when it
 	// returns (i.e., after the underlying UDP/TCP/TLS socket is fully
 	// closed). Stop() waits on it so callers (especially integration
@@ -200,6 +212,10 @@ type Diago struct {
 // log and drop. Sends to an unregistered branch are ignored: any
 // response not from a tx we created is irrelevant.
 func (d *Diago) observeMessage(msg sip.Message) {
+	if req, ok := msg.(*sip.Request); ok {
+		d.countArrival(req)
+		return
+	}
 	res, ok := msg.(*sip.Response)
 	if !ok {
 		return
@@ -236,6 +252,62 @@ func (d *Diago) observeMessage(msg sip.Message) {
 	default:
 		log.Printf("diago %q: response observer channel full for branch %s; dropping status %d", d.name, branchID, res.StatusCode)
 	}
+}
+
+// RequestCopy identifies a request on the wire for @assert.copies: a
+// retransmission repeats all three.
+type RequestCopy struct {
+	Branch string
+	CSeq   uint32
+	Method string
+}
+
+// requestCopyOf keys req by its top Via branch, CSeq and method.
+func requestCopyOf(req *sip.Request) RequestCopy {
+	var branch string
+	if via := req.Via(); via != nil {
+		branch, _ = via.Params.Get("branch")
+	}
+	return RequestCopy{Branch: branch, CSeq: cseqNo(req), Method: string(req.Method)}
+}
+
+// countArrival records a request as the transport read it, before sipgo's
+// server transaction absorbs a retransmission.
+func (d *Diago) countArrival(req *sip.Request) {
+	if !d.countCopies.Load() {
+		return
+	}
+	key := requestCopyOf(req)
+	if key.Branch == "" {
+		return
+	}
+	c := d.resolveInboundCall(msgCallID(req))
+	c.mu.Lock()
+	if c.arrivals == nil {
+		c.arrivals = make(map[RequestCopy]int)
+	}
+	c.arrivals[key]++
+	c.mu.Unlock()
+}
+
+// AwaitRetransmits waits for the current call's @retransmit copies to be
+// written and returns the first write error.
+func (d *Diago) AwaitRetransmits() error { return d.currentCall.awaitRetransmits() }
+
+// CountCopies turns on arrival counting for RequestCopies. Off by default:
+// it costs a lock per inbound request on the transport read goroutine.
+func (d *Diago) CountCopies() { d.countCopies.Store(true) }
+
+// RequestCopies reports how many times the request reached this endpoint's
+// transport on the current call.
+func (d *Diago) RequestCopies(key RequestCopy) int {
+	return d.currentCall.requestCopies(key)
+}
+
+// LastRequestCopy returns the identity of the last request this endpoint
+// sent (sent=true) or received on the current call.
+func (d *Diago) LastRequestCopy(sent bool) RequestCopy {
+	return d.currentCall.lastRequestCopy(sent)
 }
 
 // forkParentName returns the fork-group parent dialog name for ds.
@@ -282,6 +354,12 @@ type inviteGate struct {
 	status   int
 	err      error
 	observed bool // the response path forwarded a non-2xx final; under inviteFinalsMu
+}
+
+// retransmitHooks are test seams, nil in production.
+var retransmitHooks struct {
+	beforeWrite func() // on the retransmit goroutine, before each copy
+	enterAwait  func() // in awaitRetransmits, before it waits
 }
 
 // inviteGateHooks are test seams, nil in production.
@@ -383,6 +461,9 @@ type pendingTransaction struct {
 	req    *sip.Request
 	done   chan struct{}
 	dialog *dialog.State // UAS-side originating dialog, captured at request receipt
+	// overlap marks a re-INVITE that arrived while another inbound one
+	// owned the update: its final changes no dialog state.
+	overlap bool
 }
 
 // stirFreshness bounds how old a PASSporT iat claim may be before
@@ -778,6 +859,15 @@ func (d *Diago) resolveInboundCall(callID string) *call {
 	if c, ok := d.callByID(callID); ok {
 		return c
 	}
+	return d.current()
+}
+
+// current returns currentCall for a sipgo goroutine (transport read,
+// request handler). Read under callsMu: tests replace currentCall while
+// those goroutines run.
+func (d *Diago) current() *call {
+	d.callsMu.Lock()
+	defer d.callsMu.Unlock()
 	return d.currentCall
 }
 
@@ -801,17 +891,9 @@ func (d *Diago) SetHostOverrides(overrides map[string]string) {
 	d.hostOverrides = overrides
 }
 
-func (d *Diago) RtpReader() *media.RTPPacketReader {
-	d.currentCall.mu.Lock()
-	defer d.currentCall.mu.Unlock()
-	return d.currentCall.rtpReader
-}
+func (d *Diago) RtpReader() *media.RTPPacketReader { return d.currentCall.media.load().reader }
 
-func (d *Diago) RtpWriter() *media.RTPPacketWriter {
-	d.currentCall.mu.Lock()
-	defer d.currentCall.mu.Unlock()
-	return d.currentCall.rtpWriter
-}
+func (d *Diago) RtpWriter() *media.RTPPacketWriter { return d.currentCall.media.load().writer }
 
 // Name returns the endpoint name.
 func (d *Diago) Name() string {
@@ -826,8 +908,12 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// has to re-check CarrierProfile (cluster 2 v9 M5).
 	cfg.ApplyCarrierProfile()
 	d.cfg = cfg
-	d.currentCall.pendingTx = make(map[string]pendingTransaction)
-	d.currentCall.pendingInvites = make(map[*dialog.State]*sip.Request)
+	d.currentCall.pendingTx = make(map[string][]pendingTransaction)
+	// A fresh owner: a Stop before this Start ended the last one, and one a
+	// pre-Start SetCapture ran ends here rather than leaking.
+	d.currentCall.media.stop(func() {})
+	d.currentCall.media = &mediaOwner{}
+	d.currentCall.pendingInvites = make(map[*dialog.State][]*sip.Request)
 	d.currentCall.inviteAckRouting = make(map[inviteAckKey]*dialog.State)
 	d.currentCall.dialogs = dialog.NewManager()
 	d.currentCall.dialogs.Set("default") // Call-ID and CSeq=1 set by dialog.NewState.
@@ -871,6 +957,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// "0.0.0.0:5060" — but net.ParseIP("") is nil and diago rejects a nil
 	// local address, so the two spellings of one intent behaved differently.
 	d.mediaIP = bindMediaIP(host)
+	var ms *media.MediaSession
 	if strings.EqualFold(cfg.Media, "webrtc") {
 		// Browser-style media: ICE over one UDP socket, DTLS-SRTP keyed by
 		// diago, RTP and RTCP multiplexed. The MediaSession rides the ICE
@@ -879,7 +966,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		if err != nil {
 			return fmt.Errorf("diago %q: create webrtc media session: %w", d.name, err)
 		}
-		d.currentCall.mediaSess = mediaSess
+		ms = mediaSess
 		d.currentCall.webrtc = leg
 	} else {
 		mediaSess, err := media.NewMediaSession(d.mediaIP, 0)
@@ -890,25 +977,28 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// one. ExternalIP drives the c= line (diago media_session.go); the o=
 		// line is rewritten in advertiseSDPOrigin on the way out.
 		mediaSess.ExternalIP = d.advMediaIP
-		d.currentCall.mediaSess = mediaSess
+		ms = mediaSess
 	}
 
 	// codec= narrows the offer; the default list stays diago's.
 	if codecs, cerr := codecsFor(cfg.Codec); cerr != nil {
+		// Not published yet, so Stop cannot reach it.
+		_ = ms.Close()
 		return fmt.Errorf("diago %q: %w", d.name, cerr)
 	} else if codecs != nil {
-		d.currentCall.mediaSess.Codecs = codecs
+		ms.Codecs = codecs
 	}
 
 	// Configure SDES-SRTP if requested.
 	if cfg.SRTP == "sdes" {
-		d.currentCall.mediaSess.SecureRTP = 1
+		ms.SecureRTP = 1
 		crypto := cfg.SRTPCrypto
 		if crypto == "" {
 			crypto = "AES_CM_128_HMAC_SHA1_80"
 		}
-		d.currentCall.mediaSess.SRTPAlg = srtpAlgFromString(crypto)
+		ms.SRTPAlg = srtpAlgFromString(crypto)
 	}
+	d.currentCall.setMediaSession(ms)
 
 	// Determine transport early (needed for TLS config on UA).
 	transport := strings.ToLower(cfg.Transport)
@@ -1018,7 +1108,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			// call server-creates one and runs the responder for it.
 			c = d.serverCreateCall(req)
 		} else {
-			c = d.currentCall
+			c = d.current()
 		}
 		c.mu.Lock()
 		originDialog := inboundDialog(c.dialogs, req)
@@ -1034,8 +1124,41 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// returned role is carried on incomingMsg so matchMsg gates
 		// RemoteSDP against the PRE-transition state without racing
 		// the diago-media MonitorBackground goroutine.
-		inboundRole := applyInboundSDPRole(originDialog, DirectionInbound, method, 0, sdpFromMessage(req.ContentType(), req.Body()))
-		d.noteInboundSDP(c, originDialog, sdpFromMessage(req.ContentType(), req.Body()))
+		//
+		// A re-INVITE that overlaps an open inbound one (RFC 3261 §14.2)
+		// must not touch the open one's offer/answer state. sipgo runs
+		// each request on its own goroutine, so the pair is classified
+		// under reinviteMu, held until the transaction is published, and
+		// by CSeq rather than arrival: see classifyReInvite.
+		reinvite := req.IsInvite() && hasToTag(req)
+		// The initial ACK and a re-INVITE right after it run on separate
+		// goroutines: let the ACK leave Answering first, or this reads as an
+		// initial INVITE. Bounded for a peer that never ACKs.
+		if reinvite && originDialog != nil && originDialog.CurrentPhase() == dialog.PhaseAnswering {
+			waitCtx, cancelWait := context.WithTimeout(ctx, time.Second)
+			_ = originDialog.WaitForCondition(waitCtx, func() bool {
+				return originDialog.CurrentPhase() != dialog.PhaseAnswering
+			})
+			cancelWait()
+		}
+		var laterOverlap bool
+		if reinvite {
+			c.reinviteMu.Lock()
+			laterOverlap = d.classifyReInvite(c, originDialog, cseqNo(req))
+		}
+		inboundRole := SDPRoleNone
+		if !laterOverlap {
+			inboundRole = applyInboundSDPRole(originDialog, DirectionInbound, method, 0, sdpFromMessage(req.ContentType(), req.Body()))
+			// A body the role table refused (an UPDATE offer while the
+			// re-INVITE's is open) is not what the next answer answers.
+			if inboundRole != SDPRoleInvalid {
+				d.noteInboundSDP(c, originDialog, sdpFromMessage(req.ContentType(), req.Body()))
+			}
+			// A re-INVITE's offer negotiates on a fork (see exchange).
+			if body := sdpFromMessage(req.ContentType(), req.Body()); reinvite && inboundRole == SDPRoleOffer && len(body) > 0 {
+				d.openAnswerExchange(c, originDialog, cseqNo(req), dialog.RoleUAS, body)
+			}
+		}
 
 		// Apply an inbound INVITE offer to the media session here, in the
 		// receive handler, rather than in matchMsg. matchMsg only runs for
@@ -1054,11 +1177,9 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// returns permanently when the remote address is still unset.
 		// Publishing first left early-offer two-party media failing
 		// intermittently.
-		if req.Method == sip.INVITE && c.mediaSess != nil && inboundRole != SDPRoleInvalid {
+		if req.Method == sip.INVITE && c.mediaSession() != nil && inboundRole != SDPRoleInvalid && !laterOverlap {
 			if body := sdpFromMessage(req.ContentType(), req.Body()); len(body) > 0 {
-				c.mu.Lock()
-				preInitRTP := c.rtpSess == nil
-				c.mu.Unlock()
+				preInitRTP := c.media.load().rtp == nil
 				// Apply to the media session for an INITIAL INVITE only
 				// (no To-tag). A peer can send an in-dialog re-INVITE
 				// immediately after its ACK, and sipgo dispatches the two
@@ -1109,17 +1230,6 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			}
 		}
 
-		c.mu.Lock()
-		c.pendingTx[method] = pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog}
-		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Method: method})
-		c.mu.Unlock()
-		// Wake any waitForPendingTx blocked for this call (event-driven, not
-		// a poll). Non-blocking: a full buffer already means "re-check".
-		select {
-		case c.pendingTxNotify <- struct{}{}:
-		default:
-		}
-
 		// Fire UAS-side FSM events on the originating dialog. These are
 		// the receive-side mirror of the UAC events fired in
 		// sendRequest's fireOnSent.
@@ -1130,19 +1240,27 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			// A new transaction opens a fresh O/A cycle so the next
 			// 200/18x with OfferNone is once again a candidate for
 			// delayed-offer 2xx (until the cycle closes again).
-			originDialog.SetInviteOACompleted(false)
+			// A re-INVITE overlapping an open one (RFC 3261 §14.2)
+			// opens no cycle: the marker still describes the open one.
+			phase := originDialog.CurrentPhase()
+			if !laterOverlap {
+				originDialog.SetInviteOACompleted(false)
+			}
 			// Distinguish initial INVITE from re-INVITE by the dialog
 			// phase at receipt time (cluster 1 FSM expansion):
 			//   - PhaseInit       → initial INVITE → EventInviteReceived → Ringing
 			//   - PhaseAnswered   → re-INVITE in established dialog → EventReInviteReceived → Updating
 			//   - PhaseHeld       → re-INVITE on a held dialog       → EventReInviteReceived → Updating
+			//   - PhaseUpdating   → a re-INVITE sent before the one that opened it
+			//     (see classifyReInvite) takes ownership; a later one changes nothing
 			//   - other phases    → swallowed (transitionOn no-op)
 			// The Updating side also sets updatingDirection=UAS so
 			// the response handler can pick the right reject path
 			// vs. crossing-re-INVITE 491 (RFC 3261 §14.2 glare).
-			switch originDialog.CurrentPhase() {
-			case dialog.PhaseAnswered, dialog.PhaseHeld:
-				transitionOn(originDialog, dialog.EventReInviteReceived)
+			switch {
+			case laterOverlap:
+			case phase == dialog.PhaseAnswered || phase == dialog.PhaseHeld || (reinvite && phase == dialog.PhaseUpdating):
+				_ = originDialog.EnterUpdate(dialog.EventReInviteReceived, cseqNo(req))
 			default:
 				// Initial INVITE: clear any prior fork-group routing
 				// state on this parent ALIAS before a new fork group
@@ -1240,6 +1358,23 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			}
 		}
 
+		// Publish the transaction only now: the FSM events above (re-INVITE
+		// ownership above all) must land before a step can respond to it.
+		c.mu.Lock()
+		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Method: method})
+		c.pendingTx[method] = append(c.pendingTx[method], pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog, overlap: laterOverlap})
+		c.noteInbound(method, inboundReq{callID: msgCallID(req), cseq: cseqNo(req), dialog: forkParentName(originDialog)})
+		c.mu.Unlock()
+		if reinvite {
+			c.reinviteMu.Unlock()
+		}
+		// Wake any waitForPendingTx blocked for this call (event-driven, not
+		// a poll). Non-blocking: a full buffer already means "re-check".
+		select {
+		case c.pendingTxNotify <- struct{}{}:
+		default:
+		}
+
 		// For INVITE, register an OnCancel callback so sipmaid can observe
 		// CANCEL even though sipgo's transaction layer absorbs it (auto-200
 		// to CANCEL, never invokes server.OnCancel for matched-INVITE
@@ -1264,7 +1399,12 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				cancelCall := c
 				cancelCall.mu.Lock()
 				cancelCall.msgLog = append(cancelCall.msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
+				cancelCall.cancels = append(cancelCall.cancels, observedCancel{req: cancelReq, dialog: forkParentName(originDialog)})
 				cancelCall.mu.Unlock()
+				select {
+				case cancelCall.pendingTxNotify <- struct{}{}:
+				default:
+				}
 				d.captureLastReceivedOn(cancelCall, msgCallID(cancelReq), cancelReq, nil)
 				d.captureSIPMessage(captureDirectionInbound, cancelReq)
 				// Fire UAS-side EventCancelReceived at CANCEL receipt
@@ -1312,7 +1452,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 						d.captureLastReceived(ack, nil)
 						d.captureSIPMessage(captureDirectionInbound, ack)
 						select {
-						case d.resolveInboundCall(msgCallID(ack)).incoming <- incomingMsg{request: ack}:
+						case d.resolveInboundCall(msgCallID(ack)).incoming <- incomingMsg{request: ack, failureAck: true}:
 						default:
 							log.Printf("diago %q: dropped ACK observation, incoming channel full", d.name)
 						}
@@ -1383,10 +1523,9 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// completes it to Answered. If phase is something else
 		// (e.g. dialog already moved past, or we never captured a
 		// routing because the 2xx went via a different path),
-		// transitionOn swallows the invalid transition silently.
-		if ackDialog != nil && ackDialog.CurrentPhase() == dialog.PhaseAnswering {
-			transitionOn(ackDialog, dialog.EventAckReceived)
-		}
+		// transitionOn swallows the invalid transition silently. It
+		// fires below, once RTP is armed, so a re-INVITE that waited for
+		// the dialog to leave Answering finds media ready.
 
 		ackOwner := d.resolveInboundCall(msgCallID(req))
 
@@ -1407,19 +1546,39 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// two controlled endpoints never drives the receiver's matchMsg
 		// and RemoteNegotiatedSDP would stay empty on the answering side.
 		if ackDialog != nil {
-			if body := sdpFromMessage(req.ContentType(), req.Body()); len(body) > 0 {
-				role := applyInboundSDPRole(ackDialog, DirectionInbound, "ACK", 0, body)
-				if role == SDPRoleAnswer && ackOwner.mediaSess != nil {
-					// No WebRTC leg starts here: a delayed offer on a
-					// browser leg is out of scope (see the spec).
+			// An ACK's SDP answers only an offer its own 2xx carried (RFC
+			// 3261 §13.2.1). With RTP armed it goes to the exchange.
+			ackCSeq := cseqNo(req)
+			owed := ackDialog.TakeOfferIn2xx(ackCSeq)
+			body := sdpFromMessage(req.ContentType(), req.Body())
+			var answer []byte
+			switch {
+			case len(body) > 0 && !owed:
+				log.Printf("diago %q: ACK CSeq %d carries SDP its 2xx asked for no answer to; ignored", d.name, ackCSeq)
+			case len(body) > 0 && applyInboundSDPRole(ackDialog, DirectionInbound, "ACK", 0, body) == SDPRoleAnswer:
+				answer = body
+			}
+			open, record := d.commitOnAnswer(ackOwner, ackDialog, ackCSeq, dialog.RoleUAS, answer)
+			armed := ackOwner.media.load().rtp != nil
+			if answer != nil && !open && ackOwner.mediaSession() != nil {
+				// No exchange: applied in place before RTP arms, recorded
+				// only after. No WebRTC leg starts here (see the spec).
+				record = true
+				if !armed {
 					if err := d.applyRemoteSDP(ackOwner, body, false, false); err != nil {
 						log.Printf("diago %q: parse remote SDP from ACK: %v", d.name, err)
-					} else {
-						ackOwner.mu.Lock()
-						ackOwner.negotiatedSDP = body
-						ackOwner.mu.Unlock()
+						record = false
 					}
 				}
+			}
+			if record {
+				ackOwner.mu.Lock()
+				ackOwner.negotiatedSDP = body
+				ackOwner.mu.Unlock()
+			}
+			// A re-INVITE's unanswered 2xx offer leaves the session as it was.
+			if owed && len(body) == 0 && armed {
+				ackDialog.SetOfferState(dialog.OfferNone)
 			}
 			// The offer/answer cycle for this INVITE is closed, so the
 			// snapshot taken when the 2xx went out (diago.go sendResponse)
@@ -1429,12 +1588,13 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			// sending a 2xx would otherwise keep a valid
 			// (cseq, "INVITE") snapshot indefinitely — available to roll
 			// back an unrelated later transaction that reuses the number.
-			if cseq := req.CSeq(); cseq != nil {
-				ackDialog.ClearOfferSnapshot(cseq.SeqNo, string(sip.INVITE))
-			}
+			ackDialog.ClearOfferSnapshot(ackCSeq, string(sip.INVITE))
 		}
 
 		d.initRTP(ackOwner)
+		if ackDialog != nil && ackDialog.CurrentPhase() == dialog.PhaseAnswering {
+			transitionOn(ackDialog, dialog.EventAckReceived)
+		}
 		ackOwner.incoming <- incomingMsg{
 			request: req,
 			tx:      tx,
@@ -1586,6 +1746,15 @@ func (d *Diago) Send(ctx context.Context, step types.Step) error {
 // sendRequest constructs and sends a SIP request.
 func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) error {
 	method := sip.RequestMethod(step.Method)
+	// reinviteSent is set once a re-INVITE's transaction exists; until then
+	// a return drops the exchange its offer opened.
+	var reinviteSent bool
+
+	// Retransmission is UDP only (RFC 3261 §17.1.1.2). Validation checks
+	// this too; a setup-resolved transport is only known here.
+	if step.Retransmit > 0 && !strings.EqualFold(d.cfg.Transport, types.TransportUDP) && d.cfg.Transport != "" {
+		return fmt.Errorf("diago %q: @retransmit needs transport=udp, have %s", d.name, d.cfg.Transport)
+	}
 
 	// CANCEL takes a dedicated path: per RFC 3261 §9.1 it MUST mirror the
 	// INVITE's Recipient, top Via (same branch), From (with tag), To
@@ -1605,6 +1774,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Determine SIP users for From/To/R-URI. Step headers can override:
 	//   @header From-User: +15551234567
 	//   @header To-User: +18005551234
+	// From-Host and From-Display (below) override the rest of the From.
 	fromUser := strings.ToLower(d.name)
 	toUser := strings.ToLower(step.To)
 	if v, ok := step.Headers["From-User"]; ok {
@@ -1671,7 +1841,12 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// or re-INVITE). A new transaction opens a fresh O/A cycle so
 	// the next 200/18x with OfferNone is once again a candidate for
 	// delayed-offer 2xx (until the cycle closes again).
-	if method == sip.INVITE {
+	//
+	// A re-INVITE sent while an INVITE transaction is open in either
+	// direction (RFC 3261 §14.1 forbids it; scenarios send it to test the
+	// peer's 500/491) opens no cycle of its own: the latches still
+	// describe the open INVITE, whose ACK needs them.
+	if method == sip.INVITE && (!inDialog || ds.CurrentPhase() != dialog.PhaseUpdating) {
 		ds.SetInviteOACompleted(false)
 		// Same transaction lifetime: the latch describes the INVITE
 		// opening here, so an early-offer re-INVITE later on the same
@@ -1743,6 +1918,35 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		destination = targetAddr
 	}
 
+	// From-Host / From-Display override the From only; R-URI and To still
+	// address the target. A dialog's From is fixed by its creating request
+	// (RFC 3261 §12.2.1.1), so a recorded one wins over step overrides.
+	fromDisplay := d.name
+	sticky := inDialog && id.LocalFrom.Recorded()
+	if v, ok := step.Headers["From-Host"]; ok && !sticky {
+		h, p, err := types.SplitAdvertiseSIP(v, 0)
+		if err != nil {
+			return fmt.Errorf("diago %q: From-Host %q: %w", d.name, v, err)
+		}
+		fromHost, fromPort = h, p
+	}
+	if v, ok := step.Headers["From-Display"]; ok && !sticky {
+		q, err := types.QuoteDisplayName(v)
+		if err != nil {
+			return fmt.Errorf("diago %q: From-Display %q: %w", d.name, v, err)
+		}
+		fromDisplay = q
+	}
+	fromURI := sip.Uri{Scheme: "sip", User: fromUser, Host: fromHost, Port: fromPort}
+	if sticky {
+		var err error
+		if fromURI, err = partyURI(id.LocalFrom); err != nil {
+			return fmt.Errorf("diago %q: dialog From %q: %w", d.name, id.LocalFrom.URI, err)
+		}
+		// STIR signs the origin on the wire.
+		fromDisplay, fromUser = id.LocalFrom.Display, fromURI.User
+	}
+
 	// R-URI: out-of-dialog uses toUser + resolved target; in-dialog
 	// recipientURI is already set from RemoteURI above.
 	if recipientURI.Host == "" {
@@ -1768,15 +1972,13 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		fromParams.Add("tag", tag)
 		ds.SetLocalTag(tag)
 	}
+	if method == sip.INVITE && !inDialog {
+		ds.SetLocalFrom(dialog.FromIdentity{Display: fromDisplay, URI: fromURI.String()})
+	}
 	req.AppendHeader(&sip.FromHeader{
-		DisplayName: d.name,
-		Address: sip.Uri{
-			Scheme: "sip",
-			User:   fromUser,
-			Host:   fromHost,
-			Port:   fromPort,
-		},
-		Params: fromParams,
+		DisplayName: fromDisplay,
+		Address:     fromURI,
+		Params:      fromParams,
 	})
 
 	// To header — include To-tag for in-dialog.
@@ -1784,15 +1986,23 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	if inDialog && id.RemoteTag != "" {
 		toParams.Add("tag", id.RemoteTag)
 	}
+	// In-dialog, To is the dialog's remote URI (RFC 3261 §12.2.1.1).
+	toDisplay, toURI := step.To, sip.Uri{Scheme: "sip", User: toUser, Host: toHost, Port: toPort}
+	if inDialog && id.RemoteParty.Recorded() {
+		var err error
+		if toURI, err = partyURI(id.RemoteParty); err != nil {
+			return fmt.Errorf("diago %q: dialog To %q: %w", d.name, id.RemoteParty.URI, err)
+		}
+		// STIR signs the destination on the wire.
+		toDisplay, toUser = id.RemoteParty.Display, toURI.User
+	}
+	if method == sip.INVITE && !inDialog {
+		ds.SetRemoteParty(dialog.FromIdentity{Display: toDisplay, URI: toURI.String()})
+	}
 	req.AppendHeader(&sip.ToHeader{
-		DisplayName: step.To,
-		Address: sip.Uri{
-			Scheme: "sip",
-			User:   toUser,
-			Host:   toHost,
-			Port:   toPort,
-		},
-		Params: toParams,
+		DisplayName: toDisplay,
+		Address:     toURI,
+		Params:      toParams,
 	})
 
 	// Route headers from Record-Route (in-dialog only).
@@ -1829,7 +2039,9 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// CSeq — ACK reuses the CSeq of the INVITE it acknowledges (RFC 3261 17.1.1.3).
 	var cseqVal uint32
 	if method == sip.ACK {
-		cseqVal = id.LastInviteCSeq
+		c.mu.Lock()
+		cseqVal = c.takeAckTarget(id.CallID, id.LastInviteCSeq)
+		c.mu.Unlock()
 	} else {
 		cseqVal = d.nextCSeqOn(c)
 		if method == sip.INVITE {
@@ -1886,6 +2098,12 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// the snapshot/transition decision.
 	var outboundRole SDPRole
 	var generatedSDP []byte
+	var ackFromFork bool
+	// An ACK settles the exchange waiting on its answer: committed below
+	// when written with the fork's answer, otherwise dropped.
+	if method == sip.ACK && ds != nil {
+		defer d.dropExchange(c, ds, cseqVal, dialog.RoleUAC)
+	}
 	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE || method == sip.ACK) {
 		outboundRole = SDPRoleForWithFlags(DirectionOutbound, string(method), 0, ds.OfferState(), ds.InviteOACompleted())
 		parts := bodyParts(step)
@@ -1901,7 +2119,8 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		// nothing), and the peer's 2xx then moves the dialog to
 		// OfferRemote. Those calls must keep the bodyless ACK they send
 		// today, so role alone is not a sufficient gate.
-		if method == sip.ACK && !ds.DelayedOfferOut() {
+		// Nor without the 2xx's offer: OfferRemote may be a later UPDATE's.
+		if method == sip.ACK && (!ds.DelayedOfferOut() || !ds.OfferIn2xx(cseqVal)) {
 			wantSDP = false
 		}
 		// `@sdp.mode delayed` suppresses SDP GENERATION only (RFC 3261
@@ -1910,11 +2129,26 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		// on the wire, so a suppressed description leaves the dialog in
 		// OfferNone and the delayed-offer rows of the role table take
 		// over on the next message.
-		if step.SDP.DelayedSDP() {
+		if step.SDP.SuppressSDP() {
 			wantSDP = false
 		}
-		if c.mediaSess != nil && wantSDP {
-			generatedSDP, err = d.buildLocalSDP(c, step, outboundRole, ds)
+		if c.mediaSession() != nil && wantSDP {
+			if method == sip.INVITE && inDialog && outboundRole == SDPRoleOffer {
+				// A re-INVITE's offer may open an exchange; any return
+				// before the transaction exists drops it.
+				generatedSDP, _, err = d.buildForkOffer(c, step, ds, cseqVal, dialog.RoleUAC)
+				defer func() {
+					if !reinviteSent {
+						d.dropExchange(c, ds, cseqVal, dialog.RoleUAC)
+					}
+				}()
+			} else if method == sip.ACK && outboundRole == SDPRoleAnswer {
+				// A bodyless re-INVITE's 2xx offer is answered from its
+				// exchange, which commits once the ACK is written.
+				generatedSDP, ackFromFork, err = d.buildLocalSDPFor(c, step, outboundRole, ds, ds, cseqVal, dialog.RoleUAC)
+			} else {
+				generatedSDP, err = d.buildLocalSDP(c, step, outboundRole, ds)
+			}
 			if err != nil {
 				return err
 			}
@@ -1988,8 +2222,10 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Offer/Answer.
 	// Gated on extracted SDP, not body length: a multipart body carrying
 	// only PIDF-LO would otherwise record an offer that was never sent.
+	// An ACK's SDP answers only its 2xx's offer, never a later UPDATE's.
 	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE || method == sip.ACK) &&
 		(outboundRole == SDPRoleOffer || outboundRole == SDPRoleAnswer) &&
+		(method != sip.ACK || ds.OfferIn2xx(cseqVal)) &&
 		len(sipmime.SDPFromBody(contentTypeValue(req.ContentType()), req.Body())) > 0 {
 		// ACK is deliberately excluded from the snapshot: the snapshot
 		// exists so a 4xx-6xx final can roll OfferState back, keyed on
@@ -2025,6 +2261,12 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Contact/Record-Route hostnames from the DUT in local dev).
 	d.applyHostOverride(req)
 
+	// The request's own transport decides: a Route or Request-URI with
+	// transport=tcp sends this over TCP whatever the participant says.
+	if step.Retransmit > 0 && !strings.EqualFold(req.Transport(), types.TransportUDP) {
+		return fmt.Errorf("diago %q: @retransmit needs a UDP request, this %s goes over %s", d.name, method, req.Transport())
+	}
+
 	if err := d.awaitObservedFinals(ctx); err != nil {
 		return err
 	}
@@ -2037,11 +2279,18 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Method: "ACK"})
 		c.mu.Unlock()
 		d.captureSIPMessage(captureDirectionOutbound, req)
-		gate, gateErr := d.takeInviteGate(ctx, inviteFinalKey{callID: id.CallID, cseq: id.LastInviteCSeq})
+		gate, gateErr := d.takeInviteGate(ctx, inviteFinalKey{callID: id.CallID, cseq: cseqVal})
 		if gateErr != nil {
 			return gateErr
 		}
 		acked := gate != nil && gate.status >= 300
+		// An ACK leaving this INVITE's 2xx offer unanswered (owed: not a
+		// later UPDATE's). Suppressed by the step, it arms no RTP: this side
+		// never agreed to the offer.
+		owed := !acked && ds.TakeOfferIn2xx(cseqVal)
+		unanswered := owed && ds.DelayedOfferOut() && ds.OfferState() == dialog.OfferRemote &&
+			len(sdpFromMessage(req.ContentType(), req.Body())) == 0
+		armRTP := !unanswered || !step.SDP.SuppressSDP()
 		// Re-snapshot Established — captureDialogState may have run
 		// since the top-of-function snapshot if a 2xx arrived during
 		// the build phase. Cheap RLock; the read is single-field.
@@ -2055,7 +2304,21 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		d.pinTransport(req)
 		err := d.client.WriteRequest(req)
 		if err == nil {
-			d.initRTP(c)
+			if ackFromFork && sameAudio(generatedSDP, sdpFromMessage(req.ContentType(), req.Body())) {
+				d.commitAnswerSent(c, ds, cseqVal, dialog.RoleUAC)
+			}
+			if unanswered {
+				ds.LogEvent(dialog.EventOfferUnanswered)
+				// A re-INVITE's unanswered offer leaves the session as it
+				// was (RFC 3261 §14.1), and the next INVITE may offer.
+				// An initial INVITE has no session to fall back to.
+				if c.media.load().rtp != nil {
+					ds.SetOfferState(dialog.OfferNone)
+				}
+			}
+			if armRTP {
+				d.initRTP(c)
+			}
 			// EventAckSent gated on PhaseAnswering — prevents
 			// firing on edge cases like a re-ACK or an ACK after
 			// the dialog already moved past Answering. Cluster 1
@@ -2085,7 +2348,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// Via branch, From-tag, Call-ID, and CSeq number per RFC 3261 §9.1.
 	if method == sip.INVITE {
 		c.mu.Lock()
-		c.pendingInvites[originDialog] = req
+		c.addPendingInvite(originDialog, req)
 		c.mu.Unlock()
 	}
 
@@ -2105,14 +2368,22 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		d.txObserversMu.Unlock()
 	}
 
+	// The exchange holds only while the fork's offer is what goes out.
+	if wire := sdpFromMessage(req.ContentType(), req.Body()); method == sip.INVITE && inDialog && generatedSDP != nil &&
+		outboundRole == SDPRoleOffer && (len(wire) == 0 || !sameAudio(generatedSDP, wire)) {
+		d.dropExchange(c, originDialog, cseqVal, dialog.RoleUAC)
+	}
+
 	d.pinTransport(req)
 	tx, err := d.client.TransactionRequest(ctx, req)
+	reinviteSent = err == nil
 	if err != nil {
 		// Clean up the saved INVITE — there is no transaction to cancel.
 		if method == sip.INVITE {
 			c.mu.Lock()
-			delete(c.pendingInvites, originDialog)
+			c.dropPendingInvite(originDialog, cseqVal)
 			c.mu.Unlock()
+			d.dropExchange(c, originDialog, cseqVal, dialog.RoleUAC)
 		}
 		if branchID != "" {
 			d.txObserversMu.Lock()
@@ -2124,7 +2395,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	}
 
 	// Fire send-side FSM events on the originating dialog.
-	fireOnSent(originDialog, method, inDialog)
+	fireOnSent(originDialog, method, inDialog, cseqVal)
 
 	// Cluster 3 REFER/NOTIFY send-side observability. These do not
 	// change dialog phase; they append to the event log via LogEvent
@@ -2229,7 +2500,18 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// and silently leave the alias's routing state stale. Same bug
 	// class as the inbound ResetForkGroup site.
 	parentName := forkParentName(originDialog)
+	// Closed once the @retransmit copies are written; the drain stays up
+	// until then so a response to a late copy still reaches the steps.
+	var copiesDone chan struct{}
+	if step.Retransmit > 0 {
+		copiesDone = make(chan struct{})
+	}
 	go func() {
+		// A transaction that ended without a final, or a cancelled run,
+		// leaves no exchange open; after a final this is a no-op.
+		if method == sip.INVITE && inDialog {
+			defer d.dropOwnOffer(c, originDialog, cseqVal)
+		}
 		defer func() {
 			if branchID != "" {
 				d.txObserversMu.Lock()
@@ -2237,7 +2519,21 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 				d.txObserversMu.Unlock()
 			}
 		}()
+		// A byte-identical response is a retransmission (RFC 3261 §17.2,
+		// §13.3.1.4): logged for the audit to skip, and dropped. A hash is
+		// kept, as an INVITE's drain lives until Timer M.
+		seed := maphash.MakeSeed()
+		seenResponse := make(map[uint64]bool)
 		handle := func(res *sip.Response) {
+			wire := maphash.String(seed, res.String())
+			if seenResponse[wire] {
+				c.mu.Lock()
+				c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode, Retransmit: true})
+				c.mu.Unlock()
+				d.captureSIPMessage(captureDirectionInbound, res)
+				return
+			}
+			seenResponse[wire] = true
 			c.mu.Lock()
 			c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
 			c.mu.Unlock()
@@ -2302,8 +2598,23 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			// RemoteSDP against the PRE-transition state — keeping
 			// the RemoteSDP call in the test-goroutine path avoids
 			// racing the diago-media MonitorBackground goroutine.
-			respRole := applyInboundSDPRole(respDialog, DirectionInbound, string(method), res.StatusCode, sdpFromMessage(res.ContentType(), res.Body()))
-			d.noteInboundSDP(c, respDialog, sdpFromMessage(res.ContentType(), res.Body()))
+			// SDP in an unreliable 18x is a preview, not an offer or answer
+			// (RFC 6337 §3.1.1): it moves no O/A state. Early media still
+			// applies it before RTP arms (matchMsg).
+			resSDP := sdpFromMessage(res.ContentType(), res.Body())
+			roleBody := resSDP
+			if method == sip.INVITE && res.StatusCode > 100 && res.StatusCode < 200 {
+				if _, reliable := reliableProvisional(res); !reliable {
+					roleBody = nil
+				}
+			}
+			respRole := applyInboundSDPRole(respDialog, DirectionInbound, string(method), res.StatusCode, roleBody)
+			d.noteInboundSDP(c, respDialog, resSDP)
+			success := res.StatusCode >= 200 && res.StatusCode < 300
+			// A 2xx offer is owed its answer by the ACK, which takes this.
+			if method == sip.INVITE && success && respRole == SDPRoleOffer && len(resSDP) > 0 && respDialog != nil {
+				respDialog.SetOfferIn2xx(cseqNo(res))
+			}
 			// Cluster 2 BLOCKER 3 (codex v2): transactional OfferState.
 			// On 2xx-6xx final for the transaction that produced an
 			// outbound offer/answer, clear or roll back the snapshot.
@@ -2329,9 +2640,26 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			// transaction is complete and no further CANCEL is meaningful.
 			// Keyed by the parent pointer captured at send time; multiple
 			// branch finals make this a (safe) repeated no-op delete.
+			// A re-INVITE's final settles its exchange before the step sees
+			// it: a 2xx answer commits, a 2xx offer (to a bodyless one)
+			// opens the exchange its ACK answers, anything else drops ours.
+			if method == sip.INVITE && inDialog && res.StatusCode >= 200 {
+				switch {
+				case success && len(resSDP) > 0 && respRole == SDPRoleAnswer:
+					d.commitOnAnswer(c, originDialog, cseqNo(res), dialog.RoleUAC, resSDP)
+				case success && len(resSDP) > 0 && respRole == SDPRoleOffer:
+					d.dropOwnOffer(c, originDialog, cseqNo(res))
+					d.openAnswerExchange(c, originDialog, cseqNo(res), dialog.RoleUAC, resSDP)
+				default:
+					d.dropOwnOffer(c, originDialog, cseqNo(res))
+				}
+			}
 			if method == sip.INVITE && res.StatusCode >= 200 {
 				c.mu.Lock()
-				delete(c.pendingInvites, originDialog)
+				c.dropPendingInvite(originDialog, cseqNo(res))
+				// Before the step can see the final, so its ACK step
+				// finds it.
+				c.noteInviteFinal(msgCallID(res), cseqNo(res))
 				c.mu.Unlock()
 			}
 			fireOnReceived(respDialog, method, res, inDialog)
@@ -2352,6 +2680,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			}
 		}
 		var grace <-chan time.Time
+		var copiesPending <-chan struct{}
 		txDone := tx.Done()
 		for {
 			select {
@@ -2368,10 +2697,17 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 				finalDrain()
 				return
 			case <-txDone:
+				txDone = nil
+				if copiesDone != nil {
+					copiesPending = copiesDone
+				} else if grace == nil {
+					grace = time.After(100 * time.Millisecond)
+				}
+			case <-copiesPending:
+				copiesPending = nil
 				if grace == nil {
 					grace = time.After(100 * time.Millisecond)
 				}
-				txDone = nil
 			case <-grace:
 				finalDrain()
 				return
@@ -2381,6 +2717,50 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		}
 	}()
 
+	if step.Retransmit > 0 {
+		// In the background, so the step does not wait count x delay;
+		// AwaitRetransmits collects it, and the scenario context bounds it.
+		c.retransmits.Add(1)
+		go func() {
+			defer c.retransmits.Done()
+			defer close(copiesDone)
+			if err := d.retransmit(ctx, c, step, req); err != nil {
+				c.mu.Lock()
+				if c.retransmitErr == nil {
+					c.retransmitErr = err
+				}
+				c.mu.Unlock()
+			}
+		}()
+	}
+	return nil
+}
+
+// retransmit writes step.Retransmit byte-exact copies of req straight to
+// the transport, RetransmitDelay before each: a copy through the client
+// transaction would be a new transaction.
+func (d *Diago) retransmit(ctx context.Context, c *call, step types.Step, req *sip.Request) error {
+	for range step.Retransmit {
+		timer := time.NewTimer(step.RetransmitDelay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+		if retransmitHooks.beforeWrite != nil {
+			retransmitHooks.beforeWrite()
+		}
+		copyReq := req.Clone()
+		if err := d.client.WriteRequest(copyReq, func(*sipgo.Client, *sip.Request) error { return nil }); err != nil {
+			return fmt.Errorf("diago %q: retransmit %s: %w", d.name, req.Method, err)
+		}
+		c.mu.Lock()
+		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Method: string(req.Method), Retransmit: true})
+		c.lastCopyAt = time.Now()
+		c.mu.Unlock()
+		d.captureSIPMessage(captureDirectionOutbound, copyReq)
+	}
 	return nil
 }
 
@@ -2395,7 +2775,7 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 	originDialog := c.dialogs.Active()
 	var invite *sip.Request
 	if originDialog != nil {
-		invite = c.pendingInvites[originDialog]
+		invite = c.latestPendingInvite(originDialog)
 	}
 	c.mu.Unlock()
 
@@ -2524,12 +2904,131 @@ func transitionOn(ds *dialog.State, event dialog.Event) {
 	_ = ds.Transition(event)
 }
 
+// classifyReInvite reports whether an inbound re-INVITE overlaps a later
+// one already open, so it must change nothing; an earlier one restores the
+// update's O/A snapshot and takes over. Runs under c.reinviteMu.
+func (d *Diago) classifyReInvite(c *call, ds *dialog.State, cseq uint32) (laterOverlap bool) {
+	if ds == nil {
+		return false
+	}
+	dir, owner := ds.UpdateOwner()
+	switch {
+	case dir == dialog.RoleUAS && owner != 0 && cseq > owner:
+		return true
+	case dir == dialog.RoleUAS && owner != 0 && cseq < owner:
+		if snap, ok := c.reinviteSnaps[ds]; ok {
+			d.restoreReInviteSnapshot(c, ds, snap)
+		}
+		// The displaced owner, already published, is now the overlap, and
+		// its fork is not the one the 2xx answers.
+		d.dropExchange(c, ds, owner, dialog.RoleUAS)
+		c.mu.Lock()
+		for i, pt := range c.pendingTx[string(sip.INVITE)] {
+			if pt.dialog == ds && cseqNo(pt.req) == owner {
+				c.pendingTx[string(sip.INVITE)][i].overlap = true
+			}
+		}
+		c.mu.Unlock()
+	case dir == dialog.RoleNone:
+		if c.reinviteSnaps == nil {
+			c.reinviteSnaps = make(map[*dialog.State]reinviteSnapshot)
+		}
+		c.reinviteSnaps[ds] = d.reInviteSnapshot(c, ds)
+	}
+	return false
+}
+
+// endReInvite drops the snapshot of ds's inbound update once its owner has
+// a final, restoring it first when the re-INVITE failed.
+func (d *Diago) endReInvite(c *call, ds *dialog.State, restore bool) {
+	c.reinviteMu.Lock()
+	defer c.reinviteMu.Unlock()
+	snap, ok := c.reinviteSnaps[ds]
+	if !ok {
+		return
+	}
+	delete(c.reinviteSnaps, ds)
+	if restore {
+		d.restoreReInviteSnapshot(c, ds, snap)
+	}
+}
+
+// reinviteSnapshot is the offer/answer state an inbound re-INVITE changes
+// before its transaction is published.
+type reinviteSnapshot struct {
+	offer               dialog.OfferState
+	oaCompleted         bool
+	inbound, inboundAny []byte
+	hadInbound, hadAny  bool
+	negotiated          []byte
+}
+
+func (d *Diago) reInviteSnapshot(c *call, ds *dialog.State) reinviteSnapshot {
+	snap := reinviteSnapshot{offer: ds.OfferState(), oaCompleted: ds.InviteOACompleted()}
+	c.media.do(func() {
+		snap.inbound, snap.hadInbound = c.media.inbound[ds]
+		snap.inboundAny, snap.hadAny = c.media.inbound[nil]
+	})
+	c.mu.Lock()
+	snap.negotiated = c.negotiatedSDP
+	c.mu.Unlock()
+	return snap
+}
+
+func (d *Diago) restoreReInviteSnapshot(c *call, ds *dialog.State, snap reinviteSnapshot) {
+	ds.SetOfferState(snap.offer)
+	ds.SetInviteOACompleted(snap.oaCompleted)
+	// The call-wide entries (inboundSDP[nil], negotiatedSDP) are restored
+	// only while they still hold this dialog's rejected body: another
+	// dialog may have written newer SDP since.
+	var rejected []byte
+	c.media.do(func() {
+		in := c.media.inbound
+		rejected = in[ds]
+		restore := func(key *dialog.State, body []byte, had bool) {
+			if had {
+				in[key] = body
+			} else {
+				delete(in, key)
+			}
+		}
+		if in != nil {
+			restore(ds, snap.inbound, snap.hadInbound)
+			if bytes.Equal(in[nil], rejected) {
+				restore(nil, snap.inboundAny, snap.hadAny)
+			}
+		}
+	})
+	c.mu.Lock()
+	if bytes.Equal(c.negotiatedSDP, rejected) {
+		c.negotiatedSDP = snap.negotiated
+	}
+	c.mu.Unlock()
+}
+
+// partyURI parses a dialog party's recorded URI.
+func partyURI(p dialog.FromIdentity) (sip.Uri, error) {
+	var u sip.Uri
+	err := sip.ParseUri(p.URI, &u)
+	return u, err
+}
+
+// cseqNo returns a message's CSeq number, 0 without one.
+func cseqNo(m interface{ CSeq() *sip.CSeqHeader }) uint32 {
+	if h := m.CSeq(); h != nil {
+		return h.SeqNo
+	}
+	return 0
+}
+
 // fireOnSent transitions the originating dialog FSM after a successfully-sent request.
-func fireOnSent(ds *dialog.State, method sip.RequestMethod, wasInDialog bool) {
+func fireOnSent(ds *dialog.State, method sip.RequestMethod, wasInDialog bool, cseq uint32) {
 	switch method {
 	case sip.INVITE:
 		if wasInDialog {
-			transitionOn(ds, dialog.EventReInviteSent)
+			if ds != nil {
+				_ = ds.EnterUpdate(dialog.EventReInviteSent, cseq)
+			}
 		} else {
 			transitionOn(ds, dialog.EventInviteSent)
 		}
@@ -2570,6 +3069,9 @@ func fireOnReceived(ds *dialog.State, origMethod sip.RequestMethod, res *sip.Res
 				// Re-INVITE 2xx: held vs resumed depends on the
 				// negotiated SDP direction in the response (RFC 3264
 				// — answer wins).
+				if !ds.OwnsUpdate(dialog.RoleUAC, cseqNo(res)) {
+					break
+				}
 				if directionIsHeld(sdpFromMessage(res.ContentType(), res.Body())) {
 					transitionOn(ds, dialog.EventHeld)
 				} else {
@@ -2581,6 +3083,12 @@ func fireOnReceived(ds *dialog.State, origMethod sip.RequestMethod, res *sip.Res
 				// establishment via EventAckSent → PhaseAnswered.
 				transitionOn(ds, dialog.EventAnswered)
 			}
+		case wasInDialog && status >= 300 && status != 408 && status != 481:
+			// A failed re-INVITE (487 included) leaves the dialog as it was
+			// (RFC 3261 §14.1); 408 and 481 end it and are not modeled.
+			if ds.OwnsUpdate(dialog.RoleUAC, cseqNo(res)) {
+				transitionOn(ds, dialog.EventReInviteRejected)
+			}
 		case status == 487:
 			// 487 Request Terminated: cancellation confirmed.
 			// Cluster 1 FSM expansion: was EventCancelled (which now
@@ -2589,11 +3097,7 @@ func fireOnReceived(ds *dialog.State, origMethod sip.RequestMethod, res *sip.Res
 			// to terminal PhaseCancelled.
 			transitionOn(ds, dialog.EventCancelConfirmed)
 		case status == 488 || status == 491:
-			if wasInDialog {
-				transitionOn(ds, dialog.EventReInviteRejected)
-			} else {
-				transitionOn(ds, dialog.EventErrorResponse)
-			}
+			transitionOn(ds, dialog.EventErrorResponse)
 		case (status == 401 || status == 407) && !wasInDialog:
 			// No dialog formed; the credentialed retry starts over.
 			transitionOn(ds, dialog.EventChallenged)
@@ -2884,13 +3388,18 @@ func parseRAckHeader(req *sip.Request) (rseq, cseq uint32, method string, ok boo
 //  3. (Caller verifies StatusCode > 100 so 100 Trying is excluded.)
 //
 // Returns false on any gate failure; sender omits the RSeq/Require
-// headers and the response is non-reliable.
-func reliableProvisionalAllowed(cfg types.Participant, req *sip.Request) bool {
+// headers and the response is non-reliable. allowIllegal (the step's
+// @allow_illegal) skips gate 2 so a scenario can send an unsolicited
+// reliable provisional (RFC 3262 §3 SHOULD NOT).
+func reliableProvisionalAllowed(cfg types.Participant, req *sip.Request, allowIllegal bool) bool {
 	if !cfg.Reliable100rel || cfg.WebexProfileSuppresses100rel() {
 		return false
 	}
 	if req == nil {
 		return false
+	}
+	if allowIllegal {
+		return true
 	}
 	return optionTagPresent(req, "Supported", "100rel") ||
 		optionTagPresent(req, "Require", "100rel")
@@ -2901,8 +3410,8 @@ func reliableProvisionalAllowed(cfg types.Participant, req *sip.Request) bool {
 // of a header name in one message, with option tags split across
 // instances (e.g., Supported: replaces ⏎ Supported: 100rel). Codex v2
 // LOW 8b: scan EVERY instance via GetHeaders, not just the first.
-func optionTagPresent(req *sip.Request, headerName, tag string) bool {
-	for _, h := range req.GetHeaders(headerName) {
+func optionTagPresent(msg sip.Message, headerName, tag string) bool {
+	for _, h := range msg.GetHeaders(headerName) {
 		for _, raw := range strings.Split(h.Value(), ",") {
 			if strings.EqualFold(strings.TrimSpace(raw), tag) {
 				return true
@@ -3062,43 +3571,34 @@ func containsString(haystack []string, needle string) bool {
 // builder can render RAck per RFC 3262 §7.2. Fires
 // EventReliableProvisional if the response is actually reliable;
 // non-reliable 1xx (no Require:100rel) is ignored. Cluster 2 M1.
+// reliableProvisional reports a 1xx sent reliably (RFC 3262) and its RSeq:
+// Require carries 100rel and RSeq is 1 to 2^32-1 (§7.1). Any other RSeq
+// cannot be PRACKed (the PRACK builder reads zero as none).
+func reliableProvisional(res *sip.Response) (uint32, bool) {
+	h := res.GetHeader("RSeq")
+	if h == nil || !optionTagPresent(res, "Require", "100rel") {
+		return 0, false
+	}
+	rseq, err := strconv.ParseUint(strings.TrimSpace(h.Value()), 10, 32)
+	if err != nil || rseq == 0 {
+		return 0, false
+	}
+	return uint32(rseq), true
+}
+
 func captureInboundReliableProvisional(ds *dialog.State, req *sip.Request, res *sip.Response) {
 	if ds == nil || res == nil || req == nil {
 		return
 	}
-	// Require:100rel test — only act on responses that opted into
-	// reliability. RFC 3261 §7.3.1 permits multiple instances of the
-	// same header; tags may be split across instances (codex v3
-	// MEDIUM 2). Scan EVERY Require header with token match (not
-	// substring — "100rel" must be a distinct token).
-	hasRel := false
-	for _, h := range res.GetHeaders("Require") {
-		for _, raw := range strings.Split(h.Value(), ",") {
-			if strings.EqualFold(strings.TrimSpace(raw), "100rel") {
-				hasRel = true
-				break
-			}
-		}
-		if hasRel {
-			break
-		}
-	}
-	if !hasRel {
-		return
-	}
-	rseqHdr := res.GetHeader("RSeq")
-	if rseqHdr == nil {
-		return
-	}
-	rseqVal, err := strconv.ParseUint(strings.TrimSpace(rseqHdr.Value()), 10, 32)
-	if err != nil {
+	rseq, ok := reliableProvisional(res)
+	if !ok {
 		return
 	}
 	var reqCSeq uint32
 	if cseq := req.CSeq(); cseq != nil {
 		reqCSeq = cseq.SeqNo
 	}
-	ds.SetLastReceivedRSeq(uint32(rseqVal), reqCSeq, string(req.Method))
+	ds.SetLastReceivedRSeq(rseq, reqCSeq, string(req.Method))
 	ds.LogEvent(dialog.EventReliableProvisional)
 }
 
@@ -3192,12 +3692,24 @@ func captureDialogStateFromRequest(ds *dialog.State, req *sip.Request) {
 	}
 
 	ds.CaptureFromRequest(callID, remoteTag, remoteURI, routeSet)
+	// The UAS's local URI is the INVITE's To (RFC 3261 §12.1.1): its
+	// in-dialog requests carry it as From, whatever their step overrides.
+	if to := req.To(); to != nil {
+		ds.SetLocalFrom(dialog.FromIdentity{Display: to.DisplayName, URI: to.Address.String()})
+	}
+	if from := req.From(); from != nil {
+		ds.SetRemoteParty(dialog.FromIdentity{Display: from.DisplayName, URI: from.Address.String()})
+	}
 }
 
 // sendResponse builds and sends a SIP response to the last received request
 // for the relevant method. It waits for a pending server transaction to
 // become available (e.g. from an incoming INVITE) before sending.
 func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) error {
+	if done, err := d.cancelAnsweredByTxLayer(ctx, c, step); done {
+		return err
+	}
+
 	pt, txKey, err := d.waitForPendingTx(ctx, c, step)
 	if err != nil {
 		return err
@@ -3208,7 +3720,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	// and signal the handler goroutine that it can return.
 	doneCh := pt.done
 	if step.StatusCode >= 200 {
-		delete(c.pendingTx, txKey)
+		c.removePendingTx(txKey, pt.tx)
 	}
 	c.mu.Unlock()
 
@@ -3254,8 +3766,11 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	// doesn't put illegal SDP on the wire. The role also drives the
 	// OfferState transition. Invalid is logged + body suppressed.
 	var sdpBody []byte
+	var answeredFromFork, offeredFromFork bool
 	var responseRole SDPRole
-	if c.mediaSess != nil && respDialog != nil {
+	// An overlapping re-INVITE's response carries no generated SDP and
+	// moves no O/A state: the owner's exchange holds both.
+	if c.mediaSession() != nil && respDialog != nil && !pt.overlap {
 		responseRole = SDPRoleForWithFlags(DirectionOutbound, string(pt.req.Method), step.StatusCode, respDialog.OfferState(), respDialog.InviteOACompleted())
 		// Codex v8 + v9 BLOCKER: only effectively-reliable 1xx
 		// carry SDP per RFC 3262 §3. "Effectively reliable" means
@@ -3279,7 +3794,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		// shape the v9 fix removed for the canonical INVITE path).
 		effectivelyReliable := step.StatusCode > 100 && step.StatusCode < 200 &&
 			step.Reliable && pt.req != nil && pt.req.Method == sip.INVITE &&
-			reliableProvisionalAllowed(d.cfg, pt.req)
+			reliableProvisionalAllowed(d.cfg, pt.req, step.AllowIllegal)
 		if is1xx && !effectivelyReliable {
 			responseRole = SDPRoleNone
 		}
@@ -3289,18 +3804,29 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			// bodyless 2xx is authorable. The role is left intact: only
 			// the body is withheld, and the transition below keys on the
 			// SDP actually attached.
-			if step.SDP.DelayedSDP() {
+			if step.SDP.SuppressSDP() {
 				break
 			}
 			var derr error
-			if sdpBody, derr = d.buildLocalSDP(c, step, responseRole, respDialog); derr != nil {
+			var xcseq uint32
+			if pt.req.Method == sip.INVITE && step.StatusCode >= 200 && step.StatusCode < 300 {
+				xcseq = cseqNo(pt.req)
+			}
+			if xcseq != 0 && responseRole == SDPRoleOffer && !pt.overlap && respDialog.CurrentPhase() == dialog.PhaseUpdating {
+				// The 2xx to a bodyless re-INVITE offers from a fork; the
+				// ACK's answer settles it.
+				sdpBody, offeredFromFork, derr = d.buildForkOffer(c, step, pt.dialog, xcseq, dialog.RoleUAS)
+			} else {
+				sdpBody, answeredFromFork, derr = d.buildLocalSDPFor(c, step, responseRole, respDialog, pt.dialog, xcseq, dialog.RoleUAS)
+			}
+			if derr != nil {
 				return derr
 			}
 		case SDPRoleInvalid:
 			log.Printf("diago %q: outbound %d %s in OfferState=%s — RFC 3264 violation (warn-only, body suppressed)",
 				d.name, step.StatusCode, pt.req.Method, respDialog.OfferState())
 		}
-	} else if respDialog != nil && c.mediaSess == nil && pt.req != nil &&
+	} else if respDialog != nil && c.mediaSession() == nil && pt.req != nil &&
 		pt.req.Method == sip.INVITE && step.StatusCode >= 200 && step.StatusCode < 300 &&
 		len(sdpFromMessage(pt.req.ContentType(), pt.req.Body())) == 0 {
 		// A 2xx answering a bodyless INVITE on a call with no media
@@ -3381,7 +3907,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	// pending request's method gates the entire reliable path.
 	if step.Reliable && step.StatusCode > 100 && step.StatusCode < 200 && pt.dialog != nil &&
 		pt.req != nil && pt.req.Method == sip.INVITE {
-		if reliableProvisionalAllowed(d.cfg, pt.req) {
+		if reliableProvisionalAllowed(d.cfg, pt.req, step.AllowIllegal) {
 			rseq := pt.dialog.NextOutboundRSeq(initialRSeq)
 			// Capture the CSeq+method of the request this 1xx
 			// responds to so an inbound PRACK can be validated
@@ -3503,15 +4029,16 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	// EventAckReceived gate would drop the transition, and the
 	// dialog would stick in Answering forever.
 	//
-	// Re-INVITE 2xx (PhaseUpdating + RoleUAS) is SDP-driven and
-	// doesn't use ACK routing — handled in the post-Respond block.
+	// A re-INVITE 2xx (PhaseUpdating) publishes only the routing, so an
+	// answer in its ACK reaches the dialog and the exchange; its FSM
+	// completion is SDP-driven, in the post-Respond block.
 	var ackRoutingKey inviteAckKey
 	var ackRoutingPublished bool
 	var firedAnswerSent bool
-	if respDialog != nil &&
+	if respDialog != nil && !pt.overlap &&
 		string(pt.req.Method) == "INVITE" &&
-		step.StatusCode >= 200 && step.StatusCode < 300 &&
-		respDialog.CurrentPhase() != dialog.PhaseUpdating {
+		step.StatusCode >= 200 && step.StatusCode < 300 {
+		reinvite := respDialog.CurrentPhase() == dialog.PhaseUpdating
 		// Capture the routing key first. The key includes the To-tag
 		// actually sent on this 2xx (B6) — the branch tag when forking,
 		// or sipgo's per-call uuid otherwise — so the matching ACK
@@ -3534,28 +4061,44 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 				ackRoutingPublished = true
 			}
 		}
-		// Promote the answered branch: rebind the parent name to this
-		// branch State so subsequent in-dialog requests build from it.
-		// Use the transaction's originating dialog (pt.dialog), not
-		// c.dialogs.ActiveName() — see the parent-resolution comment
-		// in the @branch block above. No-op for non-forked /
-		// branch-zero.
-		if step.Branch != "" {
-			c.dialogs.Promote(forkParentName(pt.dialog), respDialog.BranchTag)
-		}
-		// Fire EventAnswerSent BEFORE Respond. The transition is
-		// semantically "we are about to send the 2xx", which
-		// happens before the wire call regardless of how fast the
-		// peer's ACK loops back.
-		transitionOn(respDialog, dialog.EventAnswerSent)
-		firedAnswerSent = true
+		if !reinvite {
+			// Promote the answered branch: rebind the parent name to this
+			// branch State so subsequent in-dialog requests build from it.
+			// Use the transaction's originating dialog (pt.dialog), not
+			// c.dialogs.ActiveName() — see the parent-resolution comment
+			// in the @branch block above. No-op for non-forked /
+			// branch-zero.
+			if step.Branch != "" {
+				c.dialogs.Promote(forkParentName(pt.dialog), respDialog.BranchTag)
+			}
+			// Fire EventAnswerSent BEFORE Respond. The transition is
+			// semantically "we are about to send the 2xx", which
+			// happens before the wire call regardless of how fast the
+			// peer's ACK loops back.
+			transitionOn(respDialog, dialog.EventAnswerSent)
+			firedAnswerSent = true
 
-		// UAS side mirror of UAC's captureDialogState on 2xx
-		// receipt: flip Established so subsequent UAS-originated
-		// in-dialog requests build via the in-dialog code path
-		// (Call-ID/RemoteTag/RemoteURI/RouteSet were captured at
-		// INVITE receipt; LocalTag was minted above).
-		respDialog.SetEstablished(true)
+			// UAS side mirror of UAC's captureDialogState on 2xx
+			// receipt: flip Established so subsequent UAS-originated
+			// in-dialog requests build via the in-dialog code path
+			// (Call-ID/RemoteTag/RemoteURI/RouteSet were captured at
+			// INVITE receipt; LocalTag was minted above).
+			respDialog.SetEstablished(true)
+		}
+	}
+
+	// The fork's offer must be what goes out before the ACK can answer
+	// it, which on loopback may be before Respond returns.
+	if offeredFromFork && !sameAudio(sdpBody, attachedSDP) {
+		d.dropExchange(c, pt.dialog, cseqNo(pt.req), dialog.RoleUAS)
+		offeredFromFork = false
+	}
+	// A 2xx offer is owed its answer by the ACK, which records it first.
+	offerIn2xx := respDialog != nil && !pt.overlap && pt.req.Method == sip.INVITE &&
+		step.StatusCode >= 200 && step.StatusCode < 300 && responseRole == SDPRoleOffer &&
+		len(attachedSDP) > 0
+	if offerIn2xx {
+		respDialog.SetOfferIn2xx(cseqNo(pt.req))
 	}
 
 	// Cluster 3 M8: UAS-side subscription creation at 2xx-to-REFER
@@ -3580,6 +4123,9 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		return err
 	}
 	err = pt.tx.Respond(res)
+	if err != nil && offerIn2xx {
+		respDialog.TakeOfferIn2xx(cseqNo(pt.req))
+	}
 
 	// Roll back the routing publication if Respond actually failed
 	// (after the swallow logic below decides whether err counts).
@@ -3618,21 +4164,44 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	//     "rejecting the inbound that put me in Updating" from
 	//     "sending 491 to a crossing inbound while my own outbound
 	//     re-INVITE is in flight" (RFC 3261 §14.2 glare).
-	//   - INVITE 487 → EventCancelConfirmed (terminal Cancelled).
+	//   - INVITE 487 outside PhaseUpdating → EventCancelConfirmed
+	//     (terminal Cancelled); a 487 to a re-INVITE is a reject.
 	//   - INVITE 4xx-6xx otherwise → EventErrorResponse.
 	//   - BYE 2xx → EventByeOKSent.
-	if err == nil && respDialog != nil {
+	// The received re-INVITE's exchange commits once its 2xx answer, built
+	// from the fork, is on the wire; any other final drops it. An explicit
+	// body that replaced the fork's answer is not it.
+	if pt.req.Method == sip.INVITE && step.StatusCode >= 200 && !pt.overlap {
+		switch {
+		case err == nil && step.StatusCode < 300 && answeredFromFork && len(attachedSDP) > 0 && sameAudio(sdpBody, attachedSDP):
+			d.commitAnswerSent(c, pt.dialog, cseqNo(pt.req), dialog.RoleUAS)
+		case err == nil && step.StatusCode < 300 && offeredFromFork:
+			// The ACK's answer settles it (OnAck).
+		default:
+			d.dropExchange(c, pt.dialog, cseqNo(pt.req), dialog.RoleUAS)
+		}
+	}
+
+	// An overlapping re-INVITE's final is state-neutral whatever order
+	// it and the owner's final go out in.
+	if err == nil && respDialog != nil && !pt.overlap {
 		method := string(pt.req.Method)
 		phase := respDialog.CurrentPhase()
 		updateDir := respDialog.UpdatingDirection()
+		ownsUpdate := respDialog.OwnsUpdate(dialog.RoleUAS, cseqNo(pt.req))
 		switch {
-		case method == "INVITE" && step.StatusCode == 487:
+		case method == "INVITE" && step.StatusCode == 487 && phase != dialog.PhaseUpdating:
 			transitionOn(respDialog, dialog.EventCancelConfirmed)
-		case method == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300 && phase == dialog.PhaseUpdating && updateDir == dialog.RoleUAS:
+		case method == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300 && ownsUpdate:
 			// Re-INVITE acceptance — SDP-driven completion. The OFFER
-			// is the incoming re-INVITE body (pt.req.Body()), and
-			// directionIsHeld inspects it for hold attrs.
-			if directionIsHeld(sdpFromMessage(pt.req.ContentType(), pt.req.Body())) {
+			// is the incoming re-INVITE body, or for a bodyless one the
+			// 2xx's (as on the UAC); directionIsHeld inspects it.
+			d.endReInvite(c, pt.dialog, false)
+			offer := sdpFromMessage(pt.req.ContentType(), pt.req.Body())
+			if len(offer) == 0 {
+				offer = attachedSDP
+			}
+			if directionIsHeld(offer) {
 				transitionOn(respDialog, dialog.EventHeld)
 			} else {
 				transitionOn(respDialog, dialog.EventResumed)
@@ -3644,8 +4213,11 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			// ACK-arrives-before-FSM-transitions race. Nothing more
 			// to do here — the firedAnswerSent flag was set above.
 			_ = firedAnswerSent
-		case method == "INVITE" && step.StatusCode >= 300 && phase == dialog.PhaseUpdating && updateDir == dialog.RoleUAS:
-			// Re-INVITE reject — restore preUpdatePhase.
+		case method == "INVITE" && step.StatusCode >= 300 && ownsUpdate:
+			// Re-INVITE reject — restore preUpdatePhase, and the O/A
+			// state from before its offer (RFC 3261 §14.1: a failed
+			// re-INVITE leaves the session as it was).
+			d.endReInvite(c, pt.dialog, true)
 			transitionOn(respDialog, dialog.EventReInviteRejected)
 		case method == "INVITE" && (step.StatusCode == 401 || step.StatusCode == 407) && phase != dialog.PhaseUpdating:
 			// Challenging an initial INVITE forms no dialog; the peer's
@@ -3704,6 +4276,51 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	return err
 }
 
+// cancelAnsweredByTxLayer passes a scripted 200 to a CANCEL that sipgo's
+// transaction layer already answered (it never reaches a handler), once
+// OnCancel has seen an unmatched CANCEL on the step's dialog.
+func (d *Diago) cancelAnsweredByTxLayer(ctx context.Context, c *call, step types.Step) (bool, error) {
+	if step.StatusCode != 200 || (step.Method != "CANCEL" && step.ExpectedCSeqMethod != "CANCEL") {
+		return false, nil
+	}
+	// A step without @dialog runs on the active dialog, as in
+	// waitForPendingTx.
+	scope := step.Dialog
+	if scope == "" {
+		scope = c.dialogs.ActiveName()
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for {
+		c.mu.Lock()
+		// An unmatched CANCEL on this dialog has its own transaction.
+		for _, pt := range c.pendingTx["CANCEL"] {
+			if forkParentName(pt.dialog) == scope {
+				c.mu.Unlock()
+				return false, nil
+			}
+		}
+		if c.takeCancel(scope) {
+			c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Status: 200})
+			// sipgo's 200 never passes here: clear the last-sent state so a
+			// sender-side assertion fails instead of reading an old message.
+			c.lastSentHeaders = map[string]string{}
+			c.lastSentBody = nil
+			c.mu.Unlock()
+			return true, nil
+		}
+		c.mu.Unlock()
+
+		select {
+		case <-c.pendingTxNotify:
+		case <-deadline.C:
+			return true, fmt.Errorf("diago %q: 200 to CANCEL with no CANCEL received", d.name)
+		case <-ctx.Done():
+			return true, ctx.Err()
+		}
+	}
+}
+
 // waitForPendingTx polls for a pending server transaction matching the step.
 // It returns immediately if one is already available, otherwise it waits
 // up to 5 seconds (or until the context is cancelled) for a request to arrive
@@ -3735,21 +4352,38 @@ func (d *Diago) waitForPendingTx(ctx context.Context, c *call, step types.Step) 
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 
+	// A runner-paired step waits for every request of its method sent so
+	// far, then answers the paired one: arrival order is not send order.
+	// Direct Send calls carry no ordinal and keep the method fallback.
+	pairedMethod := strings.ToUpper(step.ExpectedCSeqMethod)
+	// A CANCEL that matched an INVITE never gets a transaction here.
+	paired := pairedMethod != "" && pairedMethod != "CANCEL" && step.ExpectedRequestOrdinal > 0
+	wantSeen := max(step.ExpectedRequestOrdinal, step.ExpectedRequestsSent)
+	// The runner counts per dialog; a step without @dialog runs on the
+	// active one.
+	scope := step.Dialog
+	if scope == "" {
+		scope = c.dialogs.ActiveName()
+	}
+
 	for {
 		c.mu.Lock()
 		var pt pendingTransaction
 		var found bool
 		var txKey string
 
-		if len(c.pendingTx) == 1 {
-			for k, v := range c.pendingTx {
-				pt = v
+		if paired && len(c.inboundIn(pairedMethod, scope)) < wantSeen {
+			// Not all arrived yet.
+		} else if paired && c.pendingByOrdinal(pairedMethod, scope, step.ExpectedRequestOrdinal, &pt) {
+			txKey, found = pairedMethod, true
+		} else if len(c.pendingTx) == 1 {
+			for k := range c.pendingTx {
+				pt, found = c.topPendingTx(k)
 				txKey = k
-				found = true
 			}
 		} else {
 			for _, m := range candidates {
-				if v, ok := c.pendingTx[m]; ok {
+				if v, ok := c.topPendingTx(m); ok {
 					pt = v
 					txKey = m
 					found = true
@@ -3934,7 +4568,7 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 		// post-ACK still skip RemoteSDP — cert wire visibility is
 		// honored via captureLastReceived, but media-session
 		// re-negotiation stays on the canonical INVITE lifecycle.
-		if msg.response.StatusCode > 0 && c.mediaSess != nil && msg.sdpRole != SDPRoleInvalid {
+		if msg.response.StatusCode > 0 && c.mediaSession() != nil && msg.sdpRole != SDPRoleInvalid {
 			cseqMethod := ""
 			if cseq := msg.response.CSeq(); cseq != nil {
 				cseqMethod = string(cseq.MethodName)
@@ -3943,9 +4577,7 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 			isInviteResponse := cseqMethod == "INVITE" &&
 				((msg.response.StatusCode >= 200 && msg.response.StatusCode < 300) ||
 					(msg.response.StatusCode > 100 && msg.response.StatusCode < 200))
-			c.mu.Lock()
-			preInitRTP := c.rtpSess == nil
-			c.mu.Unlock()
+			preInitRTP := c.media.load().rtp == nil
 			// A WebRTC leg applies one answer: a 200 after a 183 with SDP
 			// is latched below, not applied, while the handshake runs.
 			webrtcStarted := c.webrtc != nil && c.webrtc.isStarted()
@@ -3983,8 +4615,10 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 		// duplicating either action here would both race SetRemoteAddr and
 		// re-latch a body the media session may have rejected.
 
-		// Initialize RTP after receiving ACK.
-		if method == "ACK" {
+		// Initialize RTP after receiving ACK. An ACK to a rejected INVITE
+		// does not: initRTP would read Raddr while the next INVITE's
+		// handler writes it.
+		if method == "ACK" && !msg.failureAck {
 			// Cluster-5 #7 followup: delayed-offer flow answers ride
 			// on the ACK. Latch as REMOTE sticky SDP so
 			// RemoteNegotiatedSDP() surfaces the answer body on the
@@ -4194,55 +4828,54 @@ func (d *Diago) matchMsgLocked(c *call, msg incomingMsg, step types.Step) (bool,
 // is complete (i.e., after ACK). It is safe to call multiple times; only
 // the first call with a valid remote address has effect.
 func (d *Diago) initRTP(c *call) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.mediaSess == nil || c.mediaSess.Raddr.IP == nil {
-		return
-	}
-	if c.rtpSess != nil {
-		return // already initialized
-	}
-	// A WebRTC leg arms RTP from its handshake goroutine: reading the RTP
-	// conn before the DTLS flights completed would consume them.
-	if c.webrtc != nil && !c.webrtc.handshakeDone() {
-		return
-	}
-	c.rtpSess = media.NewRTPSession(c.mediaSess)
+	c.media.do(func() {
+		v := *c.media.load()
+		if v.sess == nil || v.sess.Raddr.IP == nil {
+			return
+		}
+		if v.rtp != nil {
+			return // already initialized
+		}
+		// A WebRTC leg arms RTP from its handshake goroutine: reading the RTP
+		// conn before the DTLS flights completed would consume them.
+		if c.webrtc != nil && !c.webrtc.handshakeDone() {
+			return
+		}
+		v.rtp = media.NewRTPSession(v.sess)
 
-	codec := media.CodecAudioFromSession(c.mediaSess)
-	obs := d.buildRTPObserverLocked()
-	if obs != nil {
-		wrapper := &ObservingRTPSession{inner: c.rtpSess, observer: obs}
-		c.rtpRW = wrapper
-		c.rtpReader = media.NewRTPPacketReader(wrapper, codec)
-		c.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
-	} else {
-		c.rtpRW = c.rtpSess
-		c.rtpReader = media.NewRTPPacketReaderSession(c.rtpSess)
-		c.rtpWriter = media.NewRTPPacketWriterSession(c.rtpSess)
-	}
+		// The reader and writer ride a stable path: an observer installed
+		// later swaps into it instead of rebuilding them.
+		codec := media.CodecAudioFromSession(v.sess)
+		c.mu.Lock()
+		obs := d.buildRTPObserverLocked()
+		c.mu.Unlock()
+		v.path = &rtpPath{rtp: v.rtp, obs: obs, stalePT: -1}
+		v.reader = media.NewRTPPacketReader(v.path, codec)
+		v.writer = media.NewRTPPacketWriter(v.path, codec)
 
-	// Diago always owns the rtpSess RTCP callback registration so the
-	// internal capture hook fires alongside any external handler
-	// installed via SetRTCPHandlers. Registered AFTER NewRTPSession so
-	// the pion writer goroutine sees the dispatcher from its first
-	// emission.
-	disp := &rtcpDispatcher{d: d}
-	c.rtpSess.OnReadRTCP(func(pkt rtcp.Packet, _ media.RTPReadStats) {
-		disp.onRead(pkt)
+		// Diago always owns the rtpSess RTCP callback registration so the
+		// internal capture hook fires alongside any external handler
+		// installed via SetRTCPHandlers. Registered AFTER NewRTPSession so
+		// the pion writer goroutine sees the dispatcher from its first
+		// emission.
+		disp := &rtcpDispatcher{d: d}
+		v.rtp.OnReadRTCP(func(pkt rtcp.Packet, _ media.RTPReadStats) {
+			disp.onRead(pkt)
+		})
+		v.rtp.OnWriteRTCP(func(pkt rtcp.Packet, _ media.RTPWriteStats) {
+			disp.onWrite(pkt)
+		})
+
+		_ = v.rtp.MonitorBackground()
+		c.media.publish(v)
+
+		// Cluster 5 #5: start the comfort-noise generator if enabled. It
+		// loads the RTP session per emit and takes the call's sendMu, the
+		// write-serialization mutex shared with PlayAudio.
+		c.mu.Lock()
+		d.startCNLoopLocked(d.ctx)
+		c.mu.Unlock()
 	})
-	c.rtpSess.OnWriteRTCP(func(pkt rtcp.Packet, _ media.RTPWriteStats) {
-		disp.onWrite(pkt)
-	})
-
-	_ = c.rtpSess.MonitorBackground()
-
-	// Cluster 5 #5: start the comfort-noise generator if enabled.
-	// Held under c.mu so the goroutine sees a stable c.rtpWriter; the
-	// goroutine itself does NOT hold c.mu while ticking — it acquires
-	// the call's sendMu per emit, which is the write-serialization mutex
-	// shared with PlayAudio.
-	d.startCNLoopLocked(d.ctx)
 }
 
 // buildRTPObserverLocked returns the composite RTPObserver that
@@ -4288,41 +4921,35 @@ func (d *Diago) SetRTPObserver(obs RTPObserver) {
 	// signaling-only benchmark never exercises them (media stripped, SendCN
 	// off). The correct fix is moving these slots into the call — deferred to
 	// the media-isolation cycle, not patched piecemeal here.
-	d.currentCall.mu.Lock()
-	defer d.currentCall.mu.Unlock()
+	c := d.currentCall
+	c.mu.Lock()
 	d.observer = obs
+	c.mu.Unlock()
+	d.refreshObserver(c)
+}
 
-	if d.currentCall.rtpSess == nil {
-		return
-	}
-	codec := media.CodecAudioFromSession(d.currentCall.mediaSess)
-	combined := d.buildRTPObserverLocked()
-	if combined != nil {
-		wrapper := &ObservingRTPSession{inner: d.currentCall.rtpSess, observer: combined}
-		d.currentCall.rtpRW = wrapper
-		d.currentCall.rtpReader = media.NewRTPPacketReader(wrapper, codec)
-		d.currentCall.rtpWriter = media.NewRTPPacketWriter(wrapper, codec)
-	} else {
-		d.currentCall.rtpRW = d.currentCall.rtpSess
-		d.currentCall.rtpReader = media.NewRTPPacketReaderSession(d.currentCall.rtpSess)
-		d.currentCall.rtpWriter = media.NewRTPPacketWriterSession(d.currentCall.rtpSess)
-	}
+// refreshObserver installs the current observer composite on the call's
+// packet path, when RTP is armed. Built on the owner, so overlapping
+// updates end on the latest slots rather than whichever finished last.
+func (d *Diago) refreshObserver(c *call) {
+	c.media.do(func() {
+		p := c.media.load().path
+		if p == nil {
+			return
+		}
+		c.mu.Lock()
+		obs := d.buildRTPObserverLocked()
+		c.mu.Unlock()
+		p.setObserver(obs)
+	})
 }
 
 // RTPSession returns the underlying *media.RTPSession for RTCP hook
 // registration. Returns nil if RTP is not yet initialized.
-func (d *Diago) RTPSession() *media.RTPSession {
-	d.currentCall.mu.Lock()
-	defer d.currentCall.mu.Unlock()
-	return d.currentCall.rtpSess
-}
+func (d *Diago) RTPSession() *media.RTPSession { return d.currentCall.media.load().rtp }
 
 // RTPReady returns true if the RTP session has been initialized (post-ACK).
-func (d *Diago) RTPReady() bool {
-	d.currentCall.mu.Lock()
-	defer d.currentCall.mu.Unlock()
-	return d.currentCall.rtpWriter != nil
-}
+func (d *Diago) RTPReady() bool { return d.currentCall.media.load().writer != nil }
 
 // PlayAudio reads a WAV file and sends it as RTP packets using G.711 ulaw
 // encoding. It blocks until the file is fully played or the context is cancelled.
@@ -4343,22 +4970,26 @@ func (d *Diago) RecordAudio(ctx context.Context, file string) error {
 	if err := d.awaitWebRTC(ctx, d.currentCall); err != nil {
 		return err
 	}
-	d.currentCall.mu.Lock()
-	rw := d.currentCall.rtpRW
-	mSess := d.currentCall.mediaSess
-	d.currentCall.mu.Unlock()
-	if mSess == nil {
+	return d.recordAudio(ctx, d.currentCall, file)
+}
+
+// recordAudio starts recording c's received RTP to file.
+func (d *Diago) recordAudio(ctx context.Context, c *call, file string) error {
+	v := c.media.load()
+	switch {
+	case v.err != nil:
+		return v.err
+	case v.sess == nil:
 		return fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
-	}
-	if rw == nil {
+	case v.path == nil:
 		return fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
 	}
-	cancel, err := startRecordRTP(ctx, file, rw, mSess)
+	cancel, err := startRecordRTP(ctx, file, v.path, v.sess)
 	if err != nil {
 		return err
 	}
-	d.currentCall.recordCancel = cancel
-	d.currentCall.recordFile = file
+	c.recordCancel = cancel
+	c.recordFile = file
 	return nil
 }
 
@@ -4377,8 +5008,6 @@ func (d *Diago) Stop() error {
 	// Per-call teardown state under the call lock (a late inbound ACK/BYE may
 	// still touch these under currentCall.mu concurrently with Stop).
 	d.currentCall.mu.Lock()
-	rtpS := d.currentCall.rtpSess
-	mediaS := d.currentCall.mediaSess
 	// Drain inviteAckRouting so the endpoint does not retain
 	// references to dialog states for ACKs that will never arrive
 	// (transport failure, test timeout, peer never sends ACK). Per
@@ -4406,14 +5035,7 @@ func (d *Diago) Stop() error {
 		<-cnDone
 	}
 
-	// Close RTP session first (stops RTCP monitor goroutines).
-	if rtpS != nil {
-		_ = rtpS.Close()
-	}
-	// Close media session (closes RTP/RTCP UDP sockets).
-	if mediaS != nil {
-		_ = mediaS.Close()
-	}
+	d.currentCall.closeMedia()
 	if d.server != nil {
 		_ = d.server.Close()
 	}
@@ -4546,6 +5168,9 @@ func (d *Diago) captureLastReceivedOn(c *call, callID string, req *sip.Request, 
 	c.mu.Lock()
 	c.lastHeaders = hdrs
 	c.lastBody = body
+	if req != nil {
+		c.lastReceivedReq = requestCopyOf(req)
+	}
 	c.mu.Unlock()
 	d.registerCall(callID, c)
 }
@@ -4652,6 +5277,9 @@ func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
 	c.mu.Lock()
 	c.lastSentHeaders = hdrs
 	c.lastSentBody = body
+	if req != nil {
+		c.lastSentReq = requestCopyOf(req)
+	}
 	// Sticky LOCAL SDP: latch when the sent body carries an SDP payload.
 	// RFC 4566 §5: SDP MUST begin with `v=0` on its own line — a body
 	// starting with that prefix is treated as SDP. Non-SDP sends
@@ -4819,7 +5447,7 @@ func resolveBodyContent(sb *types.BodyConfig) (string, error) {
 func applyStepPayload(step types.Step, generatedSDP []byte, setBody func([]byte), appendHeader, replaceHeader func(string, string)) error {
 	// Apply custom headers (skip pseudo-headers).
 	for name, value := range step.Headers {
-		if name == "From-User" || name == "To-User" {
+		if name == "From-User" || name == "From-Host" || name == "From-Display" || name == "To-User" {
 			continue
 		}
 		appendHeader(name, value)
@@ -5199,27 +5827,62 @@ func (d *Diago) serve(ctx context.Context, transport, bind string) {
 // attributes and video section of a WebRTC leg, and in an answer the
 // offer's other sections declined.
 func (d *Diago) buildLocalSDP(c *call, step types.Step, role SDPRole, ds *dialog.State) ([]byte, error) {
-	c.mediaMu.Lock()
-	body := c.mediaSess.LocalSDP()
+	body, _, err := d.buildLocalSDPFor(c, step, role, ds, nil, 0, dialog.RoleUAS)
+	return body, err
+}
+
+// buildLocalSDPFor is buildLocalSDP whose answer comes from the exchange
+// (xds, xcseq, xdir) when open; fromFork reports that. Edits other than a
+// codec narrowing drop the exchange and answer from the running session.
+func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds *dialog.State, xcseq uint32, xdir dialog.Role) (body []byte, fromFork bool, err error) {
 	var mid string
 	var extra []sdp.Section
-	if role == SDPRoleAnswer {
-		offer, ok := c.inboundSDP[ds]
-		if !ok {
-			offer = c.inboundSDP[nil]
-		}
-		_, mid, extra = sdp.AudioOnly(offer)
+	generate := func(useFork bool) bool {
+		return c.media.do(func() {
+			fromFork = false
+			if useFork && role == SDPRoleAnswer && xds != nil {
+				body, fromFork = answerExchange(c, xds, xcseq, xdir)
+			}
+			if !fromFork {
+				body = c.media.load().sess.LocalSDP()
+			}
+			if role == SDPRoleAnswer {
+				offer, ok := c.media.inbound[ds]
+				if !ok {
+					offer = c.media.inbound[nil]
+				}
+				_, mid, extra = sdp.AudioOnly(offer)
+			}
+		})
 	}
-	c.mediaMu.Unlock()
+	if !generate(true) {
+		return nil, false, fmt.Errorf("diago %q: %w", d.name, errMediaStopped)
+	}
 	body = d.advertiseSDPOrigin(body)
 	if step.SDP != nil {
-		body = applySDP(body, step.SDP)
+		edited := applySDP(body, step.SDP)
+		if fromFork && !sameAudio(body, edited) {
+			// A codec narrowing re-negotiates the fork; any other edit
+			// leaves the answer signaling only, from the running session.
+			if d.narrowExchange(c, xds, xcseq, xdir, edited) && generate(true) && fromFork {
+				body = d.advertiseSDPOrigin(body)
+				edited = applySDP(body, step.SDP)
+			}
+			if !fromFork || !sameAudio(body, edited) {
+				d.dropExchange(c, xds, xcseq, xdir)
+				if !generate(false) {
+					return nil, false, fmt.Errorf("diago %q: %w", d.name, errMediaStopped)
+				}
+				edited = applySDP(d.advertiseSDPOrigin(body), step.SDP)
+			}
+		}
+		body = edited
 	}
-	body, err := d.decorateWebRTC(c, body, role == SDPRoleOffer, mid)
+	body, err = d.decorateWebRTC(c, body, role == SDPRoleOffer, mid)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return sdp.Merge(body, sdp.Declined(extra)), nil
+	return sdp.Merge(body, sdp.Declined(extra)), fromFork, nil
 }
 
 // noteInboundSDP records a received description for the next answer on its
@@ -5228,13 +5891,13 @@ func (d *Diago) noteInboundSDP(c *call, ds *dialog.State, body []byte) {
 	if len(body) == 0 {
 		return
 	}
-	c.mediaMu.Lock()
-	if c.inboundSDP == nil {
-		c.inboundSDP = make(map[*dialog.State][]byte)
-	}
-	c.inboundSDP[ds] = body
-	c.inboundSDP[nil] = body
-	c.mediaMu.Unlock()
+	c.media.do(func() {
+		if c.media.inbound == nil {
+			c.media.inbound = make(map[*dialog.State][]byte)
+		}
+		c.media.inbound[ds] = body
+		c.media.inbound[nil] = body
+	})
 }
 
 // applyRemoteSDP hands the audio section of the peer's SDP to the call's
@@ -5245,16 +5908,21 @@ func (d *Diago) noteInboundSDP(c *call, ds *dialog.State, body []byte) {
 // session is left as diago set it, which the callers explain.
 func (d *Diago) applyRemoteSDP(c *call, body []byte, startLeg, controlling bool) error {
 	audio, _, _ := sdp.AudioOnly(body)
-	c.mediaMu.Lock()
-	err := c.mediaSess.RemoteSDP(audio)
-	c.mediaMu.Unlock()
+	var err error
+	if !c.media.do(func() {
+		sess := c.media.load().sess
+		if err = sess.RemoteSDP(audio); err == nil {
+			addPeerTelephoneEvent(sess, audio)
+		}
+	}) {
+		err = errMediaStopped
+	}
 	if err != nil {
 		if c.webrtc != nil {
 			c.webrtc.fail(err)
 		}
 		return err
 	}
-	applyPeerTelephoneEvent(c, audio)
 	if startLeg {
 		d.startWebRTC(c, body, controlling)
 	}

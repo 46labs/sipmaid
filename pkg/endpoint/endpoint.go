@@ -24,6 +24,21 @@ type TransportContext struct {
 	TLS *tls.ConnectionState
 }
 
+// RetransmitWaiter is implemented by endpoints that write @retransmit copies
+// in the background. The runner waits on it before judging the scenario.
+type RetransmitWaiter interface {
+	AwaitRetransmits() error
+}
+
+// CopyCounter is implemented by endpoints that count request arrivals at the
+// transport (`@assert.copies`). Optional: the runner fails the assertion on
+// an endpoint without it.
+type CopyCounter interface {
+	CountCopies()
+	RequestCopies(key RequestCopy) int
+	LastRequestCopy(sent bool) RequestCopy
+}
+
 // Endpoint abstracts a SIP endpoint that can send and receive messages.
 // Implementations include Mock (for testing) and Diago (for real SIP).
 type Endpoint interface {

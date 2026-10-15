@@ -808,6 +808,68 @@ func TestReliable18xDegradesWhenPeerLacksSupport(t *testing.T) {
 		"degraded 180 must NOT latch inviteOACompleted — the 200 OK still owes the answer")
 }
 
+// TestReliable18xAllowIllegalWithoutPeerSupport: @allow_illegal on a
+// @reliable 183 skips the peer-support gate, so the 183 carries RSeq,
+// Require: 100rel and SDP to a UAC that never advertised 100rel.
+func TestReliable18xAllowIllegalWithoutPeerSupport(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
+	uas := NewDiago("UAS")
+	uas.SetTargetResolver(func(name string) string {
+		if name == "UAC" {
+			return uacAddr
+		}
+		return ""
+	})
+	if err := uas.Start(ctx, types.Participant{
+		Name: "UAS", Bind: uasAddr, Transport: "udp",
+		Reliable100rel: true,
+	}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer func() { _ = uas.Stop() }()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(name string) string {
+		if name == "UAS" {
+			return uasAddr
+		}
+		return ""
+	})
+	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}); err != nil {
+		t.Fatalf("UAC start: %v", err)
+	}
+	defer func() { _ = uac.Stop() }()
+
+	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
+		t.Fatalf("UAC INVITE: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAS expect INVITE: %v", err)
+	}
+	if err := uas.Send(ctx, types.Step{
+		From: "UAS", To: "UAC", StatusCode: 183, Method: "Session Progress",
+		Type: types.StepTypeResponse, Reliable: true, AllowIllegal: true,
+	}); err != nil {
+		t.Fatalf("UAS reliable 183: %v", err)
+	}
+	if _, err := uac.Expect(ctx, types.Step{StatusCode: 183, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
+		t.Fatalf("UAC expect 183: %v", err)
+	}
+	headers := uac.LastReceivedHeaders()
+	if !strings.Contains(strings.ToLower(headers["Require"]), "100rel") {
+		t.Errorf("183 Require = %q, want 100rel", headers["Require"])
+	}
+	if headers["RSeq"] == "" {
+		t.Error("183 carries no RSeq")
+	}
+	assert.NotEmpty(t, uac.LastReceivedBody(), "reliable 183 carries the answer")
+}
+
 // TestReliable100TryingNeverReliable asserts the RFC 3262 §3 rule
 // that 100 Trying is hop-by-hop and cannot be reliable, regardless of
 // @reliable annotation or full 100rel negotiation. HIGH 4 gate (a).

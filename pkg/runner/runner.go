@@ -10,7 +10,9 @@ import (
 	"log"
 	"net"
 	"os"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,12 +73,16 @@ type Runner struct {
 	dialogParticipants  map[string]map[string]bool // dialog name -> set of controlled participant names
 	lastMediaCollectors map[string]*mediapkg.Collector
 
-	// cseqPending tracks unfinalized request methods per
-	// (active dialog, sender → receiver) so each response step can
-	// infer the CSeq method of the request it acknowledges. Plain
-	// LIFO stack of method strings; top is the most recent
-	// unfinalized request. See ExpectedCSeqMethod doc on types.Step.
-	cseqPending map[cseqKey][]string
+	// cseqPending tracks unfinalized requests per (active dialog,
+	// sender → receiver) so each response step can infer the request it
+	// answers. LIFO; top is the most recent. See ExpectedCSeqMethod.
+	cseqPending map[cseqKey][]pendingRequest
+	// requestsTo counts request steps per receiver, dialog and method.
+	requestsTo map[requestScope]int
+	// finalsAwaitingAck counts INVITEs per key whose final was paired
+	// and whose ACK has not been seen. An ACK retires one of these
+	// rather than popping an INVITE that is still open.
+	finalsAwaitingAck map[cseqKey]int
 
 	// skipForeignSteps marks a role-scoped runner: one that controls only a
 	// subset of the scenario's participants (a single leg of a shared-endpoint
@@ -112,7 +118,9 @@ func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, vars 
 		dm:                 dialog.NewManager(),
 		vars:               vars,
 		dialogParticipants: make(map[string]map[string]bool),
-		cseqPending:        make(map[cseqKey][]string),
+		cseqPending:        make(map[cseqKey][]pendingRequest),
+		requestsTo:         make(map[requestScope]int),
+		finalsAwaitingAck:  make(map[cseqKey]int),
 	}
 }
 
@@ -134,6 +142,16 @@ func (r *Runner) Run(ctx context.Context) Result {
 	}
 
 	failed := false
+	var copiesChecks []copiesCheck
+	// Arrival counting costs a lock per inbound request; turn it on only
+	// on receivers a copies assertion reads.
+	for _, step := range r.td.Steps {
+		for _, a := range step.Assertions {
+			if cc, ok := r.endpoints[step.To].(endpoint.CopyCounter); ok && a.Domain == types.AssertCopies {
+				cc.CountCopies()
+			}
+		}
+	}
 	for _, step := range r.td.Steps {
 		if failed {
 			result.Steps = append(result.Steps, StepResult{
@@ -247,6 +265,16 @@ func (r *Runner) Run(ctx context.Context) Result {
 					ar = assertpkg.EvaluateTLS(rule, tc.TLS)
 				case types.AssertIdentity:
 					ar = assertpkg.EvaluateIdentity(rule, r.getSTIRResult(step))
+				case types.AssertCopies:
+					// Counted after the last step: a copy a DUT forwards
+					// can land after the step that received the original.
+					if pc, err := r.pendingCopies(step, rule); err != nil {
+						ar = assertpkg.Result{Rule: rule, Error: err.Error()}
+					} else {
+						pc.dialog = r.dm.ActiveName()
+						copiesChecks = append(copiesChecks, pc)
+						continue
+					}
 				default:
 					ar = assertpkg.Result{
 						Rule:   rule,
@@ -348,6 +376,19 @@ func (r *Runner) Run(ctx context.Context) Result {
 		}
 	}
 
+	// @retransmit copies go out in the background; every one must be on
+	// the wire before copies are counted and the audit runs.
+	for name, ep := range r.endpoints {
+		if w, ok := ep.(endpoint.RetransmitWaiter); ok {
+			if err := w.AwaitRetransmits(); err != nil {
+				result.Passed = false
+				if result.Error == nil {
+					result.Error = fmt.Errorf("%s: %w", name, err)
+				}
+			}
+		}
+	}
+
 	// Send BYE to clean up established dialogs regardless of test result.
 	// Without this, failed tests leave calls open in the SBC until timeout.
 	r.cleanupDialogs(ctx)
@@ -361,11 +402,59 @@ func (r *Runner) Run(ctx context.Context) Result {
 			result.Error = auditErr
 		}
 	}
+	for _, pc := range copiesChecks {
+		ar := pc.evaluate()
+		result.Assertions = append(result.Assertions, AssertResult{StepIndex: pc.stepIndex, Dialog: pc.dialog, Result: ar})
+		if !ar.Passed {
+			result.Passed = false
+		}
+	}
 
 	result.Dialogs = r.dm.Names()
 	result.DialogTransitions = r.dm.Transitions()
 	result.Duration = time.Since(start)
 	return result
+}
+
+// copiesCheck is an @assert.copies rule with the request it counts, taken
+// when its step ran and evaluated after the last step.
+type copiesCheck struct {
+	stepIndex int
+	dialog    string
+	rule      types.AssertRule
+	receiver  endpoint.CopyCounter
+	key       endpoint.RequestCopy
+}
+
+// pendingCopies identifies the step's request: from the receiver's last
+// received request when it expected the step, otherwise (both ends
+// controlled, nothing in between) from the sender's last sent one.
+func (r *Runner) pendingCopies(step types.Step, rule types.AssertRule) (copiesCheck, error) {
+	recv, ok := r.endpoints[step.To].(endpoint.CopyCounter)
+	if !ok {
+		return copiesCheck{}, fmt.Errorf("receiver %q cannot count request copies", step.To)
+	}
+	key := recv.LastRequestCopy(false)
+	if sender, ok := r.endpoints[step.From].(endpoint.CopyCounter); ok {
+		key = sender.LastRequestCopy(true)
+	}
+	if key.Branch == "" || !strings.EqualFold(key.Method, step.Method) {
+		return copiesCheck{}, fmt.Errorf("no %s request recorded for step %d", step.Method, step.Index)
+	}
+	return copiesCheck{stepIndex: step.Index, rule: rule, receiver: recv, key: key}, nil
+}
+
+func (pc copiesCheck) evaluate() assertpkg.Result {
+	want, err := strconv.Atoi(pc.rule.Value)
+	if err != nil {
+		return assertpkg.Result{Rule: pc.rule, Error: fmt.Sprintf("copies count %q", pc.rule.Value)}
+	}
+	got := pc.receiver.RequestCopies(pc.key)
+	ar := assertpkg.Result{Rule: pc.rule, Passed: got == want, Actual: strconv.Itoa(got)}
+	if !ar.Passed {
+		ar.Error = fmt.Sprintf("%s CSeq %d branch %s arrived %d times, want %d", pc.key.Method, pc.key.CSeq, pc.key.Branch, got, want)
+	}
+	return ar
 }
 
 // auditMessages checks that every message in each endpoint's log was
@@ -393,6 +482,8 @@ func (r *Runner) auditMessages() error {
 		if log == nil {
 			continue // mock endpoints don't track messages
 		}
+		// Retransmissions are not steps.
+		log = slices.DeleteFunc(log, func(m endpoint.LoggedMessage) bool { return m.Retransmit })
 		exp := expected[name]
 		if len(log) != exp {
 			var details []string
@@ -517,6 +608,18 @@ func (r *Runner) executeResponse(ctx context.Context, step types.Step, start tim
 	// its assertions are not evaluated against a message this role never saw.
 	if _, ok := r.endpoints[step.To]; !ok {
 		_, senderControlled := r.endpoints[step.From]
+		// sipgo's transaction layer writes a controlled UAS's 200 to a
+		// CANCEL, so the sender has nothing to assert on.
+		if senderControlled && step.StatusCode == 200 &&
+			strings.EqualFold(step.ExpectedCSeqMethod, "CANCEL") && len(step.Assertions) > 0 {
+			return StepResult{
+				Index:    step.Index,
+				Expected: label,
+				Passed:   false,
+				Duration: time.Since(start),
+				Error:    fmt.Errorf("%s: the 200 to a CANCEL is sent by the transaction layer; its assertions cannot be checked on the sender, assert where it is received", label),
+			}
+		}
 		// Sender controlled → historical DUT-passthrough no-op (Skipped=false).
 		// Neither end controlled → foreign to this role: skip (suppress its
 		// assertions) only for a role-scoped benchmark runner; a full run keeps
@@ -1454,8 +1557,9 @@ func (r *Runner) getTransportContext(step types.Step) endpoint.TransportContext 
 //
 //   - INVITE/BYE/OPTIONS/etc. (StepTypeSend, non-ACK): push onto the
 //     stack keyed on (active dialog, From, To).
-//   - ACK (StepTypeSend): pop from the same stack — ACK retires the
-//     INVITE it acknowledges. No stamping needed on the ACK step.
+//   - ACK (StepTypeSend): retires an INVITE whose final was already
+//     paired; with none, pops an INVITE from the same stack. No
+//     stamping needed on the ACK step.
 //   - Response (StepTypeResponse): peek the REVERSE-direction stack
 //     (active dialog, To, From). If non-empty, stamp the top method.
 //     Final responses (≥200) pop after stamping; provisionals (1xx)
@@ -1477,20 +1581,40 @@ func (r *Runner) applyCSeqPairing(step *types.Step) {
 			// of an unrelated pending request (e.g. a BYE that
 			// hasn't been answered yet).
 			key := cseqKey{dialog: dlg, from: step.From, to: step.To}
+			if r.finalsAwaitingAck[key] > 0 {
+				r.finalsAwaitingAck[key]--
+				return
+			}
 			r.cseqPopIfInvite(key)
 			return
 		}
 		key := cseqKey{dialog: dlg, from: step.From, to: step.To}
-		r.cseqPending[key] = append(r.cseqPending[key], step.Method)
+		scope := requestScope{receiver: step.To, dialog: dlg, method: strings.ToUpper(step.Method)}
+		r.requestsTo[scope]++
+		r.cseqPending[key] = append(r.cseqPending[key], pendingRequest{method: step.Method, ordinal: r.requestsTo[scope]})
 	case types.StepTypeResponse:
 		key := cseqKey{dialog: dlg, from: step.To, to: step.From} // reverse
 		stack := r.cseqPending[key]
+		// A 487 answers the INVITE a CANCEL targeted (RFC 3261 §9.2). The
+		// CANCEL's own 200 is often unscripted (a controlled UAS's
+		// transaction layer sends it), so retire the CANCEL here.
+		if n := len(stack); step.StatusCode == 487 && n >= 2 &&
+			strings.EqualFold(stack[n-1].method, "CANCEL") && strings.EqualFold(stack[n-2].method, "INVITE") {
+			stack = stack[:n-1]
+			r.cseqPending[key] = stack
+		}
 		if len(stack) == 0 {
 			return
 		}
-		step.ExpectedCSeqMethod = stack[len(stack)-1]
+		top := stack[len(stack)-1]
+		step.ExpectedCSeqMethod = top.method
+		step.ExpectedRequestOrdinal = top.ordinal
+		step.ExpectedRequestsSent = r.requestsTo[requestScope{receiver: step.From, dialog: dlg, method: strings.ToUpper(top.method)}]
 		if step.StatusCode >= 200 {
 			r.cseqPending[key] = stack[:len(stack)-1]
+			if strings.EqualFold(step.ExpectedCSeqMethod, "INVITE") {
+				r.finalsAwaitingAck[key]++
+			}
 		}
 		// Stamp the dialog onto the resolved step so the wire-side
 		// Call-ID scoping in Diago.matchMsg kicks in even for
@@ -1513,10 +1637,23 @@ func (r *Runner) cseqPopIfInvite(key cseqKey) {
 	if len(stack) == 0 {
 		return
 	}
-	if !strings.EqualFold(stack[len(stack)-1], "INVITE") {
+	if !strings.EqualFold(stack[len(stack)-1].method, "INVITE") {
 		return
 	}
 	r.cseqPending[key] = stack[:len(stack)-1]
+}
+
+// pendingRequest is an unanswered request step: its method and its
+// ordinal among same-method requests to its receiver on its dialog.
+type pendingRequest struct {
+	method  string
+	ordinal int
+}
+
+// requestScope keys requestsTo: ordinals count per receiver, dialog and
+// method.
+type requestScope struct {
+	receiver, dialog, method string
 }
 
 // getSTIRResult returns the STIR/SHAKEN verification result for the
@@ -1607,7 +1744,11 @@ func stepLabel(step types.Step) string {
 	if step.StatusCode != 0 {
 		method = fmt.Sprintf("%d %s", step.StatusCode, step.Method)
 	}
-	return fmt.Sprintf("%s -> %s: %s", step.From, step.To, method)
+	label := fmt.Sprintf("%s -> %s: %s", step.From, step.To, method)
+	if step.Retransmit > 0 {
+		label += fmt.Sprintf(" (+%d retransmitted)", step.Retransmit)
+	}
+	return label
 }
 
 // getCollectorStats returns the Stats snapshot for the named participant from

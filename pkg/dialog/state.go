@@ -145,6 +145,10 @@ const (
 
 	// SDP role enforcement event (peer-misbehavior observability).
 	EventSdpRoleViolation Event = "sdp_role_violation" // inbound Invalid + body
+	// EventOfferUnanswered: an ACK went out without the answer a delayed
+	// offer's 2xx was owed (RFC 3264 §4 breach, scripted with @sdp.mode
+	// none or delayed on the ACK).
+	EventOfferUnanswered Event = "offer_unanswered"
 )
 
 // Role identifies whether this endpoint initiated the dialog (UAC)
@@ -268,6 +272,10 @@ type State struct {
 	// pattern 2). Reset alongside inviteOACompleted.
 	delayedOfferOut bool
 
+	// offerIn2xx is the CSeq of the INVITE whose 2xx carried an offer
+	// that its ACK has yet to answer, in either direction; zero when none.
+	offerIn2xx uint32
+
 	// Role is the dialog-lifetime identity (UAC = this endpoint
 	// initiated, UAS = this endpoint accepted). Set on first
 	// Transition out of Init. Exported for backwards-compatible
@@ -278,6 +286,10 @@ type State struct {
 	// write-through-Transition discipline so RFC 3261 §14.2 glare
 	// gating (UAS reject vs. UAC 491 send) reads a consistent value.
 	updatingDirection Role
+	// updatingCSeq is the CSeq of the re-INVITE that opened the current
+	// PhaseUpdating, so an overlapping re-INVITE's final does not resolve
+	// it. 0 when unknown (entered through Transition).
+	updatingCSeq uint32
 
 	// phaseChanged is closed (and replaced with a fresh open channel)
 	// on every observable state change: phase transitions, subscription
@@ -316,6 +328,12 @@ type State struct {
 	// send time on the UAC side. Used by runner cleanup to construct
 	// a syntactically valid BYE that resolveTarget can actually route.
 	PeerName string
+	// LocalFrom is the From the local side sent on the request that
+	// created the dialog. In-dialog requests reuse it (RFC 3261 §12.2.1.1).
+	LocalFrom FromIdentity
+	// RemoteParty is the remote URI and display name: the To the UAC
+	// sent, the From the UAS received. In-dialog requests carry it as To.
+	RemoteParty FromIdentity
 
 	// ForkParent is the parent dialog name when this State is a forked
 	// branch within an INVITE fork group; empty for the parent State and
@@ -509,6 +527,17 @@ func (s *State) Subscriptions() []Subscription {
 	return out
 }
 
+// FromIdentity is a From header's display name and URI, the URI whole
+// (scheme and URI parameters included) so in-dialog requests repeat it
+// exactly. The zero value means no From has been recorded.
+type FromIdentity struct {
+	Display string
+	URI     string
+}
+
+// Recorded reports whether a From was stored.
+func (f FromIdentity) Recorded() bool { return f.URI != "" }
+
 // IdentitySnapshot is a read-only atomic copy of a State's identity
 // fields. Returned by Identity(). RouteSet is a fresh slice so callers
 // can mutate it without affecting the State.
@@ -522,6 +551,8 @@ type IdentitySnapshot struct {
 	Established    bool
 	LastInviteCSeq uint32
 	PeerName       string
+	LocalFrom      FromIdentity
+	RemoteParty    FromIdentity
 }
 
 // Identity returns an atomic snapshot of the dialog's identity fields.
@@ -544,6 +575,8 @@ func (s *State) Identity() IdentitySnapshot {
 		Established:    s.Established,
 		LastInviteCSeq: s.LastInviteCSeq,
 		PeerName:       s.PeerName,
+		LocalFrom:      s.LocalFrom,
+		RemoteParty:    s.RemoteParty,
 	}
 }
 
@@ -761,6 +794,34 @@ func (s *State) DelayedOfferOut() bool {
 	return s.delayedOfferOut
 }
 
+// SetOfferIn2xx records that the 2xx to INVITE cseq carried an offer, so
+// its ACK owes the answer. TakeOfferIn2xx clears it.
+func (s *State) SetOfferIn2xx(cseq uint32) {
+	s.identityMu.Lock()
+	s.offerIn2xx = cseq
+	s.identityMu.Unlock()
+}
+
+// OfferIn2xx reports whether the open offer is the one the 2xx to INVITE
+// cseq carried, without clearing the record.
+func (s *State) OfferIn2xx(cseq uint32) bool {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	return cseq != 0 && s.offerIn2xx == cseq
+}
+
+// TakeOfferIn2xx reports whether the open offer is the one the 2xx to
+// INVITE cseq carried, and clears the record: the ACK for cseq settles it.
+func (s *State) TakeOfferIn2xx(cseq uint32) bool {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	if cseq == 0 || s.offerIn2xx != cseq {
+		return false
+	}
+	s.offerIn2xx = 0
+	return true
+}
+
 // NextOutboundRSeq returns the next RSeq value for an outbound
 // reliable 1xx on this dialog per RFC 3262 §7.1. On first call the
 // counter is seeded from a fresh 31-bit random number passed via
@@ -847,7 +908,7 @@ func (s *State) EnsureLocalTag(gen func() string) string {
 // held until the next request for that method answers it (RFC 3261 §22).
 type Challenge struct {
 	Proxy bool   // 407 with Proxy-Authenticate, else 401 with WWW-Authenticate
-	Value  string // the *-Authenticate header value
+	Value string // the *-Authenticate header value
 }
 
 // SetChallenge records the peer's latest challenge for method, replacing
@@ -922,6 +983,21 @@ func (s *State) SetPeerName(name string) {
 	if s.PeerName == "" {
 		s.PeerName = name
 	}
+	s.identityMu.Unlock()
+}
+
+// SetLocalFrom atomically records the From sent on the dialog-creating
+// request, replacing any earlier one (a redial on the same dialog name).
+func (s *State) SetLocalFrom(f FromIdentity) {
+	s.identityMu.Lock()
+	s.LocalFrom = f
+	s.identityMu.Unlock()
+}
+
+// SetRemoteParty atomically records the dialog's remote URI.
+func (s *State) SetRemoteParty(f FromIdentity) {
+	s.identityMu.Lock()
+	s.RemoteParty = f
 	s.identityMu.Unlock()
 }
 
@@ -1129,8 +1205,52 @@ var transitions = map[Phase]map[Event]Phase{
 // under phaseMu — also updates Role on Init exit and updatingDirection
 // on Updating enter/exit.
 func (s *State) Transition(event Event) error {
+	return s.transition(event, 0)
+}
+
+// EnterUpdate fires EventReInviteSent or EventReInviteReceived for the
+// re-INVITE with this CSeq, which then owns PhaseUpdating. A lower CSeq in
+// the same direction takes ownership: handlers can run in either order.
+func (s *State) EnterUpdate(event Event, cseq uint32) error {
+	return s.transition(event, cseq)
+}
+
+// OwnsUpdate reports whether the re-INVITE with this CSeq (RoleUAC sent,
+// RoleUAS received) owns PhaseUpdating: only its final resolves it (RFC
+// 3261 §14.2). An update entered without a CSeq matches any.
+func (s *State) OwnsUpdate(dir Role, cseq uint32) bool {
+	if s == nil {
+		return false
+	}
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	return s.Phase == PhaseUpdating && s.updatingDirection == dir &&
+		(s.updatingCSeq == 0 || s.updatingCSeq == cseq)
+}
+
+// UpdateOwner returns the direction and CSeq of the re-INVITE that owns
+// the open PhaseUpdating: RoleNone outside it, CSeq 0 when unknown.
+func (s *State) UpdateOwner() (Role, uint32) {
+	s.phaseMu.RLock()
+	defer s.phaseMu.RUnlock()
+	if s.Phase != PhaseUpdating {
+		return RoleNone, 0
+	}
+	return s.updatingDirection, s.updatingCSeq
+}
+
+func (s *State) transition(event Event, cseq uint32) error {
 	s.phaseMu.Lock()
 	defer s.phaseMu.Unlock()
+
+	// An earlier re-INVITE arriving after a later one opened the update
+	// takes ownership, under the same lock as the opening transition.
+	if cseq != 0 && s.Phase == PhaseUpdating && s.updatingCSeq != 0 && cseq < s.updatingCSeq &&
+		((event == EventReInviteReceived && s.updatingDirection == RoleUAS) ||
+			(event == EventReInviteSent && s.updatingDirection == RoleUAC)) {
+		s.updatingCSeq = cseq
+		return nil
+	}
 
 	phaseMap, ok := transitions[s.Phase]
 	if !ok {
@@ -1164,10 +1284,12 @@ func (s *State) Transition(event Event) error {
 	if event == EventReInviteSent {
 		s.preUpdatePhase = s.Phase
 		s.updatingDirection = RoleUAC
+		s.updatingCSeq = cseq
 	}
 	if event == EventReInviteReceived {
 		s.preUpdatePhase = s.Phase
 		s.updatingDirection = RoleUAS
+		s.updatingCSeq = cseq
 	}
 
 	if event == EventReInviteRejected && s.preUpdatePhase != "" {
@@ -1176,6 +1298,7 @@ func (s *State) Transition(event Event) error {
 		s.preUpdatePhase = ""
 		// Clear on the early-return path too (codex v6 note).
 		s.updatingDirection = RoleNone
+		s.updatingCSeq = 0
 		s.signalPhaseChange()
 		return nil
 	}
@@ -1198,6 +1321,7 @@ func (s *State) Transition(event Event) error {
 	// other than the rejected early-return above).
 	if s.Phase != PhaseUpdating {
 		s.updatingDirection = RoleNone
+		s.updatingCSeq = 0
 	}
 
 	// Signal any WaitForPhase callers and re-arm the channel for

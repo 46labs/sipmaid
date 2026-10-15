@@ -209,6 +209,22 @@ UAS->>UAC: 200 PRACK
 UAC->>UAS: UPDATE
 ```
 
+A `@reliable` 1xx goes out unreliable when the peer's INVITE did not
+advertise 100rel (RFC 3262 §3). Add `@allow_illegal` to send it reliably
+anyway (`tests/reliable-183-unsolicited.md`).
+
+### CANCEL and overlapping requests
+
+A controlled UAS's 200 to a CANCEL is sent by sipgo, which also sends
+the 487; the `UAS->>UAC: 200 OK` step passes once the CANCEL has arrived.
+Assert on that 200 where it is received: toward a DUT the step fails if it
+carries assertions, since there is no sent message to check. A CANCELed or rejected re-INVITE leaves the dialog
+as it was (RFC 3261 §14.1). Each response step answers the request the
+runner paired it with, so a re-INVITE or UPDATE sent while another
+re-INVITE is open gets its own response, and an ACK step acknowledges the
+INVITE whose final arrived last (`tests/reinvite-overlap.md`,
+`tests/update-during-reinvite.md`, `tests/reinvite-cancel.md`).
+
 ### Delayed offer (RFC 3261 §13.2.1)
 
 `@sdp.mode delayed` sends the request without a session description, so
@@ -224,10 +240,29 @@ UAS->>UAC: 200 OK
 UAC->>UAS: ACK
 ```
 
-The mode suppresses SDP *generation* only. An explicit `@body` or
+`@sdp.mode none`, valid on an ACK only, withholds the description
+outright. On the ACK of a delayed-offer call it leaves the 200's offer
+unanswered (an RFC 3264 §4 breach, for testing how a DUT handles it): the
+dialog logs `offer_unanswered` and no RTP arms
+(`tests/delayed-offer-no-answer.md`). After a re-INVITE the session stays
+as it was, and the next INVITE may offer again.
+`@sdp.mode delayed` on that ACK does the same. Not supported from a
+`media=webrtc` participant, whose handshake arms RTP on its own.
+
+```
+%% @sdp.mode none
+UAC->>UAS: ACK
+```
+
+Either mode suppresses SDP *generation* only. An explicit `@body` or
 file-backed SDP part is still applied, and offer/answer state follows the
-description actually on the wire. Combining `delayed` with
-`@body.part application/sdp generated` is rejected at validation.
+description actually on the wire. SDP in an unreliable 18x is a preview
+(RFC 6337 §3.1.1): it plays as early media but is neither offer nor
+answer, so the 2xx after it still offers or answers. SDP in an ACK counts
+only as the answer to an offer its own 2xx carried; an ACK sipmaid sends or receives with any
+other SDP leaves offer/answer state alone, so an UPDATE's open offer is
+not settled by it. Combining `delayed` or `none`
+with `@body.part application/sdp generated` is rejected at validation.
 
 To assert that a message carries no body at all — a DUT forwarding the
 bodyless INVITE rather than converting the call to early offer — use an
@@ -237,6 +272,76 @@ empty expected value:
 DUT->>UAS: INVITE
 %% @assert.body.content equals
 ```
+
+### Re-INVITE and media
+
+A re-INVITE carrying SDP updates the running media, in either direction:
+a new remote address, port or codec takes effect once this side holds
+offer and answer (RFC 3264 §§5-6): on the 2xx answer when sipmaid sent the
+re-INVITE, once its 2xx is sent when it received one. Until then, and when
+the re-INVITE fails, media continues unchanged. Playback already running
+switches codec on its next frame.
+
+```
+%% @sdp.codec PCMA
+UAC->>UAS: INVITE
+UAS->>UAC: 200 OK
+UAC->>UAS: ACK
+```
+
+A bodyless re-INVITE (`@sdp.mode delayed`) works the same way with the
+roles moved: the receiver's 2xx offers, and the sender's ACK answers. The
+receiver switches when the ACK's answer arrives, the sender once it writes
+the ACK. An ACK without the answer leaves both sides as they were.
+Hold and resume follow the 2xx's offer (`tests/reinvite-delayed-offer.md`,
+`e2e/tests/dut-reinvite-delayed-offer.md`).
+
+```
+%% @sdp.mode delayed
+UAC->>UAS: INVITE
+%% @sdp.codec PCMA
+UAS->>UAC: 200 OK
+UAC->>UAS: ACK
+```
+
+The update is skipped, and the re-INVITE is signaling only as before, when
+the description on the wire is not one sipmaid generated for the media
+session (an explicit `@body`, or `@sdp` edits other than `codec`, such as
+a hold), when another re-INVITE is still open, and on SRTP or WebRTC calls.
+
+A response repeated byte for byte, such as a 2xx a peer resends until the
+ACK arrives, is logged as a retransmission and goes no further: it
+reaches no step and the message audit skips it.
+
+### Retransmission
+
+`@retransmit` repeats a request byte for byte, the way a UDP
+retransmission does, to test how a DUT absorbs it. `@assert.copies`
+counts what reached the far end: 2 with nothing in between, 1 when the DUT
+absorbed the copy as a retransmission (`tests/reinvite-retransmit.md`,
+`e2e/tests/dut-reinvite-retransmit.md`).
+
+```
+UAC->>DUT: INVITE
+%% @retransmit delay=1ms
+DUT-->>UAC: 100 Trying
+DUT->>UAS: INVITE
+%% @assert.copies 1
+```
+
+A DUT answers the copy by repeating its last response. On a request with
+`@retransmit`, a response identical byte for byte to one already received
+is that repeat: it is logged as a retransmission and never reaches a step,
+so the scenario scripts it once. Copies and repeats are left out of the
+message audit. The copies go out in the background, so the next step runs
+without waiting for them; after the last step the run waits for them, then
+gives the far end T1 (500ms) to react before counting and auditing.
+
+`@assert.copies` counts every arrival with the request's Via branch, CSeq
+and method, including the transaction layer's own retransmissions. Over
+UDP a `delay` of T1 (500ms) or more lets the original's retransmission
+timer fire first, so keep it short; the 1ms default is what a DUT sees
+from a real retransmission racing its processing.
 
 ### Forking
 
@@ -261,6 +366,40 @@ attestation:
 ```
 %% @stir.sign A +15551234567
 UAC->>DUT: INVITE
+```
+
+### From identity and anonymous calls
+
+Three pseudo-headers shape the From of the request that opens a dialog. They
+are read by sipmaid and never sent as headers. The Request-URI and To still
+address the target.
+
+| Pseudo-header | Sets | Default |
+|---|---|---|
+| `From-User` | URI user | participant name |
+| `From-Host` | URI host, or `host:port` | advertised address, or the participant's `domain=` |
+| `From-Display` | display name; empty drops it | participant name |
+
+The dialog keeps the From it sent on its INVITE, and every later request from
+that side (BYE, re-INVITE) reuses it (RFC 3261 §12.2.1.1). On the side that
+accepted the INVITE, its local URI is the INVITE's To (§12.1.1), which its own
+BYE or re-INVITE carries as From. In the same way, To on every in-dialog
+request is the dialog's remote URI, and STIR signs both as they appear on the
+wire. These pseudo-headers, and `To-User`, on a later step in the same dialog
+are ignored. `From-Host` must parse as a host or `host:port`.
+
+An anonymous caller (RFC 3323, RFC 3325), with the real identity asserted:
+
+```
+%% @header From-User: anonymous
+%% @header From-Host: anonymous.invalid
+%% @header From-Display: Anonymous
+%% @header P-Asserted-Identity: <sip:+15551234567@carrier.example>
+%% @header Privacy: id
+UAC->>DUT: INVITE
+DUT->>UAS: INVITE
+%% @assert.header From contains anonymous@anonymous.invalid
+%% @assert.header Privacy contains id
 ```
 
 ### Assertion framework
@@ -499,7 +638,7 @@ rather than the scenario file.
 | `@timeout` | `5s` | Max wait for this step |
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
 | `@assert.header` | `Contact contains example.com` | Assert on received header |
-| `@sdp.mode` | `delayed` | `early` (default) or `delayed`: withhold the offer so it rides a later message |
+| `@sdp.mode` | `delayed` | `early` (default), `delayed` (withhold the offer so it rides a later message) or `none` (withhold it with nothing later to carry it) |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80`, `video declined` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |
 | `@assert.body` | `contains SIP/2.0 200 OK`, `absent a=fingerprint` | Assert on message body (`absent` means the text is not in it) |
@@ -511,6 +650,10 @@ rather than the scenario file.
 | `@media.dtmf` | `UAC=1234*#` | RFC 4733 digits to send after playback |
 | `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both` |
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
+| `@reliable` | | Send this 1xx reliably (RSeq, `Require: 100rel`); needs `reliable100rel=true` on the sender and 100rel in the peer's INVITE |
+| `@retransmit` | `count=1 delay=1ms` | After this request, write N exact copies (same Via branch, CSeq, body) outside the transaction, each after the delay. UDP only; not on ACK or CANCEL |
+| `@assert.copies` | `1` | How many times this request reached the receiver's transport, copies included. Counted after the last step |
+| `@allow_illegal` | | Skip a legality gate so a negative test can put the message on the wire: UPDATE before the first 1xx, or a `@reliable` 1xx to an INVITE without 100rel |
 
 ### Media checks
 

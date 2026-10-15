@@ -283,6 +283,68 @@ func TestDelayedOfferINVITE(t *testing.T) {
 	require.NoError(t, err, "UAC expect BYE 200")
 }
 
+// TestDelayedOfferACKWithoutAnswer: with @sdp.mode none (or delayed) the ACK
+// goes out bodyless (an RFC 3264 §4 breach): the dialog records the
+// unanswered offer, no RTP arms, and the far end's BYE still ends the call.
+func TestDelayedOfferACKWithoutAnswer(t *testing.T) {
+	for _, mode := range []string{types.SDPModeNone, types.SDPModeDelayed} {
+		t.Run(mode, func(t *testing.T) { testDelayedOfferACKWithoutAnswer(t, mode) })
+	}
+}
+
+func testDelayedOfferACKWithoutAnswer(t *testing.T, ackMode string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	uacAddr := freeUDPPort(t)
+	uasAddr := freeUDPPort(t)
+
+	uas := NewDiago("UAS")
+	uas.SetTargetResolver(func(string) string { return uacAddr })
+	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
+	defer func() { _ = uas.Stop() }()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(string) string { return uasAddr })
+	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}))
+	defer func() { _ = uac.Stop() }()
+
+	require.NoError(t, uac.Send(ctx, types.Step{
+		From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+		SDP: &types.SDPConfig{Mode: types.SDPModeDelayed},
+	}))
+	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}))
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.Contains(t, string(uac.LastReceivedBody()), "v=0", "the 200 carries the offer")
+	require.True(t, uac.DialogManager().Active().DelayedOfferOut(), "the ACK owes the delayed offer's answer")
+
+	require.NoError(t, uac.Send(ctx, types.Step{
+		From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend,
+		SDP: &types.SDPConfig{Mode: ackMode},
+	}))
+	assert.Empty(t, uac.LastSentBody(), "ACK carries no answer")
+	assert.Empty(t, uac.LastSentHeaders()["Content-Type"])
+	uacDialog := uac.DialogManager().Active()
+	assert.Contains(t, uacDialog.EventHistory(), dialog.EventOfferUnanswered)
+	assert.Equal(t, dialog.OfferRemote, uacDialog.OfferState(), "the offer stays unanswered")
+	assert.False(t, uac.RTPReady(), "no RTP for an offer this side never answered")
+
+	_, err = uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	assert.Empty(t, uas.LastReceivedBody())
+	assert.False(t, uas.RTPReady(), "the UAS has no answer to arm RTP from")
+
+	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "BYE", Type: types.StepTypeSend}))
+	_, err = uac.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}))
+	_, err = uas.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+}
+
 // An early-offer call must keep its bodyless ACK: OfferState is already
 // OfferNone at ACK time, so the role table returns None and the latch is
 // clear either way. Regression guard for the phase-2 gates.

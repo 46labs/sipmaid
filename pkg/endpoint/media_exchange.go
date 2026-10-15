@@ -1,0 +1,303 @@
+package endpoint
+
+import (
+	"fmt"
+	"log"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/emiago/diago/media"
+
+	"github.com/46labs/sipmaid/pkg/dialog"
+	"github.com/46labs/sipmaid/pkg/sdp"
+	"github.com/46labs/sipmaid/pkg/types"
+)
+
+// exchange is the one re-INVITE negotiated on a fork of the running media
+// session. The fork takes the remote description; at the commit point (RFC
+// 3264 §§5-6) the owner switches RTP to it. Until then media is unchanged.
+type exchange struct {
+	dialog *dialog.State
+	cseq   uint32
+	// dir is RoleUAC when this endpoint sent the re-INVITE.
+	dir  dialog.Role
+	fork *media.MediaSession
+	// capabilities is the configured codec list, restored after an
+	// offer narrowed it, so the next re-INVITE can offer the rest.
+	capabilities []media.Codec
+	// offer is the peer's offer, re-applied when the answer narrows it.
+	offer []byte
+	// remoteOffer: the peer offered and this side answers from the fork.
+	remoteOffer bool
+}
+
+func (x *exchange) is(ds *dialog.State, cseq uint32, dir dialog.Role) bool {
+	return x != nil && x.dialog == ds && x.cseq == cseq && x.dir == dir
+}
+
+// answering reports an exchange for (ds, cseq, dir) this side answers.
+// CSeq numbers are per direction, so dir is part of the key.
+func (x *exchange) answering(ds *dialog.State, cseq uint32, dir dialog.Role) bool {
+	return x.is(ds, cseq, dir) && x.remoteOffer
+}
+
+// forkable reports whether a re-INVITE can reach this call's media: RTP is
+// armed, and no SRTP or WebRTC state that Fork would drop. Owner goroutine.
+func forkable(c *call, v *mediaView) bool {
+	return v.rtp != nil && v.sess != nil && v.sess.SecureRTP == 0 && c.webrtc == nil
+}
+
+// startFork forks the running session for re-INVITE cseq, or returns nil
+// when media cannot take it. Owner goroutine.
+func (d *Diago) startFork(c *call, cseq uint32) *media.MediaSession {
+	v := c.media.load()
+	if !forkable(c, v) {
+		return nil
+	}
+	if c.media.pending != nil {
+		log.Printf("diago %q: re-INVITE CSeq %d while CSeq %d is open; not applied to media", d.name, cseq, c.media.pending.cseq)
+		return nil
+	}
+	return v.sess.Fork()
+}
+
+// closeExchange clears the pending exchange. An offer this side sent went
+// out one o= version ahead; rendering once keeps the next offer newer (RFC
+// 3264 §8). Owner goroutine.
+func closeExchange(c *call) {
+	x := c.media.pending
+	c.media.pending = nil
+	if x != nil && !x.remoteOffer {
+		_ = c.media.load().sess.LocalSDP()
+	}
+}
+
+// buildForkOffer renders an offer from a fork and opens its exchange, for a
+// re-INVITE (dir RoleUAC) or the 2xx to a bodyless one (RoleUAS). Otherwise
+// the offer comes from the running session and opened is false.
+func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq uint32, dir dialog.Role) (body []byte, opened bool, err error) {
+	var fork *media.MediaSession
+	var capabilities []media.Codec
+	if !c.media.do(func() {
+		if fork = d.startFork(c, cseq); fork != nil {
+			capabilities = slices.Clone(fork.Codecs)
+			body = fork.LocalSDP()
+		}
+	}) {
+		return nil, false, fmt.Errorf("diago %q: %w", d.name, errMediaStopped)
+	}
+	if fork != nil {
+		wire := d.advertiseSDPOrigin(body)
+		if step.SDP != nil {
+			wire = applySDP(wire, step.SDP)
+		}
+		fork.Codecs = offeredCodecs(fork.Codecs, wire)
+		if len(fork.Codecs) > 0 && sameAudio(wire, d.advertiseSDPOrigin(fork.LocalSDP())) {
+			c.media.do(func() {
+				if c.media.pending == nil {
+					c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, fork: fork, capabilities: capabilities}
+					opened = true
+				}
+			})
+			if opened {
+				return wire, true, nil
+			}
+		}
+	}
+	body, err = d.buildLocalSDP(c, step, SDPRoleOffer, ds)
+	return body, false, err
+}
+
+// openAnswerExchange starts an exchange on the peer's offer, which the fork
+// takes: a received re-INVITE's (dir RoleUAS), or the 2xx to a bodyless one
+// this side sent (RoleUAC).
+func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role, offer []byte) {
+	c.media.do(func() {
+		fork := d.startFork(c, cseq)
+		if fork == nil {
+			return
+		}
+		audio, _, _ := sdp.AudioOnly(offer)
+		if err := fork.RemoteSDP(audio); err != nil {
+			log.Printf("diago %q: re-INVITE CSeq %d offer not applicable: %v", d.name, cseq, err)
+			return
+		}
+		addPeerTelephoneEvent(fork, audio)
+		c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, fork: fork, offer: offer, remoteOffer: true}
+	})
+}
+
+// narrowExchange re-applies the peer's offer to the fork with only the
+// codecs the edited answer keeps, so `@sdp.codec` on the answer picks the
+// codec. False, with the exchange dropped, when none is left.
+func (d *Diago) narrowExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role, wire []byte) bool {
+	ok := false
+	c.media.do(func() {
+		x := c.media.pending
+		if !x.answering(ds, cseq, dir) {
+			return
+		}
+		capabilities := slices.Clone(x.fork.Codecs)
+		x.fork.Codecs = offeredCodecs(x.fork.Codecs, wire)
+		audio, _, _ := sdp.AudioOnly(x.offer)
+		if len(x.fork.Codecs) == 0 || x.fork.RemoteSDP(audio) != nil {
+			closeExchange(c)
+			return
+		}
+		addPeerTelephoneEvent(x.fork, audio)
+		x.fork.Codecs = mergeCodecs(capabilities, x.fork.Codecs)
+		ok = true
+	})
+	return ok
+}
+
+// answerExchange is the fork's answer for (ds, cseq, dir), if that
+// exchange is open. Owner goroutine.
+func answerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role) ([]byte, bool) {
+	x := c.media.pending
+	if !x.answering(ds, cseq, dir) {
+		return nil, false
+	}
+	return x.fork.LocalSDP(), true
+}
+
+// dropExchange abandons the exchange for (ds, cseq, dir), if open; media
+// continues as it was.
+func (d *Diago) dropExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role) {
+	c.media.do(func() {
+		if c.media.pending.is(ds, cseq, dir) {
+			closeExchange(c)
+		}
+	})
+}
+
+// dropOwnOffer drops this side's offer for its re-INVITE (ds, cseq),
+// leaving an exchange that waits on this side's ACK answer.
+func (d *Diago) dropOwnOffer(c *call, ds *dialog.State, cseq uint32) {
+	c.media.do(func() {
+		if x := c.media.pending; x.is(ds, cseq, dialog.RoleUAC) && !x.remoteOffer {
+			closeExchange(c)
+		}
+	})
+}
+
+// commitOnAnswer settles the exchange this side offered from for
+// (ds, cseq, dir) with the peer's answer: applied, media switches; empty or
+// refused, the exchange is dropped. open reports such an exchange.
+func (d *Diago) commitOnAnswer(c *call, ds *dialog.State, cseq uint32, dir dialog.Role, answer []byte) (open, committed bool) {
+	c.media.do(func() {
+		x := c.media.pending
+		if !x.is(ds, cseq, dir) || x.remoteOffer {
+			return
+		}
+		open = true
+		audio, _, _ := sdp.AudioOnly(answer)
+		if len(answer) == 0 {
+			closeExchange(c)
+			return
+		}
+		if err := x.fork.RemoteSDP(audio); err != nil {
+			log.Printf("diago %q: re-INVITE CSeq %d answer not applicable, media unchanged: %v", d.name, cseq, err)
+			closeExchange(c)
+			return
+		}
+		c.media.pending = nil
+		addPeerTelephoneEvent(x.fork, audio)
+		x.fork.Codecs = mergeCodecs(x.capabilities, x.fork.Codecs)
+		d.switchMedia(c, x.fork)
+		committed = true
+	})
+	return open, committed
+}
+
+// commitAnswerSent switches to the fork once this side's answer from it is
+// on the wire: in the 2xx (dir RoleUAS) or the ACK (RoleUAC).
+func (d *Diago) commitAnswerSent(c *call, ds *dialog.State, cseq uint32, dir dialog.Role) {
+	c.media.do(func() {
+		if x := c.media.pending; x.answering(ds, cseq, dir) {
+			c.media.pending = nil
+			d.switchMedia(c, x.fork)
+		}
+	})
+}
+
+// mergeCodecs is base plus any of extra not in it (a peer's
+// telephone-event type added on the answer).
+func mergeCodecs(base, extra []media.Codec) []media.Codec {
+	out := slices.Clone(base)
+	for _, c := range extra {
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// switchMedia moves RTP to fork as diago's own update does, and repoints
+// the packet path. A codec change publishes a new writer; a monitor error
+// is reported by the next media step. Owner goroutine.
+func (d *Diago) switchMedia(c *call, fork *media.MediaSession) {
+	v := *c.media.load()
+	oldCodec := media.CodecAudioFromSession(v.sess)
+	newCodec := media.CodecAudioFromSession(fork)
+
+	var errs []string
+	if err := v.rtp.MonitorClose(); err != nil {
+		errs = append(errs, "stop RTCP monitor: "+err.Error())
+	}
+	rtpSess := v.rtp.Fork(fork)
+	if err := rtpSess.MonitorBackground(); err != nil {
+		errs = append(errs, "start RTCP monitor: "+err.Error())
+	}
+	stalePT := -1
+	if oldCodec.PayloadType != newCodec.PayloadType {
+		stalePT = int(oldCodec.PayloadType)
+	}
+	v.path.setRTP(rtpSess, stalePT)
+	v.sess, v.rtp = fork, rtpSess
+	if oldCodec.PayloadType != newCodec.PayloadType || oldCodec.SampleRate != newCodec.SampleRate {
+		v.writer = media.NewRTPPacketWriter(v.path, newCodec)
+	}
+	if len(errs) > 0 && v.err == nil {
+		v.err = fmt.Errorf("diago %q: re-INVITE media update: %s", d.name, strings.Join(errs, "; "))
+	}
+	c.media.publish(v)
+}
+
+// offeredCodecs keeps the codecs whose payload type wire's audio section
+// offers, in the wire's order.
+func offeredCodecs(codecs []media.Codec, wire []byte) []media.Codec {
+	_, sections := sdp.Split(wire)
+	audio, _ := sdp.Audio(sections)
+	fields := strings.Fields(audio.Line)
+	if len(fields) < 4 {
+		return nil
+	}
+	var out []media.Codec
+	for _, f := range fields[3:] {
+		pt, err := strconv.Atoi(f)
+		if err != nil {
+			continue
+		}
+		if i := slices.IndexFunc(codecs, func(c media.Codec) bool { return int(c.PayloadType) == pt }); i >= 0 {
+			out = append(out, codecs[i])
+		}
+	}
+	return out
+}
+
+// sameAudio reports whether a and b describe the same audio stream: equal
+// session lines apart from o= (a fork's version runs ahead), and equal first
+// audio sections.
+func sameAudio(a, b []byte) bool {
+	sa, ma := sdp.Split(a)
+	sb, mb := sdp.Split(b)
+	origin := func(l string) bool { return strings.HasPrefix(l, "o=") }
+	if !slices.Equal(slices.DeleteFunc(sa, origin), slices.DeleteFunc(sb, origin)) {
+		return false
+	}
+	xa, oka := sdp.Audio(ma)
+	xb, okb := sdp.Audio(mb)
+	return oka && okb && xa.Line == xb.Line && slices.Equal(xa.Attrs, xb.Attrs)
+}

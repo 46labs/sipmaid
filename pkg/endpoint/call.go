@@ -2,7 +2,9 @@ package endpoint
 
 import (
 	"errors"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo/sip"
@@ -52,18 +54,10 @@ type call struct {
 	// it across the whole play loop; CN acquires it per emit.
 	sendMu sync.Mutex
 
-	// mediaMu serializes offer/answer access to mediaSess for THIS call.
-	// diago's MediaSession guards none of its own fields, so LocalSDP and
-	// RemoteSDP race when one runs in a sipgo receive goroutine and the
-	// other in the step goroutine (LocalSDP writes the very fields
-	// RemoteSDP reads). sipmaid owns this lock rather than depending on a
-	// fork of the dep. Held only across the dep call itself.
-	//
-	// It does NOT cover MonitorBackground, which diago starts inside
-	// initRTP and which reads Raddr for the session's lifetime — that one
-	// stays out of reach, which is why RemoteSDP is still gated on
-	// rtpSess == nil.
-	mediaMu sync.Mutex
+	// media owns the media and RTP sessions, packet path and received
+	// descriptions (see mediaOwner). Once RTP arms, MonitorBackground reads
+	// Raddr, so the running session takes no RemoteSDP after that.
+	media *mediaOwner
 
 	// dialogs is the per-call dialog state (Call-ID, CSeq, tags, route set,
 	// fork branches). Each call owns its own Manager so concurrent calls do not
@@ -97,40 +91,28 @@ type call struct {
 	// regardless of what non-SDP message was sent last.
 	localNegotiatedSDP []byte
 
-	// inboundSDP is the latest description received per dialog, with the
-	// latest of any dialog under the nil key. An answer declines the
-	// non-audio sections of its dialog's entry, which diago never sees.
-	// Guarded by mediaMu.
-	inboundSDP map[*dialog.State][]byte
-
 	// Last incoming Identity header verification result.
 	lastReceivedSTIR *types.STIRResult
 
 	// Message log — every inbound and outbound message for post-test audit.
 	msgLog []LoggedMessage
 
-	// Server transactions for received requests we still owe a response to,
-	// keyed by method. Guarded by call.mu.
-	pendingTx map[string]pendingTransaction
+	// Server transactions we still owe a response to, by method, latest
+	// last (an overlapping re-INVITE is answered first). Guarded by call.mu.
+	pendingTx map[string][]pendingTransaction
 
 	// Pending INVITEs indexed by originating dialog (pointer identity), used to
 	// build RFC 3261 §9.1-compliant CANCELs mirroring the INVITE's Via branch,
 	// From-tag, Call-ID, and CSeq.
-	pendingInvites map[*dialog.State]*sip.Request
+	pendingInvites map[*dialog.State][]*sip.Request
 
 	// inviteAckRouting maps (Call-ID, INVITE CSeq, To-tag) to the dialog that
 	// should receive the matching ACK.
 	inviteAckRouting map[inviteAckKey]*dialog.State
 
-	// Media fields — initialized in Start(), used after SDP exchange.
-	mediaSess *media.MediaSession
-	// webrtc is set for media=webrtc: the ICE transport under mediaSess and
-	// the handshake state. nil on a plain RTP call.
-	webrtc    *webrtcLeg
-	rtpSess   *media.RTPSession
-	rtpReader *media.RTPPacketReader
-	rtpWriter *media.RTPPacketWriter
-	rtpRW     RTPReaderWriter // active read/write path (raw session or observer wrapper)
+	// webrtc is set for media=webrtc: the ICE transport under the media
+	// session and the handshake state. nil on a plain RTP call.
+	webrtc *webrtcLeg
 
 	// externalRTCPRead / externalRTCPWrite are the runner-provided RTCP
 	// handlers from SetRTCPHandlers. Diago internally owns the
@@ -151,11 +133,44 @@ type call struct {
 	pendingMsgs []incomingMsg
 
 	// pendingTxNotify wakes waitForPendingTx when a server transaction is
-	// inserted into pendingTx, replacing a per-call 10ms poll ticker. Buffered
+	// inserted into pendingTx, and cancelAnsweredByTxLayer when a CANCEL is
+	// observed, replacing a per-call 10ms poll ticker. Buffered
 	// (cap 1) with non-blocking send: a retained signal guarantees no missed
 	// wakeup between the pendingTx check and the wait, and a dropped send is
 	// harmless because the waiter re-checks pendingTx on wake.
 	pendingTxNotify chan struct{}
+
+	// cancels holds each CANCEL OnCancel observed, in order; each
+	// satisfies one scripted 200 on its dialog (see takeCancel).
+	cancels []observedCancel
+
+	// unackedFinals lists sent INVITEs, by Call-ID and CSeq, whose final arrived and
+	// that no ACK step has taken yet, in arrival order; ackedFinals keeps
+	// a retransmitted final from re-listing one. Guarded by call.mu.
+	unackedFinals []inboundReq
+	ackedFinals   map[inboundReq]bool
+
+	// reinviteMu serializes inbound re-INVITE classification through
+	// transaction publication; reinviteSnaps holds the O/A state each
+	// open inbound update started from. See Diago.classifyReInvite.
+	reinviteMu    sync.Mutex
+	reinviteSnaps map[*dialog.State]reinviteSnapshot
+
+	// arrivals counts requests by RequestCopy as the transport read them,
+	// retransmissions included. Guarded by call.mu.
+	arrivals map[RequestCopy]int
+	// retransmits tracks @retransmit writers still running; retransmitErr
+	// is the first one's error, under call.mu.
+	retransmits   sync.WaitGroup
+	retransmitErr error
+	lastCopyAt    time.Time
+	// lastSentReq / lastReceivedReq identify the last request sent and
+	// received, by top Via. Guarded by call.mu.
+	lastSentReq, lastReceivedReq RequestCopy
+
+	// inboundOrder lists received requests per method in send order (see
+	// noteInbound), for Step.ExpectedRequestOrdinal. Guarded by call.mu.
+	inboundOrder map[string][]inboundReq
 }
 
 // newCall returns a call with its inbound channel initialized. The buffer size
@@ -164,5 +179,218 @@ func newCall() *call {
 	return &call{
 		incoming:        make(chan incomingMsg, 100),
 		pendingTxNotify: make(chan struct{}, 1),
+		media:           &mediaOwner{},
 	}
+}
+
+// mediaSession is the call's media session, nil on a media-less call.
+func (c *call) mediaSession() *media.MediaSession { return c.media.load().sess }
+
+// setMediaSession publishes ms as the call's media session, before RTP.
+func (c *call) setMediaSession(ms *media.MediaSession) {
+	c.media.do(func() {
+		v := *c.media.load()
+		v.sess = ms
+		c.media.publish(v)
+	})
+}
+
+// topPendingTx returns the latest pending transaction for method. Caller
+// holds c.mu.
+func (c *call) topPendingTx(method string) (pendingTransaction, bool) {
+	stack := c.pendingTx[method]
+	if len(stack) == 0 {
+		return pendingTransaction{}, false
+	}
+	return stack[len(stack)-1], true
+}
+
+// removePendingTx removes method's pending transaction tx. Caller holds
+// c.mu.
+func (c *call) removePendingTx(method string, tx sip.ServerTransaction) {
+	removeFirst(c.pendingTx, method, func(pt pendingTransaction) bool { return pt.tx == tx })
+}
+
+// removeFirst deletes the first element of m[k] that match reports, and the
+// key once its list is empty.
+func removeFirst[K comparable, V any](m map[K][]V, k K, match func(V) bool) {
+	list := m[k]
+	if i := slices.IndexFunc(list, match); i >= 0 {
+		list = slices.Delete(slices.Clone(list), i, i+1)
+	}
+	if len(list) == 0 {
+		delete(m, k)
+		return
+	}
+	m[k] = list
+}
+
+// inboundReq identifies a request by Call-ID and CSeq; dialog is the
+// endpoint dialog name a received one was attributed to.
+type inboundReq struct {
+	callID string
+	cseq   uint32
+	dialog string
+}
+
+// noteInbound records a received request in send order: by CSeq within a
+// dialog (RFC 3261 §12.2.1.1), since sipgo's per-request goroutines can
+// swap two sent back to back. Caller holds c.mu.
+func (c *call) noteInbound(method string, r inboundReq) {
+	if c.inboundOrder == nil {
+		c.inboundOrder = make(map[string][]inboundReq)
+	}
+	list := c.inboundOrder[method]
+	i := slices.IndexFunc(list, func(prev inboundReq) bool { return prev.callID == r.callID && prev.cseq > r.cseq })
+	if i < 0 {
+		i = len(list)
+	}
+	c.inboundOrder[method] = slices.Insert(list, i, r)
+}
+
+// inboundIn returns the method requests received on dialog, in send
+// order. Caller holds c.mu.
+func (c *call) inboundIn(method, dialog string) []inboundReq {
+	var out []inboundReq
+	for _, r := range c.inboundOrder[method] {
+		if r.dialog == dialog {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// pendingByOrdinal finds the pending transaction for the ordinal-th method
+// request received on dialog (1-based, see noteInbound). Caller holds c.mu.
+func (c *call) pendingByOrdinal(method, dialog string, ordinal int, out *pendingTransaction) bool {
+	list := c.inboundIn(method, dialog)
+	if ordinal < 1 || ordinal > len(list) {
+		return false
+	}
+	want := list[ordinal-1]
+	for _, pt := range c.pendingTx[method] {
+		if pt.req != nil && msgCallID(pt.req) == want.callID && cseqNo(pt.req) == want.cseq {
+			*out = pt
+			return true
+		}
+	}
+	return false
+}
+
+// observedCancel is a CANCEL OnCancel saw, by the endpoint dialog name its
+// INVITE was attributed to.
+type observedCancel struct {
+	req    *sip.Request
+	dialog string
+	used   bool
+}
+
+// takeCancel marks the oldest unmatched CANCEL on dialog as answered by a
+// scripted 200. Caller holds c.mu.
+func (c *call) takeCancel(dialog string) bool {
+	for i := range c.cancels {
+		if !c.cancels[i].used && c.cancels[i].dialog == dialog {
+			c.cancels[i].used = true
+			return true
+		}
+	}
+	return false
+}
+
+// addPendingInvite records a sent INVITE as cancellable. Overlapping
+// re-INVITEs each stay listed until their own final. Caller holds c.mu.
+func (c *call) addPendingInvite(ds *dialog.State, req *sip.Request) {
+	c.pendingInvites[ds] = append(c.pendingInvites[ds], req)
+}
+
+// dropPendingInvite removes ds's INVITE with this CSeq. Caller holds c.mu.
+func (c *call) dropPendingInvite(ds *dialog.State, cseq uint32) {
+	removeFirst(c.pendingInvites, ds, func(req *sip.Request) bool { return cseqNo(req) == cseq })
+}
+
+// latestPendingInvite returns ds's most recent INVITE still awaiting a
+// final, the one a CANCEL step targets. Caller holds c.mu.
+func (c *call) latestPendingInvite(ds *dialog.State) *sip.Request {
+	list := c.pendingInvites[ds]
+	if len(list) == 0 {
+		return nil
+	}
+	return list[len(list)-1]
+}
+
+// noteInviteFinal records the final to a sent INVITE. Caller holds c.mu.
+func (c *call) noteInviteFinal(callID string, cseq uint32) {
+	key := inboundReq{callID: callID, cseq: cseq}
+	if !c.ackedFinals[key] && !slices.Contains(c.unackedFinals, key) {
+		c.unackedFinals = append(c.unackedFinals, key)
+	}
+}
+
+// takeAckTarget returns the CSeq an ACK on callID acknowledges: the INVITE
+// whose final arrived last and is not yet ACKed, else fallback. Caller
+// holds c.mu.
+func (c *call) takeAckTarget(callID string, fallback uint32) uint32 {
+	for i := len(c.unackedFinals) - 1; i >= 0; i-- {
+		key := c.unackedFinals[i]
+		if key.callID != callID {
+			continue
+		}
+		c.unackedFinals = slices.Delete(c.unackedFinals, i, i+1)
+		if c.ackedFinals == nil {
+			c.ackedFinals = make(map[inboundReq]bool)
+		}
+		c.ackedFinals[key] = true
+		return key.cseq
+	}
+	return fallback
+}
+
+func (c *call) requestCopies(key RequestCopy) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.arrivals[key]
+}
+
+func (c *call) lastRequestCopy(sent bool) RequestCopy {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sent {
+		return c.lastSentReq
+	}
+	return c.lastReceivedReq
+}
+
+// copySettle is how long the far end gets to react to the last copy before
+// it is counted or audited: T1, the scale a retransmission race plays out on.
+const copySettle = 500 * time.Millisecond
+
+func (c *call) awaitRetransmits() error {
+	if retransmitHooks.enterAwait != nil {
+		retransmitHooks.enterAwait()
+	}
+	c.retransmits.Wait()
+	c.mu.Lock()
+	err, last := c.retransmitErr, c.lastCopyAt
+	c.mu.Unlock()
+	if wait := time.Until(last.Add(copySettle)); !last.IsZero() && wait > 0 {
+		time.Sleep(wait)
+	}
+	return err
+}
+
+// closeMedia closes the call's RTP and media sessions on the owner, which
+// then ends; a later media request is refused.
+func (c *call) closeMedia() {
+	c.media.stop(func() {
+		c.media.pending = nil
+		v := c.media.load()
+		// RTP first: it stops the RTCP monitor goroutines.
+		if v.rtp != nil {
+			_ = v.rtp.Close()
+		}
+		// Then the media session, which closes the RTP/RTCP sockets.
+		if v.sess != nil {
+			_ = v.sess.Close()
+		}
+	})
 }

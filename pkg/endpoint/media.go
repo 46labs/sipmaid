@@ -14,11 +14,11 @@ import (
 	"github.com/pion/rtp"
 )
 
-// playWAVToRTP reads a WAV file, encodes PCM16 to G.711 (payloadType 0 for
-// ulaw, 8 for alaw), and sends the encoded audio as RTP packets paced at
-// 20ms intervals. It blocks until the file is fully played or the context
-// is cancelled.
-func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWriter, payloadType uint8) error {
+// playWAVFollowing plays a WAV file as G.711 RTP paced at 20ms until done
+// or cancelled. current is read per frame, so a codec change mid-file
+// moves the next frame to the new writer and codec.
+func playWAVFollowing(ctx context.Context, wavPath string, current func() (*media.RTPPacketWriter, uint8)) error {
+	writer, payloadType := current()
 	f, err := os.Open(wavPath)
 	if err != nil {
 		return fmt.Errorf("open wav file: %w", err)
@@ -54,6 +54,15 @@ func playWAVToRTP(ctx context.Context, wavPath string, writer *media.RTPPacketWr
 
 		n, readErr := wavReader.Read(buf)
 		bytes += n
+		if w, pt := current(); w != writer || pt != payloadType {
+			if pt != media.CodecAudioUlaw.PayloadType && pt != media.CodecAudioAlaw.PayloadType {
+				return fmt.Errorf("codec changed mid-playback to payload type %d, which is not G.711", pt)
+			}
+			if encoder, err = audio.NewPCMEncoderWriter(pt, w); err != nil {
+				return fmt.Errorf("create PCM encoder: %w", err)
+			}
+			writer, payloadType = w, pt
+		}
 		if n > 0 {
 			if _, err := encoder.Write(buf[:n]); err != nil {
 				return fmt.Errorf("encode/write RTP: %w", err)

@@ -14,15 +14,15 @@ func TestOpenCall_MediaGating(t *testing.T) {
 	d := NewDiago("t")
 	d.mediaIP = net.ParseIP("127.0.0.1") // Start normally sets this; set directly for the unit test.
 
-	if s := d.OpenCall("default", false); s.c.mediaSess != nil {
+	if s := d.OpenCall("default", false); s.c.mediaSession() != nil {
 		t.Error("withMedia=false must not bind a per-call media session")
 	}
 
 	s := d.OpenCall("default", true)
-	if s.c.mediaSess == nil {
+	if s.c.mediaSession() == nil {
 		t.Fatal("withMedia=true must bind a per-call media session")
 	}
-	_ = s.c.mediaSess.Close()
+	_ = s.c.mediaSession().Close()
 }
 
 func TestCallRegistry_RegisterResolveRemove(t *testing.T) {

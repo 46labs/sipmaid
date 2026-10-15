@@ -4,8 +4,8 @@ import "testing"
 
 func TestParseUDPErrors(t *testing.T) {
 	tests := []struct {
-		name           string
-		header, values string
+		name            string
+		header, values  string
 		wantIn, wantRcv int
 	}{
 		{
