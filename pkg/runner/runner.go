@@ -1326,20 +1326,6 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 	if key == "onset" {
 		return r.evaluateOnset(participant, expected, step)
 	}
-	if key == "rtp_continuous" {
-		targets := []string{participant}
-		if participant == "both" {
-			targets = r.propertyTargets(step)
-		}
-		res := assertpkg.Result{Rule: rule, Error: "no controlled participant in scope"}
-		for _, p := range targets {
-			if res = mediapkg.EvaluateContinuity(expected, r.contWindow[p]); !res.Passed {
-				res.Error = p + ": " + res.Error
-				return res
-			}
-		}
-		return res
-	}
 	if participant == "both" {
 		targets := r.propertyTargets(step)
 		if len(targets) == 0 {
@@ -1384,6 +1370,9 @@ func (r *Runner) evaluateOnset(participant, bound string, step types.Step) asser
 // evaluateMediaPropertyForEndpoint checks a single endpoint's SDP/media state.
 func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected string) assertpkg.Result {
 	rule := types.AssertRule{Domain: types.AssertMedia, Subject: key, Operator: types.AssertEquals, Value: expected}
+	if key == "rtp_continuous" {
+		return mediapkg.EvaluateContinuity(expected, r.contWindow[participant])
+	}
 
 	ep, ok := r.endpoints[participant]
 	if !ok {

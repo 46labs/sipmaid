@@ -50,7 +50,7 @@ import (
 //   this with a fully integrated single-stream CN. The plan
 //   documents this as a known limitation.
 //
-// CN tick interval: 100 ms (sampleRateTS = 800 at 8 kHz).
+// CN tick interval: 100 ms.
 
 const (
 	cnPayloadType  = 13 // RFC 3389

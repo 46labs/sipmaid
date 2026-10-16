@@ -368,7 +368,6 @@ func (c *call) requestCopies(key RequestCopy) int {
 	return c.arrivals[key]
 }
 
-// rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
 // resumeClock runs the writer's RTP clock through the pause since the
 // call's last send (RFC 3550 §5.1), and marks this send's end when the
 // returned func runs. Caller holds sendMu.
@@ -393,6 +392,7 @@ func (c *call) srtpCounts() mediapkg.SRTPCounts {
 	return c.wire.srtpCounts()
 }
 
+// rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
 func (c *call) rtcpOnRTPPort() int64 {
 	if c == nil || c.wire == nil {
 		return 0
