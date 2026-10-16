@@ -1685,7 +1685,7 @@ func TestRTPContinuousRules(t *testing.T) {
 	step := func(ma types.MediaAssertRule) types.Step {
 		return types.Step{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{ma}}}
 	}
-	unscoped := types.Step{Type: types.StepTypeMedia, Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{{Participant: "both", Checks: []string{"rtp_continuous"}}}}}
+	unscoped := types.Step{Type: types.StepTypeMedia, Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{{Participant: "both", Properties: map[string]string{"rtp_continuous": "200ms"}}}}}
 	check := func(who string) types.MediaAssertRule {
 		return types.MediaAssertRule{Participant: who, Checks: []string{"rtp_continuous"}}
 	}
@@ -1712,7 +1712,7 @@ func TestRTPContinuousRules(t *testing.T) {
 	for _, e := range Validate(&types.TestDefinition{Participants: parts, Steps: []types.Step{unscoped}}) {
 		rules = append(rules, e.Rule)
 	}
-	assert.Contains(t, rules, "media_rtp_continuous", "unscoped both resolves to the webrtc participant too")
+	assert.Contains(t, rules, "media_rtp_continuous", "an unscoped property resolves to every controlled participant, the webrtc one too")
 	for _, tt := range tests {
 		td := &types.TestDefinition{Participants: parts, Steps: []types.Step{step(tt.ma)}}
 		if tt.bench {
@@ -1727,5 +1727,19 @@ func TestRTPContinuousRules(t *testing.T) {
 		} else {
 			assert.NotContains(t, rules, "media_rtp_continuous", tt.name)
 		}
+	}
+}
+
+// TestRTPContinuousActiveDialog: an unscoped check resolves to the active
+// dialog's participants, as the runner does, so a webrtc endpoint outside
+// it is not judged.
+func TestRTPContinuousActiveDialog(t *testing.T) {
+	parts := []types.Participant{{Name: "UAC"}, {Name: "WEB", Media: "webrtc"}, {Name: "DUT", Type: types.ParticipantTypeDUT}}
+	steps := []types.Step{
+		{Type: types.StepTypeSend, From: "UAC", To: "DUT", Method: "INVITE", Dialog: "call"},
+		{Type: types.StepTypeMedia, Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{{Participant: "both", Checks: []string{"rtp_continuous"}}}}},
+	}
+	for _, e := range Validate(&types.TestDefinition{Participants: parts, Steps: steps}) {
+		assert.NotEqual(t, "media_rtp_continuous", e.Rule, e.Message)
 	}
 }

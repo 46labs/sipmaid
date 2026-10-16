@@ -629,13 +629,10 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					if d, err := time.ParseDuration(bound); ok && (err != nil || d <= 0) {
 						add("needs a positive duration, got %q", bound)
 					}
-					legs := []string{mar.Participant}
-					switch {
-					case mar.Participant != "both":
-					case step.From != "" || step.To != "":
-						legs = []string{step.From, step.To}
-					default: // unscoped: it resolves among the controlled participants
-						legs = nil
+					// As the runner resolves it: a property with no scope falls
+					// back to every controlled participant.
+					legs := checkTargets(td, i, mar.Participant)
+					if len(legs) == 0 && ok && step.From == "" && step.To == "" {
 						for _, p := range td.Participants {
 							if p.IsControlled() {
 								legs = append(legs, p.Name)
