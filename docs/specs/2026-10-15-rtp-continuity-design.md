@@ -86,7 +86,10 @@ stream unchanged (rtpengine) passes that on, and an assertion on the far
 leg fails for sipmaid's fault. Each send (playback, DTMF) now advances the
 writer's clock by the time since the call's last send ended
 (`resumeClock`). The first packet leaves one or two ticks after that, so a
-resume is about 20ms ahead, inside sender jitter.
+resume is about 20ms ahead, inside sender jitter. Comfort noise, its own
+SSRC, stamped each packet at its tick and then waited out a playback on the
+send lock; it now reads its clock from wall time once it holds the lock
+(`dut-comfort-noise` failed at 1.9s of transit before).
 
 ## Phases
 
