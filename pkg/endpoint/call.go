@@ -367,6 +367,13 @@ func (c *call) requestCopies(key RequestCopy) int {
 }
 
 // rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
+func (c *call) takeContinuity() (mediapkg.ContinuityWindow, bool) {
+	if c == nil {
+		return mediapkg.ContinuityWindow{}, false
+	}
+	return c.wire.takeContinuity()
+}
+
 func (c *call) srtpCounts() mediapkg.SRTPCounts {
 	if c == nil {
 		return mediapkg.SRTPCounts{}

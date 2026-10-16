@@ -91,6 +91,7 @@ type Diago struct {
 	cfg  types.Participant
 
 	logHeaders atomic.Bool // LogHeaders
+	trackRTP   atomic.Bool // TrackRTP
 
 	// Inbound TLS config used by the SIP server (UAS-role handshakes).
 	inboundTLSConfig *tls.Config
@@ -317,6 +318,14 @@ func (d *Diago) CommittedCodecs() []mediapkg.CodecPT { return d.currentCall.comm
 func (d *Diago) RTCPOnRTPPort() int64 { return d.currentCall.rtcpOnRTPPort() }
 
 func (d *Diago) SRTPCounts() mediapkg.SRTPCounts { return d.currentCall.srtpCounts() }
+
+func (d *Diago) TakeContinuity() (mediapkg.ContinuityWindow, bool) {
+	return d.currentCall.takeContinuity()
+}
+
+// TrackRTP runs calls on sipmaid's transport, tracking the RTP they receive
+// for rtp_continuous. Set before Start.
+func (d *Diago) TrackRTP(on bool) { d.trackRTP.Store(on) }
 
 // LastRequestURI returns the Request-URI of the last request this endpoint
 // sent (sent=true) or received on the current call.
@@ -5986,7 +5995,7 @@ func (d *Diago) newPlainMediaSession() (*media.MediaSession, *rtpTransport, erro
 	if d.cfg.SRTP == "sdes" {
 		profile = srtp.ProtectionProfile(srtpAlgFromString(d.sdesSuite()))
 	}
-	cfg := transportConfig{mux: d.cfg.RTCPMux, silent: strings.EqualFold(d.cfg.RTCP, "off"), profile: profile}
+	cfg := transportConfig{mux: d.cfg.RTCPMux, silent: strings.EqualFold(d.cfg.RTCP, "off"), track: d.trackRTP.Load(), profile: profile}
 	if cfg == (transportConfig{}) {
 		ms, err := media.NewMediaSession(d.mediaIP, 0)
 		return ms, nil, err

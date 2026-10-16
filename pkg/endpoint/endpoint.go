@@ -58,6 +58,13 @@ type SRTPReporter interface {
 	SRTPCounts() mediapkg.SRTPCounts
 }
 
+// ContinuityReporter is implemented by endpoints that track the RTP they
+// receive for rtp_continuous: TakeContinuity returns the window since the
+// last take, false when the call is not tracked.
+type ContinuityReporter interface {
+	TakeContinuity() (mediapkg.ContinuityWindow, bool)
+}
+
 // RTCPMuxReporter is implemented by endpoints that count the RTCP packets
 // that arrived on the call's RTP port (`rtcp_mux=true`, RFC 5761).
 type RTCPMuxReporter interface {
