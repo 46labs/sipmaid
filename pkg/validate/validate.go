@@ -3,6 +3,7 @@
 package validate
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -53,7 +54,7 @@ var validMediaProperties = map[string]bool{
 var validMediaChecks = map[string]bool{
 	"ssrc_stable": true, "ssrc_nonzero": true, "bidirectional": true,
 	"no_clipping": true, "cn_present": true, "rtcp_present": true,
-	"rtp_continuous": true,
+	"rtp_continuous": true, "ssrc_constant": true,
 	"rtcp_generated": true, "rtcp_passthrough": true, "rtcp_terminated": true,
 	"rtcp_absent":     true,
 	"rtcp_sr_present": true, "rtcp_rr_present": true,
@@ -89,6 +90,12 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkPatterns(td)...)
 	errs = append(errs, checkBenchmark(td)...)
 	errs = append(errs, checkSetupParams(td)...)
+	switch {
+	case td.SessionRefresh != "" && td.SessionRefresh != "answer":
+		errs = append(errs, Error{Rule: "session_refresh", Message: fmt.Sprintf("@session.refresh %q: the only mode is answer", td.SessionRefresh)})
+	case td.SessionRefresh != "" && td.Benchmark != nil:
+		errs = append(errs, Error{Rule: "session_refresh", Message: "@session.refresh is not supported in a benchmark"})
+	}
 	errs = append(errs, checkSteps(td, participantSet, transportByName)...)
 
 	return errs
@@ -115,6 +122,7 @@ func isTLSTransport(transport string) bool {
 func Participants(td *types.TestDefinition) []Error {
 	errs := append(checkTransports(td), checkMediaNeeds(td)...)
 	errs = append(errs, checkSRTPRekey(td)...)
+	errs = append(errs, checkTrackedWebRTC(td)...)
 	for i := range td.Participants {
 		p := &td.Participants[i]
 		for _, s := range p.Settings() {
@@ -197,6 +205,12 @@ func checkTransports(td *types.TestDefinition) []Error {
 			errs = append(errs, Error{Rule: "participant_rtcp", Message: fmt.Sprintf("participant %q: unknown rtcp %q (off)", p.Name, p.RTCP)})
 		case p.RTCPMux || strings.EqualFold(p.Media, "webrtc"):
 			errs = append(errs, Error{Rule: "participant_rtcp", Message: fmt.Sprintf("participant %q: rtcp=off sends no RTCP; it cannot be multiplexed (rtcp_mux, media=webrtc)", p.Name)})
+		}
+		if sendCN := p.SendCN || td.MediaDefaults != nil && td.MediaDefaults.SendCN; sendCN && p.IsControlled() && !p.CN {
+			errs = append(errs, Error{
+				Rule:    "send_cn_requires_cn",
+				Message: fmt.Sprintf("participant %q: @media.send_cn sends CN only when negotiated; add cn=true", p.Name),
+			})
 		}
 		if p.RTCPMux && strings.EqualFold(p.Media, "webrtc") {
 			errs = append(errs, Error{
@@ -624,24 +638,18 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 						}
 					}
 				}
-				if bound, ok := mar.Properties["rtp_continuous"]; ok || slices.Contains(mar.Checks, "rtp_continuous") {
+				for _, tracked := range []string{"rtp_continuous", "ssrc_constant"} {
+					bound, ok := mar.Properties[tracked]
+					if !ok && !slices.Contains(mar.Checks, tracked) {
+						continue
+					}
 					add := func(format string, a ...any) {
-						errs = append(errs, Error{Line: lineHint, Rule: "media_rtp_continuous", Message: fmt.Sprintf("step %d: rtp_continuous: ", i) + fmt.Sprintf(format, a...)})
+						errs = append(errs, Error{Line: lineHint, Rule: "media_" + tracked, Message: fmt.Sprintf("step %d: %s: ", i, tracked) + fmt.Sprintf(format, a...)})
 					}
 					if d, err := time.ParseDuration(bound); ok && (err != nil || d <= 0) {
 						add("needs a positive duration, got %q", bound)
 					}
-					// As the runner resolves it: a property with no scope falls
-					// back to every controlled participant.
-					legs := checkTargets(td, i, mar.Participant)
-					if len(legs) == 0 && ok && step.From == "" && step.To == "" {
-						for _, p := range td.Participants {
-							if p.IsControlled() {
-								legs = append(legs, p.Name)
-							}
-						}
-					}
-					for _, leg := range legs {
+					for _, leg := range trackedLegs(td, i, mar, ok) {
 						p, known := byName[leg]
 						switch {
 						case !known:
@@ -651,6 +659,8 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 							}
 						case strings.EqualFold(p.Media, "webrtc"):
 							add("%q has media=webrtc, whose RTP sipmaid's transport does not carry", leg)
+						case tracked == "ssrc_constant" && len(inviteDialogs(td, leg)) > 1:
+							add("%q has INVITEs on dialogs %v; it keeps one media stream for all of them", leg, inviteDialogs(td, leg))
 						}
 					}
 					if td.Benchmark != nil {
@@ -840,6 +850,62 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 		}
 	}
 
+	return errs
+}
+
+// inviteDialogs is each dialog an INVITE to or from participant names;
+// steps before any @dialog run in the implicit "default".
+func inviteDialogs(td *types.TestDefinition, participant string) []string {
+	var out []string
+	for _, s := range td.Steps {
+		name := cmp.Or(s.Dialog, "default")
+		if s.Type == types.StepTypeSend && s.Method == "INVITE" && (s.From == participant || s.To == participant) && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// trackedLegs is the legs a media step's rtp_continuous or ssrc_constant
+// reads, as the runner resolves them: a property (prop) with no scope falls
+// back to every controlled participant.
+func trackedLegs(td *types.TestDefinition, i int, mar types.MediaAssertRule, prop bool) []string {
+	step := td.Steps[i]
+	legs := checkTargets(td, i, mar.Participant)
+	if len(legs) == 0 && prop && step.From == "" && step.To == "" {
+		for _, p := range td.Participants {
+			if p.IsControlled() {
+				legs = append(legs, p.Name)
+			}
+		}
+	}
+	return legs
+}
+
+// checkTrackedWebRTC rejects rtp_continuous and ssrc_constant on a leg
+// whose media setup resolved to webrtc; checkSteps covers a literal one.
+func checkTrackedWebRTC(td *types.TestDefinition) []Error {
+	var errs []Error
+	for i, step := range td.Steps {
+		if step.Media == nil {
+			continue
+		}
+		for _, mar := range step.Media.Assertions {
+			for _, tracked := range []string{"rtp_continuous", "ssrc_constant"} {
+				_, prop := mar.Properties[tracked]
+				if !prop && !slices.Contains(mar.Checks, tracked) {
+					continue
+				}
+				for _, leg := range trackedLegs(td, i, mar, prop) {
+					for _, p := range td.Participants {
+						if p.Name == leg && strings.EqualFold(p.Media, "webrtc") {
+							errs = append(errs, Error{Rule: "media_" + tracked, Message: fmt.Sprintf("step %d: %s: %q has media=webrtc, whose RTP sipmaid's transport does not carry", i, tracked, leg)})
+						}
+					}
+				}
+			}
+		}
+	}
 	return errs
 }
 

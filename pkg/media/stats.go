@@ -124,6 +124,10 @@ type Stats struct {
 	// Continuity is the rtp_continuous window this step took; nil when the
 	// call is not tracked.
 	Continuity *ContinuityWindow
+
+	// Sources is every SSRC the call received from its start, with packet
+	// counts, for ssrc_constant; nil when the call is not tracked.
+	Sources []SSRCCount
 }
 
 // SRTPCounts are inbound RTP and RTCP datagrams by whether they

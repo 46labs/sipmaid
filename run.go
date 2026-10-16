@@ -481,7 +481,8 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 				ep := endpoint.NewDiago(p.Name)
 				// Before Start: a message can arrive as soon as it listens.
 				ep.LogHeaders(len(td.Every) > 0)
-				ep.TrackRTP(td.AssertsMedia("rtp_continuous"))
+				ep.TrackRTP(td.AssertsMedia("rtp_continuous") || td.AssertsMedia("ssrc_constant"))
+				ep.AnswerRefreshes(td.SessionRefresh == "answer")
 				endpoints[p.Name] = ep
 			}
 		}
@@ -697,6 +698,9 @@ func convertResult(r runner.Result, td *types.TestDefinition) report.FunctionalR
 			Dialog:    a.Dialog,
 			Result:    a.Result,
 		})
+	}
+	for _, rf := range r.Refreshes {
+		fr.Refreshes = append(fr.Refreshes, report.Refresh{Participant: rf.Participant, Method: rf.Method, CSeq: rf.CSeq, At: rf.At})
 	}
 	for _, name := range r.Dialogs {
 		if trans, ok := r.DialogTransitions[name]; ok {

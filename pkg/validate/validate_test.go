@@ -1769,3 +1769,127 @@ func TestRTPContinuousActiveDialog(t *testing.T) {
 		assert.NotEqual(t, "media_rtp_continuous", e.Rule, e.Message)
 	}
 }
+
+func TestSendCNRequiresCN(t *testing.T) {
+	tests := []struct {
+		name string
+		cn   bool
+		want bool
+	}{
+		{name: "send_cn without cn=true", want: true},
+		{name: "send_cn with cn=true", cn: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{
+				Participants:  []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "udp", CN: tt.cn}},
+				MediaDefaults: &types.MediaDefaults{SendCN: true},
+			}
+			got := false
+			for _, e := range Validate(td) {
+				if e.Rule == "send_cn_requires_cn" {
+					got = true
+				}
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestSSRCConstantRules: ssrc_constant reads sipmaid's transport, as
+// rtp_continuous does, so the same legs and runs are refused.
+func TestSSRCConstantRules(t *testing.T) {
+	parts := []types.Participant{{Name: "UAC"}, {Name: "WEB", Media: "webrtc"}, {Name: "DUT", Type: types.ParticipantTypeDUT}}
+	tests := []struct {
+		name  string
+		who   string
+		bench bool
+		want  bool
+	}{
+		{"controlled participant", "UAC", false, false},
+		{"both skips the DUT leg", "both", false, false},
+		{"on the DUT", "DUT", false, true},
+		{"on media=webrtc", "WEB", false, true},
+		{"in a benchmark", "UAC", true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ma := types.MediaAssertRule{Participant: tt.who, Checks: []string{"ssrc_constant"}}
+			td := &types.TestDefinition{Participants: parts, Steps: []types.Step{
+				{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{ma}}},
+			}}
+			if tt.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			assert.Equal(t, tt.want, slices.Contains(rules, "media_ssrc_constant"), "rules: %v", rules)
+			assert.NotContains(t, rules, "media_assert_check")
+		})
+	}
+	// A participant on two INVITE dialogs has one media stream for both.
+	two := &types.TestDefinition{Participants: parts, Steps: []types.Step{
+		{Type: types.StepTypeSend, From: "UAC", To: "DUT", Method: "INVITE", Dialog: "a"},
+		{Type: types.StepTypeSend, From: "UAC", To: "DUT", Method: "INVITE", Dialog: "b"},
+		{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{{Participant: "UAC", Checks: []string{"ssrc_constant"}}}}},
+	}}
+	var rules []string
+	for _, e := range Validate(two) {
+		rules = append(rules, e.Rule)
+	}
+	assert.Contains(t, rules, "media_ssrc_constant")
+
+	// Steps before any @dialog run in "default": naming it later is one dialog.
+	same := &types.TestDefinition{Participants: parts, Steps: []types.Step{
+		{Type: types.StepTypeSend, From: "UAC", To: "DUT", Method: "INVITE"},
+		{Type: types.StepTypeSend, From: "UAC", To: "DUT", Method: "INVITE", Dialog: "default"},
+		{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{{Participant: "UAC", Checks: []string{"ssrc_constant"}}}}},
+	}}
+	for _, e := range Validate(same) {
+		assert.NotEqual(t, "media_ssrc_constant", e.Rule, e.Message)
+	}
+}
+
+// TestTrackedMediaAfterSetup: a media mode setup resolves to webrtc is
+// refused by the post-setup pass, for both transport-read checks.
+func TestTrackedMediaAfterSetup(t *testing.T) {
+	for _, check := range []string{"rtp_continuous", "ssrc_constant"} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Media: "webrtc"}, {Name: "DUT", Type: types.ParticipantTypeDUT}},
+			Steps:        []types.Step{{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{{Participant: "UAC", Checks: []string{check}}}}}},
+		}
+		var rules []string
+		for _, e := range Participants(td) {
+			rules = append(rules, e.Rule)
+		}
+		assert.Contains(t, rules, "media_"+check)
+	}
+}
+
+func TestSessionRefreshRules(t *testing.T) {
+	tests := []struct {
+		name  string
+		mode  string
+		bench bool
+		want  bool
+	}{
+		{"answer", "answer", false, false},
+		{"unknown mode", "refresh", false, true},
+		{"in a benchmark", "answer", true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{SessionRefresh: tt.mode}
+			if tt.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			var rules []string
+			for _, e := range Validate(td) {
+				rules = append(rules, e.Rule)
+			}
+			assert.Equal(t, tt.want, slices.Contains(rules, "session_refresh"), "rules: %v", rules)
+		})
+	}
+}

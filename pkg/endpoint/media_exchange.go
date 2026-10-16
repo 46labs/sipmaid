@@ -33,9 +33,11 @@ type exchange struct {
 	remoteOffer bool
 	// kept: no fork; the exchange keeps the running session and its key and
 	// settles direction only (key_continuity.go). offeredDir is the
-	// direction this side offered, answerDir the one it answered.
+	// direction this side offered, answerDir the one it answered; offeredCN
+	// and answerCN the CN type of each, -1 for none.
 	kept                  bool
 	offeredDir, answerDir string
+	offeredCN, answerCN   int
 	// forkRender is the fork's last LocalSDP, the key it encrypts with, which
 	// becomes the call's active description when media switches to it.
 	forkRender []byte
@@ -111,7 +113,7 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 	}
 	if fork != nil {
 		edit := func(b []byte) []byte {
-			b = d.withRTCPMux(d.advertiseSDPOrigin(b), SDPRoleOffer, nil)
+			b = d.localEdits(b, SDPRoleOffer, nil)
 			if step.SDP != nil {
 				b = applySDP(b, step.SDP)
 			}
@@ -119,7 +121,8 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 		}
 		wire := edit(body)
 		fork.Codecs = offeredCodecs(fork.Codecs, wire)
-		again := d.withRTCPMux(d.advertiseSDPOrigin(fork.LocalSDP()), SDPRoleOffer, nil)
+		// The step's codec filter may have dropped CN from the wire.
+		again := setCN(d.localEdits(fork.LocalSDP(), SDPRoleOffer, nil), sdpCNPT(wire))
 		if fork.SecureRTP != 0 {
 			// Each render keys anew: the last one is what the fork encrypts
 			// with, so it is the one sent.
@@ -152,7 +155,7 @@ func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir d
 		audio, _, _ := sdp.AudioOnly(offer)
 		if d.keptKey(c, c.media.load()) && peerContinues(audio, c.media.committed, c.media.active, sendingCodec(c.media.load().sess), d.cfg.RTCPMux, false) &&
 			within(c.media.replyDir(sdpDirection(audio)), c.media.sessionDir()) {
-			c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, offer: offer, remoteOffer: true, kept: true}
+			c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, offer: offer, remoteOffer: true, kept: true, answerCN: sdpCNPT(c.media.active)}
 			return
 		}
 		fork := d.startFork(c, cseq)
@@ -253,7 +256,9 @@ func (d *Diago) commitOnAnswer(c *call, ds *dialog.State, cseq uint32, dir dialo
 		}
 		if x.kept {
 			c.media.pending = nil
-			committed = d.settleKept(c, cseq, x.offeredDir, audio)
+			if committed = d.settleKept(c, cseq, x.offeredDir, audio); committed {
+				c.media.active = setCN(c.media.active, x.offeredCN)
+			}
 			return
 		}
 		if err := remoteSDP(x.fork, audio); err != nil {
@@ -282,6 +287,7 @@ func (d *Diago) commitAnswerSent(c *call, ds *dialog.State, cseq uint32, dir dia
 			c.media.pending = nil
 			audio, _, _ := sdp.AudioOnly(x.offer)
 			if x.kept {
+				c.media.active = setCN(c.media.active, x.answerCN)
 				c.media.committed = audio
 				c.wire.negotiate(selectedCrypto(audio, c.media.active))
 				c.media.load().path.muted.Store(!sends(x.answerDir))

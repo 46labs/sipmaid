@@ -65,6 +65,13 @@ type ContinuityReporter interface {
 	TakeContinuity() (mediapkg.ContinuityWindow, bool)
 }
 
+// SSRCReporter is implemented by endpoints that track the RTP they receive:
+// SSRCSources is every SSRC the call received from its start, false when
+// the call is not tracked (ssrc_constant).
+type SSRCReporter interface {
+	SSRCSources() ([]mediapkg.SSRCCount, bool)
+}
+
 // RTCPMuxReporter is implemented by endpoints that count the RTCP packets
 // that arrived on the call's RTP port (`rtcp_mux=true`, RFC 5761).
 type RTCPMuxReporter interface {

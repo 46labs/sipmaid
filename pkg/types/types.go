@@ -72,6 +72,12 @@ type TestDefinition struct {
 	// under the test results directory and records SIP, RTP, and RTCP
 	// traffic for post-test debugging.
 	CaptureDisabled bool
+
+	// SessionRefresh is `%% @session.refresh answer`: controlled endpoints
+	// answer an in-dialog session refresh (a re-INVITE repeating the
+	// committed description, or a bodyless UPDATE) with a 200 OK no step
+	// scripts.
+	SessionRefresh string
 }
 
 // Participant represents a SIP endpoint or device under test in a scenario.
@@ -130,6 +136,10 @@ type Participant struct {
 	// RTCPMux, `rtcp_mux=true`, offers a=rtcp-mux on a plain RTP call and
 	// sends RTCP on the RTP port once the peer agrees (RFC 5761).
 	RTCPMux bool
+
+	// CN, `cn=true`, offers RFC 3389 comfort noise (PT 13) and accepts it
+	// in an answer when the offer carries it. Required by @media.send_cn.
+	CN bool
 
 	// RTCP, `rtcp=off`, sends no RTCP: a trunk that omits it (cert 11367).
 	RTCP string
@@ -369,6 +379,10 @@ type Step struct {
 	// Defaults to false — the legality gates remain hard for normal
 	// scenarios so authors don't silently ship illegal traffic.
 	AllowIllegal bool
+
+	// Auto marks a response sipmaid sends without a scenario step (a
+	// session refresh answer). Set by the endpoint, never parsed.
+	Auto bool
 
 	// Retransmit is how many byte-exact copies of this request the sender
 	// writes after it, RetransmitDelay before each (`@retransmit count=N

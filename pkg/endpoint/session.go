@@ -40,6 +40,8 @@ var _ RTCPMuxReporter = (*Session)(nil)
 var _ SRTPReporter = (*Session)(nil)
 var _ ContinuityReporter = (*Session)(nil)
 var _ ContinuityReporter = (*Diago)(nil)
+var _ SSRCReporter = (*Session)(nil)
+var _ SSRCReporter = (*Diago)(nil)
 var _ SRTPReporter = (*Diago)(nil)
 var _ RTCPMuxReporter = (*Diago)(nil)
 var _ RequestURIReporter = (*Diago)(nil)
@@ -181,6 +183,9 @@ func (s *Session) RTCPOnRTPPort() int64 { return s.c.rtcpOnRTPPort() }
 func (s *Session) SRTPCounts() mediapkg.SRTPCounts { return s.c.srtpCounts() }
 
 func (s *Session) TakeContinuity() (mediapkg.ContinuityWindow, bool) { return s.c.takeContinuity() }
+
+// SSRCSources returns every SSRC this session's call received.
+func (s *Session) SSRCSources() ([]mediapkg.SSRCCount, bool) { return s.c.ssrcSources() }
 
 // LastRequestURI returns the Request-URI of the last request this session's
 // call sent (sent=true) or received.

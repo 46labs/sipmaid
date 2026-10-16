@@ -40,7 +40,18 @@ type Result struct {
 	Assertions        []AssertResult
 	Dialogs           []string          // dialog names in declaration order
 	DialogTransitions map[string]string // dialog name -> "init -> dialing -> answered -> ..."
+	Refreshes         []Refresh         // session refreshes answered without a step
 	Error             error
+}
+
+// Refresh is a session refresh a participant answered without a step
+// (@session.refresh answer).
+type Refresh struct {
+	Participant string
+	Method      string
+	CSeq        uint32
+	At          time.Time
+	Err         error // the 200 did not go out
 }
 
 // AssertResult pairs a step-level assertion with its dialog context.
@@ -78,6 +89,9 @@ type Runner struct {
 	// contWindow is each participant's rtp_continuous window, taken at the
 	// end of a media step that asserts it.
 	contWindow map[string]*mediapkg.ContinuityWindow
+	// sources is each participant's ssrc_constant snapshot, taken at the
+	// end of the step that asserts it; nil when its call is not tracked.
+	sources map[string][]mediapkg.SSRCCount
 
 	// cseqPending tracks unfinalized requests per (active dialog,
 	// sender → receiver) so each response step can infer the request it
@@ -193,6 +207,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 			for _, name := range participants {
 				c := mediapkg.New(name)
 				if ep, ok := r.endpoints[name]; ok {
+					c.SetCNTypes(cnTypes(ep)...)
 					ep.SetRTPObserver(c)
 					ep.SetRTCPHandlers(c.OnRTCPRead, c.OnRTCPWrite)
 				}
@@ -418,6 +433,15 @@ func (r *Runner) Run(ctx context.Context) Result {
 		}
 	}
 
+	// Refresh answers still in flight finish before cleanup's BYEs.
+	result.Refreshes = r.refreshes()
+	for _, rf := range result.Refreshes {
+		if rf.Err != nil {
+			result.Passed = false
+			result.Error = errors.Join(result.Error, fmt.Errorf("%s: answering %s refresh CSeq %d: %w", rf.Participant, rf.Method, rf.CSeq, rf.Err))
+		}
+	}
+
 	// Before cleanup: its BYEs are not the scenario's messages.
 	for _, ar := range r.evaluateEvery() {
 		result.Assertions = append(result.Assertions, ar)
@@ -541,8 +565,8 @@ func (r *Runner) auditMessages() error {
 		if log == nil {
 			continue // mock endpoints don't track messages
 		}
-		// Retransmissions are not steps.
-		log = slices.DeleteFunc(log, func(m endpoint.LoggedMessage) bool { return m.Retransmit })
+		// Retransmissions and auto-answered refreshes are not steps.
+		log = slices.DeleteFunc(log, func(m endpoint.LoggedMessage) bool { return m.Retransmit || m.Auto })
 		exp := expected[name]
 		if len(log) != exp {
 			var details []string
@@ -553,6 +577,9 @@ func (r *Runner) auditMessages() error {
 						desc += msg.Method
 					} else {
 						desc += fmt.Sprintf("%d", msg.Status)
+					}
+					if msg.CSeq != "" {
+						desc += " (CSeq " + msg.CSeq + ")"
 					}
 					details = append(details, desc)
 				}
@@ -1927,18 +1954,63 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 	}
 	stats.SRTP = r.srtpWindow[participant]
 	stats.Continuity = r.contWindow[participant]
+	stats.Sources = r.sources[participant]
 	return stats
 }
 
-// takeContinuity takes the rtp_continuous window of each participant the
-// step asserts it on: the RTP received since its previous take.
+// cnTypes are the payload types ep committed for CN.
+func cnTypes(ep endpoint.Endpoint) []uint8 {
+	rep, ok := ep.(endpoint.CommittedCodecReporter)
+	if !ok {
+		return nil
+	}
+	var pts []uint8
+	for _, c := range rep.CommittedCodecs() {
+		if strings.EqualFold(c.Name, "CN") {
+			pts = append(pts, c.PayloadType)
+		}
+	}
+	return pts
+}
+
+// takeContinuity takes, for each participant the step asserts it on, the
+// rtp_continuous window (the RTP received since its previous take) and the
+// ssrc_constant snapshot (every SSRC the call received so far).
 func (r *Runner) takeContinuity(step types.Step) {
-	taken := map[string]bool{} // once per step, however many assertions read it
+	for _, name := range r.trackedTargets(step, "rtp_continuous") {
+		if r.contWindow == nil {
+			r.contWindow = map[string]*mediapkg.ContinuityWindow{}
+		}
+		var w *mediapkg.ContinuityWindow
+		if rep, ok := r.endpoints[name].(endpoint.ContinuityReporter); ok {
+			if got, tracked := rep.TakeContinuity(); tracked {
+				w = &got
+			}
+		}
+		r.contWindow[name] = w
+	}
+	for _, name := range r.trackedTargets(step, "ssrc_constant") {
+		if r.sources == nil {
+			r.sources = map[string][]mediapkg.SSRCCount{}
+		}
+		var got []mediapkg.SSRCCount
+		if rep, ok := r.endpoints[name].(endpoint.SSRCReporter); ok {
+			if sources, tracked := rep.SSRCSources(); tracked {
+				got = append([]mediapkg.SSRCCount{}, sources...)
+			}
+		}
+		r.sources[name] = got
+	}
+}
+
+// trackedTargets is each participant the step asserts key on, once.
+func (r *Runner) trackedTargets(step types.Step, key string) []string {
+	var out []string
 	for _, ma := range step.Media.Assertions {
 		var targets []string
-		_, prop := ma.Properties["rtp_continuous"]
+		_, prop := ma.Properties[key]
 		switch {
-		case !prop && !slices.Contains(ma.Checks, "rtp_continuous"):
+		case !prop && !slices.Contains(ma.Checks, key):
 			continue
 		case ma.Participant != "both":
 			targets = []string{ma.Participant}
@@ -1948,22 +2020,12 @@ func (r *Runner) takeContinuity(step types.Step) {
 			targets = r.bothTargets(step)
 		}
 		for _, name := range targets {
-			if taken[name] {
-				continue
+			if !slices.Contains(out, name) {
+				out = append(out, name)
 			}
-			taken[name] = true
-			if r.contWindow == nil {
-				r.contWindow = map[string]*mediapkg.ContinuityWindow{}
-			}
-			var w *mediapkg.ContinuityWindow
-			if rep, ok := r.endpoints[name].(endpoint.ContinuityReporter); ok {
-				if got, tracked := rep.TakeContinuity(); tracked {
-					w = &got
-				}
-			}
-			r.contWindow[name] = w
 		}
 	}
+	return out
 }
 
 func (r *Runner) srtpCounts(participant string) mediapkg.SRTPCounts {
@@ -2131,4 +2193,21 @@ func retryUntil(ctx context.Context, timeout, poll time.Duration, retryable func
 // the only error worth retrying while media arms.
 func isRTPNotReady(err error) bool {
 	return errors.Is(err, endpoint.ErrRTPNotInitialized)
+}
+
+// refreshes lists the session refreshes each participant answered without a
+// step, in time order.
+func (r *Runner) refreshes() []Refresh {
+	var out []Refresh
+	for name, ep := range r.endpoints {
+		rep, ok := ep.(endpoint.RefreshReporter)
+		if !ok {
+			continue
+		}
+		for _, a := range rep.AutoAnswered() {
+			out = append(out, Refresh{Participant: name, Method: a.Method, CSeq: a.CSeq, At: a.At, Err: a.Err})
+		}
+	}
+	slices.SortFunc(out, func(a, b Refresh) int { return a.At.Compare(b.At) })
+	return out
 }

@@ -2,6 +2,7 @@ package media
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,15 @@ type Continuity struct {
 	events map[uint8]bool
 	ssrcs  map[uint32]*ssrcTrack
 	win    ContinuityWindow
+	// sources counts packets per SSRC for the whole call, first seen first;
+	// Take does not reset it.
+	sources []SSRCCount
+}
+
+// SSRCCount is the packets received with one SSRC.
+type SSRCCount struct {
+	SSRC    uint32
+	Packets int
 }
 
 type ssrcTrack struct {
@@ -73,6 +83,11 @@ func (c *Continuity) Packet(h rtp.Header, at time.Time) {
 	defer c.mu.Unlock()
 	if c.ssrcs == nil {
 		c.ssrcs = map[uint32]*ssrcTrack{}
+	}
+	if i := slices.IndexFunc(c.sources, func(s SSRCCount) bool { return s.SSRC == h.SSRC }); i >= 0 {
+		c.sources[i].Packets++
+	} else {
+		c.sources = append(c.sources, SSRCCount{SSRC: h.SSRC, Packets: 1})
 	}
 	s, ok := c.ssrcs[h.SSRC]
 	if !ok {
@@ -131,6 +146,13 @@ func (c *Continuity) time(s *ssrcTrack, h rtp.Header, at time.Time) {
 		}
 	}
 	s.timed, s.seq, s.ts, s.at, s.clock = true, h.SequenceNumber, h.Timestamp, at, clock
+}
+
+// Sources is every SSRC received on the call so far, with its packet count.
+func (c *Continuity) Sources() []SSRCCount {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.sources)
 }
 
 // Take returns the window since the last Take and starts a new one.

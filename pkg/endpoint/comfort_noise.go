@@ -3,10 +3,15 @@ package endpoint
 import (
 	"context"
 	"math/rand"
+	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/pion/rtp"
+
+	"github.com/46labs/sipmaid/pkg/sdp"
 )
 
 // Cluster 5 #5: comfort-noise generation.
@@ -28,27 +33,15 @@ import (
 //     first audio frame is delayed by at most one in-flight CN
 //     write — never dropped.
 //
-// Why bypass RTPPacketWriter / RTPSession.WriteRTP for CN:
+// Why bypass RTPPacketWriter / RTPSession.WriteRTP for CN: diago's
+// (*RTPSession).WriteRTP returns on an unknown payload type without
+// releasing s.rtcpMU (v0.32.2 rtp_session.go:406-420), and CN is never in
+// diago's codec list (cn=true adds it to the SDP only). Writing through
+// (*MediaSession).WriteRTP goes straight to the wire. CN packets keep their
+// own SSRC, sequence and timestamp (RFC 3389 allows a distinct stream).
 //
-//   diago v0.28.0 has a bug in (*RTPSession).WriteRTP — when the
-//   packet's PayloadType is not in s.Sess.Codecs (which is the case
-//   for CN PT 13 unless the SDP offer was extended), the function
-//   returns at the "unknown media codec" error path WITHOUT
-//   releasing s.rtcpMU. The next WriteRTP call then deadlocks
-//   forever on the leaked mutex. See rtp_session.go:337-341 in
-//   diago v0.28.0.
-//
-//   Writing through (*MediaSession).WriteRTP skips the broken stats
-//   path and goes straight to the wire. The trade-off: CN packets
-//   use their own SSRC + sequence + timestamp counters maintained
-//   here, so they form a separate "stream" from the PlayAudio audio
-//   stream. RFC 3389 allows this (CN can share SSRC or be on a
-//   distinct one); for cluster-5 cert scope the receiver counts
-//   CN-PT presence, not seq/ts continuity with audio.
-//
-//   A future cluster-5 sub-cycle (or a diago upgrade) will replace
-//   this with a fully integrated single-stream CN. The plan
-//   documents this as a known limitation.
+// CN is sent only on a call that negotiated it (cn=true, and the peer's
+// description carries it), on the peer's payload type for it.
 //
 // CN tick interval: 100 ms.
 
@@ -113,10 +106,18 @@ func (d *Diago) emitCN(ssrc, seq uint32, ts func() uint32, payload []byte) bool 
 		return false
 	}
 
+	pt := -1
+	if !d.currentCall.media.do(func() { pt = negotiatedCN(d.currentCall.media.active, d.currentCall.media.committed) }) {
+		return false
+	}
+	if pt < 0 {
+		return true // not negotiated (yet); a re-INVITE may add it
+	}
+
 	pkt := &rtp.Packet{
 		Header: rtp.Header{
 			Version:        2,
-			PayloadType:    cnPayloadType,
+			PayloadType:    uint8(pt),
 			SequenceNumber: uint16(seq),
 			SSRC:           ssrc,
 		},
@@ -137,4 +138,135 @@ func (d *Diago) emitCN(ssrc, seq uint32, ts func() uint32, payload []byte) bool 
 		composite.OnRTPWrite(pkt, time.Now())
 	}
 	return true
+}
+
+// negotiatedCN is the payload type the peer's committed description lists
+// for CN when this side's active one carries CN too, -1 otherwise.
+func negotiatedCN(active, committed []byte) int {
+	if sdpCNPT(active) < 0 || audioRejected(active) || audioRejected(committed) {
+		return -1
+	}
+	return sdpCNPT(committed)
+}
+
+// audioRejected reports a first audio section with port 0 (RFC 3264 §6).
+func audioRejected(body []byte) bool {
+	_, sections := sdp.Split(body)
+	audio, ok := sdp.Audio(sections)
+	return ok && audio.Port() == "0"
+}
+
+// sdpCNPT is the payload type body's first audio section lists for CN at
+// 8 kHz: 13, or a dynamic type whose rtpmap names CN/8000 (or CN/8000/1).
+// -1 without one.
+func sdpCNPT(body []byte) int {
+	_, sections := sdp.Split(body)
+	audio, ok := sdp.Audio(sections)
+	if !ok {
+		return -1
+	}
+	return cnPT(audio)
+}
+
+func cnPT(audio sdp.Section) int {
+	f := strings.Fields(audio.Line)
+	if len(f) < 4 {
+		return -1
+	}
+	formats := f[3:]
+	if slices.Contains(formats, strconv.Itoa(cnPayloadType)) {
+		return cnPayloadType
+	}
+	for _, a := range audio.Attrs {
+		rest, ok := strings.CutPrefix(a, "a=rtpmap:")
+		if !ok {
+			continue
+		}
+		pt, codec, _ := strings.Cut(rest, " ")
+		name, rate, _ := strings.Cut(strings.TrimSpace(codec), "/")
+		rate, channels, _ := strings.Cut(rate, "/")
+		if strings.EqualFold(name, "CN") && rate == "8000" && (channels == "" || channels == "1") && slices.Contains(formats, pt) {
+			if n, err := strconv.Atoi(pt); err == nil && n >= 96 && n <= 127 {
+				return n
+			}
+		}
+	}
+	return -1
+}
+
+// withCN adds CN to the first audio section for cn=true: PT 13 in an
+// offer, and in an answer the offer's CN type, or none when the offer has
+// none (RFC 3264 §6.1). Other descriptions pass unchanged.
+func (d *Diago) withCN(body []byte, role SDPRole, offer []byte) []byte {
+	if !d.cfg.CN {
+		return body
+	}
+	pt := cnPayloadType
+	if role == SDPRoleAnswer {
+		pt = sdpCNPT(offer)
+	}
+	return setCN(body, pt)
+}
+
+// setCN makes pt the only CN type of body's first audio section, -1 for
+// none: listed after the audio codecs and before telephone-event, with
+// its rtpmap. A pt another format holds leaves CN out.
+func setCN(body []byte, pt int) []byte {
+	session, sections := sdp.Split(body)
+	i := slices.IndexFunc(sections, func(s sdp.Section) bool { return s.Media() == "audio" })
+	if i < 0 {
+		return body
+	}
+	s := sections[i]
+	f := strings.Fields(s.Line)
+	old := cnPT(s)
+	if len(f) < 4 || old == pt {
+		return body
+	}
+	formats := slices.Clone(f[3:])
+	attrs := slices.Clone(s.Attrs)
+	if old >= 0 {
+		o := strconv.Itoa(old)
+		formats = slices.DeleteFunc(formats, func(x string) bool { return x == o })
+		attrs = slices.DeleteFunc(attrs, func(a string) bool {
+			return strings.HasPrefix(a, "a=rtpmap:"+o+" ") || strings.HasPrefix(a, "a=fmtp:"+o+" ")
+		})
+	}
+	if p := strconv.Itoa(pt); pt >= 0 && slices.Contains(formats, p) {
+		// Another format holds the type; no CN rather than a clash.
+		pt = -1
+	}
+	if pt >= 0 {
+		p := strconv.Itoa(pt)
+		te := ""
+		if m := telephoneEventRTPMap.FindStringSubmatch(strings.Join(attrs, "\r\n")); m != nil {
+			te = m[1]
+		}
+		at := len(formats)
+		if j := slices.Index(formats, te); te != "" && j >= 0 {
+			at = j
+		}
+		formats = slices.Insert(formats, at, p)
+		line := "a=rtpmap:" + p + " CN/8000"
+		at = len(attrs)
+		if j := slices.IndexFunc(attrs, func(a string) bool { return te != "" && strings.HasPrefix(a, "a=rtpmap:"+te+" ") }); j >= 0 {
+			at = j
+		} else if j := lastIndexFunc(attrs, func(a string) bool { return strings.HasPrefix(a, "a=rtpmap:") }); j >= 0 {
+			at = j + 1
+		}
+		attrs = slices.Insert(attrs, at, line)
+	}
+	s.Line = strings.Join(append(f[:3:3], formats...), " ")
+	s.Attrs = attrs
+	sections[i] = s
+	return sdp.Join(session, sections)
+}
+
+func lastIndexFunc(s []string, f func(string) bool) int {
+	for i := len(s) - 1; i >= 0; i-- {
+		if f(s[i]) {
+			return i
+		}
+	}
+	return -1
 }

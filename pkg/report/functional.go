@@ -102,6 +102,15 @@ func RenderFunctional(r FunctionalResult) string {
 		}
 	}
 
+	if len(r.Refreshes) > 0 {
+		b.WriteString("\n## Session Refreshes Answered\n\n")
+		b.WriteString("| Participant | Method | CSeq | At |\n")
+		b.WriteString("|-------------|--------|------|----|\n")
+		for _, rf := range r.Refreshes {
+			fmt.Fprintf(&b, "| %s | %s | %d | %s |\n", cell(rf.Participant), rf.Method, rf.CSeq, rf.At.Format("15:04:05.000"))
+		}
+	}
+
 	if len(r.DialogTransitions) > 0 {
 		b.WriteString("\n## Dialog Transitions\n\n")
 		b.WriteString("| Dialog | Transitions |\n")

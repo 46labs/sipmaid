@@ -344,6 +344,29 @@ signaling-only exchange (above) leaves sending as it was.
 instead, to exercise a DUT's re-key handling
 (`tests/media-srtp-hold-rekey.md`). It needs an `srtp=sdes` participant.
 
+### Session timer refreshes
+
+`%% @session.refresh answer` in a test's header makes every controlled
+participant answer a session timer refresh (RFC 4028) with a 200 OK that no
+step scripts. A peer such as FreeSWITCH refreshes in-dialog every half
+interval, often during a media step, which reads no signaling.
+
+A refresh is a re-INVITE whose SDP offer repeats the `o=` session id and
+version of the description the call last committed (RFC 3264 §8: the same
+version is the same description), or an UPDATE with no body, on a confirmed
+dialog whose Call-ID and tags it carries, while no offer is open either way.
+Anything else, a re-INVITE that holds or changes codec included, goes to the
+scenario as before. The 200 is built as a scripted one is: its answer comes
+from the call's media, a refresh during a hold answers on hold, and an SDES
+call keeps its key. sipmaid does not support the timer extension, so the
+200 carries no `Session-Expires` and the peer keeps refreshing (RFC 4028
+§7.2).
+
+The refresh, its 200 and its ACK reach no step, count toward no request
+ordinal and are left out of the message audit. The report lists each one
+answered (participant, method, CSeq, time); a 200 that failed to go out
+fails the test. Not in a benchmark (`tests/session-refresh.md`).
+
 ### Retransmission
 
 `@retransmit` repeats a request byte for byte, the way a UDP
@@ -514,7 +537,7 @@ Per-participant RTP/RTCP observation during media phases:
 - SSRC stability, packet counts, bidirectional audio energy
 - RTCP per-type counters (SR / RR / SDES / BYE / PLI / FIR / NACK)
   with per-source-SSRC tracking for cross-leg passthrough analysis
-- Comfort noise (PT 13), clipping detection
+- Comfort noise (PT 13, or a negotiated dynamic type), clipping detection
 - Audio playback, recording, and cross-correlation comparison
 
 ### Benchmark mode
@@ -670,6 +693,30 @@ cert 11367: the peer's `rtcp_absent` holds, and RTCP the peer still
 receives came from the DUT. `validate` rejects `rtcp_mux=true` with `media=webrtc`, which
 multiplexes already, and with `@sdp.rtcp-mux false` from that participant.
 
+### Comfort noise
+
+`cn=true` offers RFC 3389 comfort noise: PT 13 with `a=rtpmap:13 CN/8000`,
+after the audio codecs and before telephone-event. An answer carries CN
+only when the offer did, on the offer's payload type (13, or a dynamic
+`CN/8000`). CN is added to the description after diago renders it and is
+never one of diago's codecs, so it is not picked as the audio codec.
+`@sdp.codec` keeps CN only when it names it.
+
+`%% @media.send_cn true` makes controlled participants send CN every 100ms
+while not playing audio, once CN is negotiated on the call, on the
+negotiated payload type. `validate` requires `cn=true` on each of them.
+`cn_generated` passes when the participant sent CN in the step,
+`cn_present` when it received some (`tests/media-cn.md`,
+`e2e/tests/dut-comfort-noise.md`).
+
+```
+%% @participant.UAC bind=127.0.0.1:15060 transport=udp cn=true
+%% @participant.UAS bind=127.0.0.1:15062 transport=udp cn=true
+%% @media.send_cn true
+...
+%% @assert.media both cn_present
+```
+
 ### Codecs, Opus and DTMF
 
 `codec=pcmu|pcma|opus` narrows what a participant offers to that codec plus
@@ -731,6 +778,8 @@ recording with the plays that fit, back to back.
 | `@participant.<name>` | `bind=10.0.0.2:5060 transport=tls` | Endpoint config (see below) |
 | `@media.codec` | `PCMU` | Default codec |
 | `@srtp.rekey` | `true` | New SDES key on every re-INVITE (default: keep the call's key) |
+| `@media.send_cn` | `true` | Send comfort noise in silence once negotiated (needs `cn=true`) |
+| `@session.refresh` | `answer` | Answer session timer refreshes without a step |
 | `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
 | `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook |
 
@@ -799,6 +848,7 @@ rather than the scenario file.
 |-------|---------------|-------|
 | `ssrc_stable` | Single inbound SSRC observed | single-leg |
 | `ssrc_nonzero` | All SSRCs are non-zero | single-leg |
+| `ssrc_constant` | Every RTP packet the call received, from its start to the end of the step, carried one non-zero SSRC | single-leg |
 | `bidirectional` | Sound in both directions: G.711 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | No energy spike at call start | single-leg |
 | `rtp_continuous` | Each received SSRC keeps its sequence and timestamps continuous with arrival (`rtp_continuous=<duration>` sets the bound, 200ms by default) | single-leg |
@@ -810,7 +860,8 @@ rather than the scenario file.
 | `rtcp_pli_present` | At least one inbound Picture Loss Indication (RFC 4585 PSFB) | single-leg |
 | `rtcp_fir_present` | At least one inbound Full Intra Request (RFC 5104 PSFB) | single-leg |
 | `rtcp_nack_present` | At least one inbound Generic NACK (RFC 4585 RTPFB) | single-leg |
-| `cn_present` | Comfort noise (PT 13) detected | single-leg |
+| `cn_present` | Comfort noise received (PT 13, or the negotiated CN type) | single-leg |
+| `cn_generated` | Comfort noise sent in the step | single-leg |
 | `rtcp_mux_negotiated` | Local and remote negotiated SDP both carry `a=rtcp-mux` | single-leg |
 | `rtcp_mux` | `rtcp_mux_negotiated`, and the peer's RTCP arrived on the RTP port; needs `rtcp_mux=true` | single-leg |
 | `srtp_secure` | Every RTP and RTCP datagram received in the step authenticated under the negotiated SDES key, checked independently of diago, and at least one RTP; needs `srtp=sdes` | single-leg |
@@ -860,6 +911,15 @@ are not timed; on an SDES call only authenticated packets count. The call
 then runs on sipmaid's own sockets, which stamp each packet on arrival. Not
 on a `media=webrtc` participant or in a benchmark. sipmaid's sender
 advances its timestamp through its own pauses between media steps.
+
+`ssrc_constant` reads the same transport, over the whole call rather than a
+window: every SSRC received since the call began, signaling between media
+steps included, as of the end of the asserting step. One non-zero SSRC
+passes; the failure lists each SSRC with its packet count. `ssrc_stable`
+judges one step only. Telephone-events share the audio SSRC and count; CN
+on its own SSRC is a second source. It reads the participant's one media
+stream, so `validate` rejects it on a participant with INVITEs on more than
+one dialog, as well as where `rtp_continuous` is rejected.
 
 ```
 %% @assert.media UAC rtp_continuous

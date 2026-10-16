@@ -275,6 +275,11 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 			continue
 		}
 
+		// Any other %% line is a Mermaid comment, arrows in it included.
+		if strings.HasPrefix(line, "%%") {
+			continue
+		}
+
 		// Check for message arrow.
 		if step, ok := parseMessage(line); ok {
 			step.Index = stepIdx
@@ -569,6 +574,8 @@ func applyConfigAttrs(td *types.TestDefinition, attrs []attribute) {
 			td.From = parseGenerateConfig(a.value)
 		case "to":
 			td.To = parseGenerateConfig(a.value)
+		case "session.refresh":
+			td.SessionRefresh = strings.ToLower(strings.TrimSpace(a.value))
 		case "capture":
 			// `%% @capture none` disables per-test pcap recording.
 			// Any other non-empty value is reserved for future
@@ -664,6 +671,8 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			p.STIRTrustAnchorsFile = v
 		case "rtcp_mux":
 			p.RTCPMux = strings.EqualFold(v, "true") || v == "1"
+		case "cn":
+			p.CN = strings.EqualFold(v, "true") || v == "1"
 		case "rtcp":
 			p.RTCP = v // a setup placeholder keeps its case
 		case "reliable100rel", "reliable_100rel":

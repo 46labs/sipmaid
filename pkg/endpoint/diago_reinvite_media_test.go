@@ -53,6 +53,12 @@ func (p *ptCounter) counts(pt uint8) (read, wrote int) {
 // armed on both.
 func mediaPair(t *testing.T, ctx context.Context, uasCfg types.Participant) (uac, uas *Diago) {
 	t.Helper()
+	return mediaPairWith(t, ctx, types.Participant{}, uasCfg)
+}
+
+// mediaPairWith is mediaPair with the UAC's participant settings too.
+func mediaPairWith(t *testing.T, ctx context.Context, uacCfg, uasCfg types.Participant) (uac, uas *Diago) {
+	t.Helper()
 	uacAddr, uasAddr := freeUDPPort(t), freeUDPPort(t)
 
 	uas = NewDiago("UAS")
@@ -63,7 +69,8 @@ func mediaPair(t *testing.T, ctx context.Context, uasCfg types.Participant) (uac
 
 	uac = NewDiago("UAC")
 	uac.SetTargetResolver(func(string) string { return uasAddr })
-	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}))
+	uacCfg.Name, uacCfg.Bind, uacCfg.Transport = "UAC", uacAddr, "udp"
+	require.NoError(t, uac.Start(ctx, uacCfg))
 	t.Cleanup(func() { _ = uac.Stop() })
 
 	inviteAnswerAck(t, ctx, uac, uas)
@@ -206,12 +213,12 @@ func TestReInviteRejectedKeepsMedia(t *testing.T) {
 func TestComfortNoiseAcrossCommit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{SendCN: true})
+	uac, uas := mediaPairWith(t, ctx, types.Participant{CN: true}, types.Participant{SendCN: true, CN: true})
 	uasPT := newPTCounter()
 	uas.SetRTPObserver(uasPT)
 	require.Eventually(t, func() bool { _, w := uasPT.counts(cnPayloadType); return w > 0 }, 5*time.Second, 5*time.Millisecond)
 
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, 200)
+	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA", "CN"}}}, 200)
 	_, atCommit := uasPT.counts(cnPayloadType)
 	require.Eventually(t, func() bool { _, w := uasPT.counts(cnPayloadType); return w > atCommit }, 5*time.Second, 5*time.Millisecond,
 		"CN continues on the new session")
