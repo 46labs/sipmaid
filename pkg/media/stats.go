@@ -120,6 +120,10 @@ type Stats struct {
 	// whether they authenticated under the committed remote key. Set by the
 	// runner.
 	SRTP SRTPCounts
+
+	// Continuity is the rtp_continuous window this step took; nil when the
+	// call is not tracked.
+	Continuity *ContinuityWindow
 }
 
 // SRTPCounts are inbound RTP and RTCP datagrams by whether they

@@ -4,6 +4,7 @@ package types
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -420,6 +421,22 @@ const (
 	// (`@assert.ruri OP VALUE`), with the header operators.
 	AssertRURI AssertDomain = "ruri"
 )
+
+// AssertsMedia reports a media assertion naming key as a check or a
+// property in any step.
+func (td *TestDefinition) AssertsMedia(key string) bool {
+	for _, s := range td.Steps {
+		if s.Media == nil {
+			continue
+		}
+		for _, ma := range s.Media.Assertions {
+			if _, ok := ma.Properties[key]; ok || slices.Contains(ma.Checks, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // EveryAssertion is `@assert.every [at=PARTICIPANT] FILTER RULE`: Rule
 // holds on every message a controlled participant (At, else any) received

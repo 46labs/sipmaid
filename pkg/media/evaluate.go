@@ -169,6 +169,9 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 				stats.LocalSDPRTCPMux, stats.RemoteSDPRTCPMux, stats.RTCPOnRTPPort),
 		}
 
+	case "rtp_continuous":
+		return EvaluateContinuity(DefaultContinuityBound, stats.Continuity)
+
 	case "srtp_secure":
 		// Every inbound datagram authenticated under the negotiated key.
 		s := stats.SRTP

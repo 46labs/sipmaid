@@ -478,6 +478,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 				ep := endpoint.NewDiago(p.Name)
 				// Before Start: a message can arrive as soon as it listens.
 				ep.LogHeaders(len(td.Every) > 0)
+				ep.TrackRTP(td.AssertsMedia("rtp_continuous"))
 				endpoints[p.Name] = ep
 			}
 		}

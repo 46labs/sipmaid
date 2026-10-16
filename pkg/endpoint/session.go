@@ -38,6 +38,8 @@ var _ CommittedCodecReporter = (*Session)(nil)
 var _ CommittedCodecReporter = (*Diago)(nil)
 var _ RTCPMuxReporter = (*Session)(nil)
 var _ SRTPReporter = (*Session)(nil)
+var _ ContinuityReporter = (*Session)(nil)
+var _ ContinuityReporter = (*Diago)(nil)
 var _ SRTPReporter = (*Diago)(nil)
 var _ RTCPMuxReporter = (*Diago)(nil)
 var _ RequestURIReporter = (*Diago)(nil)
@@ -177,6 +179,8 @@ func (s *Session) CommittedCodecs() []mediapkg.CodecPT { return s.c.committedCod
 func (s *Session) RTCPOnRTPPort() int64 { return s.c.rtcpOnRTPPort() }
 
 func (s *Session) SRTPCounts() mediapkg.SRTPCounts { return s.c.srtpCounts() }
+
+func (s *Session) TakeContinuity() (mediapkg.ContinuityWindow, bool) { return s.c.takeContinuity() }
 
 // LastRequestURI returns the Request-URI of the last request this session's
 // call sent (sent=true) or received.

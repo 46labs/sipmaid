@@ -55,6 +55,8 @@ type call struct {
 	// their own media session without serializing on one lock. PlayAudio holds
 	// it across the whole play loop; CN acquires it per emit.
 	sendMu sync.Mutex
+	// sentAt is when the call's last send ended. Guarded by sendMu.
+	sentAt time.Time
 
 	// media owns the media and RTP sessions, packet path and received
 	// descriptions (see mediaOwner). Once RTP arms, MonitorBackground reads
@@ -366,7 +368,23 @@ func (c *call) requestCopies(key RequestCopy) int {
 	return c.arrivals[key]
 }
 
-// rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
+// resumeClock runs the writer's RTP clock through the pause since the
+// call's last send (RFC 3550 §5.1), and marks this send's end when the
+// returned func runs. Caller holds sendMu.
+func (c *call) resumeClock(w *media.RTPPacketWriter, rate int) func() {
+	if !c.sentAt.IsZero() {
+		w.DelayTimestamp(uint32(time.Since(c.sentAt).Seconds() * float64(rate)))
+	}
+	return func() { c.sentAt = time.Now() }
+}
+
+func (c *call) takeContinuity() (mediapkg.ContinuityWindow, bool) {
+	if c == nil {
+		return mediapkg.ContinuityWindow{}, false
+	}
+	return c.wire.takeContinuity()
+}
+
 func (c *call) srtpCounts() mediapkg.SRTPCounts {
 	if c == nil {
 		return mediapkg.SRTPCounts{}
@@ -374,6 +392,7 @@ func (c *call) srtpCounts() mediapkg.SRTPCounts {
 	return c.wire.srtpCounts()
 }
 
+// rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
 func (c *call) rtcpOnRTPPort() int64 {
 	if c == nil || c.wire == nil {
 		return 0

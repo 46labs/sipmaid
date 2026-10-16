@@ -769,6 +769,7 @@ rather than the scenario file.
 | `ssrc_nonzero` | All SSRCs are non-zero | single-leg |
 | `bidirectional` | Sound in both directions: G.711 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | No energy spike at call start | single-leg |
+| `rtp_continuous` | Each received SSRC keeps its sequence and timestamps continuous with arrival (`rtp_continuous=<duration>` sets the bound, 200ms by default) | single-leg |
 | `rtcp_present` | RTCP packets received (any type) | single-leg |
 | `rtcp_generated` | RTCP packets sent (any type) | single-leg |
 | `rtcp_absent` | No RTCP packets received | single-leg |
@@ -815,6 +816,26 @@ carrying sound that X received arrived within the bound of the first one
 its peer (the step's other leg, also controlled) sent. A start the DUT
 clipped shows as a late onset. `no_clipping` is sample saturation, a
 different thing.
+
+`rtp_continuous` covers the RTP X received since its previous
+`rtp_continuous` assertion, the call's start for the first, so a splice
+during signaling between two media steps is judged. Per SSRC, a confirmed
+sequence restart fails (RFC 3550 A.1), and so does a relative transit
+(arrival gap minus timestamp gap, RFC 3550 §6.4.1) over the bound: a
+timestamp jump either way, or a clock that stood still across a pause
+(§5.1). A new SSRC is a new source and is not judged across. Telephone-events
+are not timed; on an SDES call only authenticated packets count. The call
+then runs on sipmaid's own sockets, which stamp each packet on arrival. Not
+on a `media=webrtc` participant or in a benchmark. sipmaid's sender
+advances its timestamp through its own pauses between media steps.
+
+```
+%% @assert.media UAC rtp_continuous
+Note over UAC,UAS: Before the transfer
+%% ... transfer signaling ...
+%% @assert.media UAC rtp_continuous=100ms
+Note over UAC,UAS: After it
+```
 
 `@sdp.preview` on an unreliable 18x puts the answer on it as an early-media
 preview (RFC 6337 §3.1.1): both sides start RTP, the UAS when it sends it

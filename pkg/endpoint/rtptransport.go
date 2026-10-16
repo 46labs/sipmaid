@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pion/rtp"
 	"github.com/pion/srtp/v3"
 
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
@@ -34,12 +35,14 @@ type rtpTransport struct {
 	verifyMu    sync.Mutex
 	verify      *srtp.Context // the committed remote key; nil before one
 	srtp        mediapkg.SRTPCounts
+
+	cont *mediapkg.Continuity // rtp_continuous; nil when not tracked
 }
 
 // transportConfig is what a call's transport does beyond plain RTP.
 type transportConfig struct {
-	mux, silent bool
-	profile     srtp.ProtectionProfile // SDES; 0 without
+	mux, silent, track bool
+	profile            srtp.ProtectionProfile // SDES; 0 without
 }
 
 // newRTPTransport binds P and P+1 on ip.
@@ -60,6 +63,9 @@ func newRTPTransport(ip net.IP, cfg transportConfig) (*rtpTransport, error) {
 		return nil, err
 	}
 	m := &rtpTransport{rtp: rtp, rtcp: rtcp, mux: cfg.mux, silent: cfg.silent, srtpProfile: cfg.profile}
+	if cfg.track {
+		m.cont = &mediapkg.Continuity{}
+	}
 	m.pair = rtpmux.New(rtp.LocalAddr(), m, func() {
 		_ = m.rtp.Close()
 		_ = m.rtcp.Close()
@@ -73,6 +79,7 @@ func (m *rtpTransport) read(conn *net.UDPConn, rtpPort bool) {
 	buf := make([]byte, 2048)
 	for {
 		n, from, err := conn.ReadFrom(buf)
+		at := time.Now()
 		if err != nil {
 			_ = m.pair.Close()
 			return
@@ -80,7 +87,12 @@ func (m *rtpTransport) read(conn *net.UDPConn, rtpPort bool) {
 		data := make([]byte, n)
 		copy(data, buf[:n])
 		isRTCP := !rtpPort || rtpmux.IsRTCP(data)
-		m.check(data, isRTCP)
+		var h rtp.Header
+		if m.check(data, isRTCP) && !isRTCP && m.cont != nil {
+			if _, err := h.Unmarshal(data); err == nil {
+				m.cont.Packet(h, at)
+			}
+		}
 		switch {
 		case !rtpPort:
 			m.pair.DeliverRTCP(data, from)
@@ -94,12 +106,13 @@ func (m *rtpTransport) read(conn *net.UDPConn, rtpPort bool) {
 }
 
 // check counts a datagram as authenticated under the committed remote key
-// or not, decrypting a copy: diago decrypts the original.
-func (m *rtpTransport) check(data []byte, isRTCP bool) {
+// or not, decrypting a copy: diago decrypts the original. It reports a
+// datagram to trust: authenticated, or any without SDES.
+func (m *rtpTransport) check(data []byte, isRTCP bool) bool {
 	m.verifyMu.Lock()
 	defer m.verifyMu.Unlock()
 	if m.verify == nil {
-		return
+		return m.srtpProfile == 0
 	}
 	var err error
 	if isRTCP {
@@ -117,6 +130,7 @@ func (m *rtpTransport) check(data []byte, isRTCP bool) {
 	default:
 		m.srtp.RTPBad++
 	}
+	return err == nil
 }
 
 func (m *rtpTransport) WriteRTP(p []byte, addr net.Addr) (int, error) { return m.rtp.WriteTo(p, addr) }
@@ -147,6 +161,9 @@ func (m *rtpTransport) follow(remote []byte) {
 		return
 	}
 	m.active.Store(m.mux && mediapkg.HasSDPRTCPMux(remote))
+	if m.cont != nil {
+		m.cont.SetPayloads(mediapkg.PayloadClocks(remote))
+	}
 	if m.srtpProfile == 0 {
 		return
 	}
@@ -154,6 +171,15 @@ func (m *rtpTransport) follow(remote []byte) {
 	m.verifyMu.Lock()
 	m.verify = ctx
 	m.verifyMu.Unlock()
+}
+
+// takeContinuity returns the continuity window since the last take; false
+// when the call is not tracked.
+func (m *rtpTransport) takeContinuity() (mediapkg.ContinuityWindow, bool) {
+	if m == nil || m.cont == nil {
+		return mediapkg.ContinuityWindow{}, false
+	}
+	return m.cont.Take(), true
 }
 
 // sendsRTCP reports whether RTCP reaches the wire; true without a transport.
