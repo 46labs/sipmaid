@@ -101,7 +101,11 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 // observer slot added there (capture, metrics, etc.) flows here too —
 // no manual duplication of the fan-out logic (codex round 7 M2).
 func (d *Diago) emitCN(ssrc, seq uint32, ts func() uint32, payload []byte) bool {
-	rtpSess := d.currentCall.media.load().rtp
+	v := d.currentCall.media.load()
+	rtpSess := v.rtp
+	if v.path != nil && v.path.muted.Load() {
+		return true // held by a kept-key exchange; the generator keeps running
+	}
 	d.currentCall.mu.Lock()
 	composite := d.buildRTPObserverLocked()
 	d.currentCall.mu.Unlock()
@@ -120,6 +124,11 @@ func (d *Diago) emitCN(ssrc, seq uint32, ts func() uint32, payload []byte) bool 
 	}
 
 	d.currentCall.sendMu.Lock()
+	if v.path != nil && v.path.muted.Load() {
+		// Held while this packet waited for the lock.
+		d.currentCall.sendMu.Unlock()
+		return true
+	}
 	pkt.Timestamp = ts()
 	_ = rtpSess.Sess.WriteRTP(pkt)
 	d.currentCall.sendMu.Unlock()

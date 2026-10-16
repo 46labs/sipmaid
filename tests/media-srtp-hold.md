@@ -1,7 +1,7 @@
 ```mermaid
 sequenceDiagram
   %% @name media-srtp-hold
-  %% @description An SDES call held with a=inactive and resumed: the answer to the hold is inactive, SRTCP keeps flowing, and SRTP resumes encrypted under the re-INVITE's keys
+  %% @description An SDES call held with a=inactive and resumed: both sides keep their keys, the answer to the hold is inactive, SRTCP keeps flowing under the call's keys, and SRTP resumes
   %% @timeout 40s
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp srtp=sdes
   %% @participant.UAS bind=127.0.0.1:15062 transport=udp srtp=sdes

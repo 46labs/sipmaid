@@ -2364,6 +2364,9 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			if ackFromFork && sameAudio(generatedSDP, sdpFromMessage(req.ContentType(), req.Body())) {
 				d.commitAnswerSent(c, ds, cseqVal, dialog.RoleUAC)
 			}
+			if generatedSDP != nil && sameAudio(generatedSDP, sdpFromMessage(req.ContentType(), req.Body())) {
+				d.noteWish(c, step)
+			}
 			if unanswered {
 				ds.LogEvent(dialog.EventOfferUnanswered)
 				// A re-INVITE's unanswered offer leaves the session as it
@@ -2434,6 +2437,9 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	d.pinTransport(req)
 	tx, err := d.client.TransactionRequest(ctx, req)
 	reinviteSent = err == nil
+	if err == nil && generatedSDP != nil && sameAudio(generatedSDP, sdpFromMessage(req.ContentType(), req.Body())) {
+		d.noteWish(c, step)
+	}
 	if err != nil {
 		// Clean up the saved INVITE — there is no transaction to cancel.
 		if method == sip.INVITE {
@@ -4252,6 +4258,10 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	//     (terminal Cancelled); a 487 to a re-INVITE is a reject.
 	//   - INVITE 4xx-6xx otherwise → EventErrorResponse.
 	//   - BYE 2xx → EventByeOKSent.
+	if err == nil && len(sdpBody) > 0 && sameAudio(sdpBody, attachedSDP) {
+		d.noteWish(c, step)
+	}
+
 	// The received re-INVITE's exchange commits once its 2xx answer, built
 	// from the fork, is on the wire; any other final drops it. An explicit
 	// body that replaced the fork's answer is not it.
@@ -4277,15 +4287,15 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		case method == "INVITE" && step.StatusCode == 487 && phase != dialog.PhaseUpdating:
 			transitionOn(respDialog, dialog.EventCancelConfirmed)
 		case method == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300 && ownsUpdate:
-			// Re-INVITE acceptance — SDP-driven completion. The OFFER
-			// is the incoming re-INVITE body, or for a bodyless one the
-			// 2xx's (as on the UAC); directionIsHeld inspects it.
+			// Re-INVITE acceptance — SDP-driven completion. The answer
+			// this side sent wins (RFC 3264), as on the UAC; a 2xx with no
+			// SDP falls back to the re-INVITE's offer.
 			d.endReInvite(c, pt.dialog, false)
-			offer := sdpFromMessage(pt.req.ContentType(), pt.req.Body())
-			if len(offer) == 0 {
-				offer = attachedSDP
+			negotiated := attachedSDP
+			if len(negotiated) == 0 {
+				negotiated = sdpFromMessage(pt.req.ContentType(), pt.req.Body())
 			}
-			if directionIsHeld(offer) {
+			if directionIsHeld(negotiated) {
 				transitionOn(respDialog, dialog.EventHeld)
 			} else {
 				transitionOn(respDialog, dialog.EventResumed)
@@ -6049,22 +6059,38 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 	var mid string
 	var offer []byte
 	var extra []sdp.Section
+	var kept bool
+	var rendered uint64
 	local := func(b []byte) []byte { return d.withRTCPMux(d.advertiseSDPOrigin(b), role, offer) }
 	generate := func(useFork bool) bool {
 		return c.media.do(func() {
 			fromFork = false
-			if useFork && role == SDPRoleAnswer && xds != nil {
-				body, fromFork = answerExchange(c, xds, xcseq, xdir)
-			}
-			if !fromFork {
-				body = c.media.load().sess.LocalSDP()
-			}
 			if role == SDPRoleAnswer {
 				var ok bool
 				if offer, ok = c.media.inbound[ds]; !ok {
 					offer = c.media.inbound[nil]
 				}
 				_, mid, extra = sdp.AudioOnly(offer)
+			}
+			if useFork && role == SDPRoleAnswer && xds != nil {
+				body, fromFork = answerExchange(c, xds, xcseq, xdir)
+				kept = fromFork && c.media.pending.kept
+			}
+			if !fromFork {
+				v := c.media.load()
+				if d.keepingKey(c, v) {
+					// LocalSDP would re-key the running session.
+					dir := c.media.wishDir()
+					if role == SDPRoleAnswer {
+						audio, _, _ := sdp.AudioOnly(offer)
+						dir = c.media.replyDir(sdpDirection(audio))
+					}
+					body = c.media.keptRender(dir)
+				} else {
+					body = v.sess.LocalSDP()
+					c.media.renders++
+					rendered = c.media.renders
+				}
 			}
 		})
 	}
@@ -6074,7 +6100,16 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 	body = local(body)
 	if step.SDP != nil {
 		edited := applySDP(body, step.SDP)
-		if fromFork && !sameAudio(body, edited) {
+		// A kept exchange settles direction, unless it would widen the
+		// running session's, which only a fork resets; other edits change
+		// media.
+		changed := !sameAudio(body, edited)
+		if kept {
+			var base string
+			c.media.do(func() { base = c.media.sessionDir() })
+			changed = !sameMedia(edited, body, body) || !within(sdpDirection(edited), base)
+		}
+		if fromFork && changed {
 			// A codec narrowing re-negotiates the fork; any other edit
 			// leaves the answer signaling only, from the running session.
 			if d.narrowExchange(c, xds, xcseq, xdir, edited) && generate(true) && fromFork {
@@ -6095,6 +6130,23 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 	if err != nil {
 		return nil, false, err
 	}
+	c.media.do(func() {
+		// The description as sent, edits included, is what the call holds:
+		// a kept key renders from it, and a commit settles its direction.
+		if rendered != 0 && rendered == c.media.renders {
+			c.media.active = body
+		}
+		if x := c.media.pending; fromFork && x.answering(xds, xcseq, xdir) {
+			if x.kept {
+				x.answerDir = sdpDirection(body)
+			} else {
+				x.forkRender = body
+			}
+		}
+		if d.sdes() {
+			body = c.media.stampOrigin(body)
+		}
+	})
 	return sdp.Merge(body, sdp.Declined(extra)), fromFork, nil
 }
 
@@ -6127,6 +6179,8 @@ func (d *Diago) applyRemoteSDP(c *call, body []byte, startLeg, controlling bool)
 		if err = remoteSDP(sess, audio); err == nil {
 			addPeerTelephoneEvent(sess, audio)
 			c.wire.follow(audio)
+			c.media.committed = audio
+			c.media.setSessionDir(answerDirection(sdpDirection(audio)))
 		}
 	}) {
 		err = errMediaStopped

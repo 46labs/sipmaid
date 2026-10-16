@@ -542,3 +542,14 @@ func TestRun_JSONReport_UncancelledRunHasNoCancelEntry(t *testing.T) {
 		}
 	}
 }
+
+func TestInheritSRTPRekey(t *testing.T) {
+	td := &types.TestDefinition{
+		MediaDefaults: &types.MediaDefaults{SRTPRekey: true},
+		Participants:  []types.Participant{{Name: "UAC"}, {Name: "DUT", Type: types.ParticipantTypeDUT}},
+	}
+	inheritSRTPRekey(td)
+	if !td.Participants[0].SRTPRekey || td.Participants[1].SRTPRekey {
+		t.Fatalf("controlled participants re-key, the DUT is not touched: %+v", td.Participants)
+	}
+}

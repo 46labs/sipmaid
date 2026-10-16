@@ -166,6 +166,10 @@ type Participant struct {
 	// Cluster 5 #5.
 	SendCN bool
 
+	// SRTPRekey is TestDefinition.MediaDefaults.SRTPRekey, copied onto
+	// controlled participants.
+	SRTPRekey bool
+
 	// SupportedOptionTags is the value of the Supported header on
 	// outbound INVITE / 200 OK. Empty by default — do NOT default-on
 	// "replaces"; non-transfer scenarios should not advertise Replaces
@@ -279,6 +283,11 @@ type MediaDefaults struct {
 	// — i.e. any time PlayAudio is not actively pushing audio frames.
 	// Default off. Set via `%% @media.send_cn true`. Cluster 5 #5.
 	SendCN bool
+
+	// SRTPRekey gives every SDES offer and answer a new key, so a test can
+	// exercise a DUT's re-key handling. Default off: an SDES call keeps its
+	// key, as Microsoft Teams does. Set via `%% @srtp.rekey true`.
+	SRTPRekey bool
 }
 
 // SetupConfig holds configuration for setup or teardown phases.

@@ -504,6 +504,16 @@ func applyConfigAttrs(td *types.TestDefinition, attrs []attribute) {
 			default:
 				td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @media.send_cn value %q; expected true|false|on|off|yes|no|1|0", a.value))
 			}
+		case "srtp.rekey":
+			ensureMediaDefaults(td)
+			switch strings.ToLower(strings.TrimSpace(a.value)) {
+			case "true", "1", "on", "yes":
+				td.MediaDefaults.SRTPRekey = true
+			case "false", "0", "off", "no", "":
+				td.MediaDefaults.SRTPRekey = false
+			default:
+				td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @srtp.rekey value %q; expected true|false|on|off|yes|no|1|0", a.value))
+			}
 		case "media.sample":
 			ensureBenchmark(td)
 			td.Benchmark.MediaSamplePct = atof(a.value)

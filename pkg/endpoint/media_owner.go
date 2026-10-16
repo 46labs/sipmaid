@@ -27,6 +27,23 @@ type mediaOwner struct {
 	inbound map[*dialog.State][]byte
 	down    bool
 	pending *exchange
+
+	// Key continuity (key_continuity.go). active is the local description
+	// behind the running session's key: its last LocalSDP, or the render
+	// of the fork it switched to. committed is the remote description the
+	// running session last negotiated. sessID and version are the call's o=.
+	active, committed []byte
+	sessID, version   uint64
+	originSet         bool
+	// diagoDir is this side's direction as the running session negotiated
+	// it: a kept exchange may narrow it, not widen it.
+	diagoDir string
+	// renders counts LocalSDP calls on the running session, so a body
+	// recorded as active is the one behind the key diago now holds.
+	renders uint64
+	// wish is the direction this side last asked for with @sdp.direction,
+	// empty for none: a re-INVITE or answer without one keeps it.
+	wish string
 }
 
 // mediaView is what the owner last published. Immutable once published.
@@ -131,6 +148,10 @@ type rtpPath struct {
 	// stalePT is the payload type a codec switch retired, -1 when none: a
 	// frame from a writer not yet replaced is dropped, not mislabelled.
 	stalePT int
+	// muted drops every write while a kept-key exchange settled a direction
+	// that does not send: the running session's own mode was not
+	// renegotiated (key_continuity.go).
+	muted atomic.Bool
 }
 
 var _ RTPReaderWriter = (*rtpPath)(nil)
@@ -159,7 +180,7 @@ func (p *rtpPath) WriteRTP(pkt *rtp.Packet) error {
 	cur := ObservingRTPSession{inner: p.rtp, observer: p.obs}
 	stale := int(pkt.PayloadType) == p.stalePT
 	p.mu.RUnlock()
-	if stale {
+	if stale || p.muted.Load() {
 		return nil
 	}
 	return cur.WriteRTP(pkt)
