@@ -100,21 +100,61 @@ func TestReInviteHoldSDESKey(t *testing.T) {
 	}
 }
 
-// TestKeptOfferAnsweredWithNewKey: a peer that re-keys in its answer to a
-// kept-key offer leaves this side unable to follow; the call records it for
-// the next media step instead of carrying on with media the peer left.
-func TestKeptOfferAnsweredWithNewKey(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	uac, uas := sdesPairRekey(t, ctx, false, true)
-	uacKey, _, _ := keys(t, uac)
+// TestKeptKeyFollowsPeerKey: a peer that re-keys on every re-INVITE, in its
+// answers (the UAS) or its offers (the UAC). The other side keeps its own
+// key, commits each new peer key, and audio reaches it under the peer's
+// latest key after the resume, both ways.
+func TestKeptKeyFollowsPeerKey(t *testing.T) {
+	for _, rekeyer := range []string{"UAS", "UAC"} {
+		t.Run(rekeyer+" re-keys", func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			uac, uas := sdesPairRekey(t, ctx, rekeyer == "UAC", rekeyer == "UAS")
+			keeper, peerSide := uac, uas
+			if rekeyer == "UAC" {
+				keeper, peerSide = uas, uac
+			}
+			ownKey, peerKey, _ := keys(t, keeper)
+			uacPT, uasPT := newPTCounter(), newPTCounter()
+			uac.SetRTPObserver(uacPT)
+			uas.SetRTPObserver(uasPT)
 
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Direction: dirInactive}}, 200)
-	require.Eventually(t, func() bool { return uac.currentCall.media.load().err != nil }, 5*time.Second, 5*time.Millisecond)
-	require.ErrorContains(t, uac.currentCall.media.load().err, "answer changes media")
-	now, _, muted := keys(t, uac)
-	require.Equal(t, uacKey, now, "the UAC still encrypts with its key")
-	require.False(t, muted, "an answer that was not followed settles no direction")
+			for _, step := range []struct {
+				dir   string
+				muted bool
+			}{{dirInactive, true}, {dirSendrecv, false}} {
+				reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Direction: step.dir}}, 200)
+				require.Eventually(t, func() bool { _, p, _ := keys(t, keeper); return p != peerKey }, 5*time.Second, 5*time.Millisecond,
+					"the keeper committed the peer's new key on %s", step.dir)
+				now, peer, muted := keys(t, keeper)
+				require.NoError(t, keeper.currentCall.media.load().err)
+				require.Equal(t, ownKey, now, "the keeper still encrypts with its key")
+				peerNow, peerPeer, _ := keys(t, peerSide)
+				require.Equal(t, peer, peerNow, "the peer encrypts with the key the keeper committed")
+				require.Equal(t, ownKey, peerPeer)
+				require.Equal(t, step.muted, muted, "the keeper sends per %s", step.dir)
+				peerKey = peer
+			}
+
+			for _, d := range []*Diago{uac, uas} {
+				require.NoError(t, d.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
+				t.Cleanup(func() { _, _ = d.StopRecording() })
+			}
+			plays := make(chan error, 2)
+			for _, d := range []*Diago{uac, uas} {
+				go func() { plays <- d.PlayAudio(ctx, "../../audio/reference.wav") }()
+			}
+			require.Eventually(t, func() bool {
+				ur, _ := uacPT.counts(0)
+				sr, _ := uasPT.counts(0)
+				return ur > 0 && sr > 0
+			}, 5*time.Second, 5*time.Millisecond, "audio read on both sides after the resume")
+			require.Positive(t, keeper.SRTPCounts().RTPOK, "the keeper authenticates the peer's RTP under its latest key")
+			for range 2 {
+				require.NoError(t, <-plays)
+			}
+		})
+	}
 }
 
 // TestForkedHoldStaysMuted: a codec change during a kept hold takes the fork

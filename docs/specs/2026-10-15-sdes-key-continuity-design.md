@@ -21,7 +21,9 @@ never triggers.
 ## Constraints
 
 - sipmaid only, on diago v0.32.2 as published. No diago patch, no `replace`,
-  no SRTP code of sipmaid's own: diago keeps encrypting and decrypting.
+  no SRTP code of sipmaid's own: diago keeps encrypting and decrypting. The
+  one exception, through pion/srtp, is a peer that changes its key mid-call
+  (Peer key change).
 - Plain RTP and DTLS-SRTP (WebRTC) calls are unchanged.
 - Table-driven Go tests, no `time.Sleep`. Every new behavior gets a negative
   check.
@@ -82,9 +84,34 @@ with no `srtp=sdes` participant.
 
 A peer description has the same media as `committed` when, ignoring `o=` and
 the direction attribute, these are equal: connection address, audio port and
-transport profile, payload types with their `rtpmap` and `fmtp`, `rtcp-mux`,
-and the selected `a=crypto` descriptor (tag, suite, inline key, lifetime and
-MKI).
+transport profile, payload types with their `rtpmap` and `fmtp`, `rtcp-mux`
+when this side muxes (`rtcp_mux=true`, as the transport follows it), and the
+selected `a=crypto` descriptor (tag, suite, inline key, lifetime and MKI).
+
+A peer description continues the media when it is the same media except for
+the peer's own key: on the line with the tag in use, wherever it is, the
+same suite and session parameters and any inline key that keys a context.
+An answer may also drop codecs, other than the one diago sends. Peer offers
+and answers to kept-key exchanges are judged this way; this side's own
+`@sdp` edits are judged as the same media.
+
+### Peer key change
+
+The keys are per direction (RFC 4568): the peer's key is the one in
+its latest description, and every datagram it sends has to authenticate
+under that key. FreeSWITCH answers a hold re-INVITE on a call it first
+offered with a new key (cert 11411). diago cannot take a new remote key
+without a fork, and a fork drops the local one. So when a kept-key exchange
+commits a peer key diago does not hold, the transport, which already checks
+every inbound datagram under the committed key, re-encrypts each one that
+authenticates under the key diago holds, and drops each one that does not.
+A key is its key material and MKI; a changed lifetime is the same key. The
+transport tracks how far each SSRC's SRTP and SRTCP index reached under
+diago's key, so the re-encryption carries on from the rollover counter
+diago infers (RFC 3711 Appendix A) and never repeats an SRTCP index. It
+stays on until media switches to a fork, also when the peer is back on
+diago's key: the re-encrypted SRTCP has moved diago's index past the
+peer's.
 
 ### Kept key
 
@@ -106,10 +133,12 @@ as today.
   the direction it offered; the answer in the 2xx or ACK settles it as below,
   and a drop, rejection or timeout closes it. An answer with the same
   media settles it: nothing is applied, because nothing changed. An answer
-  that changes media cannot be followed without a new local key: the step that
+  that continues the media with a new peer key settles it the same way, and
+  the transport follows the key (Peer key change). An answer that changes
+  media otherwise cannot be followed without a new local key: the step that
   receives the answer fails, naming what changed. Today a refused answer is only
   logged; on this path that would leave the peer on media sipmaid is not using.
-- **Answer** to a peer's offer with the same media: the body as above with the
+- **Answer** to a peer's offer that continues the media: the body as above with the
   RFC 3264 §6.1 reply to the offer's direction (inactive to inactive, sendonly
   to recvonly, recvonly to sendonly, otherwise sendrecv), keeping the offer's
   `m=` count and order and declining its other sections as today. No fork.
@@ -160,8 +189,9 @@ Today's paths: every offer and answer from `LocalSDP()`, forks as now. Only
 ### The SRTP checker
 
 The transport rekeys at commit points through `c.wire.follow`. A kept-key
-exchange has no commit point and no new key, so the checker keeps its
-context. The fork path keeps calling `follow`.
+exchange has no commit point; when it commits a new peer key, `negotiate`
+moves the checker to it (Peer key change). The fork path keeps calling
+`follow`.
 
 ### Scope
 
@@ -180,7 +210,7 @@ resume in both directions, and leaves the rest of the design for later:
   re-INVITE; every render once RTP is armed comes from `active`, so
   signaling-only re-INVITEs and later UPDATE or PRACK bodies keep the key too;
   `closeExchange` without `LocalSDP()`; the send gate on the packet path and
-  the comfort-noise generator.
+  the comfort-noise generator; a peer key change on a kept-key exchange.
 - Not yet: renders before RTP arms (a 183 and its 2xx, `@sdp.preview`, a
   delayed-offer ACK) still come from `LocalSDP()`; receiving is not gated; a
   changed answer is recorded on the call and reported by the next media step,
@@ -261,3 +291,12 @@ Sending follows the negotiated direction; inbound RTP against it is observed, no
 =======
 Kept-key renders come from `active`.
 >>>>>>> Which description a kept key renders from
+
+<<<<<<< Peer that changes its key
+||| claude [recommend] Fail the exchange: diago cannot take a new remote key and keep the local one.
+||| user [edit] The cert asserts every datagram authenticates under the negotiated key; follow the key parameters.
+||| claude [edit] Within diago's public API a read fork could take the key, but diago keeps the RTCP monitor and the stats a report needs per session and unexported. Re-encrypt in the transport with pion/srtp instead.
+||| user [edit] OK while it uses the libraries and engages only when the key changes mid-call.
+=======
+A peer key change on a kept-key exchange is followed: the transport checks under the new key and re-encrypts toward diago's.
+>>>>>>> Peer that changes its key

@@ -150,7 +150,7 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role, offer []byte) {
 	c.media.do(func() {
 		audio, _, _ := sdp.AudioOnly(offer)
-		if d.keptKey(c, c.media.load()) && sameMedia(audio, c.media.committed, c.media.active) &&
+		if d.keptKey(c, c.media.load()) && peerContinues(audio, c.media.committed, c.media.active, sendingCodec(c.media.load().sess), d.cfg.RTCPMux, false) &&
 			within(c.media.replyDir(sdpDirection(audio)), c.media.sessionDir()) {
 			c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, offer: offer, remoteOffer: true, kept: true}
 			return
@@ -283,6 +283,7 @@ func (d *Diago) commitAnswerSent(c *call, ds *dialog.State, cseq uint32, dir dia
 			audio, _, _ := sdp.AudioOnly(x.offer)
 			if x.kept {
 				c.media.committed = audio
+				c.wire.negotiate(selectedCrypto(audio, c.media.active))
 				c.media.load().path.muted.Store(!sends(x.answerDir))
 				return
 			}

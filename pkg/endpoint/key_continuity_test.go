@@ -75,32 +75,90 @@ func TestSettledDirection(t *testing.T) {
 
 func TestSameMedia(t *testing.T) {
 	committed := sdesAnswer("", "10.0.0.2", "50000", keyF)
+	answer := func(edit func(string) string) []byte {
+		return []byte(edit(string(sdesAnswer(dirInactive, "10.0.0.2", "50000", keyF))))
+	}
+	withLine := func(body []byte, line string) []byte {
+		return desc(append(strings.Split(strings.TrimSpace(string(body)), "\r\n"), line)...)
+	}
+	// FreeSWITCH offered first, with rtcp-mux, CN and crypto tag 7; sipmaid
+	// answered without rtcp-mux; FreeSWITCH's answer to the hold narrows
+	// the codecs and changes its key (cert 11411).
+	fsOffer := desc("v=0", "o=PeerEdge 1 2 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
+		"m=audio 50000 RTP/SAVP 0 8 101 13", "a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000",
+		"a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-15", "a=rtpmap:13 CN/8000", "a=rtcp-mux",
+		"a=crypto:7 AES_CM_128_HMAC_SHA1_80 inline:"+keyF, "a=ptime:20", "a=rtcp:50001", "a=sendrecv")
+	ourAnswer := []byte(strings.Replace(string(sdesOffer("")), "a=crypto:1 ", "a=crypto:7 ", 1))
+	fsHoldAnswer := desc("v=0", "o=PeerEdge 1 5 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
+		"m=audio 50000 RTP/SAVP 0 101", "a=rtpmap:0 PCMU/8000", "a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-15",
+		"a=ptime:20", "a=crypto:7 AES_CM_128_HMAC_SHA1_80 inline:AFjSIYM01TZteoiVwn6yulRs0CRlE0DFrU+nHmUi",
+		"a=rtcp:50001", "a=inactive")
 	for _, tc := range []struct {
-		name string
-		next []byte
-		want bool
+		name                        string
+		next, committed, active     []byte
+		inUse                       string
+		mux                         bool
+		same, peerOffer, peerAnswer bool
 	}{
-		{"hold", sdesAnswer(dirInactive, "10.0.0.2", "50000", keyF), true},
-		{"resume", sdesAnswer(dirSendrecv, "10.0.0.2", "50000", keyF), true},
-		{"new key", sdesAnswer(dirInactive, "10.0.0.2", "50000", "AFjSIYM01TZteoiVwn6yulRs0CRlE0DFrU+nHmUi"), false},
-		{"new address", sdesAnswer(dirInactive, "10.0.0.3", "50000", keyF), false},
-		{"new port", sdesAnswer(dirInactive, "10.0.0.2", "50002", keyF), false},
-		{"codec dropped", desc("v=0", "o=PeerEdge 7 8 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
-			"m=audio 50000 RTP/SAVP 101", "a=rtpmap:101 telephone-event/8000",
-			"a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:"+keyF), false},
-		{"other codec added this side does not have", desc("v=0", "o=PeerEdge 7 8 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
+		{name: "hold", next: sdesAnswer(dirInactive, "10.0.0.2", "50000", keyF), same: true, peerOffer: true, peerAnswer: true},
+		{name: "resume", next: sdesAnswer(dirSendrecv, "10.0.0.2", "50000", keyF), same: true, peerOffer: true, peerAnswer: true},
+		{name: "new key", next: sdesAnswer(dirInactive, "10.0.0.2", "50000", "AFjSIYM01TZteoiVwn6yulRs0CRlE0DFrU+nHmUi"), peerOffer: true, peerAnswer: true},
+		{name: "an alternative before the tag in use", next: func() []byte {
+			b := sdesAnswer(dirInactive, "10.0.0.2", "50000", keyF)
+			return []byte(strings.Replace(string(b), "a=crypto:1 ", "a=crypto:2 AES_CM_128_HMAC_SHA1_32 inline:AFjSIYM01TZteoiVwn6yulRs0CRlE0DFrU+nHmUi\r\na=crypto:1 ", 1))
+		}(), same: true, peerOffer: true, peerAnswer: true},
+		{name: "a session parameter added", next: answer(func(s string) string { return strings.Replace(s, keyF, keyF+" UNENCRYPTED_SRTCP", 1) })},
+		{name: "new key with a session parameter added", next: answer(func(s string) string {
+			return strings.Replace(s, keyF, "AFjSIYM01TZteoiVwn6yulRs0CRlE0DFrU+nHmUi UNENCRYPTED_SRTCP", 1)
+		})},
+		{name: "new key not base64", next: sdesAnswer(dirInactive, "10.0.0.2", "50000", "not*base64*at*all*not*base64*at*all*no")},
+		{name: "new key too short", next: sdesAnswer(dirInactive, "10.0.0.2", "50000", "AFjSIYM01TZteoiVwn6yulRs")},
+		{name: "new key with a bad MKI", next: sdesAnswer(dirInactive, "10.0.0.2", "50000", "AFjSIYM01TZteoiVwn6yulRs0CRlE0DFrU+nHmUi|1:9")},
+		{name: "new suite", next: answer(func(s string) string { return strings.Replace(s, "SHA1_80", "SHA1_32", 1) })},
+		{name: "new tag", next: answer(func(s string) string { return strings.Replace(s, "a=crypto:1 ", "a=crypto:2 ", 1) })},
+		{name: "new address", next: sdesAnswer(dirInactive, "10.0.0.3", "50000", keyF)},
+		{name: "new port", next: sdesAnswer(dirInactive, "10.0.0.2", "50002", keyF)},
+		{name: "codec in use dropped", next: desc("v=0", "o=PeerEdge 7 8 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
+			"m=audio 50000 RTP/SAVP 101", "a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-15",
+			"a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:"+keyF)},
+		{name: "other codec added this side does not have", next: desc("v=0", "o=PeerEdge 7 8 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
 			"m=audio 50000 RTP/SAVP 0 9 101", "a=rtpmap:0 PCMU/8000", "a=rtpmap:9 G722/8000", "a=rtpmap:101 telephone-event/8000",
-			"a=fmtp:101 0-15", "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:"+keyF), true},
-		{"payload type moved", []byte(strings.Replace(strings.Replace(string(sdesAnswer(dirInactive, "10.0.0.2", "50000", keyF)),
-			"RTP/SAVP 0 101", "RTP/SAVP 0 96", 1), "a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15", "a=rtpmap:96 telephone-event/8000\r\na=fmtp:96 0-15", 1)), false},
-		{"fmtp changed", []byte(strings.Replace(string(sdesAnswer(dirInactive, "10.0.0.2", "50000", keyF)), "a=fmtp:101 0-15", "a=fmtp:101 0-11", 1)), false},
-		{"clock rate changed", []byte(strings.Replace(string(sdesAnswer(dirInactive, "10.0.0.2", "50000", keyF)), "a=rtpmap:0 PCMU/8000", "a=rtpmap:0 PCMU/16000", 1)), false},
-		{"an unused crypto alternative added", desc(append(strings.Split(strings.TrimSpace(string(sdesAnswer(dirInactive, "10.0.0.2", "50000", keyF))), "\r\n"),
-			"a=crypto:2 AES_CM_128_HMAC_SHA1_32 inline:AFjSIYM01TZteoiVwn6yulRs0CRlE0DFrU+nHmUi")...), true},
-		{"rtcp-mux added", desc(append(strings.Split(strings.TrimSpace(string(committed)), "\r\n"), "a=rtcp-mux")...), false},
+			"a=fmtp:101 0-15", "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:"+keyF), same: true, peerOffer: true, peerAnswer: true},
+		{name: "codec this side has added", next: answer(func(s string) string {
+			return strings.Replace(strings.Replace(s, "RTP/SAVP 0 101", "RTP/SAVP 0 8 101", 1), "a=rtpmap:0 PCMU/8000", "a=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000", 1)
+		})},
+		{name: "payload type moved", next: answer(func(s string) string {
+			return strings.Replace(strings.Replace(s, "RTP/SAVP 0 101", "RTP/SAVP 0 96", 1), "a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15", "a=rtpmap:96 telephone-event/8000\r\na=fmtp:96 0-15", 1)
+		})},
+		{name: "fmtp changed", next: answer(func(s string) string { return strings.Replace(s, "a=fmtp:101 0-15", "a=fmtp:101 0-11", 1) })},
+		{name: "clock rate changed", next: answer(func(s string) string { return strings.Replace(s, "a=rtpmap:0 PCMU/8000", "a=rtpmap:0 PCMU/16000", 1) })},
+		{name: "an unused crypto alternative added", next: withLine(sdesAnswer(dirInactive, "10.0.0.2", "50000", keyF),
+			"a=crypto:2 AES_CM_128_HMAC_SHA1_32 inline:AFjSIYM01TZteoiVwn6yulRs0CRlE0DFrU+nHmUi"), same: true, peerOffer: true, peerAnswer: true},
+		{name: "rtcp-mux added, this side without it", next: withLine(committed, "a=rtcp-mux"), same: true, peerOffer: true, peerAnswer: true},
+		{name: "rtcp-mux added, this side muxes", next: withLine(committed, "a=rtcp-mux"), mux: true},
+		{name: "answer narrows an offer and re-keys", next: fsHoldAnswer, committed: fsOffer, active: ourAnswer, peerAnswer: true},
+		{name: "answer drops the rtcp-mux this side muxes on", next: fsHoldAnswer, committed: fsOffer, active: ourAnswer, mux: true},
+		{name: "answer keeps the codec diago sends, not active's first", next: []byte(strings.NewReplacer("RTP/SAVP 0 101", "RTP/SAVP 8 101",
+			"a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000").Replace(string(fsHoldAnswer))), committed: fsOffer, active: ourAnswer, inUse: "pcma", peerAnswer: true},
+		{name: "answer drops the codec diago sends", next: fsHoldAnswer, committed: fsOffer, active: ourAnswer, inUse: "pcma"},
+		{name: "answer keeps only a codec not in use", next: []byte(strings.NewReplacer("RTP/SAVP 0 101", "RTP/SAVP 8 101",
+			"a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000").Replace(string(fsHoldAnswer))), committed: fsOffer, active: ourAnswer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, sameMedia(tc.next, committed, sdesOffer("")))
+			c, a := committed, sdesOffer("")
+			if tc.committed != nil {
+				c = tc.committed
+			}
+			if tc.active != nil {
+				a = tc.active
+			}
+			inUse := tc.inUse
+			if inUse == "" {
+				inUse = "pcmu"
+			}
+			assert.Equal(t, tc.same, sameMedia(tc.next, c, a, tc.mux), "sameMedia")
+			assert.Equal(t, tc.peerOffer, peerContinues(tc.next, c, a, inUse, tc.mux, false), "peer offer")
+			assert.Equal(t, tc.peerAnswer, peerContinues(tc.next, c, a, inUse, tc.mux, true), "peer answer")
 		})
 	}
 }
@@ -163,4 +221,22 @@ func TestStampOriginAnswererOwnsItsID(t *testing.T) {
 	assert.NotEqual(t, uint64(7), id, "the answer's origin is not the offerer's")
 	next, _ := originID(o.stampOrigin(answer))
 	assert.Equal(t, id, next, "and stays the call's")
+}
+
+func TestNextROC(t *testing.T) {
+	for _, tc := range []struct {
+		roc       uint32
+		last, seq uint16
+		want      uint32
+	}{
+		{0, 10, 11, 0},
+		{1, 65535, 0, 2},
+		{1, 65000, 100, 2},
+		{1, 40000, 39000, 1},
+		{2, 5, 65530, 1},
+		{0, 5, 65530, 0},
+		{1, 100, 30000, 1},
+	} {
+		assert.Equal(t, tc.want, nextROC(tc.roc, tc.last, tc.seq), "roc %d last %d seq %d", tc.roc, tc.last, tc.seq)
+	}
 }
