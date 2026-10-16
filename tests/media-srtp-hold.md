@@ -12,6 +12,7 @@ sequenceDiagram
   %% @timeout 5s
   UAC->>UAS: INVITE
   %% @assert.sdp.crypto contains AES_CM_128_HMAC_SHA1_80
+  %% @assert.sdp.crypto format rfc4568
   UAS-->>UAC: 100 Trying
   UAS->>UAC: 200 OK
   UAC->>UAS: ACK

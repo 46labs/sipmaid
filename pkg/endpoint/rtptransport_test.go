@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/emiago/sipgo/sip"
+	"github.com/pion/rtcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,7 +30,7 @@ func readFrom(t *testing.T, c net.PacketConn) ([]byte, *net.UDPAddr) {
 // RTP port only; it goes out on P+1 until the remote description carries
 // a=rtcp-mux, then on P to the peer's RTP port.
 func TestRTCPMuxTransport(t *testing.T) {
-	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), true, 0)
+	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{mux: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = m.pair.Close() })
 	p := m.rtp.LocalAddr().(*net.UDPAddr).Port
@@ -127,4 +128,24 @@ func TestFailureAck(t *testing.T) {
 	assert.Equal(t, "7 ACK", ack.CSeq().Value())
 	assert.Equal(t, final.To().Value(), ack.To().Value(), "the final's tagged To")
 	assert.Nil(t, ack.GetHeader("X-Scripted"))
+}
+
+// TestRTCPOff: an rtcp=off transport writes no RTCP, and its dispatcher
+// reports none as sent.
+func TestRTCPOff(t *testing.T) {
+	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{silent: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.pair.Close() })
+	require.NoError(t, m.rtcp.Close()) // a write that reached the socket would now fail
+	n, err := m.WriteRTCP(testRTCP, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9})
+	require.NoError(t, err)
+	assert.Equal(t, len(testRTCP), n)
+
+	d := NewDiago("UAS")
+	var sent int
+	d.SetRTCPHandlers(nil, func(rtcp.Packet) { sent++ })
+	(&rtcpDispatcher{d: d, c: &call{wire: m}}).onWrite(&rtcp.ReceiverReport{})
+	assert.Zero(t, sent, "silent")
+	(&rtcpDispatcher{d: d, c: &call{}}).onWrite(&rtcp.ReceiverReport{})
+	assert.Equal(t, 1, sent, "a call that sends RTCP reports it")
 }

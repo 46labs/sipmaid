@@ -412,6 +412,14 @@ func (r *Runner) Run(ctx context.Context) Result {
 		}
 	}
 
+	// Before cleanup: its BYEs are not the scenario's messages.
+	for _, ar := range r.evaluateEvery() {
+		result.Assertions = append(result.Assertions, ar)
+		if !ar.Result.Passed {
+			result.Passed = false
+		}
+	}
+
 	// Send BYE to clean up established dialogs regardless of test result.
 	// Without this, failed tests leave calls open in the SBC until timeout.
 	r.cleanupDialogs(ctx)
@@ -1309,6 +1317,9 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 		Value:    expected,
 	}
 
+	if key == "onset" {
+		return r.evaluateOnset(participant, expected, step)
+	}
 	if participant == "both" {
 		targets := r.propertyTargets(step)
 		if len(targets) == 0 {
@@ -1327,6 +1338,27 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 	ar := r.evaluateMediaPropertyForEndpoint(participant, key, expected)
 	ar.Rule = rule
 	return ar
+}
+
+// evaluateOnset checks onset for participant (or both legs): each leg's
+// first heard sound against the other leg's first sent.
+func (r *Runner) evaluateOnset(participant, bound string, step types.Step) assertpkg.Result {
+	legs := []string{participant}
+	if participant == "both" {
+		legs = []string{step.From, step.To}
+	}
+	var res assertpkg.Result
+	for _, leg := range legs {
+		peer := step.From
+		if leg == step.From {
+			peer = step.To
+		}
+		if res = mediapkg.EvaluateOnset(bound, r.getCollectorStats(leg), r.getCollectorStats(peer)); !res.Passed {
+			res.Error = leg + ": " + res.Error
+			return res
+		}
+	}
+	return res
 }
 
 // evaluateMediaPropertyForEndpoint checks a single endpoint's SDP/media state.
@@ -1629,9 +1661,14 @@ func (r *Runner) getAssertionContext(step types.Step) (map[string]string, []byte
 	return nil, nil
 }
 
-// getTransportContext returns the transport-layer context for a step by
-// checking the receiver endpoint first, then the sender endpoint.
+// getTransportContext returns the TLS context for a step from the same side
+// getAssertionContext reads.
 func (r *Runner) getTransportContext(step types.Step) endpoint.TransportContext {
+	if from, ok := r.endpoints[step.From]; ok && step.Type == types.StepTypeSend {
+		if _, ok := r.endpoints[step.To]; ok {
+			return from.LastSentTransport()
+		}
+	}
 	if ep, ok := r.endpoints[step.To]; ok {
 		return ep.LastReceivedTransport()
 	}
@@ -1940,6 +1977,9 @@ func (r *Runner) awaitDTMF(ctx context.Context, step types.Step, mc *types.Media
 // assertionTargets resolves a media assertion's participants for collector
 // and reader setup, as its evaluation will.
 func (r *Runner) assertionTargets(step types.Step, ma types.MediaAssertRule) []string {
+	if _, onset := ma.Properties["onset"]; onset {
+		return []string{step.From, step.To} // a leg's onset reads the peer's sending too
+	}
 	switch {
 	case ma.Participant == "both" && rtpProperty(ma):
 		return r.propertyTargets(step)
@@ -1966,7 +2006,8 @@ func rtpCodecTables(ep endpoint.Endpoint, codec string) (recv, sent mediapkg.Pay
 func rtpProperty(ma types.MediaAssertRule) bool {
 	_, dtmf := ma.Properties["dtmf"]
 	_, rtpCodec := ma.Properties["rtp_codec"]
-	return dtmf || rtpCodec
+	_, onset := ma.Properties["onset"]
+	return dtmf || rtpCodec || onset
 }
 
 // readsRTP reports an assertion judged from received RTP. It needs a

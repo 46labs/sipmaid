@@ -19,8 +19,13 @@ sequenceDiagram
   %% @assert.tls.version range >=1.2
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
+  %% @assert.tls.cert_names contains sipmaid-dut
+  %% @assert.tls.cert_valid_for equals sipmaid-dut
   UAS->>DUT: 200 OK
+  %% @assert.tls.cert_names contains sipmaid-dut
   DUT->>UAC: 200 OK
+  %% @assert.tls.cert_names contains sipmaid-dut
+  %% @assert.tls.cert_valid_for equals sipmaid-dut
   UAC->>DUT: ACK
   DUT->>UAS: ACK
 

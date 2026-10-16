@@ -1584,3 +1584,99 @@ func TestMediaVerifyEcho(t *testing.T) {
 		assert.Equal(t, tc.want, slices.Contains(rules, "media_verify_echo"), "verify=%q echo=%v", tc.verify, tc.echo)
 	}
 }
+
+func TestParticipantRTCP(t *testing.T) {
+	for _, tc := range []struct {
+		p    types.Participant
+		want bool
+	}{
+		{types.Participant{Name: "UAS", RTCP: "off"}, false},
+		{types.Participant{Name: "UAS", RTCP: "OFF"}, false},
+		{types.Participant{Name: "UAS", RTCP: "{trunk_rtcp}"}, false},
+		{types.Participant{Name: "UAS", RTCP: "none"}, true},
+		{types.Participant{Name: "UAS", RTCP: "off", RTCPMux: true}, true},
+		{types.Participant{Name: "UAS", RTCP: "off", Media: "webrtc"}, true},
+	} {
+		var rules []string
+		for _, e := range Validate(&types.TestDefinition{Participants: []types.Participant{tc.p}}) {
+			rules = append(rules, e.Rule)
+		}
+		if tc.want {
+			assert.Contains(t, rules, "participant_rtcp", "%+v", tc.p)
+		} else {
+			assert.NotContains(t, rules, "participant_rtcp", "%+v", tc.p)
+		}
+	}
+}
+
+func TestOnsetAndPreviewRules(t *testing.T) {
+	media := func(bound string, to string) types.Step {
+		return types.Step{Type: types.StepTypeMedia, From: "UAC", To: to, Media: &types.MediaConfig{
+			Assertions: []types.MediaAssertRule{{Participant: "UAC", Properties: map[string]string{"onset": bound}}},
+		}}
+	}
+	parts := []types.Participant{{Name: "UAC"}, {Name: "UAS"}, {Name: "DUT", Type: types.ParticipantTypeDUT}}
+	rules := func(steps ...types.Step) []string {
+		var out []string
+		for _, e := range Validate(&types.TestDefinition{Participants: parts, Steps: steps}) {
+			out = append(out, e.Rule)
+		}
+		return out
+	}
+	assert.NotContains(t, rules(media("100ms", "UAS")), "media_onset")
+	assert.Contains(t, rules(media("soon", "UAS")), "media_onset")
+	assert.Contains(t, rules(media("100ms", "DUT")), "media_onset", "the peer must be controlled")
+
+	preview := func(code int, reliable bool) types.Step {
+		return types.Step{Type: types.StepTypeResponse, From: "UAS", To: "UAC", StatusCode: code, Reliable: reliable, SDP: &types.SDPConfig{Preview: true}}
+	}
+	assert.NotContains(t, rules(preview(183, false)), "sdp_preview_step")
+	assert.Contains(t, rules(preview(200, false)), "sdp_preview_step")
+	assert.Contains(t, rules(preview(183, true)), "sdp_preview_step")
+}
+
+func TestCheckEvery(t *testing.T) {
+	header := types.AssertRule{Domain: types.AssertHeader, Subject: "Contact[*].host", Operator: types.AssertEquals, Value: "sbc"}
+	ruri := types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI.user", Operator: types.AssertFormat, Value: `^\+`}
+	for _, tc := range []struct {
+		name string
+		e    types.EveryAssertion
+		want bool
+	}{
+		{"valid", types.EveryAssertion{Filter: []string{"requests", "2xx", "INVITE", "180"}, Rule: header}, false},
+		{"at a controlled participant", types.EveryAssertion{At: "UAS", Filter: []string{"requests"}, Rule: header}, false},
+		{"at the DUT", types.EveryAssertion{At: "DUT", Filter: []string{"requests"}, Rule: header}, true},
+		{"at nobody", types.EveryAssertion{At: "X", Filter: []string{"requests"}, Rule: header}, true},
+		{"bad filter term", types.EveryAssertion{Filter: []string{"7xx"}, Rule: header}, true},
+		{"ruri over responses", types.EveryAssertion{Filter: []string{"INVITE", "2xx"}, Rule: ruri}, true},
+		{"ruri over requests", types.EveryAssertion{Filter: []string{"INVITE"}, Rule: ruri}, false},
+		{"bad subject", types.EveryAssertion{Filter: []string{"requests"}, Rule: types.AssertRule{Domain: types.AssertHeader, Subject: "Contact.hostype", Operator: types.AssertPresent}}, true},
+		{"bad operator", types.EveryAssertion{Filter: []string{"requests"}, Rule: types.AssertRule{Domain: types.AssertHeader, Subject: "Contact[*].host", Operator: types.AssertCount, Value: "1"}}, true},
+		{"bad pattern", types.EveryAssertion{Filter: []string{"requests"}, Rule: types.AssertRule{Domain: types.AssertHeader, Subject: "X-A", Operator: types.AssertFormat, Value: "("}}, true},
+		{"bad count", types.EveryAssertion{Filter: []string{"requests"}, Rule: types.AssertRule{Domain: types.AssertHeader, Subject: "Via", Operator: types.AssertCount, Value: "nope"}}, true},
+	} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}, {Name: "DUT", Type: types.ParticipantTypeDUT}},
+			Every:        []types.EveryAssertion{tc.e},
+		}
+		var rules []string
+		for _, e := range Validate(td) {
+			rules = append(rules, e.Rule)
+		}
+		if tc.want {
+			assert.Contains(t, rules, "assert_every", tc.name)
+		} else {
+			assert.NotContains(t, rules, "assert_every", tc.name)
+		}
+	}
+}
+
+func TestCheckEveryBenchmark(t *testing.T) {
+	td := &types.TestDefinition{Benchmark: &types.BenchmarkConfig{}, Every: []types.EveryAssertion{{Filter: []string{"requests"},
+		Rule: types.AssertRule{Domain: types.AssertHeader, Subject: "Via", Operator: types.AssertPresent}}}}
+	var found bool
+	for _, e := range checkEvery(td) {
+		found = found || strings.Contains(e.Message, "benchmark")
+	}
+	assert.True(t, found)
+}

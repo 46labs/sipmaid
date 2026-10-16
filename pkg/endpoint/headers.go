@@ -38,3 +38,26 @@ func messageHeaders(hs []sip.Header) map[string]string {
 	}
 	return out
 }
+
+// LogHeaders keeps each inbound message's headers and Request-URI in the
+// message log, for @assert.every.
+func (d *Diago) LogHeaders(on bool) { d.logHeaders.Store(on) }
+
+// inboundLog is a received message's log entry.
+func (d *Diago) inboundLog(m sip.Message) LoggedMessage {
+	e := LoggedMessage{Direction: "inbound"}
+	keep := d.logHeaders.Load()
+	switch m := m.(type) {
+	case *sip.Request:
+		e.Method = string(m.Method)
+		if keep {
+			e.RequestURI, e.Headers = m.Recipient.String(), messageHeaders(m.Headers())
+		}
+	case *sip.Response:
+		e.Status = m.StatusCode
+		if keep {
+			e.Headers = messageHeaders(m.Headers())
+		}
+	}
+	return e
+}

@@ -5,9 +5,13 @@ package endpoint
 import (
 	"context"
 	"crypto/tls"
+	"net"
 	"os"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/emiago/sipgo/sip"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -1015,11 +1019,105 @@ func TestDiagoTLSEndpointAcceptsInbound(t *testing.T) {
 		t.Fatalf("inbound TLS handshake to UAC endpoint failed: %v", err)
 	}
 
-	// Confirm the inbound capture fired — proves both that the listener
-	// accepted AND that the VerifyConnection wiring writes to the receive
-	// side (Round 5 contract still holds).
-	if d.LastReceivedTransport().TLS == nil {
-		t.Fatalf("expected lastReceivedTLSState populated after inbound handshake, got nil")
+	awaitAcceptedTLS(t, ctx, d, conn.LocalAddr().String())
+}
+
+// TestDiagoSentDestAfterHostOverride: the sent destination is the address
+// on the wire, not the hostname a host override replaces.
+func TestDiagoSentDestAfterHostOverride(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	uasAddr := freeUDPPort(t)
+	uas := NewDiago("UAS")
+	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer func() { _ = uas.Stop() }()
+
+	_, port, _ := net.SplitHostPort(uasAddr)
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(string) string { return net.JoinHostPort("uas.invalid", port) })
+	uac.SetHostOverrides(map[string]string{"uas.invalid": "127.0.0.1"})
+	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: freeUDPPort(t), Transport: "udp"}); err != nil {
+		t.Fatalf("UAC start: %v", err)
+	}
+	defer func() { _ = uac.Stop() }()
+
+	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "OPTIONS", Type: types.StepTypeSend}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	uac.currentCall.mu.Lock()
+	defer uac.currentCall.mu.Unlock()
+	if got := uac.currentCall.lastSentDest; got != net.JoinHostPort("127.0.0.1", port) {
+		t.Errorf("lastSentDest = %q, want the overridden address", got)
+	}
+}
+
+// TestDiagoTLSDialSupersedesAccepted: a handshake accepted from an address
+// stops answering for it once the endpoint dials that address afresh.
+func TestDiagoTLSDialSupersedesAccepted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	d := NewDiago("UAC")
+	if err := d.Start(ctx, types.Participant{Name: "UAC", Bind: freeTCPPort(t), Transport: "tls", TLSInsecure: true}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = d.Stop() }()
+
+	cert, err := generateSelfSignedCert("peer.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", freeTCPPort(t), &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			_ = c.(*tls.Conn).Handshake()
+		}
+	}()
+
+	peer := ln.Addr().String()
+	d.mu.Lock()
+	d.acceptedTLS = map[string]*tls.ConnectionState{peer: {ServerName: "stale.test"}}
+	d.mu.Unlock()
+
+	host, port, _ := net.SplitHostPort(peer)
+	p, _ := strconv.Atoi(port)
+	req := sip.NewRequest(sip.OPTIONS, sip.Uri{User: "x", Host: host, Port: p})
+	req.SetTransport("TLS")
+	if err := d.client.WriteRequest(req); err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if st := d.acceptedTLS[peer]; st != nil {
+		t.Errorf("accepted handshake %q still answers for %s after a dial", st.ServerName, peer)
+	}
+}
+
+// awaitAcceptedTLS waits for d to record the handshake it accepted from
+// peer, under the address its messages carry as Source. TLS 1.3 completes
+// the server side after the client's Handshake returns.
+func awaitAcceptedTLS(t *testing.T, ctx context.Context, d *Diago, peer string) {
+	t.Helper()
+	recorded := func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.acceptedTLS[peer] != nil
+	}
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for !recorded() {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("accepted handshake not recorded for %s", peer)
+		case <-tick.C:
+		}
 	}
 }
 

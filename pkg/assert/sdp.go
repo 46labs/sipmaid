@@ -1,7 +1,10 @@
 package assert
 
 import (
+	"encoding/base64"
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +65,9 @@ func splitSDPLines(body []byte) []string {
 
 // sdpCrypto checks a=crypto: lines for the suite in rule.Value.
 func sdpCrypto(rule types.AssertRule, lines []string) Result {
+	if rule.Operator == types.AssertFormat {
+		return sdpCryptoFormat(rule, lines)
+	}
 	for _, l := range lines {
 		if !strings.HasPrefix(l, "a=crypto:") {
 			continue
@@ -95,6 +101,98 @@ func sdpCrypto(rule types.AssertRule, lines []string) Result {
 	default:
 		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("crypto suite %q not found", rule.Value)}
 	}
+}
+
+// srtpKeySalt is each SDES suite's master key plus salt length in bytes
+// (RFC 4568 §6.2, RFC 6188, RFC 7714).
+var srtpKeySalt = map[string]int{
+	"AES_CM_128_HMAC_SHA1_80": 30, "AES_CM_128_HMAC_SHA1_32": 30, "F8_128_HMAC_SHA1_80": 30,
+	"AES_192_CM_HMAC_SHA1_80": 38, "AES_192_CM_HMAC_SHA1_32": 38,
+	"AES_256_CM_HMAC_SHA1_80": 46, "AES_256_CM_HMAC_SHA1_32": 46,
+	"AEAD_AES_128_GCM": 28, "AEAD_AES_256_GCM": 44,
+}
+
+// CryptoFormats are the values @assert.sdp.crypto format takes.
+var CryptoFormats = []string{"rfc4568", "rfc4568 lifetime"}
+
+var (
+	cryptoTag      = regexp.MustCompile(`^[0-9]{1,9}$`)
+	cryptoLifetime = regexp.MustCompile(`^(2\^)?[0-9]+$`)
+	cryptoMKI      = regexp.MustCompile(`^[0-9]+:([0-9]{1,3})$`)
+)
+
+// sdpCryptoFormat checks every a=crypto line against RFC 4568 §9.2.
+func sdpCryptoFormat(rule types.AssertRule, lines []string) Result {
+	if err := CheckPattern(rule); err != nil {
+		return Result{Rule: rule, Error: err.Error()}
+	}
+	n := 0
+	for _, l := range lines {
+		attr, ok := strings.CutPrefix(l, "a=crypto:")
+		if !ok {
+			continue
+		}
+		n++
+		if err := checkCryptoLine(attr, rule.Value == "rfc4568 lifetime"); err != nil {
+			return Result{Rule: rule, Actual: l, Error: err.Error()}
+		}
+	}
+	if n == 0 {
+		return Result{Rule: rule, Error: "a=crypto: not present"}
+	}
+	return Result{Rule: rule, Passed: true, Actual: fmt.Sprintf("%d crypto line(s)", n)}
+}
+
+func checkCryptoLine(attr string, wantLifetime bool) error {
+	f := strings.Fields(attr)
+	if len(f) < 3 {
+		return errors.New("a=crypto needs a tag, a suite and key params")
+	}
+	if !cryptoTag.MatchString(f[0]) {
+		return fmt.Errorf("tag %q is not 1-9 digits", f[0])
+	}
+	size, ok := srtpKeySalt[f[1]]
+	if !ok {
+		return fmt.Errorf("unknown crypto suite %q", f[1])
+	}
+	for _, param := range strings.Split(f[2], ";") {
+		info, ok := strings.CutPrefix(param, "inline:")
+		if !ok {
+			return fmt.Errorf("key param %q has no inline: prefix", param)
+		}
+		key, rest, found := strings.Cut(info, "|")
+		raw, err := base64.StdEncoding.Strict().DecodeString(key)
+		if err != nil {
+			return fmt.Errorf("key %q is not base64", key)
+		}
+		if len(raw) != size {
+			return fmt.Errorf("key decodes to %d bytes, %s needs %d", len(raw), f[1], size)
+		}
+		var extra []string
+		if found {
+			extra = strings.Split(rest, "|")
+		}
+		if len(extra) > 2 {
+			return fmt.Errorf("key param %q has more than a lifetime and an MKI", param)
+		}
+		lifetime := false
+		for i, e := range extra {
+			if m := cryptoMKI.FindStringSubmatch(e); m != nil && i == len(extra)-1 {
+				if l, _ := strconv.Atoi(m[1]); l < 1 || l > 128 {
+					return fmt.Errorf("MKI length %s is not 1-128", m[1])
+				}
+				continue
+			}
+			if i > 0 || !cryptoLifetime.MatchString(e) {
+				return fmt.Errorf("%q is neither a lifetime nor an MKI", e)
+			}
+			lifetime = true
+		}
+		if wantLifetime && !lifetime {
+			return fmt.Errorf("key param %q has no lifetime", param)
+		}
+	}
+	return nil
 }
 
 // sdpDirection reads the first audio section's direction attribute, with the

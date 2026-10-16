@@ -476,6 +476,8 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 		for _, p := range td.Participants {
 			if p.IsControlled() {
 				ep := endpoint.NewDiago(p.Name)
+				// Before Start: a message can arrive as soon as it listens.
+				ep.LogHeaders(len(td.Every) > 0)
 				endpoints[p.Name] = ep
 			}
 		}

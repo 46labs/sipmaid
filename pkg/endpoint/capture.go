@@ -273,6 +273,7 @@ func (f fanoutRTPObserver) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 // SetRTCPHandlers.
 type rtcpDispatcher struct {
 	d *Diago
+	c *call // the call the RTP session belongs to
 }
 
 func (r *rtcpDispatcher) onRead(pkt rtcp.Packet) {
@@ -285,7 +286,12 @@ func (r *rtcpDispatcher) onRead(pkt rtcp.Packet) {
 	}
 }
 
+// onWrite reports a sent RTCP packet; one rtcp=off drops never reaches the
+// wire, so it is not reported.
 func (r *rtcpDispatcher) onWrite(pkt rtcp.Packet) {
+	if !r.c.wire.sendsRTCP() {
+		return
+	}
 	r.d.captureRTCP(captureDirectionOutbound, pkt, time.Now())
 	r.d.mu.Lock()
 	fn := r.d.currentCall.externalRTCPWrite

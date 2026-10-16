@@ -2,8 +2,11 @@ package assert
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/types"
@@ -35,6 +38,9 @@ func EvaluateTLS(rule types.AssertRule, state *tls.ConnectionState) Result {
 	if state == nil {
 		return fail("no TLS connection state available")
 	}
+	if !Supported(rule) {
+		return unsupported(rule)
+	}
 
 	switch rule.Subject {
 	case "version":
@@ -43,8 +49,10 @@ func EvaluateTLS(rule types.AssertRule, state *tls.ConnectionState) Result {
 		return evaluateTLSCipher(rule, state, fail)
 	case "sni":
 		return evaluateTLSSNI(rule, state, fail)
+	case "cert_valid_for", "cert_names":
+		return evaluateTLSCert(rule, state)
 	default:
-		return fail(fmt.Sprintf("unknown TLS subject %q (valid: version, cipher, sni)", rule.Subject))
+		return fail(fmt.Sprintf("unknown TLS subject %q (valid: version, cipher, sni, cert_valid_for, cert_names)", rule.Subject))
 	}
 }
 
@@ -117,4 +125,46 @@ func evaluateTLSSNI(rule types.AssertRule, state *tls.ConnectionState, fail func
 	default:
 		return fail(fmt.Sprintf("unsupported operator %q for TLS subject \"sni\" (valid: equals, contains, matches)", rule.Operator))
 	}
+}
+
+// evaluateTLSCert checks the peer certificate: cert_valid_for HOST matches a
+// DNS SAN or the CN with the one-label wildcard rule (RFC 6125), an IP host
+// failing; cert_names contains NAME finds it among the CN and DNS SANs.
+func evaluateTLSCert(rule types.AssertRule, state *tls.ConnectionState) Result {
+	if len(state.PeerCertificates) == 0 {
+		return Result{Rule: rule, Error: "the peer presented no certificate"}
+	}
+	cert := state.PeerCertificates[0]
+	names := certNames(cert)
+	actual := strings.Join(names, ", ")
+	if rule.Subject == "cert_names" {
+		ok := slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, rule.Value) })
+		res := Result{Rule: rule, Passed: ok, Actual: actual}
+		if !ok {
+			res.Error = fmt.Sprintf("certificate names do not include %q", rule.Value)
+		}
+		return res
+	}
+	host := rule.Value
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		return Result{Rule: rule, Actual: actual, Error: fmt.Sprintf("%s is an IP address, not an FQDN", host)}
+	}
+	if cert.VerifyHostname(host) == nil {
+		return Result{Rule: rule, Passed: true, Actual: actual}
+	}
+	// VerifyHostname reads SANs only; the CN goes through it as the sole name.
+	cn := *cert
+	cn.DNSNames, cn.IPAddresses = []string{cert.Subject.CommonName}, nil
+	if cert.Subject.CommonName != "" && cn.VerifyHostname(host) == nil {
+		return Result{Rule: rule, Passed: true, Actual: actual}
+	}
+	return Result{Rule: rule, Actual: actual, Error: fmt.Sprintf("certificate is not valid for %s", host)}
+}
+
+func certNames(cert *x509.Certificate) []string {
+	var names []string
+	if cert.Subject.CommonName != "" {
+		names = append(names, cert.Subject.CommonName)
+	}
+	return append(names, cert.DNSNames...)
 }

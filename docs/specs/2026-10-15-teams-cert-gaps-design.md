@@ -99,7 +99,7 @@ Record-Route matches Contact.
 - Negative cases: absent Record-Route, `[N]` out of range, one bad value
   under `[*]`, an unparseable value, IPv4 and IPv6 literals.
 
-### G3. Assertions on every received message
+### G3. Assertions on every received message (built)
 
 The plan requires Contact rules on every SBC request and response, and
 X-MS-SBC on every OPTIONS and INVITE. Per-step assertions miss any step the
@@ -122,11 +122,20 @@ author forgets to annotate.
   method: two rules for "OPTIONS and INVITE", not one union.
 - Negative cases: zero matches, one failing message among passing ones, a
   missing OPTIONS with the INVITE present, `at=` naming the other leg.
+- Built: rules are evaluated after the last step and before cleanup, whose
+  BYEs are not the scenario's. A method term matches requests only; a
+  response to INVITE is selected by its status or class. Contact on every
+  message is `Contact[*].host`, which passes where a response carries no
+  Contact. A Request-URI rule over a filter that matches responses fails
+  validate. The log keeps headers only while a test declares a rule,
+  turned on before endpoints listen. Scenario variables resolve in a
+  rule; a message logged without headers fails it. Not in a benchmark:
+  each role runs in its own runner and none sees every message.
 - The message log keeps each received message's captured headers and
   Request-URI only when the test declares an `@assert.every`, so benchmarks
   pay nothing.
 
-### G4. TLS certificate names
+### G4. TLS certificate names (built)
 
 The plan requires the Contact FQDN to match the CN or a SAN of the
 certificate the SBC presents, wildcards per RFC 2818 / RFC 6125.
@@ -149,8 +158,18 @@ certificate the SBC presents, wildcards per RFC 2818 / RFC 6125.
 - Negative cases: CN-only certificate, exact SAN, one-label wildcard, a
   wildcard spanning two labels, a certificate for another name, no peer
   certificate, an IP host.
+- Built: each accepted connection records its handshake under its peer
+  address (a per-connection config from `GetConfigForClient`), the call
+  keeps the last received message's Source and the last sent one's
+  destination (after host overrides). Each reads that connection's state,
+  else the dialed one; a new dial to an address drops the handshake
+  accepted from it (sipgo's `DialerCreate`). A request between two
+  controlled endpoints reads the sender's. The endpoint-wide "last
+  accepted handshake" is gone: a response read the wrong connection's
+  state. The compose DUT's client domain now presents its certificate, as
+  a Teams SBC does, so `dut-basic-tls` checks it on both legs.
 
-### G5. SDES key format
+### G5. SDES key format (built)
 
 `@assert.sdp crypto` checks only the suite name.
 
@@ -170,8 +189,22 @@ certificate the SBC presents, wildcards per RFC 2818 / RFC 6125.
 
 ### G6-G8, designed before their phase
 
-- **G6. Participant without RTCP** (`rtcp=off`), for the trunk that sends no
-  RTCP in 11365-11368.
+- **G6. Participant without RTCP** (built): `rtcp=off`, for the trunk that
+  sends no RTCP in 11365-11368.
+  - The call runs on sipmaid's transport, which drops RTCP writes; the RTCP
+    dispatcher reports none as sent, so capture and the collector show the
+    wire. diago's report ticker is unexported, so the write is where it
+    stops.
+  - `validate` rejects any value but `off`, and `off` with `rtcp_mux=true`
+    or `media=webrtc`.
+  - The compose DUT relays RTCP and generates none, so with a silent trunk
+    the Teams side gets none (`dut-rtcp-silent-trunk`). rtpengine's
+    `generate RTCP` consumes and regenerates all RTCP, which is 11365/11366's
+    terminated behavior, not 11363/11364's passthrough: whether PEE passes
+    11367 is the cert's finding, not sipmaid's.
+  - PEE's pending 11367 asserts `UAS rtcp_absent`, which reads what the
+    trunk received (the Teams side's RTCP, relayed). The trunk is silent by
+    `rtcp=off`; the cert's check is `UAC rtcp_present`.
 - **G7. SRTP on the wire** (built): the "SRTP secure" check (§5.8) and
   "SRTCP continues during hold" (11411-11416).
   - An `srtp=sdes` call runs on sipmaid's own sockets (the rtcp-mux
@@ -204,9 +237,25 @@ certificate the SBC presents, wildcards per RFC 2818 / RFC 6125.
   - Upstream (diago): `Fork` drops SDES state, keys in `inline:` cannot
     carry a lifetime, AES-256 is spelled `AES_CM_256_HMAC_SHA1_80`, and only
     30-byte keys are accepted.
-- **G8. Audio at connect**: audio arrives within a bound after the answer,
-  for "no clipping at connect" and 11610. A new check: `no_clipping` means
-  sample saturation, not late audio.
+- **G8. Audio at connect** (built): the plan's "no >Xms clipping at answer"
+  (§3.3, item 22) and 11610.
+  - `onset=<duration>`: X's first received packet carrying sound arrived
+    within the bound of the first one the peer sent (both collectors, one
+    clock). A G.711 packet carries sound above an RMS of 64; another codec,
+    by `isVoicedOpaque`. A start the DUT clipped is a late onset.
+    `no_clipping` (sample saturation) is not this; PEE's pending 11610 uses
+    it.
+  - A negative onset beyond 1ms of stamp skew (sound heard before the peer
+    sent any) fails: it is audio from an earlier window.
+  - sipmaid had no early media: both sides armed RTP on the ACK, and a UAS
+    could not put SDP on an unreliable 18x (generation runs for an offer or
+    answer only). `@sdp.preview` renders the answer as an RFC 6337 preview
+    with no offer/answer change and arms RTP once sent; a UAC arms RTP when
+    an 18x previewing the answer to its offer applies. One previewing an
+    offer (a delayed-offer INVITE) is neither applied nor arms anything (a
+    WebRTC leg would start its handshake on it): the 2xx's offer must still
+    apply. A 2xx whose SDP differs from the preview is latched, not
+    applied, as before.
 - **G9. Requests over a window**: requests the DUT sends on its own (OPTIONS
   to each datacenter), their count and spacing per target, and peer-up
   behavior, for 11111. "No call load-balancing across datacenters" is an

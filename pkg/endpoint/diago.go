@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/emiago/diago/media"
@@ -56,6 +57,10 @@ type LoggedMessage struct {
 	// Retransmit marks an exact copy written by @retransmit. No step
 	// accounts for it, so the audit skips it.
 	Retransmit bool
+	// Headers and RequestURI are an inbound message's, kept only while
+	// LogHeaders is on (@assert.every).
+	Headers    map[string]string
+	RequestURI string
 }
 
 // incomingMsg wraps a received SIP message (request or response) along with
@@ -85,9 +90,9 @@ type Diago struct {
 	name string
 	cfg  types.Participant
 
+	logHeaders atomic.Bool // LogHeaders
+
 	// Inbound TLS config used by the SIP server (UAS-role handshakes).
-	// Separate from the outbound config so each direction captures its own
-	// ConnectionState into lastReceivedTLSState / lastSentTLSState.
 	inboundTLSConfig *tls.Config
 
 	ua     *sipgo.UserAgent
@@ -152,11 +157,10 @@ type Diago struct {
 	// without racing readers.
 	captureWriter atomic.Pointer[capture.Writer]
 
-	// TLS connection state per direction. Separately tracked so callers
-	// inspecting the outbound (client) leg do not observe the inbound
-	// (server) leg's state or vice versa.
-	lastReceivedTLSState *tls.ConnectionState // server-side handshake (this endpoint accepted)
-	lastSentTLSState     *tls.ConnectionState // client-side handshake (this endpoint dialed)
+	// acceptedTLS is each accepted connection's handshake by peer address;
+	// lastSentTLSState the last one this endpoint dialed. Guarded by d.mu.
+	acceptedTLS      map[string]*tls.ConnectionState
+	lastSentTLSState *tls.ConnectionState
 
 	// STIR/SHAKEN identity signing / verification state, populated by
 	// the loader at Start time when the corresponding Participant fields
@@ -1047,30 +1051,50 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			return nil
 		}
 
-		// Inbound config — used by the SIP server when this endpoint accepts
-		// an incoming TLS connection. Its VerifyConnection writes to
-		// lastReceivedTLSState. Every TLS endpoint gets a self-signed cert
-		// regardless of expected role: a "UAC" endpoint's bind port can
-		// receive in-dialog requests (BYE, re-INVITE) from a peer and so
-		// must be ready to terminate TLS on inbound connections. Role-based
-		// gating by name was removed in Round 6 in favor of always-on
-		// listener parity with UDP/TCP.
+		// Every TLS endpoint accepts too: a UAC's bind port receives
+		// in-dialog requests.
 		cert, err := generateSelfSignedCert(d.advHost)
 		if err != nil {
 			return fmt.Errorf("diago %q: generate self-signed cert: %w", d.name, err)
 		}
 		inboundCfg := &tls.Config{
 			Certificates: []tls.Certificate{cert},
+			// Ask, not require: @assert.tls.cert_* reads a client's
+			// certificate, and a peer without one still connects.
+			ClientAuth: tls.RequestClientCert,
 		}
-		inboundCfg.VerifyConnection = func(state tls.ConnectionState) error {
-			cp := state
-			d.mu.Lock()
-			d.lastReceivedTLSState = &cp
-			d.mu.Unlock()
-			return nil
+		// Each accepted connection records its handshake under the peer
+		// address its messages carry as Source.
+		d.acceptedTLS = map[string]*tls.ConnectionState{}
+		inboundCfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			peer := hello.Conn.RemoteAddr().String()
+			cfg := inboundCfg.Clone()
+			cfg.GetConfigForClient = nil
+			cfg.VerifyConnection = func(state tls.ConnectionState) error {
+				cp := state
+				d.mu.Lock()
+				d.acceptedTLS[peer] = &cp
+				d.mu.Unlock()
+				return nil
+			}
+			return cfg, nil
 		}
 
-		uaOpts = append(uaOpts, sipgo.WithUserAgenTLSConfig(outboundCfg))
+		// sipgo dials only when no pooled connection to the address is
+		// open, so a dial supersedes any accepted handshake from it.
+		dialer := func(laddr net.Addr) net.Dialer {
+			return net.Dialer{Timeout: time.Minute, LocalAddr: laddr, ControlContext: func(_ context.Context, _, address string, _ syscall.RawConn) error {
+				d.mu.Lock()
+				delete(d.acceptedTLS, address)
+				d.mu.Unlock()
+				return nil
+			}}
+		}
+		uaOpts = append(uaOpts,
+			sipgo.WithUserAgenTLSConfig(outboundCfg),
+			sipgo.WithUserAgentTransportLayerOptions(sip.WithTransportLayerTransports(sip.TransportsConfig{
+				TLS: &sip.TransportTLS{TransportTCP: &sip.TransportTCP{DialerCreate: dialer}},
+			})))
 		d.inboundTLSConfig = inboundCfg
 	}
 	d.ua, err = newUserAgent(transport, cfg.Origin, uaOpts...)
@@ -1376,7 +1400,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// Publish the transaction only now: the FSM events above (re-INVITE
 		// ownership above all) must land before a step can respond to it.
 		c.mu.Lock()
-		c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Method: method})
+		c.msgLog = append(c.msgLog, d.inboundLog(req))
 		c.pendingTx[method] = append(c.pendingTx[method], pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog, overlap: laterOverlap})
 		c.noteInbound(method, inboundReq{callID: msgCallID(req), cseq: cseqNo(req), dialog: forkParentName(originDialog)})
 		c.mu.Unlock()
@@ -1413,7 +1437,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				// positive in the audit.
 				cancelCall := c
 				cancelCall.mu.Lock()
-				cancelCall.msgLog = append(cancelCall.msgLog, LoggedMessage{Direction: "inbound", Method: "CANCEL"})
+				cancelCall.msgLog = append(cancelCall.msgLog, d.inboundLog(cancelReq))
 				cancelCall.cancels = append(cancelCall.cancels, observedCancel{req: cancelReq, dialog: forkParentName(originDialog)})
 				cancelCall.mu.Unlock()
 				select {
@@ -1462,7 +1486,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 						}
 						ackCall := d.resolveInboundCall(msgCallID(ack))
 						ackCall.mu.Lock()
-						ackCall.msgLog = append(ackCall.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
+						ackCall.msgLog = append(ackCall.msgLog, d.inboundLog(ack))
 						ackCall.mu.Unlock()
 						d.captureLastReceived(ack, nil)
 						d.captureSIPMessage(captureDirectionInbound, ack)
@@ -1511,7 +1535,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		d.captureSIPMessage(captureDirectionInbound, req)
 		ackCall := d.resolveInboundCall(msgCallID(req))
 		ackCall.mu.Lock()
-		ackCall.msgLog = append(ackCall.msgLog, LoggedMessage{Direction: "inbound", Method: "ACK"})
+		ackCall.msgLog = append(ackCall.msgLog, d.inboundLog(req))
 		// Look up the originDialog for this ACK by (Call-ID, CSeq)
 		// — populated at sendResponse 2xx-INVITE time. Pop it out
 		// of the map so the same key can't satisfy a future ACK.
@@ -2269,15 +2293,15 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		req.AppendHeader(sip.NewHeader("Identity", identity))
 	}
 
+	// Override destination for hostnames that won't resolve locally (e.g.,
+	// Contact/Record-Route hostnames from the DUT in local dev).
+	d.applyHostOverride(req)
+
 	// Capture sent headers and body for assertion evaluation. An ACK is
 	// captured below, once the gate says which ACK went out.
 	if method != sip.ACK {
 		d.captureLastSent(c, req, nil)
 	}
-
-	// Override destination for hostnames that won't resolve locally (e.g.,
-	// Contact/Record-Route hostnames from the DUT in local dev).
-	d.applyHostOverride(req)
 
 	// The request's own transport decides: a Route or Request-URI with
 	// transport=tcp sends this over TCP whatever the participant says.
@@ -2553,14 +2577,16 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 			wire := maphash.String(seed, res.String())
 			if seenResponse[wire] {
 				c.mu.Lock()
-				c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode, Retransmit: true})
+				e := d.inboundLog(res)
+				e.Retransmit = true
+				c.msgLog = append(c.msgLog, e)
 				c.mu.Unlock()
 				d.captureSIPMessage(captureDirectionInbound, res)
 				return
 			}
 			seenResponse[wire] = true
 			c.mu.Lock()
-			c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
+			c.msgLog = append(c.msgLog, d.inboundLog(res))
 			c.mu.Unlock()
 			if gate != nil && res.StatusCode >= 300 {
 				d.inviteFinalsMu.Lock()
@@ -2820,8 +2846,8 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 	c.mu.Unlock()
 	d.captureSIPMessage(captureDirectionOutbound, cancel)
 
-	d.captureLastSent(c, cancel, nil)
 	d.applyHostOverride(cancel)
+	d.captureLastSent(c, cancel, nil)
 	d.pinTransport(cancel)
 	if err := d.awaitObservedFinals(ctx); err != nil {
 		return err
@@ -2853,7 +2879,7 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 				return
 			case res := <-txResponses:
 				c.mu.Lock()
-				c.msgLog = append(c.msgLog, LoggedMessage{Direction: "inbound", Status: res.StatusCode})
+				c.msgLog = append(c.msgLog, d.inboundLog(res))
 				c.mu.Unlock()
 				d.captureSIPMessage(captureDirectionInbound, res)
 				d.resolveInboundCall(msgCallID(res)).incoming <- incomingMsg{response: res}
@@ -3796,7 +3822,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	// doesn't put illegal SDP on the wire. The role also drives the
 	// OfferState transition. Invalid is logged + body suppressed.
 	var sdpBody []byte
-	var answeredFromFork, offeredFromFork bool
+	var answeredFromFork, offeredFromFork, preview bool
 	var responseRole SDPRole
 	// An overlapping re-INVITE's response carries no generated SDP and
 	// moves no O/A state: the owner's exchange holds both.
@@ -3827,6 +3853,21 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			reliableProvisionalAllowed(d.cfg, pt.req, step.AllowIllegal)
 		if is1xx && !effectivelyReliable {
 			responseRole = SDPRoleNone
+			// An early-media preview renders the description to come, the
+			// answer or (to a bodyless INVITE) the 2xx's offer, and keeps no
+			// offer/answer state (RFC 6337 §3.1.1). Only an answer's starts
+			// media: an offer's still waits for the ACK.
+			if step.SDP != nil && step.SDP.Preview {
+				role := SDPRoleAnswer
+				if len(sdpFromMessage(pt.req.ContentType(), pt.req.Body())) == 0 {
+					role = SDPRoleOffer
+				}
+				preview = role == SDPRoleAnswer
+				var derr error
+				if sdpBody, _, derr = d.buildLocalSDPFor(c, step, role, respDialog, nil, 0, dialog.RoleNone); derr != nil {
+					return derr
+				}
+			}
 		}
 		switch responseRole {
 		case SDPRoleOffer, SDPRoleAnswer:
@@ -4173,6 +4214,10 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		string(pt.req.Method) == "INVITE" &&
 		step.StatusCode == 487 {
 		err = nil
+	}
+
+	if err == nil && preview && len(attachedSDP) > 0 {
+		d.initRTP(c) // early media flows from the preview on the wire
 	}
 
 	// Fire UAS-side FSM events on the dialog captured at request
@@ -4611,7 +4656,11 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 			// A WebRTC leg applies one answer: a 200 after a 183 with SDP
 			// is latched below, not applied, while the handshake runs.
 			webrtcStarted := c.webrtc != nil && c.webrtc.isStarted()
-			if isInviteResponse && preInitRTP && len(body) > 0 && !webrtcStarted {
+			// An 18x previewing the offer to our bodyless INVITE is not an
+			// answer; the 2xx's offer applies.
+			ds := c.dialogs.Active()
+			offerPreview := msg.response.StatusCode < 200 && ds != nil && ds.DelayedOfferOut()
+			if isInviteResponse && preInitRTP && len(body) > 0 && !webrtcStarted && !offerPreview {
 				// We offered: controlling agent, DTLS server.
 				if err := d.applyRemoteSDP(c, body, true, true); err != nil {
 					log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
@@ -4619,6 +4668,11 @@ func (d *Diago) matchMsg(c *call, msg incomingMsg, step types.Step) (matched boo
 					c.mu.Lock()
 					c.negotiatedSDP = body
 					c.mu.Unlock()
+					// An 18x previewing the answer to our offer is early media:
+					// RTP flows before the 2xx.
+					if msg.response.StatusCode < 200 && c.webrtc == nil {
+						d.initRTP(c)
+					}
 				}
 			} else if len(body) > 0 {
 				// Capture the body for assertion replay without
@@ -4888,7 +4942,7 @@ func (d *Diago) initRTP(c *call) {
 		// installed via SetRTCPHandlers. Registered AFTER NewRTPSession so
 		// the pion writer goroutine sees the dispatcher from its first
 		// emission.
-		disp := &rtcpDispatcher{d: d}
+		disp := &rtcpDispatcher{d: d, c: c}
 		v.rtp.OnReadRTCP(func(pkt rtcp.Packet, _ media.RTPReadStats) {
 			disp.onRead(pkt)
 		})
@@ -5198,6 +5252,10 @@ func (d *Diago) captureLastReceivedOn(c *call, callID string, req *sip.Request, 
 	if req != nil {
 		c.lastReceivedReq = requestCopyOf(req)
 		c.lastReceivedURI = req.Recipient.String()
+		c.lastReceivedSource = req.Source()
+	}
+	if res != nil {
+		c.lastReceivedSource = res.Source()
 	}
 	c.mu.Unlock()
 	d.registerCall(callID, c)
@@ -5247,26 +5305,28 @@ func (d *Diago) RemoteNegotiatedSDP() []byte {
 	return bytes.Clone(d.currentCall.negotiatedSDP)
 }
 
-// LastReceivedTransport returns a defensive copy of the transport-layer
-// context captured when this endpoint accepted an inbound TLS connection
-// (UAS-role handshake). The returned TransportContext holds a fresh
-// *tls.ConnectionState (shallow copy), so the caller cannot race the next
-// handshake on outer-struct fields. Inner slices like PeerCertificates
-// remain shared — adequate for assertion reads (Version, CipherSuite,
-// ServerName) but not for code that mutates the cert lists.
-func (d *Diago) LastReceivedTransport() TransportContext {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return TransportContext{TLS: cloneTLSStatePtr(d.lastReceivedTLSState)}
-}
+// LastReceivedTransport returns a shallow copy of the TLS state of the
+// connection the current call's last message arrived on.
+func (d *Diago) LastReceivedTransport() TransportContext { return d.transportOf(d.currentCall, false) }
 
-// LastSentTransport returns a defensive copy of the transport-layer context
-// captured when this endpoint dialed an outbound TLS connection
-// (UAC-role handshake). See LastReceivedTransport for the shallow-copy
-// caveat on inner slices.
-func (d *Diago) LastSentTransport() TransportContext {
+// LastSentTransport returns a shallow copy of the TLS state of the
+// connection the current call's last message left on.
+func (d *Diago) LastSentTransport() TransportContext { return d.transportOf(d.currentCall, true) }
+
+// transportOf is the TLS state of the connection with c's last message's
+// peer: one this endpoint accepted, else the one it dialed.
+func (d *Diago) transportOf(c *call, sent bool) TransportContext {
+	c.mu.Lock()
+	peer := c.lastReceivedSource
+	if sent {
+		peer = c.lastSentDest
+	}
+	c.mu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if st, ok := d.acceptedTLS[peer]; ok {
+		return TransportContext{TLS: cloneTLSStatePtr(st)}
+	}
 	return TransportContext{TLS: cloneTLSStatePtr(d.lastSentTLSState)}
 }
 
@@ -5303,6 +5363,10 @@ func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
 	if req != nil {
 		c.lastSentReq = requestCopyOf(req)
 		c.lastSentURI = req.Recipient.String()
+		c.lastSentDest = req.Destination()
+	}
+	if res != nil {
+		c.lastSentDest = res.Destination()
 	}
 	// Sticky LOCAL SDP: latch when the sent body carries an SDP payload.
 	// RFC 4566 §5: SDP MUST begin with `v=0` on its own line — a body
@@ -5922,14 +5986,15 @@ func (d *Diago) newPlainMediaSession() (*media.MediaSession, *rtpTransport, erro
 	if d.cfg.SRTP == "sdes" {
 		profile = srtp.ProtectionProfile(srtpAlgFromString(d.sdesSuite()))
 	}
-	if !d.cfg.RTCPMux && profile == 0 {
+	cfg := transportConfig{mux: d.cfg.RTCPMux, silent: strings.EqualFold(d.cfg.RTCP, "off"), profile: profile}
+	if cfg == (transportConfig{}) {
 		ms, err := media.NewMediaSession(d.mediaIP, 0)
 		return ms, nil, err
 	}
 	if d.mediaIP == nil {
 		return nil, nil, errors.New("media session: local addr must be set") // as NewMediaSession
 	}
-	m, err := newRTPTransport(d.mediaIP, d.cfg.RTCPMux, profile)
+	m, err := newRTPTransport(d.mediaIP, cfg)
 	if err != nil {
 		return nil, nil, err
 	}

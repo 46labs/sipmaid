@@ -425,6 +425,12 @@ otherwise the whole value is compared with `equals`, as in
 subject does not take (rule `assert_operator`), so a misspelled one such as
 `not_contains` fails before the run.
 
+`@assert.sdp.crypto format rfc4568` checks every `a=crypto` line (RFC 4568
+§9.2): a numeric tag, a registered suite, and `inline:` keys in padded base64
+of that suite's key‖salt length, each with an optional lifetime and MKI.
+`format rfc4568 lifetime` also requires a lifetime on every key. No
+`a=crypto` line fails.
+
 Header names match in any case. A list header (Via, Route, Record-Route,
 Contact, History-Info, …) that appears more than once, in separate rows or
 as a comma list, reads as one value joined by `, ` in message order (RFC
@@ -456,6 +462,20 @@ part of the same message as `{msg.NAME[SEL].PART}`:
 
 An assertion annotation the parser cannot read, or one written before the
 first step, fails `validate` (rule `assert_unplaced`).
+
+`@assert.every [at=PARTICIPANT] FILTER header|ruri[.PART] ...` checks a rule
+on every message a controlled participant (or `at=` one) received that the
+filter matches, not only annotated steps. `FILTER` is a comma list, any
+term matching: a method (requests of it), a status code, a class (`2xx`),
+`requests` or `responses`. No matching message fails the rule, so require
+OPTIONS and INVITE with a rule each. `{msg.…}` resolves per message.
+
+```
+%% @assert.every INVITE header X-MS-SBC format ^46Labs/HCVoice/
+%% @assert.every OPTIONS header X-MS-SBC format ^46Labs/HCVoice/
+%% @assert.every requests,responses header Contact[*].host equals {sbc_domain}
+%% @assert.every at=TEAMS INVITE ruri.user format ^\+[1-9]
+```
 
 ### Media collectors
 
@@ -490,7 +510,15 @@ Verify TLS version, cipher suite, and SNI on both client and server paths:
 %% @assert.tls.version range >=1.2
 %% @assert.tls.cipher contains AES_256
 %% @assert.tls.sni equals sbc.example.com
+%% @assert.tls.cert_valid_for equals {msg.Contact.host}
+%% @assert.tls.cert_names contains sbc.example.com
 ```
+
+`cert_valid_for` passes when the host matches a DNS SAN or the CN of the
+peer's certificate, a wildcard covering one label (RFC 6125); an IP host
+fails. `cert_names` lists the CN and DNS SANs. A TLS assertion reads the
+connection the step's message arrived on: one the peer dialed (sipmaid's
+server asks for the client's certificate) or the one this endpoint dialed.
 
 ### SIP over WebSocket
 
@@ -606,7 +634,9 @@ re-INVITE that moves media (see Re-INVITE and media) moves the mux with it.
 it needs `rtcp_mux=true` on X. diago reports RTCP every 5 seconds, so the
 media step has to run longer than that. `rtcp_mux_negotiated` checks the
 SDP only, and `@sdp.rtcp-mux true` edits the SDP without changing the
-transport. `validate` rejects `rtcp_mux=true` with `media=webrtc`, which
+transport. `rtcp=off` sends no RTCP at all, for the trunk that omits it in
+cert 11367: the peer's `rtcp_absent` holds, and RTCP the peer still
+receives came from the DUT. `validate` rejects `rtcp_mux=true` with `media=webrtc`, which
 multiplexes already, and with `@sdp.rtcp-mux false` from that participant.
 
 ### Codecs, Opus and DTMF
@@ -711,6 +741,7 @@ rather than the scenario file.
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
 | `@assert.header` | `Contact contains example.com`, `Record-Route[*].host equals {msg.Contact.host}` | Assert on a header, or a part of its values (`NAME[SEL].PART`) |
 | `@assert.ruri[.PART]` | `contains anonymous.invalid`, `.user format ^\+1` | Assert on the request's Request-URI or a part of it (request steps only) |
+| `@sdp.preview` | (none) | On an unreliable 18x: carry the answer as an early-media preview and start RTP |
 | `@sdp.mode` | `delayed` | `early` (default), `delayed` (withhold the offer so it rides a later message) or `none` (withhold it with nothing later to carry it) |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80`, `video declined` | Assert on SDP attribute |
 | `@assert.tls.*` | `version range >=1.2` | Assert on TLS state |
@@ -777,6 +808,28 @@ which codec a re-INVITE moved each side to.
 %% @media.play UAS=audio/tone-880.wav
 %% @assert.media both rtp_codec=PCMA
 Note over UAC,UAS: RTP Media
+```
+
+`onset=<duration>` is the plan's "no clipping at answer": the first packet
+carrying sound that X received arrived within the bound of the first one
+its peer (the step's other leg, also controlled) sent. A start the DUT
+clipped shows as a late onset. `no_clipping` is sample saturation, a
+different thing.
+
+`@sdp.preview` on an unreliable 18x puts the answer on it as an early-media
+preview (RFC 6337 §3.1.1): both sides start RTP, the UAS when it sends it
+and the UAC when it applies it, before the 2xx, which still answers. An
+18x previewing an offer (to a bodyless INVITE) starts nothing; the ACK
+answers the 2xx's.
+
+```
+%% @sdp.preview
+UAS-->>UAC: 183 Session Progress
+%% @media sendrecv 2s
+%% @media.play UAC=audio/reference.wav
+%% @media.play UAS=audio/reference.wav
+%% @assert.media both bidirectional onset=100ms
+Note over UAC,UAS: Early media
 ```
 
 ### DUT (device under test)

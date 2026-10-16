@@ -24,7 +24,7 @@ var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 		"content": {types.AssertEquals, types.AssertContains, types.AssertAbsent, types.AssertMatches},
 	},
 	types.AssertSDP: {
-		"crypto":          {types.AssertEquals, types.AssertContains, types.AssertPresent, types.AssertAbsent},
+		"crypto":          {types.AssertEquals, types.AssertContains, types.AssertPresent, types.AssertAbsent, types.AssertFormat},
 		"direction":       {types.AssertEquals, types.AssertPresent},
 		"rtcp-mux":        {types.AssertPresent, types.AssertAbsent},
 		"codec":           {types.AssertContains, types.AssertAbsent, types.AssertPresent},
@@ -37,9 +37,11 @@ var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 		"video":           {types.AssertPresent, types.AssertAbsent, types.AssertEquals},
 	},
 	types.AssertTLS: {
-		"version": {types.AssertEquals, types.AssertRange},
-		"cipher":  {types.AssertEquals, types.AssertContains},
-		"sni":     {types.AssertEquals, types.AssertContains, types.AssertMatches},
+		"version":        {types.AssertEquals, types.AssertRange},
+		"cipher":         {types.AssertEquals, types.AssertContains},
+		"sni":            {types.AssertEquals, types.AssertContains, types.AssertMatches},
+		"cert_valid_for": {types.AssertEquals},
+		"cert_names":     {types.AssertContains},
 	},
 	types.AssertIdentity: {
 		"verified":    {types.AssertEquals, types.AssertPresent},

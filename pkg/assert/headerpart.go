@@ -263,6 +263,12 @@ func CheckPattern(rule types.AssertRule) error {
 			return fmt.Errorf("invalid glob pattern %q: %w", rule.Value, err)
 		}
 	case types.AssertFormat:
+		if rule.Domain == types.AssertSDP {
+			if !slices.Contains(CryptoFormats, rule.Value) {
+				return fmt.Errorf("crypto format takes %s, got %q", strings.Join(CryptoFormats, " or "), rule.Value)
+			}
+			return nil
+		}
 		if _, err := regexp.Compile(rule.Value); err != nil {
 			return fmt.Errorf("invalid format regex %q: %w", rule.Value, err)
 		}

@@ -173,7 +173,7 @@ func TestDiagoWSSEndpointAcceptsInbound(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	require.NoError(t, conn.Handshake())
-	require.NotNil(t, d.LastReceivedTransport().TLS)
+	awaitAcceptedTLS(t, ctx, d, conn.LocalAddr().String())
 }
 
 // TestDiagoWSSSingleConnection pins that one WebSocket carries every request
