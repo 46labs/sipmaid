@@ -230,6 +230,9 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 		// Selected > Ran is a run that was cut short rather than one narrowed.
 		rep.Totals.Selected++
 
+		// Before the benchmark branch, so both paths re-key as asked.
+		inheritSRTPRekey(td)
+
 		if td.Benchmark != nil {
 			// Run setup (same as functional path).
 			var benchVars *variables.Variables
@@ -934,4 +937,17 @@ func ParseTags(s string) []string {
 		}
 	}
 	return tags
+}
+
+// inheritSRTPRekey copies a test's @srtp.rekey onto its controlled
+// participants.
+func inheritSRTPRekey(td *types.TestDefinition) {
+	if td.MediaDefaults == nil || !td.MediaDefaults.SRTPRekey {
+		return
+	}
+	for i := range td.Participants {
+		if td.Participants[i].IsControlled() {
+			td.Participants[i].SRTPRekey = true
+		}
+	}
 }

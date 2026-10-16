@@ -306,12 +306,41 @@ UAC->>UAS: ACK
 
 The update is skipped, and the re-INVITE is signaling only as before, when
 the description on the wire is not one sipmaid generated for the media
-session (an explicit `@body`, or `@sdp` edits other than `codec`, such as
-a hold), when another re-INVITE is still open, and on SRTP or WebRTC calls.
+session (an explicit `@body`, or `@sdp` edits other than `codec`), when
+another re-INVITE is still open, and on WebRTC calls. An offer's
+`@sdp.direction` reaches media; an answer's leaves a forked exchange
+signaling only, and on a call that keeps its SDES key (below) settles like
+the offer's.
 
 A response repeated byte for byte, such as a 2xx a peer resends until the
 ACK arrives, is logged as a retransmission and goes no further: it
 reaches no step and the message audit skips it.
+
+### SDES keys across re-INVITEs
+
+An SDES call keeps its `a=crypto` key for the life of the call, as
+Microsoft Teams does. A re-INVITE that changes only direction, a hold or a
+resume, is offered and answered with the call's key and settles without
+touching media: sipmaid stops sending while the direction does not send
+(`inactive`, `recvonly`), RTCP keeps flowing, and SRTCP stays under the
+call's keys (`tests/media-srtp-hold.md`). An answer that changes the
+address, codecs or key cannot be followed on the kept key and is reported
+by the next media step. A re-INVITE that changes media, such as
+`@sdp.codec`, still re-keys.
+
+A re-INVITE or answer without `@sdp.direction` keeps the direction this
+side last asked for: a session refresh during a hold offers the hold again,
+and an answer to a `sendrecv` re-offer stays on hold. A side the peer held
+follows the peer's resume.
+
+On any call, once a re-INVITE that reached media settles a direction that
+does not send (`inactive` or `recvonly`), sipmaid sends no RTP until one
+that does: diago drops `recvonly` writes itself but not `inactive` ones. A
+signaling-only exchange (above) leaves sending as it was.
+
+`%% @srtp.rekey true` in a test's header gives every re-INVITE a new key
+instead, to exercise a DUT's re-key handling
+(`tests/media-srtp-hold-rekey.md`). It needs an `srtp=sdes` participant.
 
 ### Retransmission
 
@@ -699,6 +728,7 @@ recording with the plays that fit, back to back.
 | `@timeout` | `30s` | Overall test deadline |
 | `@participant.<name>` | `bind=10.0.0.2:5060 transport=tls` | Endpoint config (see below) |
 | `@media.codec` | `PCMU` | Default codec |
+| `@srtp.rekey` | `true` | New SDES key on every re-INVITE (default: keep the call's key) |
 | `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
 | `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook |
 

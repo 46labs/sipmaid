@@ -1331,6 +1331,32 @@ func TestSRTPCheckParticipant(t *testing.T) {
 	}
 }
 
+// TestSRTPRekeyNeedsSDES: @srtp.rekey true has nothing to re-key without a
+// controlled SDES participant.
+func TestSRTPRekeyNeedsSDES(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rekey bool
+		parts []types.Participant
+		want  bool
+	}{
+		{"off", false, []types.Participant{{Name: "UAC"}}, false},
+		{"no sdes", true, []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, true},
+		{"sdes only on the DUT", true, []types.Participant{{Name: "UAC"}, {Name: "DUT", Type: types.ParticipantTypeDUT, SRTP: "sdes"}}, true},
+		{"controlled sdes", true, []types.Participant{{Name: "UAC", SRTP: "sdes"}}, false},
+		{"sdes placeholder", true, []types.Participant{{Name: "UAC", SRTP: "{media_security}"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			td := &types.TestDefinition{Participants: tc.parts, MediaDefaults: &types.MediaDefaults{SRTPRekey: tc.rekey}}
+			got := slices.ContainsFunc(Validate(td), func(e Error) bool { return e.Rule == "srtp_rekey" })
+			assert.Equal(t, tc.want, got)
+		})
+	}
+	// A placeholder resolved by setup is checked again.
+	td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC", SRTP: ""}}, MediaDefaults: &types.MediaDefaults{SRTPRekey: true}}
+	assert.True(t, slices.ContainsFunc(Participants(td), func(e Error) bool { return e.Rule == "srtp_rekey" }), "resolved to no SDES")
+}
+
 // TestMediaNeedsPlaceholders: an srtp placeholder defers only the SRTP
 // checks, and once setup resolves it Participants decides.
 func TestMediaNeedsPlaceholders(t *testing.T) {

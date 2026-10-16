@@ -80,6 +80,7 @@ func Validate(td *types.TestDefinition) []Error {
 
 	errs = append(errs, checkPassthrough(td)...)
 	errs = append(errs, checkMediaNeeds(td)...)
+	errs = append(errs, checkSRTPRekey(td)...)
 	errs = append(errs, checkEvery(td)...)
 	errs = append(errs, checkTransports(td)...)
 	errs = append(errs, checkMediaDTMF(td, participantSet)...)
@@ -113,6 +114,7 @@ func isTLSTransport(transport string) bool {
 // has no setup variable.
 func Participants(td *types.TestDefinition) []Error {
 	errs := append(checkTransports(td), checkMediaNeeds(td)...)
+	errs = append(errs, checkSRTPRekey(td)...)
 	for i := range td.Participants {
 		p := &td.Participants[i]
 		for _, s := range p.Settings() {
@@ -1036,6 +1038,20 @@ var checkNeeds = map[string]struct {
 	"rtcp_mux":      {"rtcp_mux=true", "rtcp_mux_check_participant", func(p types.Participant) bool { return p.RTCPMux }},
 	"srtp_secure":   {"srtp=sdes", "srtp_check_participant", sdes},
 	"srtcp_present": {"srtp=sdes", "srtp_check_participant", sdes},
+}
+
+// checkSRTPRekey rejects `@srtp.rekey true` on a test with no SDES call to
+// re-key.
+func checkSRTPRekey(td *types.TestDefinition) []Error {
+	if td.MediaDefaults == nil || !td.MediaDefaults.SRTPRekey {
+		return nil
+	}
+	for _, p := range td.Participants {
+		if p.IsControlled() && sdes(p) {
+			return nil
+		}
+	}
+	return []Error{{Rule: "srtp_rekey", Message: "@srtp.rekey needs a controlled participant with srtp=sdes"}}
 }
 
 func sdes(p types.Participant) bool {
