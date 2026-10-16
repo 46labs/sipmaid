@@ -179,6 +179,9 @@ type call struct {
 	// lastSentURI / lastReceivedURI are those requests' Request-URIs.
 	// Guarded by call.mu.
 	lastSentURI, lastReceivedURI string
+	// lastReceivedSource / lastSentDest are the peer addresses of the last
+	// received and sent messages. Guarded by call.mu.
+	lastReceivedSource, lastSentDest string
 
 	// inboundOrder lists received requests per method in send order (see
 	// noteInbound), for Step.ExpectedRequestOrdinal. Guarded by call.mu.

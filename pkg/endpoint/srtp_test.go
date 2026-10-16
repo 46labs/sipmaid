@@ -77,7 +77,7 @@ func TestSDESKeysForDiago(t *testing.T) {
 // TestRTPTransportVerifiesSRTP: inbound RTP and RTCP count as authenticated
 // under the committed remote key, plaintext and other keys as not.
 func TestRTPTransportVerifiesSRTP(t *testing.T) {
-	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), false, srtp.ProtectionProfileAes128CmHmacSha1_80)
+	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{profile: srtp.ProtectionProfileAes128CmHmacSha1_80})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = m.pair.Close() })
 	p := m.rtp.LocalAddr().(*net.UDPAddr).Port

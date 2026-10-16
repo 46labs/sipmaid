@@ -63,6 +63,8 @@ type TestDefinition struct {
 	// Unplaced are assertion annotations the parser could not place; validate
 	// rejects them.
 	Unplaced []string
+	// Every holds the @assert.every rules.
+	Every []EveryAssertion
 
 	// CaptureDisabled is set when the scenario carries `%% @capture none`.
 	// When false (default), the runner opens a per-endpoint pcap file
@@ -127,6 +129,9 @@ type Participant struct {
 	// RTCPMux, `rtcp_mux=true`, offers a=rtcp-mux on a plain RTP call and
 	// sends RTCP on the RTP port once the peer agrees (RFC 5761).
 	RTCPMux bool
+
+	// RTCP, `rtcp=off`, sends no RTCP: a trunk that omits it (cert 11367).
+	RTCP string
 
 	// Codec restricts what this endpoint offers: "" keeps diago's default
 	// list (PCMU, PCMA, telephone-event); "pcmu", "pcma" or "opus" offer
@@ -219,7 +224,7 @@ func (p *Participant) Settings() []Setting {
 		{"advertise_sip", &p.AdvertiseSIP}, {"advertise_media", &p.AdvertiseMedia},
 		{"tls_server_name", &p.TLSServerName}, {"origin", &p.Origin}, {"domain", &p.Domain},
 		{"auth_user", &p.AuthUser}, {"auth_pass", &p.AuthPass},
-		{"srtp", &p.SRTP}, {"srtp_crypto", &p.SRTPCrypto},
+		{"srtp", &p.SRTP}, {"srtp_crypto", &p.SRTPCrypto}, {"rtcp", &p.RTCP},
 		{"media", &p.Media}, {"codec", &p.Codec}, {"video", &p.Video},
 	}
 }
@@ -416,6 +421,15 @@ const (
 	AssertRURI AssertDomain = "ruri"
 )
 
+// EveryAssertion is `@assert.every [at=PARTICIPANT] FILTER RULE`: Rule
+// holds on every message a controlled participant (At, else any) received
+// that matches a Filter term, and at least one matched.
+type EveryAssertion struct {
+	At     string
+	Filter []string
+	Rule   AssertRule
+}
+
 // AssertOp identifies the comparison operation for an assertion.
 type AssertOp string
 
@@ -482,6 +496,11 @@ type SDPConfig struct {
 	// @body / @body.file / a file-backed part is still applied, and
 	// OfferState follows the SDP actually on the wire.
 	Mode string
+
+	// Preview, `@sdp.preview`, puts the answer on an unreliable 18x as an
+	// early-media preview (RFC 6337 §3.1.1) and arms RTP once it is sent.
+	// It moves no offer/answer state; the 2xx still answers.
+	Preview bool
 }
 
 // SDP offer modes for SDPConfig.Mode.

@@ -270,10 +270,8 @@ func (s *Session) LastReceivedSTIR() *types.STIRResult {
 	return s.c.lastReceivedSTIR
 }
 
-// TLS transport state is connection-scoped (not per-call); delegate to the
-// shared endpoint.
-func (s *Session) LastReceivedTransport() TransportContext { return s.d.LastReceivedTransport() }
-func (s *Session) LastSentTransport() TransportContext     { return s.d.LastSentTransport() }
+func (s *Session) LastReceivedTransport() TransportContext { return s.d.transportOf(s.c, false) }
+func (s *Session) LastSentTransport() TransportContext     { return s.d.transportOf(s.c, true) }
 
 func (s *Session) RtpReader() *media.RTPPacketReader { return s.c.media.load().reader }
 

@@ -28,6 +28,9 @@ const (
 	clippingThreshold int16 = 7800
 	// clippingWindow is how long after Start() to check for clipping.
 	clippingWindow = 200 * time.Millisecond
+	// soundRMS is the G.711 packet RMS above which it carries sound: µ-law
+	// and A-law silence decode to a handful of counts, speech to thousands.
+	soundRMS = 64
 )
 
 // Collector accumulates per-participant RTP/RTCP statistics.
@@ -52,6 +55,7 @@ type Collector struct {
 	sumSqRecv           float64
 	countRecv           int64
 	voicedRecv          int
+	firstSoundRecv      time.Time
 	payloadRecv         map[uint8]int
 	cnDetected          bool
 	clipping            bool
@@ -64,6 +68,7 @@ type Collector struct {
 	sumSqSent           float64
 	countSent           int64
 	voicedSent          int
+	firstSoundSent      time.Time
 	payloadSent         map[uint8]int
 	cnSent              bool
 
@@ -172,6 +177,8 @@ func (c *Collector) Stats() Stats {
 		EnergySent:      energySent,
 		VoicedRecv:      c.voicedRecv,
 		VoicedSent:      c.voicedSent,
+		FirstSoundRecv:  c.firstSoundRecv,
+		FirstSoundSent:  c.firstSoundSent,
 		CNDetected:      c.cnDetected,
 		CNSent:          c.cnSent,
 		Clipping:        c.clipping,
@@ -211,6 +218,10 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 		c.cnDetected = true
 	}
 
+	if c.firstSoundRecv.IsZero() && hasSound(pkt) {
+		c.firstSoundRecv = ts
+	}
+
 	// Energy and clipping — G.711 only.
 	if _, g711 := decodeG711(pt, 0); g711 && len(pkt.Payload) > 0 {
 		inWindow := c.started && ts.Sub(c.startAt) <= clippingWindow
@@ -246,6 +257,20 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	if isVoicedOpaque(pt, pkt.Payload, len(events) > 0) {
 		c.voicedRecv++
 	}
+}
+
+// hasSound reports a packet carrying sound: G.711 above silence, or a
+// packet of another codec isVoicedOpaque counts.
+func hasSound(pkt *rtp.Packet) bool {
+	if _, g711 := decodeG711(pkt.PayloadType, 0); !g711 || len(pkt.Payload) == 0 {
+		return isVoicedOpaque(pkt.PayloadType, pkt.Payload, len(parseDTMFEvents(pkt)) > 0)
+	}
+	var sq float64
+	for _, b := range pkt.Payload {
+		s, _ := decodeG711(pkt.PayloadType, b)
+		sq += float64(s) * float64(s)
+	}
+	return math.Sqrt(sq/float64(len(pkt.Payload))) > soundRMS
 }
 
 // isVoicedOpaque reports whether a packet of a codec the collector cannot
@@ -297,6 +322,9 @@ func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	pt := pkt.PayloadType
 	if pt == payloadTypeCN {
 		c.cnSent = true
+	}
+	if c.firstSoundSent.IsZero() && hasSound(pkt) {
+		c.firstSoundSent = ts
 	}
 
 	if _, g711 := decodeG711(pt, 0); g711 && len(pkt.Payload) > 0 {

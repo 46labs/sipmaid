@@ -50,3 +50,20 @@ func TestMessageHeaders(t *testing.T) {
 	assert.NotContains(t, got, "v")
 	assert.NotContains(t, got, "m")
 }
+
+// TestInboundLogHeaders: a received message's headers and Request-URI are
+// logged only while LogHeaders is on.
+func TestInboundLogHeaders(t *testing.T) {
+	msg, err := sip.ParseMessage([]byte("INVITE sip:+15551234567@sbc.example.com SIP/2.0\r\nVia: SIP/2.0/UDP a;branch=z9hG4bK1\r\nFrom: <sip:a@x>;tag=1\r\nTo: <sip:b@x>\r\nCall-ID: c\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n"))
+	require.NoError(t, err)
+	req := msg.(*sip.Request)
+	d := NewDiago("UAS")
+	e := d.inboundLog(req)
+	assert.Equal(t, "INVITE", e.Method)
+	assert.Nil(t, e.Headers)
+	assert.Empty(t, e.RequestURI)
+	d.LogHeaders(true)
+	e = d.inboundLog(req)
+	assert.Equal(t, "sip:+15551234567@sbc.example.com", e.RequestURI)
+	assert.Equal(t, "c", e.Headers["Call-ID"])
+}

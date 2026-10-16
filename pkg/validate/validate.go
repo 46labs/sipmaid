@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	assertpkg "github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/generate"
@@ -44,7 +45,7 @@ var dialogRefRE = regexp.MustCompile(`\{dialog\.([^.}]+)\.[^}]+\}`)
 
 // validMediaProperties is the set of known property keys for @assert.media.
 var validMediaProperties = map[string]bool{
-	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true, "rtp_codec": true,
+	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true, "rtp_codec": true, "onset": true,
 }
 
 // validMediaChecks is the set of known check names for @assert.media.
@@ -77,6 +78,7 @@ func Validate(td *types.TestDefinition) []Error {
 
 	errs = append(errs, checkPassthrough(td)...)
 	errs = append(errs, checkMediaNeeds(td)...)
+	errs = append(errs, checkEvery(td)...)
 	errs = append(errs, checkTransports(td)...)
 	errs = append(errs, checkMediaDTMF(td, participantSet)...)
 	errs = append(errs, checkBindConflicts(td)...)
@@ -184,6 +186,13 @@ func checkTransports(td *types.TestDefinition) []Error {
 				Rule:    "media_unknown",
 				Message: fmt.Sprintf("participant %q: unknown media %q (webrtc)", p.Name, p.Media),
 			})
+		}
+		switch {
+		case types.WellFormedPlaceholder(p.RTCP), p.RTCP == "":
+		case !strings.EqualFold(p.RTCP, "off"):
+			errs = append(errs, Error{Rule: "participant_rtcp", Message: fmt.Sprintf("participant %q: unknown rtcp %q (off)", p.Name, p.RTCP)})
+		case p.RTCPMux || strings.EqualFold(p.Media, "webrtc"):
+			errs = append(errs, Error{Rule: "participant_rtcp", Message: fmt.Sprintf("participant %q: rtcp=off sends no RTCP; it cannot be multiplexed (rtcp_mux, media=webrtc)", p.Name)})
 		}
 		if p.RTCPMux && strings.EqualFold(p.Media, "webrtc") {
 			errs = append(errs, Error{
@@ -599,6 +608,18 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 						})
 					}
 				}
+				if bound, ok := mar.Properties["onset"]; ok {
+					if d, err := time.ParseDuration(bound); err != nil || d <= 0 {
+						errs = append(errs, Error{Line: lineHint, Rule: "media_onset",
+							Message: fmt.Sprintf("step %d: onset needs a positive duration, got %q", i, bound)})
+					}
+					for _, leg := range []string{step.From, step.To} {
+						if pt, ok := participantType[leg]; !ok || pt == types.ParticipantTypeDUT {
+							errs = append(errs, Error{Line: lineHint, Rule: "media_onset",
+								Message: fmt.Sprintf("step %d: onset compares both legs' collectors; %q is not a controlled participant", i, leg)})
+						}
+					}
+				}
 				if c, ok := mar.Properties["rtp_codec"]; ok && (c == "" || strings.EqualFold(c, "telephone-event") || strings.EqualFold(c, "CN")) {
 					errs = append(errs, Error{
 						Line:    lineHint,
@@ -643,19 +664,9 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 					Message: fmt.Sprintf("step %d: unknown SDP assertion subject %q", i, a.Subject),
 				})
 			}
-			if a.Domain == types.AssertHeader || a.Domain == types.AssertRURI {
-				if err := assertpkg.CheckHeaderSubject(a.Domain, a.Subject); err != nil {
-					errs = append(errs, Error{Line: lineHint, Rule: "assert_header_subject",
-						Message: fmt.Sprintf("step %d: @assert.%s: %v", i, a.Domain, err)})
-				}
-			}
-			if err := assertpkg.CheckPattern(a); err != nil && !variableRef.MatchString(a.Value) {
-				errs = append(errs, Error{Line: lineHint, Rule: "assert_pattern",
-					Message: fmt.Sprintf("step %d: @assert.%s: %v", i, a.Domain, err)})
-			}
-			if err := assertpkg.CheckMessageRefs(a.Value); err != nil {
-				errs = append(errs, Error{Line: lineHint, Rule: "assert_msg_ref",
-					Message: fmt.Sprintf("step %d: @assert.%s: %v", i, a.Domain, err)})
+			for _, p := range ruleProblems(a) {
+				errs = append(errs, Error{Line: lineHint, Rule: p.rule,
+					Message: fmt.Sprintf("step %d: @assert.%s: %v", i, a.Domain, p.err)})
 			}
 			if a.Domain == types.AssertRURI && step.Type != types.StepTypeSend {
 				errs = append(errs, Error{Line: lineHint, Rule: "assert_ruri_step",
@@ -666,7 +677,6 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 		// 5. Dialog ref ordering — collect {dialog.NAME.*} refs in headers and body.
 		errs = append(errs, checkDialogRefs(step, i, lineHint, dialogHasInvite)...)
 		errs = append(errs, checkMultipart(step, i, lineHint)...)
-		errs = append(errs, checkAssertCount(step, i, lineHint)...)
 		errs = append(errs, checkAssertOperators(step, i, lineHint)...)
 		// `none` leaves a 2xx's offer unanswered; only an ACK owes that
 		// answer. An INVITE that withholds its offer is `delayed`.
@@ -692,6 +702,10 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 				Rule:    "rtcp_mux_sdp_false",
 				Message: fmt.Sprintf("step %d: @sdp.rtcp-mux false contradicts rtcp_mux=true on %q", i, step.From),
 			})
+		}
+		if step.SDP != nil && step.SDP.Preview && (step.Type != types.StepTypeResponse || step.StatusCode <= 100 || step.StatusCode >= 200 || step.Reliable) {
+			errs = append(errs, Error{Line: lineHint, Rule: "sdp_preview_step",
+				Message: fmt.Sprintf("step %d: @sdp.preview belongs on an unreliable 18x; a 2xx or reliable 18x answers", i)})
 		}
 		errs = append(errs, checkFromOverrides(step, i, lineHint)...)
 
@@ -952,23 +966,30 @@ func checkAssertOperators(step types.Step, stepIdx, lineHint int) []Error {
 	return errs
 }
 
-// checkAssertCount rejects a count assertion whose value is not a
-// non-negative integer, which would otherwise fail at runtime.
-func checkAssertCount(step types.Step, stepIdx, lineHint int) []Error {
-	var errs []Error
-	for _, rule := range step.Assertions {
-		if rule.Operator != types.AssertCount {
-			continue
-		}
-		if n, err := strconv.Atoi(rule.Value); err != nil || n < 0 {
-			errs = append(errs, Error{
-				Line:    lineHint,
-				Rule:    "assert_count_value",
-				Message: fmt.Sprintf("step %d: count assertion needs a non-negative integer, got %q", stepIdx, rule.Value),
-			})
+type ruleProblem struct {
+	rule string
+	err  error
+}
+
+// ruleProblems are an assertion's subject, pattern, message reference and
+// count errors, each under its validate rule.
+func ruleProblems(a types.AssertRule) []ruleProblem {
+	var out []ruleProblem
+	if a.Domain == types.AssertHeader || a.Domain == types.AssertRURI {
+		if err := assertpkg.CheckHeaderSubject(a.Domain, a.Subject); err != nil {
+			out = append(out, ruleProblem{"assert_header_subject", err})
 		}
 	}
-	return errs
+	if err := assertpkg.CheckPattern(a); err != nil && !variableRef.MatchString(a.Value) {
+		out = append(out, ruleProblem{"assert_pattern", err})
+	}
+	if err := assertpkg.CheckMessageRefs(a.Value); err != nil {
+		out = append(out, ruleProblem{"assert_msg_ref", err})
+	}
+	if n, err := strconv.Atoi(a.Value); a.Operator == types.AssertCount && (err != nil || n < 0) {
+		out = append(out, ruleProblem{"assert_count_value", fmt.Errorf("count needs a non-negative integer, got %q", a.Value)})
+	}
+	return out
 }
 
 // checkNeeds are media checks that read a transport only some participants
@@ -984,6 +1005,63 @@ var checkNeeds = map[string]struct {
 
 func sdes(p types.Participant) bool {
 	return strings.EqualFold(p.SRTP, "sdes") || types.WellFormedPlaceholder(p.SRTP)
+}
+
+var (
+	everyMethod = regexp.MustCompile(`^[A-Za-z]+$`)
+	everyStatus = regexp.MustCompile(`^[1-6]([0-9][0-9]|xx)$`)
+)
+
+// checkEvery validates @assert.every rules: a controlled at=, filter terms
+// that can match, and the rule as a step assertion would be checked.
+func checkEvery(td *types.TestDefinition) []Error {
+	var errs []Error
+	add := func(format string, a ...any) {
+		errs = append(errs, Error{Rule: "assert_every", Message: "@assert.every: " + fmt.Sprintf(format, a...)})
+	}
+	for _, e := range td.Every {
+		if e.At != "" {
+			p, ok := findParticipant(td, e.At)
+			if !ok || !p.IsControlled() {
+				add("at=%s is not a controlled participant", e.At)
+			}
+		}
+		matchesResponses := false
+		for _, term := range e.Filter {
+			t := strings.ToLower(term)
+			switch {
+			case t == "requests":
+			case t == "responses", everyStatus.MatchString(t):
+				matchesResponses = true
+			case everyMethod.MatchString(term):
+			default:
+				add("filter term %q is not a method, a status, a class (2xx), requests or responses", term)
+			}
+		}
+		a := e.Rule
+		if a.Domain == types.AssertRURI && matchesResponses {
+			add("a Request-URI rule cannot match responses")
+		}
+		if !assertpkg.Supported(a) {
+			add("@assert.%s.%s does not take %s", a.Domain, a.Subject, a.Operator)
+		}
+		for _, p := range ruleProblems(a) {
+			add("%v", p.err)
+		}
+	}
+	if len(td.Every) > 0 && td.Benchmark != nil {
+		add("not in a benchmark: each role runs in its own runner, so no runner sees every message")
+	}
+	return errs
+}
+
+func findParticipant(td *types.TestDefinition, name string) (types.Participant, bool) {
+	for _, p := range td.Participants {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return types.Participant{}, false
 }
 
 // checkMediaNeeds rejects a check on a participant without the transport it

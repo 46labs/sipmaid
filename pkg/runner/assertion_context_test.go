@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,6 +38,25 @@ func TestAssertionContext(t *testing.T) {
 			assert.Equal(t, tc.want, string(body))
 		})
 	}
+
+	tlsUAC, tlsUAS := tlsMock{uac}, tlsMock{uas}
+	r = New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": tlsUAC, "UAS": tlsUAS}, variables.New())
+	for _, tc := range tests {
+		t.Run("tls "+tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, r.getTransportContext(tc.step).TLS.ServerName)
+		})
+	}
+}
+
+// tlsMock reports which side of the connection a TLS check read.
+type tlsMock struct{ *endpoint.Mock }
+
+func (m tlsMock) LastSentTransport() endpoint.TransportContext {
+	return endpoint.TransportContext{TLS: &tls.ConnectionState{ServerName: string(m.LastSentBody())}}
+}
+
+func (m tlsMock) LastReceivedTransport() endpoint.TransportContext {
+	return endpoint.TransportContext{TLS: &tls.ConnectionState{ServerName: string(m.LastReceivedBody())}}
 }
 
 // TestRTCPMuxStatsAudioOnly: a=rtcp-mux under video does not count as the

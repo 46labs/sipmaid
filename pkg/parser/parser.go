@@ -95,6 +95,12 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 			td.Unplaced = append(td.Unplaced, fmt.Sprintf("@%s %s %s", attr.key, attr.value, why))
 		}
 		switch {
+		case attr.key == "assert.every":
+			if every, ok := parseEvery(attr.value); ok {
+				td.Every = append(td.Every, every)
+			} else {
+				unplaced("is not a valid assertion")
+			}
 		case attr.key == "assert.media":
 			if rule, ok := parseMediaAssertAnnotation(attr.value); ok {
 				pendingMediaAssertions = append(pendingMediaAssertions, rule)
@@ -168,10 +174,7 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 					td.Warnings = append(td.Warnings, fmt.Sprintf("@reliable on step %d (status %d) is only meaningful on 1xx responses; ignored", step.Index, step.StatusCode))
 					continue
 				}
-				// Annotation has no value (presence-only). Tolerate
-				// "true"/"" interchangeably; "false" disables.
-				v := strings.ToLower(strings.TrimSpace(attr.value))
-				step.Reliable = v == "" || v == "true" || v == "1"
+				step.Reliable = flagOn(attr.value)
 				continue
 			}
 			// @retransmit [count=N] [delay=D] (post-step): exact copies of
@@ -200,8 +203,7 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 					td.Warnings = append(td.Warnings, "@allow_illegal before any step; ignored")
 					continue
 				}
-				v := strings.ToLower(strings.TrimSpace(attr.value))
-				td.Steps[lastStepIndex].AllowIllegal = v == "" || v == "true" || v == "1"
+				td.Steps[lastStepIndex].AllowIllegal = flagOn(attr.value)
 				continue
 			}
 			pending = append(pending, attr)
@@ -652,6 +654,8 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 			p.STIRTrustAnchorsFile = v
 		case "rtcp_mux":
 			p.RTCPMux = strings.EqualFold(v, "true") || v == "1"
+		case "rtcp":
+			p.RTCP = v // a setup placeholder keeps its case
 		case "reliable100rel", "reliable_100rel":
 			// Cluster 2 M4: per-participant 100rel opt-in. Renders
 			// "100rel" into Supported header on outbound INVITE/200
@@ -778,6 +782,9 @@ func applyStepAttrs(step *types.Step, attrs []attribute, warnings *[]string) {
 					*warnings = append(*warnings, fmt.Sprintf("unrecognized @sdp.mode value %q; expected early|delayed|none", a.value))
 				}
 			}
+		case "sdp.preview":
+			ensureSDP(step)
+			step.SDP.Preview = flagOn(a.value)
 		case "sdp.crypto":
 			ensureSDP(step)
 			step.SDP.Crypto = a.value
@@ -1290,6 +1297,33 @@ func ensureSDP(step *types.Step) {
 	if step.SDP == nil {
 		step.SDP = &types.SDPConfig{}
 	}
+}
+
+// flagOn reads a presence flag: no value, true or 1 turns it on.
+func flagOn(value string) bool {
+	v := strings.ToLower(strings.TrimSpace(value))
+	return v == "" || v == "true" || v == "1"
+}
+
+// parseEvery parses "[at=PARTICIPANT] FILTER header SUBJECT OP VALUE" or
+// "[at=PARTICIPANT] FILTER ruri[.PART] OP VALUE".
+func parseEvery(value string) (types.EveryAssertion, bool) {
+	f := strings.Fields(value)
+	var e types.EveryAssertion
+	if len(f) > 0 && strings.HasPrefix(f[0], "at=") {
+		e.At, f = strings.TrimPrefix(f[0], "at="), f[1:]
+	}
+	if len(f) < 3 {
+		return e, false
+	}
+	e.Filter = strings.Split(f[0], ",")
+	domain := f[1]
+	if domain != "header" && domain != "ruri" && !strings.HasPrefix(domain, "ruri.") {
+		return e, false
+	}
+	rule, ok := parseAssertAnnotation("assert."+domain, strings.Join(f[2:], " "))
+	e.Rule = rule
+	return e, ok
 }
 
 // parseBodyPart parses "@body.part CONTENT-TYPE [generated] [file=X]

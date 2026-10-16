@@ -26,6 +26,7 @@ type rtpTransport struct {
 	pair      *rtpmux.Pair
 	rtp, rtcp *net.UDPConn
 	mux       bool
+	silent    bool // rtcp=off: RTCP writes go nowhere
 	active    atomic.Bool
 	onRTPPort atomic.Int64 // RTCP that arrived on the RTP port
 
@@ -35,8 +36,14 @@ type rtpTransport struct {
 	srtp        mediapkg.SRTPCounts
 }
 
+// transportConfig is what a call's transport does beyond plain RTP.
+type transportConfig struct {
+	mux, silent bool
+	profile     srtp.ProtectionProfile // SDES; 0 without
+}
+
 // newRTPTransport binds P and P+1 on ip.
-func newRTPTransport(ip net.IP, mux bool, profile srtp.ProtectionProfile) (*rtpTransport, error) {
+func newRTPTransport(ip net.IP, cfg transportConfig) (*rtpTransport, error) {
 	var rtp, rtcp *net.UDPConn
 	var err error
 	for range 16 {
@@ -52,7 +59,7 @@ func newRTPTransport(ip net.IP, mux bool, profile srtp.ProtectionProfile) (*rtpT
 	if err != nil {
 		return nil, err
 	}
-	m := &rtpTransport{rtp: rtp, rtcp: rtcp, mux: mux, srtpProfile: profile}
+	m := &rtpTransport{rtp: rtp, rtcp: rtcp, mux: cfg.mux, silent: cfg.silent, srtpProfile: cfg.profile}
 	m.pair = rtpmux.New(rtp.LocalAddr(), m, func() {
 		_ = m.rtp.Close()
 		_ = m.rtcp.Close()
@@ -117,6 +124,9 @@ func (m *rtpTransport) WriteRTP(p []byte, addr net.Addr) (int, error) { return m
 // WriteRTCP sends on the RTP socket while mux is active. diago addresses
 // RTCP to the peer's RTP port+1, so the muxed write goes to port-1.
 func (m *rtpTransport) WriteRTCP(p []byte, addr net.Addr) (int, error) {
+	if m.silent {
+		return len(p), nil
+	}
 	if ua, ok := addr.(*net.UDPAddr); ok && m.active.Load() {
 		rtpAddr := *ua
 		rtpAddr.Port--
@@ -145,6 +155,9 @@ func (m *rtpTransport) follow(remote []byte) {
 	m.verify = ctx
 	m.verifyMu.Unlock()
 }
+
+// sendsRTCP reports whether RTCP reaches the wire; true without a transport.
+func (m *rtpTransport) sendsRTCP() bool { return m == nil || !m.silent }
 
 func (m *rtpTransport) srtpCounts() mediapkg.SRTPCounts {
 	if m == nil {

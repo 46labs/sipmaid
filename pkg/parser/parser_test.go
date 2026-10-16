@@ -1745,6 +1745,40 @@ func TestParseAssertRURI(t *testing.T) {
 	assert.Equal(t, "sip:uas@example.com", td.Steps[0].Assertions[1].Value)
 }
 
+func TestParseRTCPOff(t *testing.T) {
+	for _, v := range []string{"OFF", "{UAS.rtcp}"} {
+		td, err := Parse("sequenceDiagram\n  %% @participant.UAS bind=127.0.0.1:15062 rtcp=" + v + "\n  participant UAC\n  participant UAS\n  UAC->>UAS: INVITE\n")
+		require.NoError(t, err)
+		require.Equal(t, v, findParticipant(td, "UAS").RTCP, "kept as written")
+	}
+}
+
+func TestParseAssertEvery(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  %% @assert.every INVITE,OPTIONS header X-MS-SBC format ^46labs/
+  %% @assert.every at=UAS requests ruri.user format ^\+1
+  %% @assert.every INVITE header
+  %% @assert.every INVITE body content x
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Every, 2)
+	assert.Equal(t, types.EveryAssertion{Filter: []string{"INVITE", "OPTIONS"},
+		Rule: types.AssertRule{Domain: types.AssertHeader, Subject: "X-MS-SBC", Operator: types.AssertFormat, Value: "^46labs/"}}, td.Every[0])
+	assert.Equal(t, types.EveryAssertion{At: "UAS", Filter: []string{"requests"},
+		Rule: types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI.user", Operator: types.AssertFormat, Value: `^\+1`}}, td.Every[1])
+	assert.Len(t, td.Unplaced, 2, "too short, and a domain every does not take")
+}
+
+func TestParseSDPPreview(t *testing.T) {
+	td, err := Parse("sequenceDiagram\n  participant UAC\n  participant UAS\n  UAC->>UAS: INVITE\n  %% @sdp.preview\n  UAS-->>UAC: 183 Session Progress\n")
+	require.NoError(t, err)
+	require.NotNil(t, td.Steps[1].SDP)
+	require.True(t, td.Steps[1].SDP.Preview)
+}
+
 func TestParseRTCPMux(t *testing.T) {
 	tests := []struct {
 		value string

@@ -7,6 +7,9 @@ sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
   %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @assert.every requests header Via count 1
+  %% @assert.every responses header Record-Route count 0
+  %% @assert.every requests,responses header Contact[*].hosttype equals ipv4
 
   participant UAC
   participant DUT

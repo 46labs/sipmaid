@@ -22,6 +22,7 @@ sequenceDiagram
   %% @assert.sdp.crypto contains AES_CM_128_HMAC_SHA1_80
   UAS->>DUT: 200 OK
   DUT->>UAC: 200 OK
+  %% @assert.sdp.crypto format rfc4568
   UAC->>DUT: ACK
   DUT->>UAS: ACK
 

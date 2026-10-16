@@ -93,6 +93,10 @@ type Stats struct {
 	CNSent   bool
 	Clipping bool
 
+	// FirstSoundRecv and FirstSoundSent are when the first packet carrying
+	// sound was received and sent; zero for none.
+	FirstSoundRecv, FirstSoundSent time.Time
+
 	// PayloadRecv / PayloadSent count RTP packets by payload type.
 	PayloadRecv map[uint8]int
 	PayloadSent map[uint8]int
