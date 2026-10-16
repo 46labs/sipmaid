@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emiago/diago/media"
+
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -182,8 +184,9 @@ func codecNameSet(body []byte) map[string]bool {
 
 // transport is what has to stay equal for media to continue unchanged,
 // besides the crypto descriptor in use: the connection address, audio port
-// and profile, and rtcp-mux.
-func transport(body []byte) string {
+// and profile, and rtcp-mux when this side muxes (rtcp_mux=true), as the
+// call's transport follows it (rtptransport.go).
+func transport(body []byte, mux bool) string {
 	session, sections := sdp.Split(body)
 	audio, _ := sdp.Audio(sections)
 	conn := ""
@@ -192,13 +195,13 @@ func transport(body []byte) string {
 			conn = l
 		}
 	}
-	mux := false
+	muxed := false
 	for _, a := range audio.Attrs {
 		switch {
 		case strings.HasPrefix(a, "c="):
 			conn = a
 		case a == "a=rtcp-mux":
-			mux = true
+			muxed = true
 		}
 	}
 	fields := strings.Fields(audio.Line)
@@ -206,7 +209,7 @@ func transport(body []byte) string {
 	if len(fields) > 2 {
 		port, proto = fields[1], fields[2]
 	}
-	return strings.Join([]string{conn, port, proto, strconv.FormatBool(mux)}, "|")
+	return strings.Join([]string{conn, port, proto, strconv.FormatBool(muxed && mux)}, "|")
 }
 
 // cryptoTag is the tag of the first a=crypto line, the one this side uses.
@@ -238,16 +241,33 @@ func cryptoWithTag(body []byte, tag string) string {
 // in use, and the same codecs in common with this side, each with the same
 // payload type, rtpmap and fmtp. o=, direction and unused crypto
 // alternatives are not compared.
-func sameMedia(next, committed, active []byte) bool {
-	if transport(next) != transport(committed) {
+func sameMedia(next, committed, active []byte, mux bool) bool {
+	tag := cryptoTag(active)
+	return peerContinues(next, committed, active, codecInUse(active, committed), mux, false) &&
+		cryptoWithTag(next, tag) == cryptoWithTag(committed, tag)
+}
+
+// peerContinues is sameMedia with the peer free to change its own key, to
+// a usable one in the tag, suite and session parameters in use: the
+// transport re-encrypts it toward the one diago holds (rtptransport.go). An
+// answer may also drop codecs, other than inUse, the one diago sends.
+func peerContinues(next, committed, active []byte, inUse string, mux, answer bool) bool {
+	if transport(next, mux) != transport(committed, mux) {
 		return false
 	}
-	if tag := cryptoTag(active); cryptoWithTag(next, tag) != cryptoWithTag(committed, tag) {
+	line := selectedCrypto(next, active)
+	was := strings.Fields(selectedCrypto(committed, active))
+	f := strings.Fields(line)
+	if len(f) < 3 || len(was) < 3 || f[1] != was[1] || !slices.Equal(f[3:], was[3:]) {
+		return false
+	}
+	suite := f[1]
+	if profile, ok := srtpSuites[suite]; !ok || sdesContext([]byte(line), profile) == nil {
 		return false
 	}
 	ours := codecNameSet(active)
 	a, b := codecDescriptors(next, ours), codecDescriptors(committed, ours)
-	if len(a) != len(b) {
+	if !answer && len(a) != len(b) {
 		return false
 	}
 	for name, d := range a {
@@ -255,7 +275,32 @@ func sameMedia(next, committed, active []byte) bool {
 			return false
 		}
 	}
-	return true
+	_, kept := a[inUse]
+	return kept
+}
+
+// sendingCodec is the lower-case name of the codec sess sends. Owner
+// goroutine.
+func sendingCodec(sess *media.MediaSession) string {
+	return strings.ToLower(media.CodecAudioFromSession(sess).Name)
+}
+
+// selectedCrypto is body's a=crypto line with the tag active uses.
+func selectedCrypto(body, active []byte) string {
+	return cryptoWithTag(body, cryptoTag(active))
+}
+
+// codecInUse is a description pair's first common audio codec, the one
+// diago picks when it renders from active.
+func codecInUse(active, committed []byte) string {
+	theirs := codecNameSet(committed)
+	pts, names := audioCodecs(active)
+	for _, pt := range pts {
+		if n := names[pt]; theirs[n] && n != "telephone-event" && n != "cn" {
+			return n
+		}
+	}
+	return ""
 }
 
 // codecDescriptors maps each codec of body this side also has to its
@@ -417,7 +462,7 @@ func (d *Diago) keptOffer(c *call, step types.Step, ds *dialog.State, cseq uint3
 	wire = d.withRTCPMux(d.advertiseSDPOrigin(wire), SDPRoleOffer, nil)
 	if step.SDP != nil {
 		edited := applySDP(wire, step.SDP)
-		if !sameMedia(edited, wire, wire) {
+		if !sameMedia(edited, wire, wire, d.cfg.RTCPMux) {
 			log.Printf("diago %q: re-INVITE CSeq %d changes media; offered from a fork with a new key", d.name, cseq)
 			return nil, false
 		}
@@ -438,7 +483,7 @@ func (d *Diago) keptOffer(c *call, step types.Step, ds *dialog.State, cseq uint3
 // by the next media step, as media cannot follow it without a new local key.
 // Owner goroutine.
 func (d *Diago) settleKept(c *call, cseq uint32, offered string, answer []byte) bool {
-	if !sameMedia(answer, c.media.committed, c.media.active) {
+	if !peerContinues(answer, c.media.committed, c.media.active, sendingCodec(c.media.load().sess), d.cfg.RTCPMux, true) {
 		d.recordMediaErr(c, fmt.Errorf("diago %q: re-INVITE CSeq %d answer changes media, which a kept SDES key cannot follow", d.name, cseq))
 		return false
 	}
@@ -448,6 +493,7 @@ func (d *Diago) settleKept(c *call, cseq uint32, offered string, answer []byte) 
 		return false
 	}
 	c.media.committed = answer
+	c.wire.negotiate(selectedCrypto(answer, c.media.active))
 	c.media.load().path.muted.Store(!sends(local))
 	return true
 }

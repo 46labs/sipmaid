@@ -323,10 +323,12 @@ Microsoft Teams does. A re-INVITE that changes only direction, a hold or a
 resume, is offered and answered with the call's key and settles without
 touching media: sipmaid stops sending while the direction does not send
 (`inactive`, `recvonly`), RTCP keeps flowing, and SRTCP stays under the
-call's keys (`tests/media-srtp-hold.md`). An answer that changes the
-address, codecs or key cannot be followed on the kept key and is reported
-by the next media step. A re-INVITE that changes media, such as
-`@sdp.codec`, still re-keys.
+call's keys (`tests/media-srtp-hold.md`). A peer may change its own key in
+its offer or answer: sipmaid checks what it sends under the new key, keeps
+its own, and drops what still arrives under the old one. An answer that
+changes the address or the codec in use cannot be followed on the kept key
+and is reported by the next media step. A re-INVITE that changes media,
+such as `@sdp.codec`, still re-keys.
 
 A re-INVITE or answer without `@sdp.direction` keeps the direction this
 side last asked for: a session refresh during a hold offers the hold again,

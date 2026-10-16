@@ -22,7 +22,8 @@ import (
 // With rtcp-mux (RFC 5761) RTCP is also accepted on P, and once the
 // committed remote description carries a=rtcp-mux it goes out on P too.
 // With SDES it checks every inbound datagram against the committed remote
-// key, independently of diago.
+// key, independently of diago. A peer that changes its key while diago keeps
+// the one it was set up with has each datagram re-encrypted under diago's.
 type rtpTransport struct {
 	pair      *rtpmux.Pair
 	rtp, rtcp *net.UDPConn
@@ -34,7 +35,12 @@ type rtpTransport struct {
 	srtpProfile srtp.ProtectionProfile // 0 without SDES
 	verifyMu    sync.Mutex
 	verify      *srtp.Context // the committed remote key; nil before one
-	srtp        mediapkg.SRTPCounts
+	verifyKey   string
+	// held is the remote key diago decrypts with; out re-encrypts toward it
+	// while the committed key differs (rtptransport_rekey.go).
+	held *heldKey
+	out  *srtp.Context
+	srtp mediapkg.SRTPCounts
 
 	cont *mediapkg.Continuity // rtp_continuous; nil when not tracked
 }
@@ -88,7 +94,11 @@ func (m *rtpTransport) read(conn *net.UDPConn, rtpPort bool) {
 		copy(data, buf[:n])
 		isRTCP := !rtpPort || rtpmux.IsRTCP(data)
 		var h rtp.Header
-		if m.check(data, isRTCP) && !isRTCP && m.cont != nil {
+		data, ok := m.check(data, isRTCP)
+		if data == nil {
+			continue
+		}
+		if ok && !isRTCP && m.cont != nil {
 			if _, err := h.Unmarshal(data); err == nil {
 				m.cont.Packet(h, at)
 			}
@@ -107,18 +117,28 @@ func (m *rtpTransport) read(conn *net.UDPConn, rtpPort bool) {
 
 // check counts a datagram as authenticated under the committed remote key
 // or not, decrypting a copy: diago decrypts the original. It reports a
-// datagram to trust: authenticated, or any without SDES.
-func (m *rtpTransport) check(data []byte, isRTCP bool) bool {
+// datagram to trust: authenticated, or any without SDES. While the committed
+// key is not diago's, it returns the datagram re-encrypted under diago's, or
+// nil for one that fails: diago cannot tell it from the peer's.
+func (m *rtpTransport) check(data []byte, isRTCP bool) ([]byte, bool) {
 	m.verifyMu.Lock()
 	defer m.verifyMu.Unlock()
 	if m.verify == nil {
-		return m.srtpProfile == 0
+		return data, m.srtpProfile == 0
 	}
+	var h rtp.Header
+	underHeld := m.held != nil && m.verifyKey == m.held.inline
+	if !isRTCP {
+		if _, err := h.Unmarshal(data); err == nil && underHeld {
+			m.held.seedVerifier(m.verify, data, h, m.srtpProfile)
+		}
+	}
+	var plain []byte
 	var err error
 	if isRTCP {
-		_, err = m.verify.DecryptRTCP(nil, data, nil)
+		plain, err = m.verify.DecryptRTCP(nil, data, nil)
 	} else {
-		_, err = m.verify.DecryptRTP(nil, data, nil)
+		plain, err = m.verify.DecryptRTP(nil, data, nil)
 	}
 	switch {
 	case isRTCP && err == nil:
@@ -130,7 +150,41 @@ func (m *rtpTransport) check(data []byte, isRTCP bool) bool {
 	default:
 		m.srtp.RTPBad++
 	}
-	return err == nil
+	if m.out == nil {
+		if err == nil && underHeld {
+			m.sawHeld(data, h, isRTCP)
+		}
+		return data, err == nil
+	}
+	if err != nil {
+		return nil, false
+	}
+	if isRTCP {
+		if len(plain) >= 8 {
+			m.held.seedRTCP(m.out, binary.BigEndian.Uint32(plain[4:]))
+		}
+		data, err = m.out.EncryptRTCP(nil, plain, nil)
+	} else {
+		m.held.seedRTP(m.out, h.SSRC, h.SequenceNumber)
+		data, err = m.out.EncryptRTP(nil, plain, nil)
+	}
+	if err != nil {
+		return nil, false
+	}
+	m.sawHeld(data, h, isRTCP)
+	return data, true
+}
+
+// sawHeld records a datagram under the held key, the peer's or one
+// re-encrypted toward diago.
+func (m *rtpTransport) sawHeld(data []byte, h rtp.Header, isRTCP bool) {
+	if !isRTCP {
+		m.held.sawRTP(h.SSRC, h.SequenceNumber)
+		return
+	}
+	if ssrc, index, ok := srtcpIndex(data, m.srtpProfile, m.held.mkiLen); ok {
+		m.held.sawRTCP(ssrc, index)
+	}
 }
 
 func (m *rtpTransport) WriteRTP(p []byte, addr net.Addr) (int, error) { return m.rtp.WriteTo(p, addr) }
@@ -154,8 +208,8 @@ func (m *rtpTransport) SetWriteDeadline(t time.Time) error {
 	return m.rtp.SetWriteDeadline(t)
 }
 
-// follow takes mux and the SDES key from a committed remote description; a
-// re-INVITE that rekeys starts a new verifier.
+// follow takes mux and the SDES key from a remote description diago's
+// session applied; a re-INVITE that rekeys starts a new verifier.
 func (m *rtpTransport) follow(remote []byte) {
 	if m == nil {
 		return
@@ -167,10 +221,34 @@ func (m *rtpTransport) follow(remote []byte) {
 	if m.srtpProfile == 0 {
 		return
 	}
-	ctx := sdesContext(remote, m.srtpProfile)
+	key := sdesInline(remote, m.srtpProfile)
 	m.verifyMu.Lock()
-	m.verify = ctx
-	m.verifyMu.Unlock()
+	defer m.verifyMu.Unlock()
+	m.held, m.out = newHeldKey(key), nil
+	m.verify, m.verifyKey = sdesContext(remote, m.srtpProfile), key
+}
+
+// negotiate takes the selected a=crypto line of a remote description
+// committed while diago keeps its session, and with it the key it was set up
+// with: a kept-key exchange. A key the peer changed is checked from here on
+// and re-encrypted under diago's until diago takes a new session; a peer back
+// on diago's key stays re-encrypted, as the re-encrypted SRTCP moved diago's
+// index past the peer's.
+func (m *rtpTransport) negotiate(line string) {
+	if m == nil || m.srtpProfile == 0 {
+		return
+	}
+	remote := []byte(line)
+	key := sdesInline(remote, m.srtpProfile)
+	m.verifyMu.Lock()
+	defer m.verifyMu.Unlock()
+	switch {
+	case key == m.verifyKey:
+		return
+	case m.held != nil && m.out == nil:
+		m.out = sdesContextFor(m.held.inline, m.srtpProfile)
+	}
+	m.verify, m.verifyKey = sdesContext(remote, m.srtpProfile), key
 }
 
 // takeContinuity returns the continuity window since the last take; false
@@ -194,40 +272,58 @@ func (m *rtpTransport) srtpCounts() mediapkg.SRTPCounts {
 	return m.srtp
 }
 
-// sdesContext keys a context from the first a=crypto line of profile, as
-// diago picks it, reading the full RFC 4568 §9.2 key parameter.
-func sdesContext(audio []byte, profile srtp.ProtectionProfile) *srtp.Context {
+// sdesInline is the key parameter of the first a=crypto line of profile, as
+// diago picks it, without the lifetime: the key and MKI that identify it.
+// Empty for none.
+func sdesInline(audio []byte, profile srtp.ProtectionProfile) string {
 	for _, line := range strings.Split(string(audio), "\n") {
 		f := strings.Fields(line)
-		if len(f) < 3 || !strings.HasPrefix(f[0], "a=crypto:") || srtpSuites[f[1]] != profile {
-			continue
-		}
-		inline, _ := strings.CutPrefix(f[2], "inline:")
-		parts := strings.Split(inline, "|") // key[|lifetime][|MKI:length]
-		key, err := base64.StdEncoding.DecodeString(parts[0])
-		keyLen, _ := profile.KeyLen()
-		saltLen, _ := profile.SaltLen()
-		if err != nil || len(key) != keyLen+saltLen {
-			return nil
-		}
-		var opts []srtp.ContextOption
-		if mki := parts[len(parts)-1]; len(parts) > 1 && strings.Contains(mki, ":") {
-			value, size, _ := strings.Cut(mki, ":")
-			v, verr := strconv.ParseUint(value, 10, 64)
-			n, nerr := strconv.Atoi(size)
-			if verr != nil || nerr != nil || n < 1 || n > 8 {
-				return nil
+		if len(f) >= 3 && strings.HasPrefix(f[0], "a=crypto:") && srtpSuites[f[1]] == profile {
+			inline, _ := strings.CutPrefix(f[2], "inline:")
+			parts := strings.Split(inline, "|") // key[|lifetime][|MKI:length]
+			if mki := parts[len(parts)-1]; len(parts) > 1 && strings.Contains(mki, ":") {
+				return parts[0] + "|" + mki
 			}
-			indicator := binary.BigEndian.AppendUint64(nil, v)[8-n:]
-			opts = append(opts, srtp.MasterKeyIndicator(indicator))
+			return parts[0]
 		}
-		ctx, err := srtp.CreateContext(key[:keyLen], key[keyLen:], profile, opts...)
-		if err != nil {
+	}
+	return ""
+}
+
+// sdesContext keys a context from the first a=crypto line of profile, as
+// diago picks it.
+func sdesContext(audio []byte, profile srtp.ProtectionProfile) *srtp.Context {
+	return sdesContextFor(sdesInline(audio, profile), profile)
+}
+
+// sdesContextFor keys a context from an RFC 4568 §9.2 key parameter.
+func sdesContextFor(inline string, profile srtp.ProtectionProfile) *srtp.Context {
+	if inline == "" {
+		return nil
+	}
+	parts := strings.Split(inline, "|") // key[|lifetime][|MKI:length]
+	key, err := base64.StdEncoding.DecodeString(parts[0])
+	keyLen, _ := profile.KeyLen()
+	saltLen, _ := profile.SaltLen()
+	if err != nil || len(key) != keyLen+saltLen {
+		return nil
+	}
+	var opts []srtp.ContextOption
+	if mki := parts[len(parts)-1]; len(parts) > 1 && strings.Contains(mki, ":") {
+		value, size, _ := strings.Cut(mki, ":")
+		v, verr := strconv.ParseUint(value, 10, 64)
+		n, nerr := strconv.Atoi(size)
+		if verr != nil || nerr != nil || n < 1 || n > 8 {
 			return nil
 		}
-		return ctx
+		indicator := binary.BigEndian.AppendUint64(nil, v)[8-n:]
+		opts = append(opts, srtp.MasterKeyIndicator(indicator))
 	}
-	return nil
+	ctx, err := srtp.CreateContext(key[:keyLen], key[keyLen:], profile, opts...)
+	if err != nil {
+		return nil
+	}
+	return ctx
 }
 
 // srtpSuites names the SDES suites (RFC 4568, RFC 6188, RFC 7714), with

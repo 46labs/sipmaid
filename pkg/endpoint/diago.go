@@ -6107,7 +6107,7 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 		if kept {
 			var base string
 			c.media.do(func() { base = c.media.sessionDir() })
-			changed = !sameMedia(edited, body, body) || !within(sdpDirection(edited), base)
+			changed = !sameMedia(edited, body, body, d.cfg.RTCPMux) || !within(sdpDirection(edited), base)
 		}
 		if fromFork && changed {
 			// A codec narrowing re-negotiates the fork; any other edit
