@@ -53,13 +53,7 @@ import (
 // CN tick interval: 100 ms (sampleRateTS = 800 at 8 kHz).
 
 const (
-	cnPayloadType = 13 // RFC 3389
-	// cnSampleRateTS is the RTP timestamp increment per CN packet.
-	// Hardcoded to 800 (100 ms at 8 kHz) because cluster-5 cert scope
-	// is G.711 narrowband. When cluster-5 sub-cycle #9 adds wideband
-	// codec support, this must become `cnInterval * codec.SampleRate
-	// / time.Second` and be re-derived per session.
-	cnSampleRateTS = 800
+	cnPayloadType  = 13 // RFC 3389
 	cnInterval     = 100 * time.Millisecond
 	cnSilenceLevel = 0x7F // -127 dBov, RFC 3389 §3
 )
@@ -75,7 +69,11 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 
 	ssrc := rand.Uint32()
 	seq := uint32(rand.Intn(0xFFFF))
-	ts := rand.Uint32()
+	base, start := rand.Uint32(), time.Now()
+	// The RTP clock runs on wall time (RFC 3550 §5.1), read once a packet
+	// holds sendMu: a playback holding it delays the packet, not the clock.
+	// 8 kHz, the G.711 clock CN shares here.
+	ts := func() uint32 { return base + uint32(time.Since(start).Seconds()*8000) }
 	payload := []byte{cnSilenceLevel}
 
 	go func() {
@@ -87,7 +85,7 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if !d.emitCN(ssrc, atomic.AddUint32(&seq, 1), atomic.AddUint32(&ts, cnSampleRateTS), payload) {
+				if !d.emitCN(ssrc, atomic.AddUint32(&seq, 1), ts, payload) {
 					return
 				}
 			}
@@ -102,7 +100,7 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 // Observer fan-out goes through buildRTPObserverLocked so any future
 // observer slot added there (capture, metrics, etc.) flows here too —
 // no manual duplication of the fan-out logic (codex round 7 M2).
-func (d *Diago) emitCN(ssrc, seq, ts uint32, payload []byte) bool {
+func (d *Diago) emitCN(ssrc, seq uint32, ts func() uint32, payload []byte) bool {
 	rtpSess := d.currentCall.media.load().rtp
 	d.currentCall.mu.Lock()
 	composite := d.buildRTPObserverLocked()
@@ -116,13 +114,13 @@ func (d *Diago) emitCN(ssrc, seq, ts uint32, payload []byte) bool {
 			Version:        2,
 			PayloadType:    cnPayloadType,
 			SequenceNumber: uint16(seq),
-			Timestamp:      ts,
 			SSRC:           ssrc,
 		},
 		Payload: payload,
 	}
 
 	d.currentCall.sendMu.Lock()
+	pkt.Timestamp = ts()
 	_ = rtpSess.Sess.WriteRTP(pkt)
 	d.currentCall.sendMu.Unlock()
 

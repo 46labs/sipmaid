@@ -40,6 +40,13 @@ sequenceDiagram
   %% @assert.media UAC cn_generated
   Note over UAC,UAS: Silence window — UAC emits CN
 
+  %% CN keeps its clock while the playback holds the send lock, so the
+  %% DUT relays it continuous with arrival (RFC 3550 §5.1).
+  %% @media sendrecv 2s
+  %% @media.play UAC=audio/reference.wav
+  %% @assert.media UAS rtp_continuous
+  Note over UAC,UAS: Playback between CN
+
   UAC->>DUT: BYE
   DUT->>UAS: BYE
   UAS->>DUT: 200 OK
