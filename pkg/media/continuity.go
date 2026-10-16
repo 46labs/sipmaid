@@ -9,7 +9,9 @@ import (
 
 	"github.com/pion/rtp"
 
+	"github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/sdp"
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // RFC 3550 A.1.
@@ -129,6 +131,35 @@ func (c *Continuity) time(s *ssrcTrack, h rtp.Header, at time.Time) {
 		}
 	}
 	s.timed, s.seq, s.ts, s.at, s.clock = true, h.SequenceNumber, h.Timestamp, at, clock
+}
+
+// DefaultContinuityBound is rtp_continuous's |D| bound without one given.
+const DefaultContinuityBound = "200ms"
+
+// EvaluateContinuity checks `rtp_continuous[=BOUND]` on a window: at least
+// one pair timed, no sequence restart, and no |D| over BOUND. A nil window
+// is a call that was not tracked.
+func EvaluateContinuity(bound string, w *ContinuityWindow) assert.Result {
+	rule := types.AssertRule{Domain: types.AssertMedia, Subject: "rtp_continuous", Operator: types.AssertEquals, Value: bound}
+	limit, err := time.ParseDuration(bound)
+	switch {
+	case err != nil || limit <= 0:
+		return assert.Result{Rule: rule, Error: fmt.Sprintf("rtp_continuous needs a positive duration, got %q", bound)}
+	case w == nil:
+		return assert.Result{Rule: rule, Error: "the call's RTP is not tracked"}
+	}
+	res := assert.Result{Rule: rule, Actual: fmt.Sprintf("pairs=%d restarts=%d max_transit=%s", w.Pairs, w.Restarts, w.Transit.Round(time.Millisecond))}
+	switch {
+	case w.Pairs == 0:
+		res.Error = "no in-order packet pair timed"
+	case w.Restarts > 0:
+		res.Error = "sequence restarted inside one SSRC: " + w.Restart
+	case w.Transit > limit:
+		res.Error = fmt.Sprintf("relative transit %s over %s: %s", w.Transit.Round(time.Millisecond), limit, w.Worst)
+	default:
+		res.Passed = true
+	}
+	return res
 }
 
 // Take returns the window since the last Take and starts a new one.

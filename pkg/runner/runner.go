@@ -75,6 +75,9 @@ type Runner struct {
 	// srtpWindow is each collector participant's SRTP counts over its last
 	// media step.
 	srtpWindow map[string]mediapkg.SRTPCounts
+	// contWindow is each participant's rtp_continuous window, taken at the
+	// end of a media step that asserts it.
+	contWindow map[string]*mediapkg.ContinuityWindow
 
 	// cseqPending tracks unfinalized requests per (active dialog,
 	// sender → receiver) so each response step can infer the request it
@@ -200,6 +203,9 @@ func (r *Runner) Run(ctx context.Context) Result {
 		}
 
 		sr := r.executeStep(ctx, resolvedStep)
+		if step.Type == types.StepTypeMedia && step.Media != nil {
+			r.takeContinuity(step)
+		}
 
 		// Stop collectors AFTER media step execution.
 		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
@@ -1320,6 +1326,20 @@ func (r *Runner) evaluateMediaProperty(participant, key, expected string, step t
 	if key == "onset" {
 		return r.evaluateOnset(participant, expected, step)
 	}
+	if key == "rtp_continuous" {
+		targets := []string{participant}
+		if participant == "both" {
+			targets = r.propertyTargets(step)
+		}
+		res := assertpkg.Result{Rule: rule, Error: "no controlled participant in scope"}
+		for _, p := range targets {
+			if res = mediapkg.EvaluateContinuity(expected, r.contWindow[p]); !res.Passed {
+				res.Error = p + ": " + res.Error
+				return res
+			}
+		}
+		return res
+	}
 	if participant == "both" {
 		targets := r.propertyTargets(step)
 		if len(targets) == 0 {
@@ -1917,7 +1937,44 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 		}
 	}
 	stats.SRTP = r.srtpWindow[participant]
+	stats.Continuity = r.contWindow[participant]
 	return stats
+}
+
+// takeContinuity takes the rtp_continuous window of each participant the
+// step asserts it on: the RTP received since its previous take.
+func (r *Runner) takeContinuity(step types.Step) {
+	taken := map[string]bool{} // once per step, however many assertions read it
+	for _, ma := range step.Media.Assertions {
+		var targets []string
+		_, prop := ma.Properties["rtp_continuous"]
+		switch {
+		case !prop && !slices.Contains(ma.Checks, "rtp_continuous"):
+			continue
+		case ma.Participant != "both":
+			targets = []string{ma.Participant}
+		case prop:
+			targets = r.propertyTargets(step)
+		default:
+			targets = r.bothTargets(step)
+		}
+		for _, name := range targets {
+			if taken[name] {
+				continue
+			}
+			taken[name] = true
+			if r.contWindow == nil {
+				r.contWindow = map[string]*mediapkg.ContinuityWindow{}
+			}
+			var w *mediapkg.ContinuityWindow
+			if rep, ok := r.endpoints[name].(endpoint.ContinuityReporter); ok {
+				if got, tracked := rep.TakeContinuity(); tracked {
+					w = &got
+				}
+			}
+			r.contWindow[name] = w
+		}
+	}
 }
 
 func (r *Runner) srtpCounts(participant string) mediapkg.SRTPCounts {

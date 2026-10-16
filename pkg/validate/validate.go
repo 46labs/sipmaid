@@ -46,12 +46,14 @@ var dialogRefRE = regexp.MustCompile(`\{dialog\.([^.}]+)\.[^}]+\}`)
 // validMediaProperties is the set of known property keys for @assert.media.
 var validMediaProperties = map[string]bool{
 	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true, "rtp_codec": true, "onset": true,
+	"rtp_continuous": true,
 }
 
 // validMediaChecks is the set of known check names for @assert.media.
 var validMediaChecks = map[string]bool{
 	"ssrc_stable": true, "ssrc_nonzero": true, "bidirectional": true,
 	"no_clipping": true, "cn_present": true, "rtcp_present": true,
+	"rtp_continuous": true,
 	"rtcp_generated": true, "rtcp_passthrough": true, "rtcp_terminated": true,
 	"rtcp_absent":     true,
 	"rtcp_sr_present": true, "rtcp_rr_present": true,
@@ -618,6 +620,42 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 							errs = append(errs, Error{Line: lineHint, Rule: "media_onset",
 								Message: fmt.Sprintf("step %d: onset compares both legs' collectors; %q is not a controlled participant", i, leg)})
 						}
+					}
+				}
+				if bound, ok := mar.Properties["rtp_continuous"]; ok || slices.Contains(mar.Checks, "rtp_continuous") {
+					add := func(format string, a ...any) {
+						errs = append(errs, Error{Line: lineHint, Rule: "media_rtp_continuous", Message: fmt.Sprintf("step %d: rtp_continuous: ", i) + fmt.Sprintf(format, a...)})
+					}
+					if d, err := time.ParseDuration(bound); ok && (err != nil || d <= 0) {
+						add("needs a positive duration, got %q", bound)
+					}
+					legs := []string{mar.Participant}
+					switch {
+					case mar.Participant != "both":
+					case step.From != "" || step.To != "":
+						legs = []string{step.From, step.To}
+					default: // unscoped: it resolves among the controlled participants
+						legs = nil
+						for _, p := range td.Participants {
+							if p.IsControlled() {
+								legs = append(legs, p.Name)
+							}
+						}
+					}
+					for _, leg := range legs {
+						p, known := byName[leg]
+						switch {
+						case !known:
+						case p.Type == types.ParticipantTypeDUT:
+							if mar.Participant != "both" {
+								add("%q is not a controlled participant", leg)
+							}
+						case strings.EqualFold(p.Media, "webrtc"):
+							add("%q has media=webrtc, whose RTP sipmaid's transport does not carry", leg)
+						}
+					}
+					if td.Benchmark != nil {
+						add("not in a benchmark")
 					}
 				}
 				if c, ok := mar.Properties["rtp_codec"]; ok && (c == "" || strings.EqualFold(c, "telephone-event") || strings.EqualFold(c, "CN")) {

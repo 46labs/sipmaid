@@ -75,10 +75,18 @@ between media steps and lands in the next assertion's window.
   splicing between two takes fails; a good one (timestamp advanced by
   elapsed time, or a new SSRC) passes; an SDES call times only
   authenticated packets; RTCP on the RTP port is not tracked.
-- Scenarios: loopback and through the compose DUT, asserting inside one
-  continuous send window. diago's sender advances its timestamp by samples
-  written, not wall time, so a pause in sipmaid's own sending is not a DUT
-  fault.
+- Scenarios: loopback and through the compose DUT, across signaling
+  between two media windows (`media-rtp-continuous`, `dut-rtp-continuous`).
+
+## sipmaid's sender
+
+The check found sipmaid breaking §5.1 itself: between media steps it sends
+nothing, and diago's writer resumed one packet on. A DUT that relays the
+stream unchanged (rtpengine) passes that on, and an assertion on the far
+leg fails for sipmaid's fault. Each send (playback, DTMF) now advances the
+writer's clock by the time since the call's last send ended
+(`resumeClock`). The first packet leaves one or two ticks after that, so a
+resume is about 20ms ahead, inside sender jitter.
 
 ## Phases
 
@@ -95,5 +103,7 @@ between media steps and lands in the next assertion's window.
   snapshots lose a splice during signaling (Codex).
 - A.1 probation for restarts: a lone large gap may be loss (Codex).
 - Unknown clock is not timed rather than guessed.
+- sipmaid's sender advances its clock through its own pauses, on the
+  writer's clock, not by rewriting packets on the way out.
 - No `ssrc_continues`: an SSRC change is compliant, so not judging across
   it is correct.

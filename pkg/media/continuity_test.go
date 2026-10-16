@@ -110,3 +110,25 @@ func TestPayloadClocks(t *testing.T) {
 	assert.Equal(t, map[uint8]int{0: 8000, 111: 48000, 101: 48000}, clocks)
 	assert.Equal(t, map[uint8]bool{101: true}, events)
 }
+
+func TestEvaluateContinuity(t *testing.T) {
+	ok := &ContinuityWindow{Pairs: 50, Transit: 30 * time.Millisecond}
+	tests := []struct {
+		name  string
+		bound string
+		w     *ContinuityWindow
+		pass  bool
+	}{
+		{"within the bound", "200ms", ok, true},
+		{"over the bound", "20ms", ok, false},
+		{"untracked call", "200ms", nil, false},
+		{"no pair", "200ms", &ContinuityWindow{}, false},
+		{"restart", "200ms", &ContinuityWindow{Pairs: 50, Restarts: 1, Restart: "ssrc=1 seq 5->900"}, false},
+		{"bad bound", "soon", ok, false},
+	}
+	for _, tt := range tests {
+		res := EvaluateContinuity(tt.bound, tt.w)
+		assert.Equal(t, tt.pass, res.Passed, "%s: %s %s", tt.name, res.Actual, res.Error)
+	}
+	assert.True(t, EvaluateCheck("rtp_continuous", Stats{Continuity: ok}).Passed, "the bare check takes the default bound")
+}

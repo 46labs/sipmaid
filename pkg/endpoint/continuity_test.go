@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emiago/diago/media"
 	"github.com/pion/rtp"
 	"github.com/pion/srtp/v3"
 	"github.com/stretchr/testify/assert"
@@ -119,4 +120,30 @@ func TestTransportContinuitySDES(t *testing.T) {
 	w := p.take()
 	assert.Equal(t, 13, w.Pairs, "the spoofed packets are neither timed nor sequenced")
 	assert.Less(t, w.Transit, continuousMax, w.Worst)
+}
+
+// rtpCapture keeps the timestamps written through it.
+type rtpCapture struct{ ts []uint32 }
+
+func (r *rtpCapture) WriteRTP(p *rtp.Packet) error { r.ts = append(r.ts, p.Timestamp); return nil }
+
+// TestResumeClock: a send after a pause starts that much later on the RTP
+// clock (RFC 3550 §5.1); the first send has no pause to make up.
+func TestResumeClock(t *testing.T) {
+	out := &rtpCapture{}
+	w := media.NewRTPPacketWriter(out, media.CodecAudioUlaw)
+	c := &call{}
+	send := func() {
+		done := c.resumeClock(w, 8000)
+		_, err := w.WriteSamples(make([]byte, 160), 160, false, 0)
+		require.NoError(t, err)
+		done()
+	}
+	send()
+	send()
+	c.sentAt = c.sentAt.Add(-time.Second)
+	send()
+	require.Len(t, out.ts, 3)
+	assert.InDelta(t, 160, out.ts[1]-out.ts[0], 8, "no pause between the first sends")
+	assert.InDelta(t, 160+8000, out.ts[2]-out.ts[1], 80, "a 1s pause advances 8000 ticks")
 }

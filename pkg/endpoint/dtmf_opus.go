@@ -66,6 +66,7 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string) error {
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
+	defer c.resumeClock(w, int(codec.SampleRate))()
 	switch {
 	case strings.EqualFold(codec.Name, "opus"):
 		if !isOpusFile {
@@ -214,6 +215,7 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
+	defer c.resumeClock(w, int(audioRate))()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	for _, ch := range digits {
