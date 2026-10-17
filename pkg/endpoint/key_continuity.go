@@ -317,7 +317,8 @@ func codecDescriptors(body []byte, ours map[string]bool) map[string]string {
 	}
 	out := map[string]string{}
 	for _, pt := range pts {
-		if name := names[pt]; ours[name] {
+		// CN is outside diago's codecs; withCN follows it per exchange.
+		if name := names[pt]; ours[name] && name != "cn" {
 			d := slices.Clone(attrs[pt])
 			slices.Sort(d)
 			out[name] = pt + "|" + strings.Join(d, "|")
@@ -459,7 +460,7 @@ func (d *Diago) keptOffer(c *call, step types.Step, ds *dialog.State, cseq uint3
 	if wire == nil {
 		return nil, false
 	}
-	wire = d.withRTCPMux(d.advertiseSDPOrigin(wire), SDPRoleOffer, nil)
+	wire = d.localEdits(wire, SDPRoleOffer, nil)
 	if step.SDP != nil {
 		edited := applySDP(wire, step.SDP)
 		if !sameMedia(edited, wire, wire, d.cfg.RTCPMux) {
@@ -472,7 +473,7 @@ func (d *Diago) keptOffer(c *call, step types.Step, ds *dialog.State, cseq uint3
 		if c.media.pending != nil {
 			return
 		}
-		c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, kept: true, offeredDir: sdpDirection(wire)}
+		c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, kept: true, offeredDir: sdpDirection(wire), offeredCN: sdpCNPT(wire)}
 		wire, ok = c.media.stampOrigin(wire), true
 	})
 	return wire, ok

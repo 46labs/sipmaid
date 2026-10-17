@@ -1,6 +1,7 @@
 package endpoint
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/emiago/sipgo/sip"
@@ -46,6 +47,9 @@ func (d *Diago) LogHeaders(on bool) { d.logHeaders.Store(on) }
 // inboundLog is a received message's log entry.
 func (d *Diago) inboundLog(m sip.Message) LoggedMessage {
 	e := LoggedMessage{Direction: "inbound"}
+	if cseq := m.CSeq(); cseq != nil {
+		e.CSeq = fmt.Sprintf("%d %s", cseq.SeqNo, cseq.MethodName)
+	}
 	keep := d.logHeaders.Load()
 	switch m := m.(type) {
 	case *sip.Request:

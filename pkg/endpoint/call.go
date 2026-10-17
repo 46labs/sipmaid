@@ -118,6 +118,20 @@ type call struct {
 	// inviteAckRouting maps (Call-ID, INVITE CSeq, To-tag) to the dialog that
 	// should receive the matching ACK.
 	inviteAckRouting map[inviteAckKey]*dialog.State
+	// autoAcks marks the ACK routes of auto-answered refreshes; autoAnswered
+	// lists those refreshes. Under mu.
+	autoAcks     map[inviteAckKey]bool
+	autoAnswered []AutoAnswer
+	// autoInFlight counts refresh answers not yet recorded; autoDone, on mu,
+	// is signalled as each is.
+	autoInFlight int
+	autoDone     *sync.Cond
+
+	// offerMu orders the outbound offer count against classifying an
+	// inbound refresh; offersOut counts in-dialog INVITE, UPDATE and PRACK
+	// transactions this side sent that have no final response yet.
+	offerMu   sync.Mutex
+	offersOut int
 
 	// webrtc is set for media=webrtc: the ICE transport under the media
 	// session and the handshake state. nil on a plain RTP call.
@@ -193,11 +207,13 @@ type call struct {
 // newCall returns a call with its inbound channel initialized. The buffer size
 // matches the historical endpoint-level incoming channel.
 func newCall() *call {
-	return &call{
+	c := &call{
 		incoming:        make(chan incomingMsg, 100),
 		pendingTxNotify: make(chan struct{}, 1),
 		media:           &mediaOwner{},
 	}
+	c.autoDone = sync.NewCond(&c.mu)
+	return c
 }
 
 // mediaSession is the call's media session, nil on a media-less call.
@@ -385,6 +401,13 @@ func (c *call) takeContinuity() (mediapkg.ContinuityWindow, bool) {
 	return c.wire.takeContinuity()
 }
 
+func (c *call) ssrcSources() ([]mediapkg.SSRCCount, bool) {
+	if c == nil {
+		return nil, false
+	}
+	return c.wire.sources()
+}
+
 func (c *call) srtpCounts() mediapkg.SRTPCounts {
 	if c == nil {
 		return mediapkg.SRTPCounts{}
@@ -401,8 +424,8 @@ func (c *call) rtcpOnRTPPort() int64 {
 }
 
 // committedCodecs is the committed session's common codecs plus its
-// telephone-event and CN entries, which addPeerTelephoneEvent adds outside
-// the common set.
+// telephone-event entry, which addPeerTelephoneEvent adds outside the common
+// set, and CN when both committed descriptions carry it (cn=true).
 func (c *call) committedCodecs() []mediapkg.CodecPT {
 	var out []mediapkg.CodecPT
 	add := func(codec media.Codec) {
@@ -420,9 +443,12 @@ func (c *call) committedCodecs() []mediapkg.CodecPT {
 			add(codec)
 		}
 		for _, codec := range sess.Codecs {
-			if strings.EqualFold(codec.Name, "telephone-event") || strings.EqualFold(codec.Name, "CN") {
+			if strings.EqualFold(codec.Name, "telephone-event") {
 				add(codec)
 			}
+		}
+		if pt := negotiatedCN(c.media.active, c.media.committed); pt >= 0 {
+			add(media.Codec{Name: "CN", PayloadType: uint8(pt)})
 		}
 	})
 	return out

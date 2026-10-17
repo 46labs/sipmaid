@@ -172,6 +172,9 @@ func EvaluateCheck(check string, stats Stats) assert.Result {
 	case "rtp_continuous":
 		return EvaluateContinuity(DefaultContinuityBound, stats.Continuity)
 
+	case "ssrc_constant":
+		return evaluateSSRCConstant(rule, stats.Sources)
+
 	case "srtp_secure":
 		// Every inbound datagram authenticated under the negotiated key.
 		s := stats.SRTP
@@ -460,4 +463,26 @@ func IsCrossLegCheck(check string) bool {
 	default:
 		return false
 	}
+}
+
+// evaluateSSRCConstant passes when everything the call received, from its
+// start, carried one non-zero SSRC.
+func evaluateSSRCConstant(rule types.AssertRule, sources []SSRCCount) assert.Result {
+	if sources == nil {
+		return assert.Result{Rule: rule, Error: "the call's RTP is not tracked"}
+	}
+	seen := make([]string, len(sources))
+	for i, s := range sources {
+		seen[i] = fmt.Sprintf("ssrc=%d packets=%d", s.SSRC, s.Packets)
+	}
+	actual := strings.Join(seen, ", ")
+	switch {
+	case len(sources) == 0:
+		return assert.Result{Rule: rule, Error: "no RTP received on the call"}
+	case len(sources) > 1:
+		return assert.Result{Rule: rule, Actual: actual, Error: fmt.Sprintf("%d SSRCs on the call", len(sources))}
+	case sources[0].SSRC == 0:
+		return assert.Result{Rule: rule, Actual: actual, Error: "SSRC is zero"}
+	}
+	return assert.Result{Rule: rule, Passed: true, Actual: actual}
 }

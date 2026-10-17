@@ -37,7 +37,7 @@ func TestDiago_CN_EmittedDuringSilence(t *testing.T) {
 		}
 		return ""
 	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
+	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", CN: true}))
 	t.Cleanup(func() { _ = uas.Stop() })
 
 	// UAC opts into CN generation.
@@ -50,7 +50,7 @@ func TestDiago_CN_EmittedDuringSilence(t *testing.T) {
 	})
 	require.NoError(t, uac.Start(ctx, types.Participant{
 		Name: "UAC", Bind: uacAddr, Transport: "udp",
-		SendCN: true,
+		SendCN: true, CN: true,
 	}))
 	t.Cleanup(func() { _ = uac.Stop() })
 
@@ -105,7 +105,7 @@ func TestDiago_CN_DoesNotInterleaveAudio(t *testing.T) {
 		}
 		return ""
 	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
+	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", CN: true}))
 	t.Cleanup(func() { _ = uas.Stop() })
 
 	uac := NewDiago("UAC")
@@ -117,7 +117,7 @@ func TestDiago_CN_DoesNotInterleaveAudio(t *testing.T) {
 	})
 	require.NoError(t, uac.Start(ctx, types.Participant{
 		Name: "UAC", Bind: uacAddr, Transport: "udp",
-		SendCN: true,
+		SendCN: true, CN: true,
 	}))
 	t.Cleanup(func() { _ = uac.Stop() })
 

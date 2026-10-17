@@ -15,7 +15,16 @@ type FunctionalResult struct {
 	Assertions        []AssertionResult
 	Media             []MediaResult
 	DialogTransitions []DialogTransition
+	Refreshes         []Refresh
 	Error             error
+}
+
+// Refresh is a session refresh answered without a step.
+type Refresh struct {
+	Participant string
+	Method      string
+	CSeq        uint32
+	At          time.Time
 }
 
 type StepResult struct {

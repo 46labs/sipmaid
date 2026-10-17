@@ -57,6 +57,11 @@ type LoggedMessage struct {
 	// Retransmit marks an exact copy written by @retransmit. No step
 	// accounts for it, so the audit skips it.
 	Retransmit bool
+	// Auto marks a session refresh, its 200 and its ACK, answered without a
+	// step (@session.refresh answer). The audit skips it.
+	Auto bool
+	// CSeq is an inbound message's CSeq, for the audit to name it.
+	CSeq string
 	// Headers and RequestURI are an inbound message's, kept only while
 	// LogHeaders is on (@assert.every).
 	Headers    map[string]string
@@ -92,6 +97,7 @@ type Diago struct {
 
 	logHeaders atomic.Bool // LogHeaders
 	trackRTP   atomic.Bool // TrackRTP
+	refreshes  atomic.Bool // AnswerRefreshes
 
 	// Inbound TLS config used by the SIP server (UAS-role handshakes).
 	inboundTLSConfig *tls.Config
@@ -322,6 +328,8 @@ func (d *Diago) SRTPCounts() mediapkg.SRTPCounts { return d.currentCall.srtpCoun
 func (d *Diago) TakeContinuity() (mediapkg.ContinuityWindow, bool) {
 	return d.currentCall.takeContinuity()
 }
+
+func (d *Diago) SSRCSources() ([]mediapkg.SSRCCount, bool) { return d.currentCall.ssrcSources() }
 
 // TrackRTP runs calls on sipmaid's transport, tracking the RTP they receive
 // for rtp_continuous. Set before Start.
@@ -1194,6 +1202,16 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			c.reinviteMu.Lock()
 			laterOverlap = d.classifyReInvite(c, originDialog, cseqNo(req))
 		}
+		// @session.refresh answer: snapshot the dialog before this request
+		// changes it, and hold offerMu until its ownership is taken, so no
+		// outbound offer starts in between (refresh.go).
+		var candidate refreshCandidate
+		refreshCheck := d.refreshes.Load() && !laterOverlap && (req.Method == sip.INVITE || req.Method == sip.UPDATE) &&
+			inDialog(originDialog, req)
+		if refreshCheck {
+			c.offerMu.Lock()
+			candidate = refreshSnapshot(c, originDialog)
+		}
 		inboundRole := SDPRoleNone
 		if !laterOverlap {
 			inboundRole = applyInboundSDPRole(originDialog, DirectionInbound, method, 0, sdpFromMessage(req.ContentType(), req.Body()))
@@ -1406,21 +1424,40 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			}
 		}
 
+		auto := false
+		if refreshCheck {
+			auto = candidate.refresh(method, inboundRole, len(req.Body()) == 0, sdpFromMessage(req.ContentType(), req.Body()))
+			c.offerMu.Unlock()
+		}
+
 		// Publish the transaction only now: the FSM events above (re-INVITE
 		// ownership above all) must land before a step can respond to it.
+		// A refresh answered here is kept from steps and request ordinals.
+		pt := pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog, overlap: laterOverlap}
 		c.mu.Lock()
-		c.msgLog = append(c.msgLog, d.inboundLog(req))
-		c.pendingTx[method] = append(c.pendingTx[method], pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog, overlap: laterOverlap})
-		c.noteInbound(method, inboundReq{callID: msgCallID(req), cseq: cseqNo(req), dialog: forkParentName(originDialog)})
+		entry := d.inboundLog(req)
+		entry.Auto = auto
+		c.msgLog = append(c.msgLog, entry)
+		if auto {
+			// Under the lock that logs it, so AutoAnswered waits for it.
+			c.autoInFlight++
+		} else {
+			c.pendingTx[method] = append(c.pendingTx[method], pt)
+			c.noteInbound(method, inboundReq{callID: msgCallID(req), cseq: cseqNo(req), dialog: forkParentName(originDialog)})
+		}
 		c.mu.Unlock()
 		if reinvite {
 			c.reinviteMu.Unlock()
 		}
-		// Wake any waitForPendingTx blocked for this call (event-driven, not
-		// a poll). Non-blocking: a full buffer already means "re-check".
-		select {
-		case c.pendingTxNotify <- struct{}{}:
-		default:
+		if auto {
+			go d.answerRefresh(ctx, c, pt, method)
+		} else {
+			// Wake any waitForPendingTx blocked for this call (event-driven,
+			// not a poll). Non-blocking: a full buffer already means "re-check".
+			select {
+			case c.pendingTxNotify <- struct{}{}:
+			default:
+			}
 		}
 
 		// For INVITE, register an OnCancel callback so sipmaid can observe
@@ -1520,10 +1557,12 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 			}()
 		}
 
-		d.resolveInboundCall(msgCallID(req)).incoming <- incomingMsg{
-			request: req,
-			tx:      tx,
-			sdpRole: inboundRole,
+		if !auto {
+			d.resolveInboundCall(msgCallID(req)).incoming <- incomingMsg{
+				request: req,
+				tx:      tx,
+				sdpRole: inboundRole,
+			}
 		}
 
 		// Block until the final response is sent (or context cancelled).
@@ -1549,6 +1588,7 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		// — populated at sendResponse 2xx-INVITE time. Pop it out
 		// of the map so the same key can't satisfy a future ACK.
 		var ackDialog *dialog.State
+		var autoAck bool // the ACK to an auto-answered refresh: no step reads it
 		if callID := req.CallID(); callID != nil {
 			if cseq := req.CSeq(); cseq != nil {
 				// The ACK echoes the 2xx's To-tag; include it in the
@@ -1561,6 +1601,10 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 				key := inviteAckKey{callID: callID.Value(), cseq: cseq.SeqNo, localTag: ackToTag}
 				ackDialog = ackCall.inviteAckRouting[key]
 				delete(ackCall.inviteAckRouting, key)
+				// Kept for the call: a repeated ACK is the refresh's too.
+				if autoAck = ackCall.autoAcks[key]; autoAck {
+					ackCall.msgLog[len(ackCall.msgLog)-1].Auto = true
+				}
 			}
 		}
 		ackCall.mu.Unlock()
@@ -1643,9 +1687,11 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		if ackDialog != nil && ackDialog.CurrentPhase() == dialog.PhaseAnswering {
 			transitionOn(ackDialog, dialog.EventAckReceived)
 		}
-		ackOwner.incoming <- incomingMsg{
-			request: req,
-			tx:      tx,
+		if !autoAck {
+			ackOwner.incoming <- incomingMsg{
+				request: req,
+				tx:      tx,
+			}
 		}
 	})
 	d.server.OnBye(blockingHandler)
@@ -2152,6 +2198,19 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	if method == sip.ACK && ds != nil {
 		defer d.dropExchange(c, ds, cseqVal, dialog.RoleUAC)
 	}
+	// An in-dialog request that can carry an offer holds off auto-answered
+	// refreshes from before its offer state is read until its final
+	// response (refresh.go).
+	endOffer := func() {}
+	txStarted := false
+	if inDialog && (method == sip.INVITE || method == sip.UPDATE || method == sip.PRACK) {
+		endOffer = c.outboundOffer()
+		defer func() {
+			if !txStarted {
+				endOffer()
+			}
+		}()
+	}
 	if ds != nil && (method == sip.INVITE || method == sip.PRACK || method == sip.UPDATE || method == sip.ACK) {
 		outboundRole = SDPRoleForWithFlags(DirectionOutbound, string(method), 0, ds.OfferState(), ds.InviteOACompleted())
 		parts := bodyParts(step)
@@ -2254,6 +2313,11 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		},
 	); err != nil {
 		return fmt.Errorf("diago %q: apply payload: %w", d.name, err)
+	}
+	// A PRACK or UPDATE without SDP opens no offer; a bodyless re-INVITE
+	// still does (its 2xx carries one).
+	if method != sip.INVITE && len(sdpFromMessage(req.ContentType(), req.Body())) == 0 {
+		endOffer()
 	}
 
 	// Answer a pending 401/407 for this method, unless the step carries
@@ -2436,6 +2500,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 
 	d.pinTransport(req)
 	tx, err := d.client.TransactionRequest(ctx, req)
+	txStarted = err == nil
 	reinviteSent = err == nil
 	if err == nil && generatedSDP != nil && sameAudio(generatedSDP, sdpFromMessage(req.ContentType(), req.Body())) {
 		d.noteWish(c, step)
@@ -2512,6 +2577,9 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		for {
 			select {
 			case res := <-txResponses:
+				if res != nil && res.StatusCode >= 200 {
+					endOffer()
+				}
 				if pending == nil || res == nil || res.StatusCode < 200 {
 					continue
 				}
@@ -2526,6 +2594,7 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 				close(pending.done)
 				pending = nil
 			case <-txDone:
+				endOffer()
 				if pending != nil {
 					pending.err = errors.New("transaction ended before a final response")
 					close(pending.done)
@@ -2589,6 +2658,11 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		seed := maphash.MakeSeed()
 		seenResponse := make(map[uint64]bool)
 		handle := func(res *sip.Response) {
+			if res.StatusCode >= 200 {
+				// After this response's offer state is settled: steps see it
+				// here before sipgo's tx.Responses does.
+				defer endOffer()
+			}
 			wire := maphash.String(seed, res.String())
 			if seenResponse[wire] {
 				c.mu.Lock()
@@ -3781,19 +3855,19 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		return err
 	}
 
-	pt, txKey, err := d.waitForPendingTx(ctx, c, step)
+	pt, _, err := d.waitForPendingTx(ctx, c, step)
 	if err != nil {
 		return err
 	}
+	return d.respondTo(ctx, c, pt, step)
+}
 
-	c.mu.Lock()
-	// Remove the transaction from pending once we send a final response,
-	// and signal the handler goroutine that it can return.
+// respondTo sends step's response on pt, a transaction already claimed: by
+// waitForPendingTx for a step, or by the handler for a refresh it answers.
+func (d *Diago) respondTo(ctx context.Context, c *call, pt pendingTransaction, step types.Step) error {
+	var err error
+	// Closed on a final response so the handler goroutine can return.
 	doneCh := pt.done
-	if step.StatusCode >= 200 {
-		c.removePendingTx(txKey, pt.tx)
-	}
-	c.mu.Unlock()
 
 	reason := step.Method
 	if reason == "" {
@@ -4099,11 +4173,16 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 			d.name, step.StatusCode, pt.req.Method)
 	}
 
-	// Capture sent headers and body for assertion evaluation.
-	d.captureLastSent(c, nil, res)
+	// Capture sent headers and body for assertion evaluation; an answer no
+	// step sent is not what a step's assertions read.
+	if step.Auto {
+		latchSentSDP(c, res)
+	} else {
+		d.captureLastSent(c, nil, res)
+	}
 
 	c.mu.Lock()
-	c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Status: step.StatusCode})
+	c.msgLog = append(c.msgLog, LoggedMessage{Direction: "outbound", Status: step.StatusCode, Auto: step.Auto})
 	c.mu.Unlock()
 	d.captureSIPMessage(captureDirectionOutbound, res)
 
@@ -4143,6 +4222,12 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 				}
 				c.mu.Lock()
 				c.inviteAckRouting[ackRoutingKey] = respDialog
+				if step.Auto {
+					if c.autoAcks == nil {
+						c.autoAcks = map[inviteAckKey]bool{}
+					}
+					c.autoAcks[ackRoutingKey] = true
+				}
 				c.mu.Unlock()
 				ackRoutingPublished = true
 			}
@@ -4343,6 +4428,7 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 		// state machine.
 		c.mu.Lock()
 		delete(c.inviteAckRouting, ackRoutingKey)
+		delete(c.autoAcks, ackRoutingKey)
 		c.mu.Unlock()
 	}
 
@@ -4484,6 +4570,10 @@ func (d *Diago) waitForPendingTx(ctx context.Context, c *call, step types.Step) 
 					break
 				}
 			}
+		}
+		// A final response claims the transaction under the same lock.
+		if found && step.StatusCode >= 200 {
+			c.removePendingTx(txKey, pt.tx)
 		}
 		c.mu.Unlock()
 
@@ -6043,6 +6133,12 @@ func (d *Diago) withRTCPMux(body []byte, role SDPRole, offer []byte) []byte {
 	return applySDP(body, &types.SDPConfig{RTCPMux: new(true)})
 }
 
+// localEdits is what sipmaid adds to diago's render of a description: the
+// advertised origin, rtcp-mux and CN. offer is the offer an answer replies to.
+func (d *Diago) localEdits(body []byte, role SDPRole, offer []byte) []byte {
+	return d.withCN(d.withRTCPMux(d.advertiseSDPOrigin(body), role, offer), role, offer)
+}
+
 // buildLocalSDP renders the call's description for the wire: diago's local
 // SDP with the advertised origin, the step's `@sdp` edits, the WebRTC
 // attributes and video section of a WebRTC leg, and in an answer the
@@ -6061,7 +6157,7 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 	var extra []sdp.Section
 	var kept bool
 	var rendered uint64
-	local := func(b []byte) []byte { return d.withRTCPMux(d.advertiseSDPOrigin(b), role, offer) }
+	local := func(b []byte) []byte { return d.localEdits(b, role, offer) }
 	generate := func(useFork bool) bool {
 		return c.media.do(func() {
 			fromFork = false
@@ -6138,7 +6234,7 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 		}
 		if x := c.media.pending; fromFork && x.answering(xds, xcseq, xdir) {
 			if x.kept {
-				x.answerDir = sdpDirection(body)
+				x.answerDir, x.answerCN = sdpDirection(body), sdpCNPT(body)
 			} else {
 				x.forkRender = body
 			}

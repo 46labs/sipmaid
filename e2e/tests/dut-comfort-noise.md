@@ -1,12 +1,12 @@
 ```mermaid
 sequenceDiagram
   %% @name dut-comfort-noise
-  %% @description UAC with SendCN=true emits RFC 3389 Comfort Noise during silence; cn_generated latches on UAC's Stats. Receive-side cn_present on UAS is NOT asserted because diago v0.28.0 drops inbound PT 13 unless CN is in the negotiated codec list (cluster-5 #5 carry-over to a future codec-edges sub-cycle).
+  %% @description UAC and UAS negotiate CN (cn=true); UAC emits RFC 3389 Comfort Noise during silence and UAS receives it through the DUT.
   %% @tags dut, media, cn, cluster-5
   %% @timeout 30s
-  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp cn=true
   %% @participant.DUT type=passthrough target=127.0.0.1:5060 transport=udp
-  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp cn=true
   %% @media.codec PCMU
   %% @media.send_cn true
 
@@ -25,19 +25,10 @@ sequenceDiagram
   UAC->>DUT: ACK
   DUT->>UAS: ACK
 
-  %% Pure-silence window: no @media.play on either side. UAC's CN
-  %% goroutine ticks every 100ms during the 3s window and emits PT 13
-  %% packets, which OnRTPWrite latches as Stats.CNSent → cn_generated
-  %% passes.
-  %%
-  %% NOTE: rtpengine default config may strip or transcode PT 13.
-  %% TODO if this test fails post-run: confirm rtpengine.conf passes
-  %% CN through (rtcp-mux + codec policy); otherwise the CN packets
-  %% UAC emits won't even leave UAC's local socket if SRTP rewrite
-  %% intercepts them. For this scenario (no SRTP) that's unlikely
-  %% but worth verifying.
+  %% Pure-silence window: both sides send CN every 100 ms.
   %% @media sendrecv 3s
   %% @assert.media UAC cn_generated
+  %% @assert.media UAS cn_present
   Note over UAC,UAS: Silence window — UAC emits CN
 
   %% CN keeps its clock while the playback holds the send lock, so the

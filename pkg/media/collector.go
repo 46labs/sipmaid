@@ -3,6 +3,7 @@ package media
 import (
 	"maps"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -72,6 +73,9 @@ type Collector struct {
 	payloadSent         map[uint8]int
 	cnSent              bool
 
+	// cnTypes are dynamic payload types negotiated for CN, besides 13.
+	cnTypes []uint8
+
 	// DTMF (RFC 4733 telephone-event) receive-side aggregation.
 	// dtmfIndex maps (SSRC, RTP timestamp) → position in dtmfEvents so
 	// repeated packets for the same digit update an existing entry
@@ -93,6 +97,18 @@ func New(participant string) *Collector {
 		payloadRecv:         make(map[uint8]int),
 		payloadSent:         make(map[uint8]int),
 	}
+}
+
+// SetCNTypes adds payload types negotiated for CN (a dynamic CN/8000) to
+// the static 13. Call before Start.
+func (c *Collector) SetCNTypes(pts ...uint8) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cnTypes = append(c.cnTypes, pts...)
+}
+
+func (c *Collector) isCN(pt uint8) bool {
+	return pt == payloadTypeCN || slices.Contains(c.cnTypes, pt)
 }
 
 // Start marks the beginning of the media window.
@@ -213,9 +229,10 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 
 	pt := pkt.PayloadType
 
-	// Comfort Noise detection.
-	if pt == payloadTypeCN {
+	// Comfort Noise carries no sound, events or codec audio.
+	if c.isCN(pt) {
 		c.cnDetected = true
+		return
 	}
 
 	if c.firstSoundRecv.IsZero() && hasSound(pkt) {
@@ -320,8 +337,9 @@ func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	c.payloadSent[pkt.PayloadType]++
 
 	pt := pkt.PayloadType
-	if pt == payloadTypeCN {
+	if c.isCN(pt) {
 		c.cnSent = true
+		return
 	}
 	if c.firstSoundSent.IsZero() && hasSound(pkt) {
 		c.firstSoundSent = ts

@@ -1795,3 +1795,14 @@ func TestParseRTCPMux(t *testing.T) {
 		})
 	}
 }
+
+// TestParse_CommentWithArrow: a %% comment is not a step, even with an arrow.
+func TestParse_CommentWithArrow(t *testing.T) {
+	td, err := Parse("sequenceDiagram\n  participant A\n  participant B\n  %% no A->>B: INVITE here\n  A->>B: BYE\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(td.Steps) != 1 || td.Steps[0].Method != "BYE" {
+		t.Fatalf("steps = %+v, want only the BYE", td.Steps)
+	}
+}

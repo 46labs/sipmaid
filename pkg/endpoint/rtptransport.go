@@ -260,6 +260,14 @@ func (m *rtpTransport) takeContinuity() (mediapkg.ContinuityWindow, bool) {
 	return m.cont.Take(), true
 }
 
+// sources is every SSRC the call received so far; false when not tracked.
+func (m *rtpTransport) sources() ([]mediapkg.SSRCCount, bool) {
+	if m == nil || m.cont == nil {
+		return nil, false
+	}
+	return m.cont.Sources(), true
+}
+
 // sendsRTCP reports whether RTCP reaches the wire; true without a transport.
 func (m *rtpTransport) sendsRTCP() bool { return m == nil || !m.silent }
 
