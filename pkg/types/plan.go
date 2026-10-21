@@ -56,3 +56,20 @@ type PlanEntry struct {
 	After []string
 	Tags  []string
 }
+
+// SplicedEntry is a plan entry after its includes are spliced: what a plan
+// runs, in order.
+type SplicedEntry struct {
+	PlanEntry
+	// File is a run's scenario file, resolved against the directory of the
+	// plan the entry is written in.
+	File string
+	// Scenario is a run's parsed scenario.
+	Scenario *TestDefinition
+	// Include is the plan file an include spliced the entry from, relative to
+	// the top-level plan's directory with '/' separators; empty for the
+	// top-level plan's own entries. Node is then the top-level @include node
+	// and SourceNode the entry's node in Include's chart.
+	Include    string
+	SourceNode string
+}

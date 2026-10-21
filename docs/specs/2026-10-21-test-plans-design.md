@@ -478,9 +478,10 @@ nothing still fails.
    parse errors.
 2. Validation and preflight: `validate.ValidatePlan` and its errors, `@include`
    splicing, path resolution,
-   benchmark overrides, tag selection, registry resolution.
-3. Execution: plan executor in the root package, `setup.Check`,
-   `RegisterCheck`, per-entry variables, `after=`, `on_failure`, teardown
+   benchmark overrides, tag selection, registry resolution (`setup.Check`,
+   `Registry.RegisterCheck` and `GetCheck` land here, as resolution needs
+   them).
+3. Execution: plan executor in the root package, `sipmaid.RegisterCheck`, per-entry variables, `after=`, `on_failure`, teardown
    bound; context-aware async reads; `runBenchmark` deferred cleanup, async
    and teardown errors.
 4. Report: `PlanReport`, check totals, `Finalize`, console, JSON golden,
