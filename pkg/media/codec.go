@@ -4,48 +4,12 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/types"
 )
-
-// staticAudio are RFC 3551 static payload types a description may use
-// without an rtpmap.
-var staticAudio = map[string]uint8{"PCMU": 0, "PCMA": 8, "G722": 9}
-
-// rtpmapTypes maps each upper-cased rtpmap encoding name in body's audio
-// section to the payload types its m= line lists.
-func rtpmapTypes(body []byte) map[string][]uint8 {
-	out := map[string][]uint8{}
-	_, sections := sdp.Split(body)
-	audio, ok := sdp.Audio(sections)
-	if !ok {
-		return out
-	}
-	formats := audioFormats(body)
-	for _, attr := range audio.Attrs {
-		rest, ok := strings.CutPrefix(strings.TrimSpace(attr), "a=rtpmap:")
-		if !ok {
-			continue
-		}
-		f := strings.Fields(rest)
-		if len(f) < 2 {
-			continue
-		}
-		pt, err := strconv.ParseUint(f[0], 10, 7)
-		if err != nil || !slices.Contains(formats, uint8(pt)) {
-			continue
-		}
-		name := strings.ToUpper(strings.SplitN(f[1], "/", 2)[0])
-		if !slices.Contains(out[name], uint8(pt)) {
-			out[name] = append(out[name], uint8(pt))
-		}
-	}
-	return out
-}
 
 // PayloadTable is how one RTP direction carries a codec: the payload types
 // of the codec asserted, and those that are not audio (comfort noise,
@@ -77,16 +41,19 @@ func TableFromCodecs(name string, codecs []CodecPT, bundled []uint8) PayloadTabl
 }
 
 // TableFromSDP builds name's table from a description's audio section, by
-// rtpmap or, failing that, its listed static type.
-func TableFromSDP(name string, sdpBody []byte) PayloadTable {
-	mapped := rtpmapTypes(sdpBody)
-	want := slices.Clone(mapped[strings.ToUpper(name)])
-	if pt, ok := staticAudio[strings.ToUpper(name)]; ok && len(want) == 0 && slices.Contains(audioFormats(sdpBody), pt) {
-		want = []uint8{pt}
+// rtpmap or static assignment.
+func TableFromSDP(name string, body []byte) PayloadTable {
+	t := PayloadTable{Skip: []uint8{payloadTypeCN}}
+	for _, f := range sdp.Formats(body) {
+		switch {
+		case f.Is(name):
+			t.Want = append(t.Want, f.PT)
+		case f.Is("CN"), f.Is("telephone-event"):
+			t.Skip = append(t.Skip, f.PT)
+		}
 	}
-	skip := append([]uint8{payloadTypeCN}, mapped["CN"]...)
-	skip = append(skip, mapped["TELEPHONE-EVENT"]...)
-	return PayloadTable{Want: want, Skip: append(skip, BundledFormats(sdpBody)...)}
+	t.Skip = append(t.Skip, BundledFormats(body)...)
+	return t
 }
 
 // EvaluateRTPCodec checks `rtp_codec=name`: all audio received matched recv,
@@ -95,7 +62,7 @@ func TableFromSDP(name string, sdpBody []byte) PayloadTable {
 func EvaluateRTPCodec(name string, stats Stats, recvT, sentT PayloadTable) assert.Result {
 	rule := types.AssertRule{Domain: types.AssertMedia, Subject: "rtp_codec", Operator: types.AssertEquals, Value: name}
 	if strings.EqualFold(name, "telephone-event") || strings.EqualFold(name, "CN") {
-		return assert.Result{Rule: rule, Error: fmt.Sprintf("%s is not an audio codec; rtp_codec ignores it", name)}
+		return assert.Result{Rule: rule, Error: name + " is not an audio codec; rtp_codec ignores it"}
 	}
 	if len(recvT.Want) == 0 || len(sentT.Want) == 0 {
 		return assert.Result{Rule: rule, Error: fmt.Sprintf("codec %q is not negotiated", name)}
@@ -142,41 +109,18 @@ func BundledFormats(body []byte) []uint8 {
 		}
 		return false
 	}
-	audioPTs := lineFormats(audio.Line)
+	isAudioPT := func(pt uint8) bool {
+		return slices.ContainsFunc(audio.Formats(), func(f sdp.Format) bool { return f.PT == pt })
+	}
 	var out []uint8
 	for _, s := range sections {
 		if s.Media() == "audio" || s.Port() == "0" || !bundled(s) {
 			continue
 		}
-		for _, pt := range lineFormats(s.Line) {
-			if !slices.Contains(audioPTs, pt) {
-				out = append(out, pt)
+		for _, f := range s.Formats() {
+			if !isAudioPT(f.PT) {
+				out = append(out, f.PT)
 			}
-		}
-	}
-	return out
-}
-
-// audioFormats lists the payload types on the audio section's m= line.
-func audioFormats(body []byte) []uint8 {
-	_, sections := sdp.Split(body)
-	audio, ok := sdp.Audio(sections)
-	if !ok {
-		return nil
-	}
-	return lineFormats(audio.Line)
-}
-
-// lineFormats lists the payload types an m= line (without "m=") carries.
-func lineFormats(line string) []uint8 {
-	fields := strings.Fields(line)
-	if len(fields) < 4 {
-		return nil
-	}
-	var out []uint8
-	for _, f := range fields[3:] {
-		if pt, err := strconv.ParseUint(f, 10, 7); err == nil {
-			out = append(out, uint8(pt))
 		}
 	}
 	return out

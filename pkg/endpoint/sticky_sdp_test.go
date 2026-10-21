@@ -51,19 +51,6 @@ func TestMock_RemoteNegotiatedSDP_DefensiveCopy(t *testing.T) {
 		"RemoteNegotiatedSDP must return a defensive copy")
 }
 
-func TestMock_NegotiatedSDP_Alias_Of_Remote(t *testing.T) {
-	t.Parallel()
-	// Backwards-compat: NegotiatedSDP() has historically returned the
-	// "most recent SDP exchange" body which is set on receive paths in
-	// diago.go. It's the REMOTE SDP. Keep as an alias of
-	// RemoteNegotiatedSDP() so existing external callers don't break.
-	m := endpoint.NewMock("uac")
-	remote := []byte("v=0\r\nm=audio 5002 RTP/AVP 0\r\n")
-	m.SetRemoteNegotiatedSDP(remote)
-	assert.Equal(t, remote, m.NegotiatedSDP(),
-		"NegotiatedSDP must alias RemoteNegotiatedSDP for back-compat")
-}
-
 func TestMock_NegotiatedSDP_LegacySetter_Sets_Remote(t *testing.T) {
 	t.Parallel()
 	// The pre-existing SetNegotiatedSDP setter is used by runner tests
@@ -73,5 +60,4 @@ func TestMock_NegotiatedSDP_LegacySetter_Sets_Remote(t *testing.T) {
 	body := []byte("v=0\r\nm=audio 5002 RTP/AVP 0\r\na=rtcp-mux\r\n")
 	m.SetNegotiatedSDP(body) // legacy setter
 	assert.Equal(t, body, m.RemoteNegotiatedSDP())
-	assert.Equal(t, body, m.NegotiatedSDP())
 }

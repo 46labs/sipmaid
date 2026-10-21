@@ -29,31 +29,10 @@ const (
 	dirInactive = "inactive"
 )
 
-func directionAttr(line string) (string, bool) {
-	switch line {
-	case "a=" + dirSendrecv, "a=" + dirSendonly, "a=" + dirRecvonly, "a=" + dirInactive:
-		return line[2:], true
-	}
-	return "", false
-}
-
-// sdpDirection is the audio section's direction, else the session's, else
-// sendrecv (RFC 4566 §6).
-func sdpDirection(body []byte) string {
-	session, sections := sdp.Split(body)
-	if audio, ok := sdp.Audio(sections); ok {
-		for _, a := range audio.Attrs {
-			if d, ok := directionAttr(a); ok {
-				return d
-			}
-		}
-	}
-	for _, l := range session {
-		if d, ok := directionAttr(l); ok {
-			return d
-		}
-	}
-	return dirSendrecv
+// directionIsHeld reports a description whose audio is not sendrecv: on
+// hold one way or the other, or inactive.
+func directionIsHeld(body []byte) bool {
+	return sdp.Direction(body) != dirSendrecv
 }
 
 // answerDirection is the direction of an answer to an offer with dir (RFC
@@ -136,48 +115,17 @@ func settledDirection(offered, answer string) (string, bool) {
 	return local, true
 }
 
-var staticCodecNames = map[string]string{
-	"0": "pcmu", "3": "gsm", "4": "g723", "8": "pcma", "9": "g722", "13": "cn", "18": "g729",
-}
+// codecName is a format's lower-case encoding name, the key the codec
+// comparisons use; "" for a type with no name.
+func codecName(f sdp.Format) string { return strings.ToLower(f.Name) }
 
-// audioCodecs maps the audio section's payload types to lower-case encoding
-// names, in m= order.
-func audioCodecs(body []byte) (pts []string, names map[string]string) {
-	_, sections := sdp.Split(body)
-	audio, ok := sdp.Audio(sections)
-	if !ok {
-		return nil, nil
-	}
-	fields := strings.Fields(audio.Line)
-	if len(fields) > 3 {
-		pts = fields[3:]
-	}
-	names = make(map[string]string, len(pts))
-	for _, pt := range pts {
-		if n, ok := staticCodecNames[pt]; ok {
-			names[pt] = n
-		}
-	}
-	for _, a := range audio.Attrs {
-		rest, ok := strings.CutPrefix(a, "a=rtpmap:")
-		if !ok {
-			continue
-		}
-		pt, enc, ok := strings.Cut(rest, " ")
-		if !ok {
-			continue
-		}
-		name, _, _ := strings.Cut(enc, "/")
-		names[pt] = strings.ToLower(name)
-	}
-	return pts, names
-}
-
+// codecNameSet is the set of codec names the audio section offers.
 func codecNameSet(body []byte) map[string]bool {
-	pts, names := audioCodecs(body)
-	set := make(map[string]bool, len(pts))
-	for _, pt := range pts {
-		set[names[pt]] = true
+	set := map[string]bool{}
+	for _, f := range sdp.Formats(body) {
+		if n := codecName(f); n != "" {
+			set[n] = true
+		}
 	}
 	return set
 }
@@ -187,52 +135,34 @@ func codecNameSet(body []byte) map[string]bool {
 // and profile, and rtcp-mux when this side muxes (rtcp_mux=true), as the
 // call's transport follows it (rtptransport.go).
 func transport(body []byte, mux bool) string {
-	session, sections := sdp.Split(body)
+	_, sections := sdp.Split(body)
 	audio, _ := sdp.Audio(sections)
 	conn := ""
-	for _, l := range session {
+	for _, l := range sdp.Scope(body) {
 		if strings.HasPrefix(l, "c=") {
 			conn = l
 		}
 	}
-	muxed := false
-	for _, a := range audio.Attrs {
-		switch {
-		case strings.HasPrefix(a, "c="):
-			conn = a
-		case a == "a=rtcp-mux":
-			muxed = true
-		}
-	}
-	fields := strings.Fields(audio.Line)
-	port, proto := "", ""
-	if len(fields) > 2 {
-		port, proto = fields[1], fields[2]
-	}
-	return strings.Join([]string{conn, port, proto, strconv.FormatBool(muxed && mux)}, "|")
+	return strings.Join([]string{conn, audio.Port(), audio.Proto(), strconv.FormatBool(mux && audio.Has("a=rtcp-mux"))}, "|")
 }
 
 // cryptoTag is the tag of the first a=crypto line, the one this side uses.
 func cryptoTag(body []byte) string {
-	for _, l := range strings.Split(string(body), "\n") {
-		if rest, ok := strings.CutPrefix(strings.TrimRight(l, "\r"), "a=crypto:"); ok {
-			tag, _, _ := strings.Cut(rest, " ")
-			return tag
-		}
+	if cs := sdp.Cryptos(body); len(cs) > 0 {
+		return cs[0].Tag
 	}
 	return ""
 }
 
 // cryptoWithTag is body's a=crypto descriptor with tag (suite, key,
-// lifetime, MKI): of a peer's alternatives, the one in use.
-func cryptoWithTag(body []byte, tag string) string {
-	for _, l := range strings.Split(string(body), "\n") {
-		l = strings.TrimRight(l, "\r")
-		if strings.HasPrefix(l, "a=crypto:"+tag+" ") {
-			return l
+// lifetime, MKI): of a peer's alternatives, the one in use. Zero for none.
+func cryptoWithTag(body []byte, tag string) sdp.Crypto {
+	for _, c := range sdp.Cryptos(body) {
+		if c.Tag == tag {
+			return c
 		}
 	}
-	return ""
+	return sdp.Crypto{}
 }
 
 // sameMedia reports whether next, the peer's new description, continues the
@@ -255,14 +185,11 @@ func peerContinues(next, committed, active []byte, inUse string, mux, answer boo
 	if transport(next, mux) != transport(committed, mux) {
 		return false
 	}
-	line := selectedCrypto(next, active)
-	was := strings.Fields(selectedCrypto(committed, active))
-	f := strings.Fields(line)
-	if len(f) < 3 || len(was) < 3 || f[1] != was[1] || !slices.Equal(f[3:], was[3:]) {
+	line, was := selectedCrypto(next, active), selectedCrypto(committed, active)
+	if line.Key == "" || was.Key == "" || line.Suite != was.Suite || line.Params != was.Params {
 		return false
 	}
-	suite := f[1]
-	if profile, ok := srtpSuites[suite]; !ok || sdesContext([]byte(line), profile) == nil {
+	if profile := sdp.Suites[line.Suite].Profile; profile == 0 || sdesContextFor(sdesKeyID(line), profile) == nil {
 		return false
 	}
 	ours := codecNameSet(active)
@@ -286,7 +213,7 @@ func sendingCodec(sess *media.MediaSession) string {
 }
 
 // selectedCrypto is body's a=crypto line with the tag active uses.
-func selectedCrypto(body, active []byte) string {
+func selectedCrypto(body, active []byte) sdp.Crypto {
 	return cryptoWithTag(body, cryptoTag(active))
 }
 
@@ -294,9 +221,8 @@ func selectedCrypto(body, active []byte) string {
 // diago picks when it renders from active.
 func codecInUse(active, committed []byte) string {
 	theirs := codecNameSet(committed)
-	pts, names := audioCodecs(active)
-	for _, pt := range pts {
-		if n := names[pt]; theirs[n] && n != "telephone-event" && n != "cn" {
+	for _, f := range sdp.Formats(active) {
+		if n := codecName(f); n != "" && theirs[n] && n != "telephone-event" && n != "cn" {
 			return n
 		}
 	}
@@ -304,80 +230,32 @@ func codecInUse(active, committed []byte) string {
 }
 
 // codecDescriptors maps each codec of body this side also has to its
-// payload type with its rtpmap and fmtp lines.
+// payload type, clock, channels and fmtp.
 func codecDescriptors(body []byte, ours map[string]bool) map[string]string {
-	pts, names := audioCodecs(body)
-	_, sections := sdp.Split(body)
-	audio, _ := sdp.Audio(sections)
-	attrs := map[string][]string{}
-	for _, a := range audio.Attrs {
-		if pt, ok := formatAttrPT(a); ok {
-			attrs[pt] = append(attrs[pt], a)
-		}
-	}
 	out := map[string]string{}
-	for _, pt := range pts {
+	for _, f := range sdp.Formats(body) {
 		// CN is outside diago's codecs; withCN follows it per exchange.
-		if name := names[pt]; ours[name] && name != "cn" {
-			d := slices.Clone(attrs[pt])
-			slices.Sort(d)
-			out[name] = pt + "|" + strings.Join(d, "|")
+		if name := codecName(f); ours[name] && name != "cn" {
+			out[name] = fmt.Sprintf("%d/%d/%d %s", f.PT, f.Clock, f.Channels, f.Fmtp)
 		}
 	}
 	return out
 }
 
 func hasCrypto(body []byte) bool {
-	return strings.Contains(string(body), "\na=crypto:") || strings.HasPrefix(string(body), "a=crypto:")
+	return len(sdp.Cryptos(body)) > 0
 }
 
 // narrowed is active with only the codecs committed also has, and their
-// rtpmap and fmtp: what diago's own next render would negotiate.
+// rtpmap and fmtp: what diago's own next render would negotiate. With
+// nothing in common it is active as it was, for the comparison to refuse.
 func narrowed(active, committed []byte) []byte {
 	keep := codecNameSet(committed)
-	pts, names := audioCodecs(active)
-	session, sections := sdp.Split(active)
-	for i, s := range sections {
-		if s.Media() != "audio" {
-			continue
-		}
-		fields := strings.Fields(s.Line)
-		if len(fields) < 4 {
-			break
-		}
-		drop := map[string]bool{}
-		kept := fields[:3]
-		for _, pt := range pts {
-			if keep[names[pt]] {
-				kept = append(kept, pt)
-			} else {
-				drop[pt] = true
-			}
-		}
-		if len(kept) == 3 {
-			break // nothing in common: leave it for the comparison to refuse
-		}
-		attrs := s.Attrs[:0:0]
-		for _, a := range s.Attrs {
-			if pt, ok := formatAttrPT(a); ok && drop[pt] {
-				continue
-			}
-			attrs = append(attrs, a)
-		}
-		sections[i].Line, sections[i].Attrs = strings.Join(kept, " "), attrs
-		break
+	kept := func(f sdp.Format) bool { return keep[codecName(f)] }
+	if !slices.ContainsFunc(sdp.Formats(active), kept) {
+		return active
 	}
-	return sdp.Join(session, sections)
-}
-
-func formatAttrPT(a string) (string, bool) {
-	for _, p := range []string{"a=rtpmap:", "a=fmtp:"} {
-		if rest, ok := strings.CutPrefix(a, p); ok {
-			pt, _, _ := strings.Cut(rest, " ")
-			return pt, true
-		}
-	}
-	return "", false
+	return sdp.EditAudio(active, func(s *sdp.Section) { s.Keep(kept) })
 }
 
 // keptRender is the description this side sends on a kept-key exchange:
@@ -390,35 +268,23 @@ func (o *mediaOwner) keptRender(dir string) []byte {
 // renders from the kept description, forks and the running session stay one
 // monotonic sequence (RFC 3264 §8). Owner goroutine.
 func (o *mediaOwner) stampOrigin(body []byte) []byte {
-	session, sections := sdp.Split(body)
-	for i, l := range session {
-		f := strings.Fields(l)
-		if !strings.HasPrefix(l, "o=") || len(f) != 6 {
-			continue
-		}
-		id, err1 := strconv.ParseUint(f[1], 10, 64)
-		ver, err2 := strconv.ParseUint(f[2], 10, 64)
-		if err1 != nil || err2 != nil {
-			return body
-		}
+	return sdp.EditOrigin(body, func(org *sdp.Origin) {
 		if !o.originSet {
 			// An answerer's diago took the offerer's session ID from
 			// RemoteSDP; the call needs its own (RFC 4566 §5.2).
-			if peer, ok := originID(o.committed); ok && peer == id {
+			id := org.ID
+			if peer, ok := sdp.ParseOrigin(o.committed); ok && peer.ID == id {
 				id = ntpNow()
-				if id == peer {
+				if id == peer.ID {
 					id++
 				}
 			}
-			o.sessID, o.version, o.originSet = id, ver, true
+			o.sessID, o.version, o.originSet = id, org.Version, true
 		} else {
-			o.version = max(o.version+1, ver)
+			o.version = max(o.version+1, org.Version)
 		}
-		f[1], f[2] = strconv.FormatUint(o.sessID, 10), strconv.FormatUint(o.version, 10)
-		session[i] = strings.Join(f, " ")
-		return sdp.Join(session, sections)
-	}
-	return body
+		org.ID, org.Version = o.sessID, o.version
+	})
 }
 
 // sdes reports a participant that offers SDES-SRTP. Its generated bodies
@@ -473,7 +339,7 @@ func (d *Diago) keptOffer(c *call, step types.Step, ds *dialog.State, cseq uint3
 		if c.media.pending != nil {
 			return
 		}
-		c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, kept: true, offeredDir: sdpDirection(wire), offeredCN: sdpCNPT(wire)}
+		c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, kept: true, offeredDir: sdp.Direction(wire), offeredCN: sdpCNPT(wire)}
 		wire, ok = c.media.stampOrigin(wire), true
 	})
 	return wire, ok
@@ -488,9 +354,9 @@ func (d *Diago) settleKept(c *call, cseq uint32, offered string, answer []byte) 
 		d.recordMediaErr(c, fmt.Errorf("diago %q: re-INVITE CSeq %d answer changes media, which a kept SDES key cannot follow", d.name, cseq))
 		return false
 	}
-	local, ok := settledDirection(offered, sdpDirection(answer))
+	local, ok := settledDirection(offered, sdp.Direction(answer))
 	if !ok {
-		d.recordMediaErr(c, fmt.Errorf("diago %q: re-INVITE CSeq %d answer %s exceeds the offered %s", d.name, cseq, sdpDirection(answer), offered))
+		d.recordMediaErr(c, fmt.Errorf("diago %q: re-INVITE CSeq %d answer %s exceeds the offered %s", d.name, cseq, sdp.Direction(answer), offered))
 		return false
 	}
 	c.media.committed = answer
@@ -550,18 +416,6 @@ func (o *mediaOwner) setSessionDir(dir string) {
 	if v := o.load(); v.path != nil {
 		v.path.muted.Store(!sends(dir))
 	}
-}
-
-// originID is body's o= session ID.
-func originID(body []byte) (uint64, bool) {
-	session, _ := sdp.Split(body)
-	for _, l := range session {
-		if f := strings.Fields(l); strings.HasPrefix(l, "o=") && len(f) == 6 {
-			id, err := strconv.ParseUint(f[1], 10, 64)
-			return id, err == nil
-		}
-	}
-	return 0, false
 }
 
 // ntpNow is the current NTP-format seconds, the session ID RFC 4566 §5.2

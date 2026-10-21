@@ -1,0 +1,39 @@
+{
+  "phase": "complete",
+  "passed": false,
+  "duration_ms": 1234,
+  "totals": {
+    "selected": 1,
+    "ran": 1,
+    "passed": 0,
+    "failed": 1,
+    "skipped": 0
+  },
+  "scenarios": [
+    {
+      "name": "failed",
+      "file": "tests/failed-assertion.md",
+      "passed": false,
+      "duration_ms": 40,
+      "reason": "assert header.tag: expected abc|def, got xyz",
+      "failed_step": {
+        "index": 1,
+        "dialog": "call",
+        "label": "UAS -\u003e UAC: 200 OK",
+        "error": "assertion failed"
+      },
+      "failed_assertions": [
+        {
+          "step_index": 1,
+          "dialog": "call",
+          "domain": "header",
+          "subject": "tag",
+          "operator": "equals",
+          "expected": "abc|def",
+          "actual": "xyz",
+          "error": "expected abc|def, got xyz"
+        }
+      ]
+    }
+  ]
+}

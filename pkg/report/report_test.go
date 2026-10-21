@@ -47,7 +47,7 @@ func TestFunctionalReportFailed(t *testing.T) {
 		Passed: false,
 		Steps: []StepResult{
 			{Index: 1, Label: "UAC -> DUT: INVITE", Passed: true},
-			{Index: 2, Label: "DUT -> UAS: INVITE", Passed: false, Error: "timeout"},
+			{Index: 2, Label: "DUT -> UAS: INVITE", Passed: false, Error: errors.New("timeout")},
 		},
 	}
 

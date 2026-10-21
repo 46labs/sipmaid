@@ -44,11 +44,11 @@ func TestApplyBenchmarkOverrides(t *testing.T) {
 func TestCollectFiles_MarksDirectoryDiscovery(t *testing.T) {
 	dir := t.TempDir()
 	inDir := filepath.Join(dir, "a.md")
-	if err := os.WriteFile(inDir, []byte("x"), 0644); err != nil {
+	if err := os.WriteFile(inDir, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	named := filepath.Join(t.TempDir(), "b.md")
-	if err := os.WriteFile(named, []byte("x"), 0644); err != nil {
+	if err := os.WriteFile(named, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
@@ -85,7 +85,7 @@ func TestCollectFiles_MarksDirectoryDiscovery(t *testing.T) {
 func TestRun_ProseMarkdownInDirectory(t *testing.T) {
 	dir := t.TempDir()
 	readme := filepath.Join(dir, "README.md")
-	if err := os.WriteFile(readme, []byte("# Docs\n\nProse, not a scenario.\n"), 0644); err != nil {
+	if err := os.WriteFile(readme, []byte("# Docs\n\nProse, not a scenario.\n"), 0o644); err != nil {
 		t.Fatalf("write readme: %v", err)
 	}
 
@@ -114,7 +114,7 @@ func TestRun_ProseMarkdownInDirectory(t *testing.T) {
 		// fence yields the same parse error as prose, but the file plainly
 		// wants to be a test. Silently dropping it is a false-green suite.
 		broken := filepath.Join(dir, "broken.md")
-		if err := os.WriteFile(broken, []byte("```mermai\nsequenceDiagram\n  A->>B: INVITE\n```\n"), 0644); err != nil {
+		if err := os.WriteFile(broken, []byte("```mermai\nsequenceDiagram\n  A->>B: INVITE\n```\n"), 0o644); err != nil {
 			t.Fatalf("write broken: %v", err)
 		}
 		t.Cleanup(func() { _ = os.Remove(broken) })
@@ -168,7 +168,7 @@ func TestRun_NoSetup_DoesNotPanic(t *testing.T) {
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "no-setup.md")
-	if err := os.WriteFile(path, []byte(scenario), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(scenario), 0o644); err != nil {
 		t.Fatalf("write scenario: %v", err)
 	}
 
@@ -240,9 +240,9 @@ func readReportCtx(t *testing.T, ctx context.Context, dir string, args []string,
 	runErr := Run(ctx, args, opts...)
 
 	var line string
-	for _, l := range strings.Split(out.String(), "\n") {
-		if strings.HasPrefix(l, report.StdoutPrefix) {
-			line = strings.TrimPrefix(l, report.StdoutPrefix)
+	for l := range strings.SplitSeq(out.String(), "\n") {
+		if after, ok := strings.CutPrefix(l, report.StdoutPrefix); ok {
+			line = after
 		}
 	}
 	if line == "" {
@@ -262,7 +262,7 @@ func TestRun_JSONReport_SetupDeath(t *testing.T) {
 	for i, name := range []string{"a", "b", "c"} {
 		p := filepath.Join(dir, name+".md")
 		port := 16200 + i*2
-		if err := os.WriteFile(p, []byte(jsonScenario(name, "test.fail", [2]int{port, port + 1})), 0644); err != nil {
+		if err := os.WriteFile(p, []byte(jsonScenario(name, "test.fail", [2]int{port, port + 1})), 0o644); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 	}
@@ -304,7 +304,7 @@ func TestRun_JSONReport_SetupDeath(t *testing.T) {
 func TestRun_JSONReport_TagMatchedNothing(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.md")
-	if err := os.WriteFile(p, []byte(jsonScenario("a", "", [2]int{16220, 16221})), 0644); err != nil {
+	if err := os.WriteFile(p, []byte(jsonScenario("a", "", [2]int{16220, 16221})), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
@@ -326,7 +326,7 @@ func TestRun_JSONReport_ScenarioFailure(t *testing.T) {
 	dir := t.TempDir()
 	// B never answers, so the 200 OK step times out on the wire.
 	p := filepath.Join(dir, "timeout.md")
-	if err := os.WriteFile(p, []byte(jsonScenario("timeout-scenario", "", [2]int{16230, 16231})), 0644); err != nil {
+	if err := os.WriteFile(p, []byte(jsonScenario("timeout-scenario", "", [2]int{16230, 16231})), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
@@ -357,7 +357,7 @@ func TestRun_JSONReport_ScenarioFailure(t *testing.T) {
 func TestRun_JSONReport_ParseError(t *testing.T) {
 	dir := t.TempDir()
 	broken := filepath.Join(dir, "broken.md")
-	if err := os.WriteFile(broken, []byte("```mermai\nsequenceDiagram\n  A->>B: INVITE\n```\n"), 0644); err != nil {
+	if err := os.WriteFile(broken, []byte("```mermai\nsequenceDiagram\n  A->>B: INVITE\n```\n"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
@@ -378,7 +378,7 @@ func TestRun_JSONReport_ParseError(t *testing.T) {
 func TestRun_JSONReport_OffByDefault(t *testing.T) {
 	dir := t.TempDir()
 	readme := filepath.Join(dir, "README.md")
-	if err := os.WriteFile(readme, []byte("# Docs\n\nProse.\n"), 0644); err != nil {
+	if err := os.WriteFile(readme, []byte("# Docs\n\nProse.\n"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	origCwd, _ := os.Getwd()
@@ -416,7 +416,7 @@ func TestRun_JSONReport_StartFailureCountedOnce(t *testing.T) {
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.md")
-	if err := os.WriteFile(path, []byte(scenario), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(scenario), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
@@ -497,7 +497,7 @@ func TestRun_JSONReport_CancelledRunIsRecorded(t *testing.T) {
 	// directory is a clean run today (TestRun_ProseMarkdownInDirectory).
 	t.Run("clean run, cancelled", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Docs\n\nProse.\n"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Docs\n\nProse.\n"), 0o644); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 
@@ -531,7 +531,7 @@ func TestRun_JSONReport_CancelledRunIsRecorded(t *testing.T) {
 func TestRun_JSONReport_UncancelledRunHasNoCancelEntry(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.md")
-	if err := os.WriteFile(p, []byte(jsonScenario("a", "", [2]int{16250, 16251})), 0644); err != nil {
+	if err := os.WriteFile(p, []byte(jsonScenario("a", "", [2]int{16250, 16251})), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
@@ -543,13 +543,26 @@ func TestRun_JSONReport_UncancelledRunHasNoCancelEntry(t *testing.T) {
 	}
 }
 
-func TestInheritSRTPRekey(t *testing.T) {
+func TestInheritDefaults(t *testing.T) {
 	td := &types.TestDefinition{
-		MediaDefaults: &types.MediaDefaults{SRTPRekey: true},
+		MediaDefaults: &types.MediaDefaults{SRTPRekey: true, SendCN: true},
 		Participants:  []types.Participant{{Name: "UAC"}, {Name: "DUT", Type: types.ParticipantTypeDUT}},
 	}
-	inheritSRTPRekey(td)
+	inheritDefaults(td)
 	if !td.Participants[0].SRTPRekey || td.Participants[1].SRTPRekey {
 		t.Fatalf("controlled participants re-key, the DUT is not touched: %+v", td.Participants)
+	}
+	if !td.Participants[0].SendCN || td.Participants[1].SendCN {
+		t.Fatalf("controlled participants send CN, the DUT is not touched: %+v", td.Participants)
+	}
+
+	bench := &types.TestDefinition{
+		MediaDefaults: &types.MediaDefaults{SRTPRekey: true, SendCN: true},
+		Benchmark:     &types.BenchmarkConfig{},
+		Participants:  []types.Participant{{Name: "UAC"}},
+	}
+	inheritDefaults(bench)
+	if !bench.Participants[0].SRTPRekey || bench.Participants[0].SendCN {
+		t.Fatalf("a benchmark re-keys but sends no CN: %+v", bench.Participants)
 	}
 }

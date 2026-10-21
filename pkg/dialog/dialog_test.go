@@ -14,14 +14,14 @@ import (
 func TestNewState(t *testing.T) {
 	s := NewState("original")
 	assert.Equal(t, "original", s.Name)
-	assert.Equal(t, PhaseInit, s.Phase)
+	assert.Equal(t, PhaseInit, s.phase)
 }
 
 func TestNewStateAutoInitCallIDAndCSeq(t *testing.T) {
 	s := NewState("original")
-	assert.NotEmpty(t, s.CallID, "Call-ID must be auto-initialized so a fresh dialog can send immediately")
-	assert.Equal(t, uint32(1), s.CSeq, "CSeq must start at 1 per RFC 3261 §8.1.1.5")
-	assert.Equal(t, uint32(0), s.LastInviteCSeq, "LastInviteCSeq tracks INVITEs actually sent; 0 until first INVITE")
+	assert.NotEmpty(t, s.callID, "Call-ID must be auto-initialized so a fresh dialog can send immediately")
+	assert.Equal(t, uint32(1), s.cseq, "CSeq must start at 1 per RFC 3261 §8.1.1.5")
+	assert.Equal(t, uint32(0), s.lastInviteCSeq, "LastInviteCSeq tracks INVITEs actually sent; 0 until first INVITE")
 }
 
 func TestNewStateUniqueCallIDs(t *testing.T) {
@@ -30,7 +30,7 @@ func TestNewStateUniqueCallIDs(t *testing.T) {
 	// the second establishment.
 	a := NewState("a")
 	b := NewState("b")
-	assert.NotEqual(t, a.CallID, b.CallID, "each new dialog must get a unique Call-ID")
+	assert.NotEqual(t, a.callID, b.callID, "each new dialog must get a unique Call-ID")
 }
 
 // TestUASTransitions pins the Round 12 UAS-side path through the FSM:
@@ -40,24 +40,24 @@ func TestNewStateUniqueCallIDs(t *testing.T) {
 func TestUASTransitions(t *testing.T) {
 	s := NewState("incoming")
 	require.NoError(t, s.Transition(EventInviteReceived))
-	assert.Equal(t, PhaseRinging, s.Phase)
+	assert.Equal(t, PhaseRinging, s.phase)
 
 	require.NoError(t, s.Transition(EventAnswerSent))
-	assert.Equal(t, PhaseAnswering, s.Phase, "2xx sent lands in Answering until ACK arrives")
+	assert.Equal(t, PhaseAnswering, s.phase, "2xx sent lands in Answering until ACK arrives")
 
 	require.NoError(t, s.Transition(EventAckReceived))
-	assert.Equal(t, PhaseAnswered, s.Phase, "ACK receipt completes the establishment")
+	assert.Equal(t, PhaseAnswered, s.phase, "ACK receipt completes the establishment")
 
 	require.NoError(t, s.Transition(EventByeReceived))
-	assert.Equal(t, PhaseEnding, s.Phase)
+	assert.Equal(t, PhaseEnding, s.phase)
 
 	require.NoError(t, s.Transition(EventByeOKSent))
-	assert.Equal(t, PhaseTerminated, s.Phase)
+	assert.Equal(t, PhaseTerminated, s.phase)
 
 	// PhaseHistory captures every step.
 	assert.Equal(t,
 		[]Phase{PhaseInit, PhaseRinging, PhaseAnswering, PhaseAnswered, PhaseEnding, PhaseTerminated},
-		s.PhaseHistory,
+		s.phaseHistory,
 	)
 }
 
@@ -67,10 +67,10 @@ func TestUASTransitions(t *testing.T) {
 func TestUASRingingErrorTerminates(t *testing.T) {
 	s := NewState("rejected")
 	require.NoError(t, s.Transition(EventInviteReceived))
-	assert.Equal(t, PhaseRinging, s.Phase)
+	assert.Equal(t, PhaseRinging, s.phase)
 
 	require.NoError(t, s.Transition(EventErrorResponse))
-	assert.Equal(t, PhaseTerminated, s.Phase)
+	assert.Equal(t, PhaseTerminated, s.phase)
 }
 
 func TestManagerSetNamedDialogIsInitialized(t *testing.T) {
@@ -81,97 +81,97 @@ func TestManagerSetNamedDialogIsInitialized(t *testing.T) {
 	m := NewManager()
 	m.Set("call")
 	ds := m.Active()
-	assert.NotEmpty(t, ds.CallID, "named dialog created via Manager.Set must have Call-ID")
-	assert.Equal(t, uint32(1), ds.CSeq, "named dialog created via Manager.Set must have CSeq=1")
+	assert.NotEmpty(t, ds.callID, "named dialog created via Manager.Set must have Call-ID")
+	assert.Equal(t, uint32(1), ds.cseq, "named dialog created via Manager.Set must have CSeq=1")
 }
 
 func TestHappyPathTransitions(t *testing.T) {
 	s := NewState("call")
 
 	require.NoError(t, s.Transition(EventInviteSent))
-	assert.Equal(t, PhaseDialing, s.Phase)
+	assert.Equal(t, PhaseDialing, s.phase)
 
 	require.NoError(t, s.Transition(EventProvisional))
-	assert.Equal(t, PhaseEarly, s.Phase)
+	assert.Equal(t, PhaseEarly, s.phase)
 
 	require.NoError(t, s.Transition(EventAnswered))
-	assert.Equal(t, PhaseAnswering, s.Phase, "2xx received lands in Answering until ACK is sent")
+	assert.Equal(t, PhaseAnswering, s.phase, "2xx received lands in Answering until ACK is sent")
 
 	require.NoError(t, s.Transition(EventAckSent))
-	assert.Equal(t, PhaseAnswered, s.Phase, "ACK send completes the establishment")
+	assert.Equal(t, PhaseAnswered, s.phase, "ACK send completes the establishment")
 
 	require.NoError(t, s.Transition(EventBye))
-	assert.Equal(t, PhaseEnding, s.Phase)
+	assert.Equal(t, PhaseEnding, s.phase)
 
 	require.NoError(t, s.Transition(EventByeOK))
-	assert.Equal(t, PhaseTerminated, s.Phase)
+	assert.Equal(t, PhaseTerminated, s.phase)
 }
 
 func TestHoldResumeTransitions(t *testing.T) {
 	s := NewState("call")
-	s.Phase = PhaseAnswered
+	s.phase = PhaseAnswered
 
 	require.NoError(t, s.Transition(EventReInviteSent))
-	assert.Equal(t, PhaseUpdating, s.Phase)
+	assert.Equal(t, PhaseUpdating, s.phase)
 
 	require.NoError(t, s.Transition(EventHeld))
-	assert.Equal(t, PhaseHeld, s.Phase)
+	assert.Equal(t, PhaseHeld, s.phase)
 
 	require.NoError(t, s.Transition(EventReInviteSent))
-	assert.Equal(t, PhaseUpdating, s.Phase)
+	assert.Equal(t, PhaseUpdating, s.phase)
 
 	require.NoError(t, s.Transition(EventResumed))
-	assert.Equal(t, PhaseAnswered, s.Phase)
+	assert.Equal(t, PhaseAnswered, s.phase)
 }
 
 func TestDialingDirectToAnswered(t *testing.T) {
 	s := NewState("call")
 
 	require.NoError(t, s.Transition(EventInviteSent))
-	assert.Equal(t, PhaseDialing, s.Phase)
+	assert.Equal(t, PhaseDialing, s.phase)
 
 	require.NoError(t, s.Transition(EventAnswered))
-	assert.Equal(t, PhaseAnswering, s.Phase, "fast 2xx still goes through Answering")
+	assert.Equal(t, PhaseAnswering, s.phase, "fast 2xx still goes through Answering")
 
 	require.NoError(t, s.Transition(EventAckSent))
-	assert.Equal(t, PhaseAnswered, s.Phase)
+	assert.Equal(t, PhaseAnswered, s.phase)
 }
 
 func TestCancelTransition(t *testing.T) {
 	s := NewState("call")
-	s.Phase = PhaseDialing
+	s.phase = PhaseDialing
 
 	// CANCEL is no longer instantly terminal — it goes to Cancelling
 	// to allow the CANCEL/200 race resolution per RFC 3261 §15.1.2.
 	require.NoError(t, s.Transition(EventCancelled))
-	assert.Equal(t, PhaseCancelling, s.Phase)
+	assert.Equal(t, PhaseCancelling, s.phase)
 
 	require.NoError(t, s.Transition(EventCancelConfirmed))
-	assert.Equal(t, PhaseCancelled, s.Phase, "487 observed → terminal Cancelled")
+	assert.Equal(t, PhaseCancelled, s.phase, "487 observed → terminal Cancelled")
 }
 
 func TestErrorResponseTransition(t *testing.T) {
 	s := NewState("call")
-	s.Phase = PhaseEarly
+	s.phase = PhaseEarly
 
 	require.NoError(t, s.Transition(EventErrorResponse))
-	assert.Equal(t, PhaseTerminated, s.Phase)
+	assert.Equal(t, PhaseTerminated, s.phase)
 }
 
 func TestRejectedReInviteReverts(t *testing.T) {
 	s := NewState("call")
-	s.Phase = PhaseAnswered
+	s.phase = PhaseAnswered
 
 	require.NoError(t, s.Transition(EventReInviteSent))
-	assert.Equal(t, PhaseUpdating, s.Phase)
+	assert.Equal(t, PhaseUpdating, s.phase)
 
 	require.NoError(t, s.Transition(EventReInviteRejected))
-	assert.Equal(t, PhaseAnswered, s.Phase)
+	assert.Equal(t, PhaseAnswered, s.phase)
 }
 
 func TestInvalidTransition(t *testing.T) {
 	s := NewState("call")
-	assert.Equal(t, PhaseInit, s.Phase)
+	assert.Equal(t, PhaseInit, s.phase)
 
 	err := s.Transition(EventBye)
 	assert.Error(t, err)
@@ -180,15 +180,15 @@ func TestInvalidTransition(t *testing.T) {
 
 func TestTransportFailure(t *testing.T) {
 	s := NewState("call")
-	s.Phase = PhaseAnswered
+	s.phase = PhaseAnswered
 
 	require.NoError(t, s.Transition(EventTransportFailure))
-	assert.Equal(t, PhaseTerminated, s.Phase)
+	assert.Equal(t, PhaseTerminated, s.phase)
 }
 
 func TestTransportFailureFromTerminated(t *testing.T) {
 	s := NewState("call")
-	s.Phase = PhaseTerminated
+	s.phase = PhaseTerminated
 
 	err := s.Transition(EventTransportFailure)
 	assert.Error(t, err)
@@ -196,13 +196,13 @@ func TestTransportFailureFromTerminated(t *testing.T) {
 
 func TestRejectedReInviteFromHeld(t *testing.T) {
 	s := NewState("call")
-	s.Phase = PhaseHeld
+	s.phase = PhaseHeld
 
 	require.NoError(t, s.Transition(EventReInviteSent))
-	assert.Equal(t, PhaseUpdating, s.Phase)
+	assert.Equal(t, PhaseUpdating, s.phase)
 
 	require.NoError(t, s.Transition(EventReInviteRejected))
-	assert.Equal(t, PhaseHeld, s.Phase)
+	assert.Equal(t, PhaseHeld, s.phase)
 }
 
 func TestManagerSetAndActive(t *testing.T) {
@@ -211,33 +211,33 @@ func TestManagerSetAndActive(t *testing.T) {
 	m.Set("original")
 	assert.Equal(t, "original", m.ActiveName())
 	assert.NotNil(t, m.Active())
-	assert.Equal(t, PhaseInit, m.Active().Phase)
+	assert.Equal(t, PhaseInit, m.Active().phase)
 }
 
 func TestManagerSwitchDialog(t *testing.T) {
 	m := NewManager()
 
 	m.Set("original")
-	m.Active().CallID = "call-1"
+	m.Active().callID = "call-1"
 
 	m.Set("consult")
-	m.Active().CallID = "call-2"
+	m.Active().callID = "call-2"
 
 	assert.Equal(t, "consult", m.ActiveName())
-	assert.Equal(t, "call-2", m.Active().CallID)
+	assert.Equal(t, "call-2", m.Active().callID)
 
 	m.Set("original")
-	assert.Equal(t, "call-1", m.Active().CallID)
+	assert.Equal(t, "call-1", m.Active().callID)
 }
 
 func TestManagerGet(t *testing.T) {
 	m := NewManager()
 	m.Set("original")
-	m.Active().CallID = "abc"
+	m.Active().callID = "abc"
 
 	s := m.Get("original")
 	require.NotNil(t, s)
-	assert.Equal(t, "abc", s.CallID)
+	assert.Equal(t, "abc", s.callID)
 
 	assert.Nil(t, m.Get("nonexistent"))
 }
@@ -258,9 +258,9 @@ func TestManagerNames(t *testing.T) {
 func TestManagerResolve(t *testing.T) {
 	m := NewManager()
 	m.Set("original")
-	m.Active().CallID = "abc-123"
-	m.Active().LocalTag = "from-tag"
-	m.Active().RemoteTag = "to-tag"
+	m.Active().callID = "abc-123"
+	m.Active().localTag = "from-tag"
+	m.Active().remoteTag = "to-tag"
 
 	assert.Equal(t, "abc-123", m.Resolve("dialog.original.call_id"))
 	assert.Equal(t, "from-tag", m.Resolve("dialog.original.local_tag"))
@@ -277,28 +277,28 @@ func TestManagerTrack(t *testing.T) {
 	m.Track("call-123", "from-tag", "to-tag", "sip:bob@10.0.0.1:5060", []string{"sip:proxy@10.0.0.2:5060;lr"})
 
 	s := m.Active()
-	assert.Equal(t, "call-123", s.CallID)
-	assert.Equal(t, "from-tag", s.LocalTag)
-	assert.Equal(t, "to-tag", s.RemoteTag)
-	assert.Equal(t, "sip:bob@10.0.0.1:5060", s.RemoteURI)
-	assert.Equal(t, []string{"sip:proxy@10.0.0.2:5060;lr"}, s.RouteSet)
+	assert.Equal(t, "call-123", s.callID)
+	assert.Equal(t, "from-tag", s.localTag)
+	assert.Equal(t, "to-tag", s.remoteTag)
+	assert.Equal(t, "sip:bob@10.0.0.1:5060", s.remoteURI)
+	assert.Equal(t, []string{"sip:proxy@10.0.0.2:5060;lr"}, s.routeSet)
 }
 
 func TestManagerTrackPartialUpdate(t *testing.T) {
 	m := NewManager()
 	m.Set("call")
-	m.Active().CallID = "original-id"
-	m.Active().LocalTag = "original-tag"
+	m.Active().callID = "original-id"
+	m.Active().localTag = "original-tag"
 
 	// Only update RemoteTag; other fields should stay.
 	m.Track("", "", "new-to-tag", "", nil)
 
 	s := m.Active()
-	assert.Equal(t, "original-id", s.CallID)
-	assert.Equal(t, "original-tag", s.LocalTag)
-	assert.Equal(t, "new-to-tag", s.RemoteTag)
-	assert.Equal(t, "", s.RemoteURI)
-	assert.Nil(t, s.RouteSet)
+	assert.Equal(t, "original-id", s.callID)
+	assert.Equal(t, "original-tag", s.localTag)
+	assert.Equal(t, "new-to-tag", s.remoteTag)
+	assert.Equal(t, "", s.remoteURI)
+	assert.Nil(t, s.routeSet)
 }
 
 func TestManagerTrackNoActiveDialog(t *testing.T) {
@@ -309,32 +309,32 @@ func TestManagerTrackNoActiveDialog(t *testing.T) {
 
 func TestStateNewFields(t *testing.T) {
 	s := NewState("test")
-	assert.Equal(t, "", s.RemoteURI)
-	assert.Nil(t, s.RouteSet)
-	assert.False(t, s.Established)
-	assert.Equal(t, uint32(0), s.LastInviteCSeq)
+	assert.Equal(t, "", s.remoteURI)
+	assert.Nil(t, s.routeSet)
+	assert.False(t, s.established)
+	assert.Equal(t, uint32(0), s.lastInviteCSeq)
 
-	s.RemoteURI = "sip:alice@10.0.0.1"
-	s.RouteSet = []string{"sip:proxy@10.0.0.2;lr"}
-	s.Established = true
-	s.LastInviteCSeq = 1
+	s.remoteURI = "sip:alice@10.0.0.1"
+	s.routeSet = []string{"sip:proxy@10.0.0.2;lr"}
+	s.established = true
+	s.lastInviteCSeq = 1
 
-	assert.Equal(t, "sip:alice@10.0.0.1", s.RemoteURI)
-	assert.Equal(t, []string{"sip:proxy@10.0.0.2;lr"}, s.RouteSet)
-	assert.True(t, s.Established)
-	assert.Equal(t, uint32(1), s.LastInviteCSeq)
+	assert.Equal(t, "sip:alice@10.0.0.1", s.remoteURI)
+	assert.Equal(t, []string{"sip:proxy@10.0.0.2;lr"}, s.routeSet)
+	assert.True(t, s.established)
+	assert.Equal(t, uint32(1), s.lastInviteCSeq)
 }
 
 func TestManagerResolveNewFields(t *testing.T) {
 	m := NewManager()
 	m.Set("call")
-	m.Active().RemoteURI = "sip:bob@10.0.0.1"
-	m.Active().Established = true
+	m.Active().remoteURI = "sip:bob@10.0.0.1"
+	m.Active().established = true
 
 	assert.Equal(t, "sip:bob@10.0.0.1", m.Resolve("dialog.call.remote_uri"))
 	assert.Equal(t, "true", m.Resolve("dialog.call.established"))
 
-	m.Active().Established = false
+	m.Active().established = false
 	assert.Equal(t, "false", m.Resolve("dialog.call.established"))
 }
 
@@ -346,35 +346,35 @@ func TestManagerDefaultDialog(t *testing.T) {
 
 func TestPhaseHistory(t *testing.T) {
 	s := NewState("call")
-	assert.Equal(t, []Phase{PhaseInit}, s.PhaseHistory)
+	assert.Equal(t, []Phase{PhaseInit}, s.phaseHistory)
 
 	require.NoError(t, s.Transition(EventInviteSent))
-	assert.Equal(t, []Phase{PhaseInit, PhaseDialing}, s.PhaseHistory)
+	assert.Equal(t, []Phase{PhaseInit, PhaseDialing}, s.phaseHistory)
 
 	require.NoError(t, s.Transition(EventAnswered))
-	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswering}, s.PhaseHistory)
+	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswering}, s.phaseHistory)
 
 	require.NoError(t, s.Transition(EventAckSent))
-	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswering, PhaseAnswered}, s.PhaseHistory)
+	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswering, PhaseAnswered}, s.phaseHistory)
 
 	require.NoError(t, s.Transition(EventBye))
 	require.NoError(t, s.Transition(EventByeOK))
-	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswering, PhaseAnswered, PhaseEnding, PhaseTerminated}, s.PhaseHistory)
+	assert.Equal(t, []Phase{PhaseInit, PhaseDialing, PhaseAnswering, PhaseAnswered, PhaseEnding, PhaseTerminated}, s.phaseHistory)
 }
 
 func TestPhaseHistoryReInviteRejected(t *testing.T) {
 	s := NewState("call")
-	s.Phase = PhaseAnswered
-	s.PhaseHistory = []Phase{PhaseInit, PhaseDialing, PhaseAnswered}
+	s.phase = PhaseAnswered
+	s.phaseHistory = []Phase{PhaseInit, PhaseDialing, PhaseAnswered}
 
 	require.NoError(t, s.Transition(EventReInviteSent))
-	assert.Equal(t, PhaseUpdating, s.Phase)
+	assert.Equal(t, PhaseUpdating, s.phase)
 
 	require.NoError(t, s.Transition(EventReInviteRejected))
-	assert.Equal(t, PhaseAnswered, s.Phase)
+	assert.Equal(t, PhaseAnswered, s.phase)
 	// History should show: ... -> updating -> answered (reverted)
-	assert.Contains(t, s.PhaseHistory, PhaseUpdating)
-	last := s.PhaseHistory[len(s.PhaseHistory)-1]
+	assert.Contains(t, s.phaseHistory, PhaseUpdating)
+	last := s.phaseHistory[len(s.phaseHistory)-1]
 	assert.Equal(t, PhaseAnswered, last)
 }
 
@@ -459,7 +459,7 @@ func TestProvisionalRouting(t *testing.T) {
 		assert.Equal(t, []Phase{
 			PhaseInit, PhaseDialing, PhaseTrying, PhaseRinging,
 			PhaseEarly, PhaseAnswering, PhaseAnswered,
-		}, s.PhaseHistory)
+		}, s.phaseHistory)
 	})
 }
 
@@ -649,11 +649,11 @@ func TestWaitForPhase(t *testing.T) {
 
 		const n = 5
 		done := make(chan error, n)
-		for i := 0; i < n; i++ {
+		for range n {
 			go func() { done <- s.WaitForPhase(ctx, PhaseDialing) }()
 		}
 		require.NoError(t, s.Transition(EventInviteSent))
-		for i := 0; i < n; i++ {
+		for i := range n {
 			if err := <-done; err != nil {
 				t.Fatalf("waiter %d: %v", i, err)
 			}
@@ -706,7 +706,7 @@ func TestEnsureBranchParentAdoptFirstTag(t *testing.T) {
 	assert.NotSame(t, parent, b, "distinct tag -> branch")
 	assert.Equal(t, "call", b.ForkParent)
 	assert.Equal(t, "tagB", b.BranchTag)
-	assert.Equal(t, parent.CallID, b.CallID, "branch inherits Call-ID")
+	assert.Equal(t, parent.callID, b.callID, "branch inherits Call-ID")
 
 	// EnsureBranch is idempotent per tag.
 	assert.Same(t, b, m.EnsureBranch("call", "tagB"))
@@ -736,7 +736,7 @@ func TestBranchesCreationOrder(t *testing.T) {
 	m.EnsureBranch("call", "b1")
 	m.EnsureBranch("call", "b2")
 
-	branches := m.Branches("call")
+	branches := m.branches("call")
 	require.Len(t, branches, 2, "parent-adopted tag is not a sibling branch")
 	assert.Equal(t, "b1", branches[0].BranchTag)
 	assert.Equal(t, "b2", branches[1].BranchTag)
@@ -747,7 +747,7 @@ func TestPromoteRebindsParentNameSurvivesSet(t *testing.T) {
 	m.Set("call")
 	m.EnsureBranch("call", "p") // parent adopts "p"
 	b := m.EnsureBranch("call", "answered")
-	b.RemoteTag = "answered"
+	b.remoteTag = "answered"
 
 	m.Promote("call", "answered")
 	assert.Same(t, b, m.Get("call"), "parent name now resolves to the answered branch")
@@ -763,10 +763,10 @@ func TestResetForkGroupClearsState(t *testing.T) {
 	m.EnsureBranch("call", "p")
 	m.EnsureBranch("call", "b1")
 	m.BindBranchLabel("call", "A", "b1")
-	require.Len(t, m.Branches("call"), 1)
+	require.Len(t, m.branches("call"), 1)
 
 	m.ResetForkGroup("call")
-	assert.Empty(t, m.Branches("call"), "siblings dropped")
+	assert.Empty(t, m.branches("call"), "siblings dropped")
 	_, ok := m.BranchTagForLabel("call", "A")
 	assert.False(t, ok, "label binding cleared")
 	// primaryTag cleared: the next first-tag adopts the parent again.
@@ -793,7 +793,7 @@ func TestNonForkedManagerUnchanged(t *testing.T) {
 	m.Set("call")
 	parent := m.Get("call")
 	assert.Same(t, parent, m.EnsureBranch("call", "onlytag"))
-	assert.Empty(t, m.Branches("call"))
+	assert.Empty(t, m.branches("call"))
 	assert.Equal(t, []string{"call"}, m.Names())
 }
 
@@ -809,50 +809,40 @@ func TestStateIdentityFieldsConcurrentReadWrite(t *testing.T) {
 	var wg sync.WaitGroup
 
 	// Reader: snapshots Identity (RLock) repeatedly.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters; i++ {
+	wg.Go(func() {
+		for range iters {
 			_ = s.Identity()
 		}
-	}()
+	})
 
 	// Capture writer (response-goroutine pattern).
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters; i++ {
+	wg.Go(func() {
+		for i := range iters {
 			s.CaptureFromResponse("local-"+strconv.Itoa(i), "remote-"+strconv.Itoa(i), "sip:peer", []string{"sip:proxy"})
 		}
-	}()
+	})
 
 	// SetLocalTag + SetPeerName (sendResponse / sendRequest patterns).
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters; i++ {
+	wg.Go(func() {
+		for i := range iters {
 			s.SetLocalTag("tag-" + strconv.Itoa(i))
 			s.SetPeerName("peer-name")
 		}
-	}()
+	})
 
 	// NextCSeq (nextCSeq pattern).
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters; i++ {
+	wg.Go(func() {
+		for range iters {
 			_ = s.NextCSeq()
 		}
-	}()
+	})
 
 	// SetLocalFrom (INVITE send) against Identity readers.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters; i++ {
+	wg.Go(func() {
+		for range iters {
 			s.SetLocalFrom(FromIdentity{Display: "Anonymous", URI: "sip:anonymous@anonymous.invalid"})
 		}
-	}()
+	})
 
 	wg.Wait()
 }
@@ -898,7 +888,7 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	// arbitrary names.
 	go func() {
 		defer func() { done <- struct{}{} }()
-		for i := 0; i < iters; i++ {
+		for range iters {
 			m.Set("default")
 			m.Set("consult")
 			m.Set("default")
@@ -909,7 +899,7 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	// EnsureBranch with shifting tags creates and discovers siblings.
 	go func() {
 		defer func() { done <- struct{}{} }()
-		for i := 0; i < iters; i++ {
+		for i := range iters {
 			tag := "t" + strconv.Itoa(i%5)
 			m.EnsureBranch("default", tag)
 		}
@@ -920,7 +910,7 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	// must not corrupt the labelToTag map.
 	go func() {
 		defer func() { done <- struct{}{} }()
-		for i := 0; i < iters; i++ {
+		for range iters {
 			m.MatchOrBindBranch("default", "A", "t1")
 			m.MatchOrBindBranch("default", "B", "t2")
 		}
@@ -930,7 +920,7 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	// name to a branch State.
 	go func() {
 		defer func() { done <- struct{}{} }()
-		for i := 0; i < iters; i++ {
+		for range iters {
 			m.Promote("default", "t1")
 			m.Promote("default", "t2")
 		}
@@ -940,7 +930,7 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	// running concurrently with the others on the same parent.
 	go func() {
 		defer func() { done <- struct{}{} }()
-		for i := 0; i < iters; i++ {
+		for i := range iters {
 			if i%10 == 0 {
 				m.ResetForkGroup("default")
 			}
@@ -953,7 +943,7 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	go func() {
 		defer func() { done <- struct{}{} }()
 		var seq uint32
-		for i := 0; i < iters; i++ {
+		for i := range iters {
 			label := "L" + strconv.Itoa(i%3)
 			m.ResolveOrCreateBranch("default", label, func() string {
 				seq++
@@ -965,7 +955,7 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	// Reader 1: simulate callIDMatchesStepDialog reading dialogs[name].
 	go func() {
 		defer func() { done <- struct{}{} }()
-		for i := 0; i < iters; i++ {
+		for range iters {
 			_ = m.Get("default")
 			_ = m.Get("consult")
 		}
@@ -974,7 +964,7 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	// Reader 2: simulate sendRequest reading the active dialog.
 	go func() {
 		defer func() { done <- struct{}{} }()
-		for i := 0; i < iters; i++ {
+		for range iters {
 			_ = m.Active()
 			_ = m.ActiveName()
 		}
@@ -983,13 +973,13 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	// Reader 3: simulate the runner / report walking Names+Transitions.
 	go func() {
 		defer func() { done <- struct{}{} }()
-		for i := 0; i < iters; i++ {
+		for range iters {
 			_ = m.Names()
 			_ = m.Transitions()
 		}
 	}()
 
-	for i := 0; i < goroutines; i++ {
+	for range goroutines {
 		<-done
 	}
 
@@ -1083,10 +1073,10 @@ func TestEnsureBranchSiblingInheritsParentIdentity(t *testing.T) {
 
 	// Drive parent into a state that exercises every inherited field.
 	require.NoError(t, parent.Transition(EventInviteReceived))
-	parent.PeerName = "peer-x"
-	parent.LastInviteCSeq = 42
-	parent.CallID = "call-id-1"
-	parent.CSeq = 7
+	parent.peerName = "peer-x"
+	parent.lastInviteCSeq = 42
+	parent.callID = "call-id-1"
+	parent.cseq = 7
 
 	// First tag adopts parent (branch-zero); siblings come from a
 	// second distinct tag.
@@ -1096,13 +1086,13 @@ func TestEnsureBranchSiblingInheritsParentIdentity(t *testing.T) {
 
 	assert.Equal(t, "default", sib.ForkParent)
 	assert.Equal(t, "siblingTag", sib.BranchTag)
-	assert.Equal(t, parent.CallID, sib.CallID, "Call-ID inherited")
-	assert.Equal(t, parent.CSeq, sib.CSeq, "CSeq counter inherited")
-	assert.Equal(t, parent.LastInviteCSeq, sib.LastInviteCSeq, "LastInviteCSeq inherited (load-bearing for ACK)")
-	assert.Equal(t, parent.PeerName, sib.PeerName, "PeerName inherited (load-bearing for cleanup BYE)")
+	assert.Equal(t, parent.callID, sib.callID, "Call-ID inherited")
+	assert.Equal(t, parent.cseq, sib.cseq, "CSeq counter inherited")
+	assert.Equal(t, parent.lastInviteCSeq, sib.lastInviteCSeq, "LastInviteCSeq inherited (load-bearing for ACK)")
+	assert.Equal(t, parent.peerName, sib.peerName, "PeerName inherited (load-bearing for cleanup BYE)")
 	assert.Equal(t, parent.CurrentPhase(), sib.CurrentPhase(), "phase inherited (so EventAnswerSent works)")
 	assert.Equal(t, parent.CurrentRole(), sib.CurrentRole(), "role inherited")
-	assert.Equal(t, parent.History(), sib.PhaseHistory, "history inherited")
+	assert.Equal(t, parent.History(), sib.phaseHistory, "history inherited")
 }
 
 func TestResetForkGroupClearsAllMaps(t *testing.T) {
@@ -1115,7 +1105,7 @@ func TestResetForkGroupClearsAllMaps(t *testing.T) {
 	m.EnsureBranch("default", "b1")
 	m.EnsureBranch("default", "b2")
 	m.BindBranchLabel("default", "L", "p")
-	require.Len(t, m.Branches("default"), 2)
+	require.Len(t, m.branches("default"), 2)
 
 	// Cross-check internal map state via re-resolution before reset.
 	if _, ok := m.BranchTagForLabel("default", "L"); !ok {
@@ -1124,7 +1114,7 @@ func TestResetForkGroupClearsAllMaps(t *testing.T) {
 
 	m.ResetForkGroup("default")
 
-	assert.Empty(t, m.Branches("default"), "siblings dropped from dialogs map")
+	assert.Empty(t, m.branches("default"), "siblings dropped from dialogs map")
 	if _, ok := m.BranchTagForLabel("default", "L"); ok {
 		t.Error("labelToTag NOT cleared")
 	}
@@ -1149,7 +1139,7 @@ func TestResetForkGroupKeyingPostPromote(t *testing.T) {
 	_ = m.EnsureBranch("default", "tagA")
 	_ = m.EnsureBranch("default", "tagB")
 	m.BindBranchLabel("default", "A", "tagA")
-	require.Len(t, m.Branches("default"), 1) // tagA is primary-adopted, tagB is sibling
+	require.Len(t, m.branches("default"), 1) // tagA is primary-adopted, tagB is sibling
 
 	// Promote tagB. Now dialogs["default"] = branch B (Name "default#tagB"),
 	// but the alias is still "default".
@@ -1319,7 +1309,7 @@ func TestEventHistoryReturnsCopy(t *testing.T) {
 func TestEventHistoryDropsOldestAtCap(t *testing.T) {
 	s := NewState("x")
 	// Fill to cap, then push one more — the first entry should drop.
-	for i := 0; i < EventLogCap; i++ {
+	for i := range EventLogCap {
 		s.LogEvent(Event("e" + strconv.Itoa(i)))
 	}
 	assert.Len(t, s.EventHistory(), EventLogCap)
@@ -1338,13 +1328,13 @@ func TestEventLogRaceFreeConcurrentReadWrite(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < n; i++ {
+		for i := range n {
 			s.LogEvent(Event("w" + strconv.Itoa(i)))
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		for i := 0; i < n; i++ {
+		for range n {
 			_ = s.EventHistory()
 		}
 	}()
@@ -1437,13 +1427,13 @@ func TestSubscriptionsRaceFreeReadWrite(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < n; i++ {
+		for i := range n {
 			s.SetSubscriptionLastNotifyStatus("refer", 1, 100+i)
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		for i := 0; i < n; i++ {
+		for range n {
 			_ = s.Subscriptions()
 			_ = s.HasOpenSubscription("refer")
 		}
@@ -1474,10 +1464,10 @@ func TestResolveReplacesFields(t *testing.T) {
 	m.Set("d2")
 	s := m.Get("d2")
 	require.NotNil(t, s)
-	s.CallID = "abc-123"
-	s.LocalTag = "lt-aaa"
-	s.RemoteTag = "rt-bbb"
-	s.Established = true
+	s.callID = "abc-123"
+	s.localTag = "lt-aaa"
+	s.remoteTag = "rt-bbb"
+	s.established = true
 
 	assert.Equal(t, "abc-123;to-tag=rt-bbb;from-tag=lt-aaa", m.Resolve("dialog.d2.replaces"),
 		"replaces tuple uses RFC 3891 order: call-id; to-tag=<peer>; from-tag=<us>")

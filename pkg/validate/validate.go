@@ -50,30 +50,12 @@ var validMediaProperties = map[string]bool{
 	"rtp_continuous": true,
 }
 
-// validMediaChecks is the set of known check names for @assert.media.
-var validMediaChecks = map[string]bool{
-	"ssrc_stable": true, "ssrc_nonzero": true, "bidirectional": true,
-	"no_clipping": true, "cn_present": true, "rtcp_present": true,
-	"rtp_continuous": true, "ssrc_constant": true,
-	"rtcp_generated": true, "rtcp_passthrough": true, "rtcp_terminated": true,
-	"rtcp_absent":     true,
-	"rtcp_sr_present": true, "rtcp_rr_present": true,
-	"rtcp_pli_present": true, "rtcp_fir_present": true, "rtcp_nack_present": true,
-	"dtmf_telephone_event": true,
-	"cn_generated":         true,
-	"rtcp_mux_negotiated":  true,
-	"rtcp_mux":             true,
-	"srtp_secure":          true,
-	"srtcp_present":        true,
-}
-
 // Validate checks a TestDefinition for correctness before execution.
 // It returns all validation errors found; an empty slice means the definition is valid.
 func Validate(td *types.TestDefinition) []Error {
 	var errs []Error
 
-	participantSet := buildParticipantSet(td)
-	transportByName := buildTransportMap(td)
+	ps := participantsOf(td)
 
 	for _, u := range td.Unplaced {
 		errs = append(errs, Error{Rule: "assert_unplaced", Message: u})
@@ -84,7 +66,7 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkSRTPRekey(td)...)
 	errs = append(errs, checkEvery(td)...)
 	errs = append(errs, checkTransports(td)...)
-	errs = append(errs, checkMediaDTMF(td, participantSet)...)
+	errs = append(errs, checkMediaDTMF(td, ps)...)
 	errs = append(errs, checkBindConflicts(td)...)
 	errs = append(errs, checkAdvertiseAddrs(td)...)
 	errs = append(errs, checkPatterns(td)...)
@@ -96,18 +78,44 @@ func Validate(td *types.TestDefinition) []Error {
 	case td.SessionRefresh != "" && td.Benchmark != nil:
 		errs = append(errs, Error{Rule: "session_refresh", Message: "@session.refresh is not supported in a benchmark"})
 	}
-	errs = append(errs, checkSteps(td, participantSet, transportByName)...)
+	errs = append(errs, checkSteps(td, ps)...)
 
 	return errs
 }
 
-// buildParticipantSet returns a set of declared participant names.
-func buildParticipantSet(td *types.TestDefinition) map[string]bool {
-	m := make(map[string]bool, len(td.Participants))
+// stepErr is rule failing on step i, "step i: message", with the step's
+// line as its hint.
+func stepErr(i, line int, rule, format string, args ...any) Error {
+	return Error{Line: line, Rule: rule, Message: fmt.Sprintf("step %d: ", i) + fmt.Sprintf(format, args...)}
+}
+
+// participants indexes a test's participants by name.
+type participants map[string]types.Participant
+
+func participantsOf(td *types.TestDefinition) participants {
+	ps := make(participants, len(td.Participants))
 	for _, p := range td.Participants {
-		m[p.Name] = true
+		ps[p.Name] = p
 	}
-	return m
+	return ps
+}
+
+// known reports a declared participant.
+func (ps participants) known(name string) bool {
+	_, ok := ps[name]
+	return ok
+}
+
+// controlled reports a declared participant sipmaid drives (not a DUT).
+func (ps participants) controlled(name string) bool {
+	p, ok := ps[name]
+	return ok && p.IsControlled()
+}
+
+// transport is a participant's transport in lower case, "" for one not
+// declared.
+func (ps participants) transport(name string) string {
+	return strings.ToLower(ps[name].Transport)
 }
 
 // isTLSTransport reports whether a transport name carries TLS state the
@@ -122,7 +130,7 @@ func isTLSTransport(transport string) bool {
 func Participants(td *types.TestDefinition) []Error {
 	errs := append(checkTransports(td), checkMediaNeeds(td)...)
 	errs = append(errs, checkSRTPRekey(td)...)
-	errs = append(errs, checkTrackedWebRTC(td)...)
+	errs = append(errs, checkTrackedResolved(td)...)
 	for i := range td.Participants {
 		p := &td.Participants[i]
 		for _, s := range p.Settings() {
@@ -249,47 +257,25 @@ func checkTransports(td *types.TestDefinition) []Error {
 
 // checkMediaDTMF validates `@media.dtmf <participant>=<digits>`: a declared,
 // controlled participant (a DUT sends nothing) and RFC 4733 digits only.
-func checkMediaDTMF(td *types.TestDefinition, participants map[string]bool) []Error {
+func checkMediaDTMF(td *types.TestDefinition, ps participants) []Error {
 	var errs []Error
-	controlled := make(map[string]bool, len(td.Participants))
-	for _, p := range td.Participants {
-		controlled[p.Name] = p.Type != types.ParticipantTypeDUT
-	}
 	for i, step := range td.Steps {
 		if step.Media == nil {
 			continue
 		}
 		for name, digits := range step.Media.DTMF {
 			switch {
-			case !participants[name]:
-				errs = append(errs, Error{
-					Rule:    "media_dtmf_participant",
-					Message: fmt.Sprintf("step %d: @media.dtmf names unknown participant %q", i, name),
-				})
-			case !controlled[name]:
-				errs = append(errs, Error{
-					Rule:    "media_dtmf_participant",
-					Message: fmt.Sprintf("step %d: @media.dtmf names %q, which is a DUT and sends nothing", i, name),
-				})
+			case !ps.known(name):
+				errs = append(errs, stepErr(i, step.Index, "media_dtmf_participant", "@media.dtmf names unknown participant %q", name))
+			case !ps.controlled(name):
+				errs = append(errs, stepErr(i, step.Index, "media_dtmf_participant", "@media.dtmf names %q, which is a DUT and sends nothing", name))
 			}
 			if digits == "" || strings.Trim(digits, mediapkg.DTMFDigits) != "" {
-				errs = append(errs, Error{
-					Rule:    "media_dtmf_digits",
-					Message: fmt.Sprintf("step %d: @media.dtmf %s=%q: digits are 0-9, *, # and A-D", i, name, digits),
-				})
+				errs = append(errs, stepErr(i, step.Index, "media_dtmf_digits", "@media.dtmf %s=%q: digits are 0-9, *, # and A-D", name, digits))
 			}
 		}
 	}
 	return errs
-}
-
-// buildTransportMap returns a map from participant name to transport string.
-func buildTransportMap(td *types.TestDefinition) map[string]string {
-	m := make(map[string]string, len(td.Participants))
-	for _, p := range td.Participants {
-		m[p.Name] = strings.ToLower(p.Transport)
-	}
-	return m
 }
 
 // checkPassthrough enforces that if no steps are defined, at least one participant
@@ -484,22 +470,6 @@ func checkBenchmark(td *types.TestDefinition) []Error {
 		})
 	}
 
-	// Call duration range sanity.
-	if b.CallDuration != nil {
-		if b.CallDuration.Min <= 0 {
-			errs = append(errs, Error{
-				Rule:    "benchmark_call_duration",
-				Message: "benchmark call_duration.min must be greater than zero",
-			})
-		}
-		if b.CallDuration.Max < b.CallDuration.Min {
-			errs = append(errs, Error{
-				Rule:    "benchmark_call_duration",
-				Message: "benchmark call_duration.max must be >= min",
-			})
-		}
-	}
-
 	// PassThreshold 0-100.
 	if b.PassThreshold < 0 || b.PassThreshold > 100 {
 		errs = append(errs, Error{
@@ -540,220 +510,35 @@ func checkSetupParams(td *types.TestDefinition) []Error {
 }
 
 // checkSteps validates all step-level rules.
-func checkSteps(td *types.TestDefinition, participants map[string]bool, transport map[string]string) []Error {
+func checkSteps(td *types.TestDefinition, ps participants) []Error {
 	var errs []Error
 
 	// dialogHasInvite tracks which dialog names have seen an INVITE step.
 	dialogHasInvite := make(map[string]bool)
-
-	participantType := make(map[string]types.ParticipantType, len(td.Participants))
-	byName := make(map[string]types.Participant, len(td.Participants))
-	for _, p := range td.Participants {
-		participantType[p.Name] = p.Type
-		byName[p.Name] = p
-	}
 
 	for i, step := range td.Steps {
 		lineHint := step.Index // 0 if not set; callers may populate this
 
 		// 1. Dialog name format.
 		if step.Dialog != "" && !dialogNameRE.MatchString(step.Dialog) {
-			errs = append(errs, Error{
-				Line:    lineHint,
-				Rule:    "dialog_name",
-				Message: fmt.Sprintf("step %d: dialog name %q must match [a-z][a-z0-9_-]*", i, step.Dialog),
-			})
+			errs = append(errs, stepErr(i, lineHint, "dialog_name", "dialog name %q must match [a-z][a-z0-9_-]*", step.Dialog))
 		}
 
 		// 2. Participant references (From / To).
-		if step.From != "" && !participants[step.From] {
-			errs = append(errs, Error{
-				Line:    lineHint,
-				Rule:    "participant_undeclared",
-				Message: fmt.Sprintf("step %d: from participant %q is not declared", i, step.From),
-			})
+		if step.From != "" && !ps.known(step.From) {
+			errs = append(errs, stepErr(i, lineHint, "participant_undeclared", "from participant %q is not declared", step.From))
 		}
-		if step.To != "" && !participants[step.To] {
-			errs = append(errs, Error{
-				Line:    lineHint,
-				Rule:    "participant_undeclared",
-				Message: fmt.Sprintf("step %d: to participant %q is not declared", i, step.To),
-			})
+		if step.To != "" && !ps.known(step.To) {
+			errs = append(errs, stepErr(i, lineHint, "participant_undeclared", "to participant %q is not declared", step.To))
 		}
 
-		// A verify recorder would race the echo readers for packets.
-		if step.Media != nil && step.Media.EchoMode && step.Media.Verify != "" && step.Media.Verify != types.MediaVerifyNone {
-			errs = append(errs, Error{Line: lineHint, Rule: "media_verify_echo",
-				Message: fmt.Sprintf("step %d: @media.verify cannot record while @media.echoMode reads the RTP", i)})
-		}
-
-		// 3. Media assertion participant references, properties, and checks.
-		if step.Media != nil {
-			for _, mar := range step.Media.Assertions {
-				if mar.Participant != "" && mar.Participant != "both" && !participants[mar.Participant] {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "media_assert_participant",
-						Message: fmt.Sprintf("step %d: media assertion references undeclared participant %q", i, mar.Participant),
-					})
-				}
-				if mar.Participant == "both" {
-					// "both" is only ambiguous when the media step has no explicit
-					// participant scope (no Note over A,B). When From/To are set
-					// (from a Note), "both" unambiguously means those two.
-					if step.From == "" && step.To == "" {
-						controlledCount := 0
-						for _, p := range td.Participants {
-							if p.Type != types.ParticipantTypeDUT {
-								controlledCount++
-							}
-						}
-						if controlledCount > 2 {
-							errs = append(errs, Error{
-								Line:    lineHint,
-								Rule:    "media_assert_both_ambiguous",
-								Message: fmt.Sprintf("step %d: @assert.media both is ambiguous with %d controlled participants and no scoping Note \u2014 use explicit participant names", i, controlledCount),
-							})
-						}
-					}
-				}
-				for propKey := range mar.Properties {
-					if !validMediaProperties[propKey] {
-						errs = append(errs, Error{
-							Line:    lineHint,
-							Rule:    "media_assert_property",
-							Message: fmt.Sprintf("step %d: unknown media property %q in @assert.media %s", i, propKey, mar.Participant),
-						})
-					}
-				}
-				if bound, ok := mar.Properties["onset"]; ok {
-					if d, err := time.ParseDuration(bound); err != nil || d <= 0 {
-						errs = append(errs, Error{Line: lineHint, Rule: "media_onset",
-							Message: fmt.Sprintf("step %d: onset needs a positive duration, got %q", i, bound)})
-					}
-					for _, leg := range []string{step.From, step.To} {
-						if pt, ok := participantType[leg]; !ok || pt == types.ParticipantTypeDUT {
-							errs = append(errs, Error{Line: lineHint, Rule: "media_onset",
-								Message: fmt.Sprintf("step %d: onset compares both legs' collectors; %q is not a controlled participant", i, leg)})
-						}
-					}
-				}
-				for _, tracked := range []string{"rtp_continuous", "ssrc_constant"} {
-					bound, ok := mar.Properties[tracked]
-					if !ok && !slices.Contains(mar.Checks, tracked) {
-						continue
-					}
-					add := func(format string, a ...any) {
-						errs = append(errs, Error{Line: lineHint, Rule: "media_" + tracked, Message: fmt.Sprintf("step %d: %s: ", i, tracked) + fmt.Sprintf(format, a...)})
-					}
-					if d, err := time.ParseDuration(bound); ok && (err != nil || d <= 0) {
-						add("needs a positive duration, got %q", bound)
-					}
-					for _, leg := range trackedLegs(td, i, mar, ok) {
-						p, known := byName[leg]
-						switch {
-						case !known:
-						case p.Type == types.ParticipantTypeDUT:
-							if mar.Participant != "both" {
-								add("%q is not a controlled participant", leg)
-							}
-						case strings.EqualFold(p.Media, "webrtc"):
-							add("%q has media=webrtc, whose RTP sipmaid's transport does not carry", leg)
-						case tracked == "ssrc_constant" && len(inviteDialogs(td, leg)) > 1:
-							add("%q has INVITEs on dialogs %v; it keeps one media stream for all of them", leg, inviteDialogs(td, leg))
-						}
-					}
-					if td.Benchmark != nil {
-						add("not in a benchmark")
-					}
-				}
-				if c, ok := mar.Properties["rtp_codec"]; ok && (c == "" || strings.EqualFold(c, "telephone-event") || strings.EqualFold(c, "CN")) {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "media_rtp_codec",
-						Message: fmt.Sprintf("step %d: rtp_codec needs an audio codec name, got %q", i, c),
-					})
-				}
-				for _, check := range mar.Checks {
-					if !validMediaChecks[check] {
-						errs = append(errs, Error{
-							Line:    lineHint,
-							Rule:    "media_assert_check",
-							Message: fmt.Sprintf("step %d: unknown media check %q in @assert.media %s", i, check, mar.Participant),
-						})
-						continue
-					}
-					// Cross-leg checks (rtcp_passthrough, rtcp_terminated)
-					// compare TWO participants' collectors. A scenario that
-					// targets a single named participant for a cross-leg
-					// check is malformed — reject at validate time rather
-					// than emit a runner-time arity error.
-					if mediapkg.IsCrossLegCheck(check) && mar.Participant != "both" {
-						errs = append(errs, Error{
-							Line: lineHint,
-							Rule: "media_assert_crossleg_arity",
-							Message: fmt.Sprintf(
-								"step %d: cross-leg check %q requires '@assert.media both %s', not a single participant (%s)",
-								i, check, check, mar.Participant,
-							),
-						})
-					}
-				}
-			}
-		}
-
-		// 4. Assertion subjects; operators are checked by checkAssertOperators.
-		for _, a := range step.Assertions {
-			if _, known := assertpkg.SupportedOps(a); a.Domain == types.AssertSDP && !known {
-				errs = append(errs, Error{
-					Line:    lineHint,
-					Rule:    "assert_sdp_subject",
-					Message: fmt.Sprintf("step %d: unknown SDP assertion subject %q", i, a.Subject),
-				})
-			}
-			for _, p := range ruleProblems(a) {
-				errs = append(errs, Error{Line: lineHint, Rule: p.rule,
-					Message: fmt.Sprintf("step %d: @assert.%s: %v", i, a.Domain, p.err)})
-			}
-			if a.Domain == types.AssertRURI && step.Type != types.StepTypeSend {
-				errs = append(errs, Error{Line: lineHint, Rule: "assert_ruri_step",
-					Message: fmt.Sprintf("step %d: @assert.ruri applies to a request; a response has no Request-URI", i)})
-			}
-		}
-
-		// 5. Dialog ref ordering — collect {dialog.NAME.*} refs in headers and body.
+		errs = append(errs, checkMediaAssertions(td, ps, i)...)
+		errs = append(errs, checkStepAssertions(td, ps, i)...)
+		// Dialog ref ordering — collect {dialog.NAME.*} refs in headers and body.
 		errs = append(errs, checkDialogRefs(step, i, lineHint, dialogHasInvite)...)
 		errs = append(errs, checkMultipart(step, i, lineHint)...)
 		errs = append(errs, checkAssertOperators(step, i, lineHint)...)
-		// `none` leaves a 2xx's offer unanswered; only an ACK owes that
-		// answer. An INVITE that withholds its offer is `delayed`.
-		if step.SDP != nil && step.SDP.Mode == types.SDPModeNone && !strings.EqualFold(step.Method, "ACK") {
-			errs = append(errs, Error{
-				Line:    lineHint,
-				Rule:    "sdp_mode_none_ack",
-				Message: fmt.Sprintf("step %d: @sdp.mode none applies to an ACK only; use delayed to withhold an offer", i),
-			})
-		}
-		// A WebRTC leg arms RTP from its own handshake once the 2xx's offer
-		// arrives, so withholding the answer would not keep media down.
-		if step.SDP != nil && step.SDP.Mode == types.SDPModeNone && strings.EqualFold(byName[step.From].Media, "webrtc") {
-			errs = append(errs, Error{
-				Line:    lineHint,
-				Rule:    "sdp_mode_none_webrtc",
-				Message: fmt.Sprintf("step %d: @sdp.mode none is not supported from a media=webrtc participant", i),
-			})
-		}
-		if step.SDP != nil && step.SDP.RTCPMux != nil && !*step.SDP.RTCPMux && byName[step.From].RTCPMux {
-			errs = append(errs, Error{
-				Line:    lineHint,
-				Rule:    "rtcp_mux_sdp_false",
-				Message: fmt.Sprintf("step %d: @sdp.rtcp-mux false contradicts rtcp_mux=true on %q", i, step.From),
-			})
-		}
-		if step.SDP != nil && step.SDP.Preview && (step.Type != types.StepTypeResponse || step.StatusCode <= 100 || step.StatusCode >= 200 || step.Reliable) {
-			errs = append(errs, Error{Line: lineHint, Rule: "sdp_preview_step",
-				Message: fmt.Sprintf("step %d: @sdp.preview belongs on an unreliable 18x; a 2xx or reliable 18x answers", i)})
-		}
+		errs = append(errs, checkSDPModes(ps, i, step)...)
 		errs = append(errs, checkFromOverrides(step, i, lineHint)...)
 
 		// Mark this dialog as having seen an INVITE after ref checks.
@@ -761,95 +546,238 @@ func checkSteps(td *types.TestDefinition, participants map[string]bool, transpor
 			dialogHasInvite[step.Dialog] = true
 		}
 
-		// 6. TLS assertions on non-TLS participants, and subject/operator validation.
-		for _, a := range step.Assertions {
-			if a.Domain == types.AssertTLS {
-				if !isTLSTransport(transport[step.From]) && !isTLSTransport(transport[step.To]) {
-					errs = append(errs, Error{
-						Line:    lineHint,
-						Rule:    "tls_on_non_tls",
-						Message: fmt.Sprintf("step %d: tls assertion used but neither participant is using TLS transport", i),
-					})
-					break
-				}
-				if _, known := assertpkg.SupportedOps(a); !known {
-					errs = append(errs, Error{Line: lineHint, Rule: "tls_unknown_subject",
-						Message: fmt.Sprintf("step %d: unknown TLS assertion subject %q (valid: version, cipher, sni)", i, a.Subject)})
-				}
-			}
-		}
+		errs = append(errs, checkDUTOutbound(ps, i, step)...)
+		errs = append(errs, checkRetransmit(ps, i, step)...)
+	}
 
-		// 7. DUT outbound annotation checks.
-		if step.From != "" && participantType[step.From] == types.ParticipantTypeDUT && step.Type == types.StepTypeSend {
-			if step.SDP != nil {
-				errs = append(errs, Error{
-					Line:    lineHint,
-					Rule:    "dut_outbound_sdp",
-					Message: fmt.Sprintf("step %d: cannot annotate SDP on DUT-originated step (DUT controls its own SDP)", i),
-				})
-			}
-			if step.StructuredBody != nil {
-				errs = append(errs, Error{
-					Line:    lineHint,
-					Rule:    "dut_outbound_body",
-					Message: fmt.Sprintf("step %d: cannot annotate body on DUT-originated step", i),
-				})
-			}
-			if len(step.Headers) > 0 {
-				errs = append(errs, Error{
-					Line:    lineHint,
-					Rule:    "dut_outbound_header",
-					Message: fmt.Sprintf("step %d: cannot annotate headers on DUT-originated step", i),
-				})
-			}
-		}
+	return errs
+}
 
-		// 8. Retransmission: an outbound request from a controlled
-		// participant. ACK and CANCEL have no transaction to repeat into.
-		if step.Retransmit > 0 {
-			// Requests are retransmitted on unreliable transports only
-			// (RFC 3261 §17.1.1.2); sipgo's WebSocket writes are also
-			// unlocked, so a background copy could interleave frames.
-			if t := strings.ToLower(byName[step.From].Transport); t != "" && t != types.TransportUDP && !types.WellFormedPlaceholder(t) {
-				errs = append(errs, Error{
-					Line:    lineHint,
-					Rule:    "retransmit_transport",
-					Message: fmt.Sprintf("step %d: @retransmit needs transport=udp, %s has %s", i, step.From, t),
-				})
+// checkMediaAssertions checks a media step's verify and echo modes and its
+// @assert.media rules: the participant, `both` with a scope, the property
+// and check names, onset, the tracked properties (checkTracked), rtp_codec
+// and a cross-leg check's arity.
+func checkMediaAssertions(td *types.TestDefinition, ps participants, i int) []Error {
+	step := td.Steps[i]
+	if step.Media == nil {
+		return nil
+	}
+	lineHint := step.Index
+	var errs []Error
+	// A verify recorder would race the echo readers for packets.
+	if step.Media.EchoMode && step.Media.Verify != "" && step.Media.Verify != types.MediaVerifyNone {
+		errs = append(errs, stepErr(i, lineHint, "media_verify_echo", "@media.verify cannot record while @media.echoMode reads the RTP"))
+	}
+	for _, mar := range step.Media.Assertions {
+		if mar.Participant != "" && mar.Participant != "both" && !ps.known(mar.Participant) {
+			errs = append(errs, stepErr(i, lineHint, "media_assert_participant", "media assertion references undeclared participant %q", mar.Participant))
+		}
+		// "both" is only ambiguous when the media step has no explicit
+		// participant scope (no Note over A,B). When From/To are set (from
+		// a Note), "both" unambiguously means those two.
+		if mar.Participant == "both" && step.From == "" && step.To == "" {
+			controlledCount := 0
+			for _, p := range td.Participants {
+				if p.Type != types.ParticipantTypeDUT {
+					controlledCount++
+				}
 			}
-			method := strings.ToUpper(step.Method)
-			if step.Type != types.StepTypeSend || method == "ACK" || method == "CANCEL" ||
-				participantType[step.From] == types.ParticipantTypeDUT {
-				errs = append(errs, Error{
-					Line:    lineHint,
-					Rule:    "retransmit_step",
-					Message: fmt.Sprintf("step %d: @retransmit applies to a request a controlled participant sends, not ACK or CANCEL", i),
-				})
+			if controlledCount > 2 {
+				errs = append(errs, stepErr(i, lineHint, "media_assert_both_ambiguous", "@assert.media both is ambiguous with %d controlled participants and no scoping Note — use explicit participant names", controlledCount))
 			}
 		}
-		for _, a := range step.Assertions {
-			if a.Domain != types.AssertCopies {
+		for propKey := range mar.Properties {
+			if !validMediaProperties[propKey] {
+				errs = append(errs, stepErr(i, lineHint, "media_assert_property", "unknown media property %q in @assert.media %s", propKey, mar.Participant))
+			}
+		}
+		if bound, ok := mar.Properties["onset"]; ok {
+			if d, err := time.ParseDuration(bound); err != nil || d <= 0 {
+				errs = append(errs, stepErr(i, lineHint, "media_onset", "onset needs a positive duration, got %q", bound))
+			}
+			for _, leg := range []string{step.From, step.To} {
+				if !ps.controlled(leg) {
+					errs = append(errs, stepErr(i, lineHint, "media_onset", "onset compares both legs' collectors; %q is not a controlled participant", leg))
+				}
+			}
+		}
+		errs = append(errs, checkTracked(td, ps, i, mar)...)
+		if c, ok := mar.Properties["rtp_codec"]; ok && (c == "" || strings.EqualFold(c, "telephone-event") || strings.EqualFold(c, "CN")) {
+			errs = append(errs, stepErr(i, lineHint, "media_rtp_codec", "rtp_codec needs an audio codec name, got %q", c))
+		}
+		for _, check := range mar.Checks {
+			if !mediapkg.KnownCheck(check) {
+				errs = append(errs, stepErr(i, lineHint, "media_assert_check", "unknown media check %q in @assert.media %s", check, mar.Participant))
 				continue
 			}
+			// A cross-leg check (rtcp_passthrough, rtcp_terminated) compares
+			// two participants' collectors; one named participant is
+			// malformed and rejected here rather than as a runner-time
+			// arity error.
+			if mediapkg.IsCrossLegCheck(check) && mar.Participant != "both" {
+				errs = append(errs, stepErr(i, lineHint, "media_assert_crossleg_arity",
+					"cross-leg check %q requires '@assert.media both %s', not a single participant (%s)", check, check, mar.Participant))
+			}
+		}
+	}
+	return errs
+}
+
+// checkTracked checks rtp_continuous and ssrc_constant on a media assertion:
+// a positive duration, legs that are controlled, not media=webrtc and, for
+// ssrc_constant, on one dialog, and no benchmark. Participants runs it again
+// once setup resolved the participants, as a leg's media can resolve to webrtc.
+func checkTracked(td *types.TestDefinition, ps participants, i int, mar types.MediaAssertRule) []Error {
+	step := td.Steps[i]
+	var errs []Error
+	for _, tracked := range []string{"rtp_continuous", "ssrc_constant"} {
+		bound, ok := mar.Properties[tracked]
+		if !ok && !slices.Contains(mar.Checks, tracked) {
+			continue
+		}
+		add := func(format string, a ...any) {
+			errs = append(errs, stepErr(i, step.Index, "media_"+tracked, tracked+": "+format, a...))
+		}
+		if d, err := time.ParseDuration(bound); ok && (err != nil || d <= 0) {
+			add("needs a positive duration, got %q", bound)
+		}
+		for _, leg := range trackedLegs(td, i, mar, ok) {
+			p, known := ps[leg]
+			switch {
+			case !known:
+			case p.Type == types.ParticipantTypeDUT:
+				if mar.Participant != "both" {
+					add("%q is not a controlled participant", leg)
+				}
+			case strings.EqualFold(p.Media, "webrtc"):
+				add("%q has media=webrtc, whose RTP sipmaid's transport does not carry", leg)
+			case tracked == "ssrc_constant" && len(inviteDialogs(td, leg)) > 1:
+				add("%q has INVITEs on dialogs %v; it keeps one media stream for all of them", leg, inviteDialogs(td, leg))
+			}
+		}
+		if td.Benchmark != nil {
+			add("not in a benchmark")
+		}
+	}
+	return errs
+}
+
+// checkStepAssertions checks a step's @assert rules: an SDP subject the
+// evaluator knows, the rule's own problems, @assert.ruri on a request, a TLS
+// rule on a TLS leg with a known subject, and @assert.copies with a count on
+// a request other than ACK that a controlled participant receives, outside a
+// benchmark.
+func checkStepAssertions(td *types.TestDefinition, ps participants, i int) []Error {
+	step := td.Steps[i]
+	lineHint := step.Index
+	var errs []Error
+	tlsReported := false
+	for _, a := range step.Assertions {
+		if _, known := assertpkg.SupportedOps(a); a.Domain == types.AssertSDP && !known {
+			errs = append(errs, stepErr(i, lineHint, "assert_sdp_subject", "unknown SDP assertion subject %q", a.Subject))
+		}
+		for _, p := range ruleProblems(a) {
+			errs = append(errs, stepErr(i, lineHint, p.rule, "@assert.%s: %v", a.Domain, p.err))
+		}
+		switch a.Domain {
+		case types.AssertRURI:
+			if step.Type != types.StepTypeSend {
+				errs = append(errs, stepErr(i, lineHint, "assert_ruri_step", "@assert.ruri applies to a request; a response has no Request-URI"))
+			}
+		case types.AssertTLS:
+			switch _, known := assertpkg.SupportedOps(a); {
+			case !isTLSTransport(ps.transport(step.From)) && !isTLSTransport(ps.transport(step.To)):
+				if !tlsReported {
+					errs = append(errs, stepErr(i, lineHint, "tls_on_non_tls", "tls assertion used but neither participant is using TLS transport"))
+					tlsReported = true
+				}
+			case !known:
+				errs = append(errs, stepErr(i, lineHint, "tls_unknown_subject", "unknown TLS assertion subject %q (valid: version, cipher, sni)", a.Subject))
+			}
+		case types.AssertCopies:
 			// A {var} count resolves after setup; Runner checks it then.
 			if n, err := strconv.Atoi(a.Value); !types.WellFormedPlaceholder(a.Value) && (err != nil || n < 0) {
-				errs = append(errs, Error{Line: lineHint, Rule: "assert_copies_value",
-					Message: fmt.Sprintf("step %d: @assert.copies needs a count, got %q", i, a.Value)})
+				errs = append(errs, stepErr(i, lineHint, "assert_copies_value", "@assert.copies needs a count, got %q", a.Value))
 			}
 			// A non-2xx ACK is sent by sipgo on the INVITE's branch, not
 			// the step's, so its copies cannot be keyed from the step.
 			if step.Type != types.StepTypeSend || strings.EqualFold(step.Method, "ACK") ||
-				participantType[step.To] == types.ParticipantTypeDUT {
-				errs = append(errs, Error{Line: lineHint, Rule: "assert_copies_step",
-					Message: fmt.Sprintf("step %d: @assert.copies applies to a request other than ACK that a controlled participant receives", i)})
+				ps[step.To].Type == types.ParticipantTypeDUT {
+				errs = append(errs, stepErr(i, lineHint, "assert_copies_step", "@assert.copies applies to a request other than ACK that a controlled participant receives"))
 			}
 			if td.Benchmark != nil {
-				errs = append(errs, Error{Line: lineHint, Rule: "assert_copies_benchmark",
-					Message: fmt.Sprintf("step %d: @assert.copies is not supported in benchmark runs", i)})
+				errs = append(errs, stepErr(i, lineHint, "assert_copies_benchmark", "@assert.copies is not supported in benchmark runs"))
 			}
 		}
 	}
+	return errs
+}
 
+// checkSDPModes checks a step's @sdp annotations.
+func checkSDPModes(ps participants, i int, step types.Step) []Error {
+	if step.SDP == nil {
+		return nil
+	}
+	lineHint := step.Index
+	var errs []Error
+	// `none` leaves a 2xx's offer unanswered; only an ACK owes that
+	// answer. An INVITE that withholds its offer is `delayed`.
+	if step.SDP.Mode == types.SDPModeNone && !strings.EqualFold(step.Method, "ACK") {
+		errs = append(errs, stepErr(i, lineHint, "sdp_mode_none_ack", "@sdp.mode none applies to an ACK only; use delayed to withhold an offer"))
+	}
+	// A WebRTC leg arms RTP from its own handshake once the 2xx's offer
+	// arrives, so withholding the answer would not keep media down.
+	if step.SDP.Mode == types.SDPModeNone && strings.EqualFold(ps[step.From].Media, "webrtc") {
+		errs = append(errs, stepErr(i, lineHint, "sdp_mode_none_webrtc", "@sdp.mode none is not supported from a media=webrtc participant"))
+	}
+	if step.SDP.RTCPMux != nil && !*step.SDP.RTCPMux && ps[step.From].RTCPMux {
+		errs = append(errs, stepErr(i, lineHint, "rtcp_mux_sdp_false", "@sdp.rtcp-mux false contradicts rtcp_mux=true on %q", step.From))
+	}
+	if step.SDP.Preview && (step.Type != types.StepTypeResponse || step.StatusCode <= 100 || step.StatusCode >= 200 || step.Reliable) {
+		errs = append(errs, stepErr(i, lineHint, "sdp_preview_step", "@sdp.preview belongs on an unreliable 18x; a 2xx or reliable 18x answers"))
+	}
+	return errs
+}
+
+// checkDUTOutbound rejects SDP, body and header annotations on a request the
+// DUT sends: the DUT controls its own messages.
+func checkDUTOutbound(ps participants, i int, step types.Step) []Error {
+	if step.From == "" || ps[step.From].Type != types.ParticipantTypeDUT || step.Type != types.StepTypeSend {
+		return nil
+	}
+	lineHint := step.Index
+	var errs []Error
+	if step.SDP != nil {
+		errs = append(errs, stepErr(i, lineHint, "dut_outbound_sdp", "cannot annotate SDP on DUT-originated step (DUT controls its own SDP)"))
+	}
+	if step.StructuredBody != nil {
+		errs = append(errs, stepErr(i, lineHint, "dut_outbound_body", "cannot annotate body on DUT-originated step"))
+	}
+	if len(step.Headers) > 0 {
+		errs = append(errs, stepErr(i, lineHint, "dut_outbound_header", "cannot annotate headers on DUT-originated step"))
+	}
+	return errs
+}
+
+// checkRetransmit checks @retransmit: a request a controlled participant
+// sends over UDP, not ACK or CANCEL, which have no transaction to repeat into.
+func checkRetransmit(ps participants, i int, step types.Step) []Error {
+	if step.Retransmit <= 0 {
+		return nil
+	}
+	lineHint := step.Index
+	var errs []Error
+	// Requests are retransmitted on unreliable transports only (RFC 3261
+	// §17.1.1.2); sipgo's WebSocket writes are also unlocked, so a
+	// background copy could interleave frames.
+	if t := ps.transport(step.From); t != "" && t != types.TransportUDP && !types.WellFormedPlaceholder(t) {
+		errs = append(errs, stepErr(i, lineHint, "retransmit_transport", "@retransmit needs transport=udp, %s has %s", step.From, t))
+	}
+	method := strings.ToUpper(step.Method)
+	if step.Type != types.StepTypeSend || method == "ACK" || method == "CANCEL" ||
+		ps[step.From].Type == types.ParticipantTypeDUT {
+		errs = append(errs, stepErr(i, lineHint, "retransmit_step", "@retransmit applies to a request a controlled participant sends, not ACK or CANCEL"))
+	}
 	return errs
 }
 
@@ -882,28 +810,18 @@ func trackedLegs(td *types.TestDefinition, i int, mar types.MediaAssertRule, pro
 	return legs
 }
 
-// checkTrackedWebRTC rejects rtp_continuous and ssrc_constant on a leg
-// whose media setup resolved to webrtc; checkSteps covers a literal one.
-func checkTrackedWebRTC(td *types.TestDefinition) []Error {
+// checkTrackedResolved runs checkTracked once setup resolved the
+// participants: a leg's media can resolve to webrtc, which Validate could
+// not see (checkSteps covers a literal one).
+func checkTrackedResolved(td *types.TestDefinition) []Error {
+	ps := participantsOf(td)
 	var errs []Error
 	for i, step := range td.Steps {
 		if step.Media == nil {
 			continue
 		}
 		for _, mar := range step.Media.Assertions {
-			for _, tracked := range []string{"rtp_continuous", "ssrc_constant"} {
-				_, prop := mar.Properties[tracked]
-				if !prop && !slices.Contains(mar.Checks, tracked) {
-					continue
-				}
-				for _, leg := range trackedLegs(td, i, mar, prop) {
-					for _, p := range td.Participants {
-						if p.Name == leg && strings.EqualFold(p.Media, "webrtc") {
-							errs = append(errs, Error{Rule: "media_" + tracked, Message: fmt.Sprintf("step %d: %s: %q has media=webrtc, whose RTP sipmaid's transport does not carry", i, tracked, leg)})
-						}
-					}
-				}
-			}
+			errs = append(errs, checkTracked(td, ps, i, mar)...)
 		}
 	}
 	return errs
@@ -918,11 +836,7 @@ func checkDialogRefs(step types.Step, stepIdx, lineHint int, dialogHasInvite map
 		for _, m := range dialogRefRE.FindAllStringSubmatch(s, -1) {
 			refDialog := m[1]
 			if !dialogHasInvite[refDialog] {
-				errs = append(errs, Error{
-					Line:    lineHint,
-					Rule:    "dialog_ref",
-					Message: fmt.Sprintf("step %d: references dialog %q before its INVITE has been sent", stepIdx, refDialog),
-				})
+				errs = append(errs, stepErr(stepIdx, lineHint, "dialog_ref", "references dialog %q before its INVITE has been sent", refDialog))
 			}
 		}
 	}
@@ -930,7 +844,6 @@ func checkDialogRefs(step types.Step, stepIdx, lineHint int, dialogHasInvite map
 	for _, v := range step.Headers {
 		check(v)
 	}
-	check(step.Body)
 	if step.StructuredBody != nil {
 		check(step.StructuredBody.Content)
 		for _, p := range step.StructuredBody.Parts {
@@ -947,11 +860,7 @@ func checkDialogRefs(step types.Step, stepIdx, lineHint int, dialogHasInvite map
 func checkFromOverrides(step types.Step, stepIdx, lineHint int) []Error {
 	if v, ok := step.Headers["From-Display"]; ok {
 		if _, err := types.QuoteDisplayName(v); err != nil {
-			return []Error{{
-				Line:    lineHint,
-				Rule:    "from_display",
-				Message: fmt.Sprintf("step %d: invalid From-Display %q: %v", stepIdx, v, err),
-			}}
+			return []Error{stepErr(stepIdx, lineHint, "from_display", "invalid From-Display %q: %v", v, err)}
 		}
 	}
 	v, ok := step.Headers["From-Host"]
@@ -959,11 +868,7 @@ func checkFromOverrides(step types.Step, stepIdx, lineHint int) []Error {
 		return nil
 	}
 	if _, _, err := types.SplitAdvertiseSIP(v, 0); err != nil {
-		return []Error{{
-			Line:    lineHint,
-			Rule:    "from_host",
-			Message: fmt.Sprintf("step %d: invalid From-Host %q: %v", stepIdx, v, err),
-		}}
+		return []Error{stepErr(stepIdx, lineHint, "from_host", "invalid From-Host %q: %v", v, err)}
 	}
 	return nil
 }
@@ -977,11 +882,7 @@ func checkMultipart(step types.Step, stepIdx, lineHint int) []Error {
 	var errs []Error
 
 	if sb.ContentType != "" || sb.Content != "" || sb.File != "" {
-		errs = append(errs, Error{
-			Line:    lineHint,
-			Rule:    "body_part_exclusive",
-			Message: fmt.Sprintf("step %d: @body.part cannot be combined with @body.type/@body.content/@body.file", stepIdx),
-		})
+		errs = append(errs, stepErr(stepIdx, lineHint, "body_part_exclusive", "@body.part cannot be combined with @body.type/@body.content/@body.file"))
 	}
 
 	generated := 0
@@ -990,45 +891,25 @@ func checkMultipart(step types.Step, stepIdx, lineHint int) []Error {
 			generated++
 		}
 		if p.ContentType == "" {
-			errs = append(errs, Error{
-				Line:    lineHint,
-				Rule:    "body_part_type",
-				Message: fmt.Sprintf("step %d: @body.part requires a content type", stepIdx),
-			})
+			errs = append(errs, stepErr(stepIdx, lineHint, "body_part_type", "@body.part requires a content type"))
 		}
 		if p.Generated && p.File != "" {
-			errs = append(errs, Error{
-				Line:    lineHint,
-				Rule:    "body_part_source",
-				Message: fmt.Sprintf("step %d: @body.part %q is both generated and file-backed", stepIdx, p.ContentType),
-			})
+			errs = append(errs, stepErr(stepIdx, lineHint, "body_part_source", "@body.part %q is both generated and file-backed", p.ContentType))
 		}
 		if !p.Generated && p.File == "" && p.Content == "" {
-			errs = append(errs, Error{
-				Line:    lineHint,
-				Rule:    "body_part_source",
-				Message: fmt.Sprintf("step %d: @body.part %q has no content: set generated or file=", stepIdx, p.ContentType),
-			})
+			errs = append(errs, stepErr(stepIdx, lineHint, "body_part_source", "@body.part %q has no content: set generated or file=", p.ContentType))
 		}
 		// A templated path is only knowable after setup variables
 		// resolve, which happens well after validation.
 		if p.File != "" && !strings.Contains(p.File, "{") {
 			if _, err := os.Stat(p.File); err != nil {
-				errs = append(errs, Error{
-					Line:    lineHint,
-					Rule:    "body_part_file",
-					Message: fmt.Sprintf("step %d: @body.part file %q: %v", stepIdx, p.File, err),
-				})
+				errs = append(errs, stepErr(stepIdx, lineHint, "body_part_file", "@body.part file %q: %v", p.File, err))
 			}
 		}
 	}
 
 	if generated > 1 {
-		errs = append(errs, Error{
-			Line:    lineHint,
-			Rule:    "body_part_generated",
-			Message: fmt.Sprintf("step %d: %d parts marked generated, at most one allowed", stepIdx, generated),
-		})
+		errs = append(errs, stepErr(stepIdx, lineHint, "body_part_generated", "%d parts marked generated, at most one allowed", generated))
 	}
 
 	// A generated part IS the session description, so it contradicts the
@@ -1036,11 +917,7 @@ func checkMultipart(step types.Step, stepIdx, lineHint int) []Error {
 	// with delayed mode: a bodyless-offer INVITE carrying only PIDF-LO is
 	// a real shape.
 	if generated > 0 && step.SDP.SuppressSDP() {
-		errs = append(errs, Error{
-			Line:    lineHint,
-			Rule:    "sdp_mode_generated_part",
-			Message: fmt.Sprintf("step %d: @sdp.mode %s cannot be combined with a generated SDP part", stepIdx, step.SDP.Mode),
-		})
+		errs = append(errs, stepErr(stepIdx, lineHint, "sdp_mode_generated_part", "@sdp.mode %s cannot be combined with a generated SDP part", step.SDP.Mode))
 	}
 
 	return errs
@@ -1059,12 +936,7 @@ func checkAssertOperators(step types.Step, stepIdx, lineHint int) []Error {
 		for i, op := range ops {
 			names[i] = string(op)
 		}
-		errs = append(errs, Error{
-			Line: lineHint,
-			Rule: "assert_operator",
-			Message: fmt.Sprintf("step %d: @assert.%s.%s does not take %s %q; it takes %s",
-				stepIdx, rule.Domain, rule.Subject, rule.Operator, rule.Value, strings.Join(names, ", ")),
-		})
+		errs = append(errs, stepErr(stepIdx, lineHint, "assert_operator", "@assert.%s.%s does not take %s %q; it takes %s", rule.Domain, rule.Subject, rule.Operator, rule.Value, strings.Join(names, ", ")))
 	}
 	return errs
 }
@@ -1184,10 +1056,7 @@ func findParticipant(td *types.TestDefinition, name string) (types.Participant, 
 // checkMediaNeeds rejects a check on a participant without the transport it
 // reads.
 func checkMediaNeeds(td *types.TestDefinition) []Error {
-	byName := make(map[string]types.Participant, len(td.Participants))
-	for _, p := range td.Participants {
-		byName[p.Name] = p
-	}
+	ps := participantsOf(td)
 	var errs []Error
 	for i, step := range td.Steps {
 		if step.Media == nil {
@@ -1200,9 +1069,8 @@ func checkMediaNeeds(td *types.TestDefinition) []Error {
 					continue
 				}
 				for _, name := range checkTargets(td, i, mar.Participant) {
-					if p, ok := byName[name]; ok && !need.has(p) {
-						errs = append(errs, Error{Line: step.Index, Rule: need.rule,
-							Message: fmt.Sprintf("step %d: %s checks a participant with %s; %q has none", i, check, need.attr, name)})
+					if p, ok := ps[name]; ok && !need.has(p) {
+						errs = append(errs, stepErr(i, step.Index, need.rule, "%s checks a participant with %s; %q has none", check, need.attr, name))
 					}
 				}
 			}
@@ -1218,15 +1086,12 @@ func checkTargets(td *types.TestDefinition, i int, who string) []string {
 	if who != "both" {
 		return []string{who}
 	}
-	controlled := map[string]bool{}
-	for _, p := range td.Participants {
-		controlled[p.Name] = p.Type != types.ParticipantTypeDUT
-	}
+	ps := participantsOf(td)
 	step := td.Steps[i]
 	if step.From != "" && step.To != "" {
 		var out []string
 		for _, name := range []string{step.From, step.To} {
-			if controlled[name] {
+			if ps.controlled(name) {
 				out = append(out, name)
 			}
 		}
@@ -1245,7 +1110,7 @@ func checkTargets(td *types.TestDefinition, i int, who string) []string {
 			inDialog[active] = map[string]bool{}
 		}
 		for _, name := range []string{s.From, s.To} {
-			if controlled[name] {
+			if ps.controlled(name) {
 				inDialog[active][name] = true
 			}
 		}

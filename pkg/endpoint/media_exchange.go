@@ -3,9 +3,7 @@ package endpoint
 import (
 	"fmt"
 	"log"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/emiago/diago/media"
@@ -154,7 +152,7 @@ func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir d
 	c.media.do(func() {
 		audio, _, _ := sdp.AudioOnly(offer)
 		if d.keptKey(c, c.media.load()) && peerContinues(audio, c.media.committed, c.media.active, sendingCodec(c.media.load().sess), d.cfg.RTCPMux, false) &&
-			within(c.media.replyDir(sdpDirection(audio)), c.media.sessionDir()) {
+			within(c.media.replyDir(sdp.Direction(audio)), c.media.sessionDir()) {
 			c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, offer: offer, remoteOffer: true, kept: true, answerCN: sdpCNPT(c.media.active)}
 			return
 		}
@@ -185,7 +183,7 @@ func (d *Diago) narrowExchange(c *call, ds *dialog.State, cseq uint32, dir dialo
 		if !x.answering(ds, cseq, dir) {
 			return
 		}
-		if x.kept && !d.forkKept(c, x, sdpDirection(wire)) {
+		if x.kept && !d.forkKept(c, x, sdp.Direction(wire)) {
 			d.closeExchange(c)
 			return
 		}
@@ -213,7 +211,7 @@ func answerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role) ([]
 	}
 	if x.kept {
 		audio, _, _ := sdp.AudioOnly(x.offer)
-		return c.media.keptRender(c.media.replyDir(sdpDirection(audio))), true
+		return c.media.keptRender(c.media.replyDir(sdp.Direction(audio))), true
 	}
 	x.forkRender = x.fork.LocalSDP()
 	return x.forkRender, true
@@ -272,7 +270,7 @@ func (d *Diago) commitOnAnswer(c *call, ds *dialog.State, cseq uint32, dir dialo
 		d.switchMedia(c, x.fork)
 		c.wire.follow(audio)
 		c.media.active, c.media.committed = x.forkRender, audio
-		local, _ := settledDirection(sdpDirection(x.forkRender), sdpDirection(audio))
+		local, _ := settledDirection(sdp.Direction(x.forkRender), sdp.Direction(audio))
 		c.media.setSessionDir(local)
 		committed = true
 	})
@@ -296,7 +294,7 @@ func (d *Diago) commitAnswerSent(c *call, ds *dialog.State, cseq uint32, dir dia
 			d.switchMedia(c, x.fork)
 			c.wire.follow(audio)
 			c.media.active, c.media.committed = x.forkRender, audio
-			c.media.setSessionDir(sdpDirection(x.forkRender))
+			c.media.setSessionDir(sdp.Direction(x.forkRender))
 		}
 	})
 }
@@ -347,36 +345,24 @@ func (d *Diago) switchMedia(c *call, fork *media.MediaSession) {
 // offeredCodecs keeps the codecs whose payload type wire's audio section
 // offers, in the wire's order.
 func offeredCodecs(codecs []media.Codec, wire []byte) []media.Codec {
-	_, sections := sdp.Split(wire)
-	audio, _ := sdp.Audio(sections)
-	fields := strings.Fields(audio.Line)
-	if len(fields) < 4 {
-		return nil
-	}
 	var out []media.Codec
-	for _, f := range fields[3:] {
-		pt, err := strconv.Atoi(f)
-		if err != nil {
-			continue
-		}
-		if i := slices.IndexFunc(codecs, func(c media.Codec) bool { return int(c.PayloadType) == pt }); i >= 0 {
+	for _, f := range sdp.Formats(wire) {
+		if i := slices.IndexFunc(codecs, func(c media.Codec) bool { return c.PayloadType == f.PT }); i >= 0 {
 			out = append(out, codecs[i])
 		}
 	}
 	return out
 }
 
+// withoutCrypto drops the SDES key material, which every render makes
+// anew; the tag and suite still compare.
+func withoutCrypto(b []byte) []byte {
+	return sdp.EditCryptos(b, func(c *sdp.Crypto) { c.Key, c.Lifetime, c.MKI = "", "", "" })
+}
+
 // sameAudio reports whether a and b describe the same audio stream: equal
 // session lines apart from o= (a fork's version runs ahead), and equal first
 // audio sections.
-// withoutCrypto blanks the SDES key material, which every render makes
-// anew; the tag and suite still compare.
-func withoutCrypto(b []byte) []byte {
-	return sdesKey.ReplaceAll(b, []byte("${1}inline:"))
-}
-
-var sdesKey = regexp.MustCompile(`(?m)^(a=crypto:\S+ \S+ )inline:\S+`)
-
 func sameAudio(a, b []byte) bool {
 	sa, ma := sdp.Split(a)
 	sb, mb := sdp.Split(b)

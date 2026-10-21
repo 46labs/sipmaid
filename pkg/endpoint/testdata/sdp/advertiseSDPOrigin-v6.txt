@@ -1,0 +1,4 @@
+audio-crlf	"\"o=- 1000 1 IN IP4 127.0.0.1\\r\\n\" -> \"o=- 1000 1 IN IP6 2001:db8::1\\r\\n\""
+origin-ipv6	"\"o=- 7 7 IN IP6 ::1\\r\\n\" -> \"o=- 7 7 IN IP6 2001:db8::1\\r\\n\""
+origin-five-fields	"unchanged"
+tests-update-offer	"\"v=0\\n\" -> \"v=0\\r\\n\"; \"o=- 77 78 IN IP4 127.0.0.1\\n\" -> \"o=- 77 78 IN IP6 2001:db8::1\\r\\n\"; \"s=-\\n\" -> \"s=-\\r\\n\"; \"c=IN IP4 127.0.0.1\\n\" -> \"c=IN IP4 127.0.0.1\\r\\n\"; \"t=0 0\\n\" -> \"t=0 0\\r\\n\"; \"m=audio 40002 RTP/AVP 0\\n\" -> \"m=audio 40002 RTP/AVP 0\\r\\n\"; \"a=rtpmap:0 PCMU/8000\\n\" -> \"a=rtpmap:0 PCMU/8000\\r\\n\"; \"a=sendrecv\\n\" -> \"a=sendrecv\\r\\n\""

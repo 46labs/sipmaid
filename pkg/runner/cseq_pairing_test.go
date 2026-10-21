@@ -210,28 +210,6 @@ func TestRunnerPairsCSeqByDialog(t *testing.T) {
 	})
 }
 
-// TestRunnerCSeqOverrideStamping confirms the runner's pairing pass
-// preserves the CSeqOverride field provided by the parser. Validation
-// behavior itself is exercised in the Diago integration tests (Mock
-// ignores CSeq).
-func TestRunnerCSeqOverrideStamping(t *testing.T) {
-	r := newRunnerForCSeqTest()
-	in := []types.Step{
-		{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
-		{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, CSeqOverride: "BYE"},
-	}
-	out := stampCSeq(t, r, in)
-	if out[1].CSeqOverride != "BYE" {
-		t.Errorf("CSeqOverride dropped during stamping: got %q, want BYE", out[1].CSeqOverride)
-	}
-	// Inference still runs and stamps ExpectedCSeqMethod=INVITE; the
-	// override would win at validate time per the documented
-	// precedence in Diago.matchMsg.
-	if out[1].ExpectedCSeqMethod != "INVITE" {
-		t.Errorf("inferred ExpectedCSeqMethod should still stamp alongside override: got %q", out[1].ExpectedCSeqMethod)
-	}
-}
-
 // A controlled UAS's 200 to a CANCEL is sent by the transaction layer, so
 // assertions on it toward an uncontrolled receiver have nothing to read and
 // must fail instead of passing vacuously.
@@ -252,7 +230,10 @@ func TestCancelOKAssertionsTowardDUTFail(t *testing.T) {
 	}
 }
 
-type fakeCopies struct{ n int }
+type fakeCopies struct {
+	*endpoint.Mock // satisfies Endpoint; a copiesCheck calls only the copies methods below
+	n              int
+}
 
 func (f fakeCopies) CountCopies()                              {}
 func (f fakeCopies) RequestCopies(endpoint.RequestCopy) int    { return f.n }
@@ -265,7 +246,7 @@ func TestCopiesCheckEvaluate(t *testing.T) {
 		got  int
 		pass bool
 	}{{1, true}, {2, false}, {0, false}} {
-		ar := copiesCheck{rule: rule, receiver: fakeCopies{tc.got}, key: key}.evaluate()
+		ar := copiesCheck{rule: rule, receiver: fakeCopies{n: tc.got}, key: key}.evaluate()
 		if ar.Passed != tc.pass {
 			t.Errorf("%d arrivals: passed=%v, want %v (%s)", tc.got, ar.Passed, tc.pass, ar.Error)
 		}

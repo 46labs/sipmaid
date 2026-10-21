@@ -53,8 +53,8 @@ func RunRamp(ctx context.Context, td *types.TestDefinition, factory CallFactory,
 			break
 		}
 		// Clone the benchmark config with this tier's load; duration-gated, and
-		// Tiers + RampUp cleared so the per-tier run is a plain single benchmark
-		// at the fixed tier CPS (not the ramp-up limiter's climbing rate).
+		// Tiers cleared so the per-tier run is a plain single benchmark at the
+		// fixed tier CPS.
 		tierBC := *td.Benchmark
 		tierBC.CPS = tier.CPS
 		tierBC.Concurrency = tier.Concurrency
@@ -64,7 +64,6 @@ func RunRamp(ctx context.Context, td *types.TestDefinition, factory CallFactory,
 		}
 		tierBC.Calls = 0
 		tierBC.Tiers = nil
-		tierBC.RampUp = nil
 		tierTD := *td
 		tierTD.Benchmark = &tierBC
 

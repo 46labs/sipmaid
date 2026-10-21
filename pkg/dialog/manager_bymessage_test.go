@@ -5,9 +5,9 @@ import "testing"
 func TestByMessage_ResolvesByCallID(t *testing.T) {
 	m := NewManager()
 	m.Set("a")
-	m.Get("a").SetCallID("call-A")
+	m.Get("a").setCallID("call-A")
 	m.Set("b")
-	m.Get("b").SetCallID("call-B")
+	m.Get("b").setCallID("call-B")
 
 	got, ok := m.ByMessage("call-A", "", "")
 	if !ok || got.Name != "a" {
@@ -22,7 +22,7 @@ func TestByMessage_ResolvesByCallID(t *testing.T) {
 func TestByMessage_UnknownCallID(t *testing.T) {
 	m := NewManager()
 	m.Set("a")
-	m.Get("a").SetCallID("call-A")
+	m.Get("a").setCallID("call-A")
 
 	if _, ok := m.ByMessage("nope", "", ""); ok {
 		t.Error("unknown Call-ID must not resolve")
@@ -38,12 +38,12 @@ func TestByMessage_DisambiguatesByRemoteTag(t *testing.T) {
 	m := NewManager()
 	m.Set("parent")
 	p := m.Get("parent")
-	p.SetCallID("call-X")
-	p.SetRemoteTag("tag-1")
+	p.setCallID("call-X")
+	p.setRemoteTag("tag-1")
 	m.Set("sibling")
 	s := m.Get("sibling")
-	s.SetCallID("call-X")
-	s.SetRemoteTag("tag-2")
+	s.setCallID("call-X")
+	s.setRemoteTag("tag-2")
 
 	got, ok := m.ByMessage("call-X", "", "tag-2")
 	if !ok || got.Name != "sibling" {
@@ -60,7 +60,7 @@ func TestByMessage_EarlyDialogMatchesOnCallID(t *testing.T) {
 	// Call-ID when a response carrying a to-tag arrives.
 	m := NewManager()
 	m.Set("early")
-	m.Get("early").SetCallID("call-E")
+	m.Get("early").setCallID("call-E")
 
 	got, ok := m.ByMessage("call-E", "", "some-to-tag")
 	if !ok || got.Name != "early" {
@@ -74,11 +74,11 @@ func TestByMessage_TieIsDeterministic(t *testing.T) {
 	// map iteration order: the lexically-smallest name wins.
 	m := NewManager()
 	m.Set("zeta")
-	m.Get("zeta").SetCallID("call-T")
+	m.Get("zeta").setCallID("call-T")
 	m.Set("alpha")
-	m.Get("alpha").SetCallID("call-T")
+	m.Get("alpha").setCallID("call-T")
 
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		got, ok := m.ByMessage("call-T", "", "")
 		if !ok || got.Name != "alpha" {
 			t.Fatalf("iteration %d: got %v ok=%v, want deterministic 'alpha'", i, stateName(got), ok)
@@ -93,8 +93,8 @@ func TestByMessage_NewForkTagFallsBackToCallID(t *testing.T) {
 	m := NewManager()
 	m.Set("owner")
 	o := m.Get("owner")
-	o.SetCallID("cid")
-	o.SetRemoteTag("t1")
+	o.setCallID("cid")
+	o.setRemoteTag("t1")
 
 	got, ok := m.ByMessage("cid", "", "t9-new")
 	if !ok || got.Name != "owner" {
@@ -109,13 +109,13 @@ func TestByMessage_IncludesForkRootStates(t *testing.T) {
 	m := NewManager()
 
 	primary := NewState("primary")
-	primary.SetCallID("cid")
-	primary.SetRemoteTag("t0")
+	primary.setCallID("cid")
+	primary.setRemoteTag("t0")
 
 	m.Set("g")
 	sib := m.Get("g")
-	sib.SetCallID("cid")
-	sib.SetRemoteTag("t1")
+	sib.setCallID("cid")
+	sib.setRemoteTag("t1")
 
 	// Pin branch-zero as fork-root (what Promote leaves behind). White-box
 	// access: this test is in package dialog.

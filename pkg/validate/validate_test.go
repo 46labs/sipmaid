@@ -12,6 +12,69 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// hasRule reports whether errs holds an error for rule.
+func hasRule(errs []Error, rule string) bool {
+	return slices.ContainsFunc(errs, func(e Error) bool { return e.Rule == rule })
+}
+
+// ruleNames lists the rule of every error, in order.
+func ruleNames(errs []Error) []string {
+	rules := make([]string, 0, len(errs))
+	for _, e := range errs {
+		rules = append(rules, e.Rule)
+	}
+	return rules
+}
+
+// ruleCase is a scenario with the rules Validate must and must not report.
+type ruleCase struct {
+	name         string
+	td           *types.TestDefinition
+	want, absent []string
+}
+
+func checkRules(t *testing.T, cases []ruleCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := Validate(tc.td)
+			for _, r := range tc.want {
+				assert.True(t, hasRule(errs, r), "expected %s error, got: %+v", r, errs)
+			}
+			for _, r := range tc.absent {
+				assert.False(t, hasRule(errs, r), "unexpected %s error in %+v", r, errs)
+			}
+		})
+	}
+}
+
+var dutPart = types.Participant{Name: "DUT", Type: types.ParticipantTypeDUT}
+
+func controlled(names ...string) []types.Participant {
+	out := make([]types.Participant, len(names))
+	for i, n := range names {
+		out[i] = types.Participant{Name: n}
+	}
+	return out
+}
+
+// mediaStepTD is a scenario with one media step from..to carrying rule.
+func mediaStepTD(from, to string, rule types.MediaAssertRule, participants ...types.Participant) *types.TestDefinition {
+	return &types.TestDefinition{
+		Participants: participants,
+		Steps: []types.Step{{Type: types.StepTypeMedia, From: from, To: to,
+			Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{rule}}}},
+	}
+}
+
+// benchmarkTD is a DUT scenario with generated numbers and benchmark config b.
+func benchmarkTD(b *types.BenchmarkConfig) *types.TestDefinition {
+	gen := func() *types.GenerateConfig {
+		return &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1NXXNXXXXXX"}
+	}
+	return &types.TestDefinition{Participants: []types.Participant{dutPart}, From: gen(), To: gen(), Benchmark: b}
+}
+
 func TestValidDialogReference(t *testing.T) {
 	td := &types.TestDefinition{
 		Participants: []types.Participant{
@@ -27,237 +90,76 @@ func TestValidDialogReference(t *testing.T) {
 }
 
 func TestInvalidDialogName(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeDUT},
+	checkRules(t, []ruleCase{{
+		name: "uppercase dialog name",
+		td: &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Type: types.ParticipantTypeDUT}},
+			Steps:        []types.Step{{Dialog: "INVALID", Method: "INVITE"}},
 		},
-		Steps: []types.Step{
-			{Dialog: "INVALID", Method: "INVITE"},
-		},
-	}
-	errs := Validate(td)
-	hasRule := false
-	for _, e := range errs {
-		if e.Rule == "dialog_name" {
-			hasRule = true
-		}
-	}
-	assert.True(t, hasRule, "expected dialog_name error, got: %v", errs)
+		want: []string{"dialog_name"},
+	}})
 }
 
-// TestMediaAssertCrossLegArity_RejectsSingleParticipant pins the
-// cluster-5 #2 rule: scenarios using a cross-leg media check
-// (rtcp_passthrough / rtcp_terminated) with a single named
-// participant are malformed and must be flagged at validate time.
-func TestMediaAssertCrossLegArity_RejectsSingleParticipant(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "UAC"}, {Name: "UAS"},
-		},
-		Steps: []types.Step{
-			{From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Media: &types.MediaConfig{
-					Assertions: []types.MediaAssertRule{
-						{Participant: "UAC", Checks: []string{"rtcp_passthrough"}},
-					},
-				}},
-		},
+// TestMediaAssertCrossLegArity pins the cluster-5 #2 rule: a cross-leg media
+// check (rtcp_passthrough, rtcp_terminated) needs Participant "both". A single
+// named participant, a third declared one, and an empty one all trip it.
+func TestMediaAssertCrossLegArity(t *testing.T) {
+	const arity = "media_assert_crossleg_arity"
+	rule := func(participant, check string) types.MediaAssertRule {
+		return types.MediaAssertRule{Participant: participant, Checks: []string{check}}
 	}
-	errs := Validate(td)
-	hasRule := false
-	for _, e := range errs {
-		if e.Rule == "media_assert_crossleg_arity" {
-			hasRule = true
-		}
-	}
-	assert.True(t, hasRule, "expected media_assert_crossleg_arity error; got %+v", errs)
-}
-
-// TestMediaAssertCrossLegArity_RejectsThirdDeclaredParticipant pins
-// that the arity rule also fires for a third declared participant
-// name (e.g. "MIDDLE") — not just unknown names. Cross-leg checks
-// require Participant=="both" regardless of declaration count.
-func TestMediaAssertCrossLegArity_RejectsThirdDeclaredParticipant(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "UAC"}, {Name: "UAS"}, {Name: "MIDDLE"},
-		},
-		Steps: []types.Step{
-			{From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Media: &types.MediaConfig{
-					Assertions: []types.MediaAssertRule{
-						{Participant: "MIDDLE", Checks: []string{"rtcp_passthrough"}},
-					},
-				}},
-		},
-	}
-	errs := Validate(td)
-	hasRule := false
-	for _, e := range errs {
-		if e.Rule == "media_assert_crossleg_arity" {
-			hasRule = true
-		}
-	}
-	assert.True(t, hasRule, "third-participant cross-leg must trip arity rule")
-}
-
-// TestMediaAssertCrossLegArity_RejectsEmptyParticipant pins that an
-// empty Participant string with a cross-leg check is also rejected
-// (would otherwise default to single-participant scope at runtime
-// and produce a misleading error).
-func TestMediaAssertCrossLegArity_RejectsEmptyParticipant(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "UAC"}, {Name: "UAS"},
-		},
-		Steps: []types.Step{
-			{From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Media: &types.MediaConfig{
-					Assertions: []types.MediaAssertRule{
-						{Participant: "", Checks: []string{"rtcp_terminated"}},
-					},
-				}},
-		},
-	}
-	errs := Validate(td)
-	hasRule := false
-	for _, e := range errs {
-		if e.Rule == "media_assert_crossleg_arity" {
-			hasRule = true
-		}
-	}
-	assert.True(t, hasRule, "empty Participant with cross-leg check must trip arity rule")
-}
-
-// TestMediaAssertCrossLegArity_AcceptsBoth pins the inverse: cross-leg
-// check with Participant=="both" must NOT trip the arity rule.
-func TestMediaAssertCrossLegArity_AcceptsBoth(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "UAC"}, {Name: "UAS"},
-		},
-		Steps: []types.Step{
-			{From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Media: &types.MediaConfig{
-					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Checks: []string{"rtcp_terminated"}},
-					},
-				}},
-		},
-	}
-	errs := Validate(td)
-	for _, e := range errs {
-		if e.Rule == "media_assert_crossleg_arity" {
-			t.Errorf("'both' must not trigger arity rule; got %s", e.Message)
-		}
-	}
+	checkRules(t, []ruleCase{
+		{"rejects a single participant", mediaStepTD("UAC", "UAS", rule("UAC", "rtcp_passthrough"), controlled("UAC", "UAS")...), []string{arity}, nil},
+		{"rejects a third declared participant", mediaStepTD("UAC", "UAS", rule("MIDDLE", "rtcp_passthrough"), controlled("UAC", "UAS", "MIDDLE")...), []string{arity}, nil},
+		{"rejects an empty participant", mediaStepTD("UAC", "UAS", rule("", "rtcp_terminated"), controlled("UAC", "UAS")...), []string{arity}, nil},
+		{"accepts both", mediaStepTD("UAC", "UAS", rule("both", "rtcp_terminated"), controlled("UAC", "UAS")...), nil, []string{arity}},
+	})
 }
 
 func TestUndeclaredParticipant(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeDUT},
+	checkRules(t, []ruleCase{{
+		name: "step to an undeclared participant",
+		td: &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Type: types.ParticipantTypeDUT}},
+			Steps:        []types.Step{{From: "UAC", To: "UNKNOWN", Method: "INVITE"}},
 		},
-		Steps: []types.Step{
-			{From: "UAC", To: "UNKNOWN", Method: "INVITE"},
-		},
-	}
-	errs := Validate(td)
-	hasRule := false
-	for _, e := range errs {
-		if e.Rule == "participant_undeclared" {
-			hasRule = true
-		}
-	}
-	assert.True(t, hasRule, "expected participant_undeclared error")
+		want: []string{"participant_undeclared"},
+	}})
 }
 
 func TestBenchmarkRequiresFromTo(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
-		Benchmark: &types.BenchmarkConfig{
-			CPS:         500,
-			Concurrency: 200,
-			Duration:    5 * time.Minute,
+	checkRules(t, []ruleCase{{
+		name: "no generated numbers",
+		td: &types.TestDefinition{
+			Participants: []types.Participant{dutPart},
+			Benchmark:    &types.BenchmarkConfig{CPS: 500, Concurrency: 200, Duration: 5 * time.Minute},
 		},
-	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
-	assert.Contains(t, rules, "benchmark_from_to")
+		want: []string{"benchmark_from_to"},
+	}})
 }
 
 func TestBenchmarkStopCondition(t *testing.T) {
-	base := func(b *types.BenchmarkConfig) *types.TestDefinition {
-		return &types.TestDefinition{
-			Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
-			From:         &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1NXXNXXXXXX"},
-			To:           &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1NXXNXXXXXX"},
-			Benchmark:    b,
-		}
-	}
-
-	// Calls-only (no duration) is a valid stop condition.
-	errs := Validate(base(&types.BenchmarkConfig{CPS: 10, Concurrency: 5, Calls: 500}))
-	for _, e := range errs {
-		assert.NotEqual(t, "benchmark_stop_condition", e.Rule)
-	}
-
-	// Neither duration nor calls: missing stop condition.
-	errs = Validate(base(&types.BenchmarkConfig{CPS: 10, Concurrency: 5}))
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
-	assert.Contains(t, rules, "benchmark_stop_condition")
-
-	// A negative on one field is rejected even when the other is positive,
-	// rather than being masked as "unset".
-	errs = Validate(base(&types.BenchmarkConfig{CPS: 10, Concurrency: 5, Calls: 500, Duration: -30 * time.Second}))
-	rules = nil
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
-	assert.Contains(t, rules, "benchmark_negative")
+	checkRules(t, []ruleCase{
+		{"calls without a duration is a stop condition", benchmarkTD(&types.BenchmarkConfig{CPS: 10, Concurrency: 5, Calls: 500}), nil, []string{"benchmark_stop_condition"}},
+		{"neither duration nor calls", benchmarkTD(&types.BenchmarkConfig{CPS: 10, Concurrency: 5}), []string{"benchmark_stop_condition"}, nil},
+		// A negative on one field is rejected even when the other is positive,
+		// rather than being masked as "unset".
+		{"negative duration beside calls", benchmarkTD(&types.BenchmarkConfig{CPS: 10, Concurrency: 5, Calls: 500, Duration: -30 * time.Second}), []string{"benchmark_negative"}, nil},
+	})
 }
 
 func TestBenchmarkTiers(t *testing.T) {
-	base := func(b *types.BenchmarkConfig) *types.TestDefinition {
-		return &types.TestDefinition{
-			Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
-			From:         &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1NXXNXXXXXX"},
-			To:           &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1NXXNXXXXXX"},
-			Benchmark:    b,
-		}
-	}
-	rulesOf := func(errs []Error) []string {
-		var rules []string
-		for _, e := range errs {
-			rules = append(rules, e.Rule)
-		}
-		return rules
-	}
-
-	// Ramp mode: tiers supply cps/duration, so no base cps/concurrency needed.
-	errs := Validate(base(&types.BenchmarkConfig{
-		Tiers: []types.RampTier{{CPS: 1000, Concurrency: 10000, Duration: 60 * time.Second}},
-	}))
-	rules := rulesOf(errs)
-	assert.NotContains(t, rules, "benchmark_required")
-	assert.NotContains(t, rules, "benchmark_stop_condition")
-	assert.NotContains(t, rules, "benchmark_tier")
-
-	// A tier missing duration is rejected.
-	errs = Validate(base(&types.BenchmarkConfig{Tiers: []types.RampTier{{CPS: 1000}}}))
-	assert.Contains(t, rulesOf(errs), "benchmark_tier")
-
-	// A tier with negative concurrency is rejected (not silently run at cps).
-	errs = Validate(base(&types.BenchmarkConfig{
-		Tiers: []types.RampTier{{CPS: 1000, Concurrency: -10000, Duration: 60 * time.Second}},
-	}))
-	assert.Contains(t, rulesOf(errs), "benchmark_tier")
+	checkRules(t, []ruleCase{
+		// Ramp mode: tiers supply cps/duration, so no base cps/concurrency needed.
+		{"tiers supply cps and duration",
+			benchmarkTD(&types.BenchmarkConfig{Tiers: []types.RampTier{{CPS: 1000, Concurrency: 10000, Duration: 60 * time.Second}}}),
+			nil, []string{"benchmark_required", "benchmark_stop_condition", "benchmark_tier"}},
+		{"tier without a duration", benchmarkTD(&types.BenchmarkConfig{Tiers: []types.RampTier{{CPS: 1000}}}), []string{"benchmark_tier"}, nil},
+		// Not silently run at cps.
+		{"tier with negative concurrency",
+			benchmarkTD(&types.BenchmarkConfig{Tiers: []types.RampTier{{CPS: 1000, Concurrency: -10000, Duration: 60 * time.Second}}}),
+			[]string{"benchmark_tier"}, nil},
+	})
 }
 
 func TestValidPatternChars(t *testing.T) {
@@ -276,11 +178,7 @@ func TestInvalidPatternChars(t *testing.T) {
 		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
 		From:         &types.GenerateConfig{Type: types.GenerateRandom, Pattern: "+1QXXNXXXXXX"},
 	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Validate(td))
 	assert.Contains(t, rules, "from_pattern")
 }
 
@@ -295,11 +193,7 @@ func TestDialogRefBeforeInvite(t *testing.T) {
 			{Dialog: "original", From: "UAC", To: "UAS", Method: "INVITE"},
 		},
 	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Validate(td))
 	assert.Contains(t, rules, "dialog_ref")
 }
 
@@ -310,11 +204,7 @@ func TestAtLeastOnePassthrough(t *testing.T) {
 			{Name: "UAS", Type: types.ParticipantTypeSIP},
 		},
 	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Validate(td))
 	assert.Contains(t, rules, "passthrough_required")
 }
 
@@ -325,11 +215,7 @@ func TestDuplicateBindAddress(t *testing.T) {
 			{Name: "UAS", Bind: "127.0.0.1:15060"},
 		},
 	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Validate(td))
 	assert.Contains(t, rules, "bind_conflict")
 }
 
@@ -345,11 +231,7 @@ func TestTLSAssertOnNonTLS(t *testing.T) {
 			}},
 		},
 	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Validate(td))
 	assert.Contains(t, rules, "tls_on_non_tls")
 }
 
@@ -439,10 +321,7 @@ func TestTransports(t *testing.T) {
 					{From: "UAC", To: "UAS", Method: "INVITE", Assertions: tt.assertions},
 				},
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			if tt.wantRule != "" {
 				assert.Contains(t, rules, tt.wantRule)
 			}
@@ -492,10 +371,7 @@ func TestMediaDTMFAndCodec(t *testing.T) {
 			if tt.step.Type == types.StepTypeMedia {
 				td.Steps = append(td.Steps, tt.step)
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			if tt.wantRule != "" {
 				assert.Contains(t, rules, tt.wantRule)
 			}
@@ -517,10 +393,7 @@ func TestParticipantsAfterResolution(t *testing.T) {
 		Steps:     []types.Step{{From: "UAC", To: "UAS", Method: "INVITE"}},
 		Benchmark: &types.BenchmarkConfig{},
 	}
-	var rules []string
-	for _, e := range Participants(td) {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Participants(td))
 	for _, want := range []string{"media_webrtc_benchmark", "video_requires_stream_transport", "codec_unknown"} {
 		assert.Contains(t, rules, want)
 	}
@@ -555,11 +428,7 @@ func TestDUTOutboundAnnotation(t *testing.T) {
 				SDP: &types.SDPConfig{Direction: "inactive"}},
 		},
 	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Validate(td))
 	assert.Contains(t, rules, "dut_outbound_sdp")
 }
 
@@ -575,58 +444,24 @@ func TestInvalidSDPAssertSubject(t *testing.T) {
 			}},
 		},
 	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Validate(td))
 	assert.Contains(t, rules, "assert_sdp_subject")
 }
 
-func TestMalformedSetupParamsJSON(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
-		Setup: &types.SetupConfig{
-			Run:    "test.provision",
-			Params: map[string]string{"_raw": "{invalid json"},
-		},
+func TestSetupParamsJSON(t *testing.T) {
+	withSetup := func(run, raw string) *types.TestDefinition {
+		return &types.TestDefinition{Participants: []types.Participant{dutPart},
+			Setup: &types.SetupConfig{Run: run, Params: map[string]string{"_raw": raw}}}
 	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
+	withTeardown := func(run, raw string) *types.TestDefinition {
+		return &types.TestDefinition{Participants: []types.Participant{dutPart},
+			Teardown: &types.SetupConfig{Run: run, Params: map[string]string{"_raw": raw}}}
 	}
-	assert.Contains(t, rules, "setup_params_json")
-}
-
-func TestValidSetupParamsJSON(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
-		Setup: &types.SetupConfig{
-			Run:    "test.provision",
-			Params: map[string]string{"_raw": `{"api_url": "https://example.com"}`},
-		},
-	}
-	errs := Validate(td)
-	for _, e := range errs {
-		assert.NotEqual(t, "setup_params_json", e.Rule)
-	}
-}
-
-func TestMalformedTeardownParamsJSON(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{{Name: "DUT", Type: types.ParticipantTypeDUT}},
-		Teardown: &types.SetupConfig{
-			Run:    "test.cleanup",
-			Params: map[string]string{"_raw": "not json at all"},
-		},
-	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
-	assert.Contains(t, rules, "teardown_params_json")
+	checkRules(t, []ruleCase{
+		{"malformed setup params", withSetup("test.provision", "{invalid json"), []string{"setup_params_json"}, nil},
+		{"valid setup params", withSetup("test.provision", `{"api_url": "https://example.com"}`), nil, []string{"setup_params_json"}},
+		{"malformed teardown params", withTeardown("test.cleanup", "not json at all"), []string{"teardown_params_json"}, nil},
+	})
 }
 
 func TestValidSDPAssertSubject(t *testing.T) {
@@ -650,281 +485,55 @@ func TestValidSDPAssertSubject(t *testing.T) {
 	}
 }
 
-func TestInvalidMediaProperty(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "DUT", Type: types.ParticipantTypeDUT},
-			{Name: "UAS"},
-		},
-		Steps: []types.Step{
-			{Type: types.StepTypeMedia, From: "DUT", To: "UAS", Media: &types.MediaConfig{
-				Assertions: []types.MediaAssertRule{
-					{Participant: "UAS", Properties: map[string]string{"codce": "PCMU"}},
-				},
-			}},
-		},
+func TestMediaAssertPropertyAndCheckNames(t *testing.T) {
+	uasRule := func(r types.MediaAssertRule) *types.TestDefinition {
+		r.Participant = "UAS"
+		return mediaStepTD("DUT", "UAS", r, dutPart, types.Participant{Name: "UAS"})
 	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
+	uacRule := func(check string) *types.TestDefinition {
+		return mediaStepTD("UAC", "DUT", types.MediaAssertRule{Participant: "UAC", Checks: []string{check}}, dutPart, types.Participant{Name: "UAC"})
 	}
-	assert.Contains(t, rules, "media_assert_property")
+	checkRules(t, []ruleCase{
+		{"unknown property", uasRule(types.MediaAssertRule{Properties: map[string]string{"codce": "PCMU"}}), []string{"media_assert_property"}, nil},
+		{"unknown check", uasRule(types.MediaAssertRule{Checks: []string{"ssrc_stabl"}}), []string{"media_assert_check"}, nil},
+		{"rtcp_mux_negotiated is a check", uacRule("rtcp_mux_negotiated"), nil, []string{"media_assert_check"}},
+		{"cn_generated is a check", uacRule("cn_generated"), nil, []string{"media_assert_check"}},
+		{"dtmf_telephone_event is a check", uasRule(types.MediaAssertRule{Checks: []string{"dtmf_telephone_event"}}), nil, []string{"media_assert_check"}},
+		{"valid properties and checks",
+			uasRule(types.MediaAssertRule{Properties: map[string]string{"codec": "PCMU", "srtp": "sdes"}, Checks: []string{"ssrc_stable", "bidirectional"}}),
+			nil, []string{"media_assert_property", "media_assert_check"}},
+	})
 }
 
-func TestInvalidMediaCheck(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "DUT", Type: types.ParticipantTypeDUT},
-			{Name: "UAS"},
-		},
-		Steps: []types.Step{
-			{Type: types.StepTypeMedia, From: "DUT", To: "UAS", Media: &types.MediaConfig{
-				Assertions: []types.MediaAssertRule{
-					{Participant: "UAS", Checks: []string{"ssrc_stabl"}},
-				},
-			}},
-		},
-	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
-	assert.Contains(t, rules, "media_assert_check")
-}
-
-func TestValidMediaCheck_RTCPMuxNegotiated(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "DUT", Type: types.ParticipantTypeDUT},
-			{Name: "UAC"},
-		},
-		Steps: []types.Step{
-			{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{
-				Assertions: []types.MediaAssertRule{
-					{Participant: "UAC", Checks: []string{"rtcp_mux_negotiated"}},
-				},
-			}},
-		},
-	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
-	assert.NotContains(t, rules, "media_assert_check",
-		"rtcp_mux_negotiated must be a recognized check name")
-}
-
-func TestValidMediaCheck_CNGenerated(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "DUT", Type: types.ParticipantTypeDUT},
-			{Name: "UAC"},
-		},
-		Steps: []types.Step{
-			{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{
-				Assertions: []types.MediaAssertRule{
-					{Participant: "UAC", Checks: []string{"cn_generated"}},
-				},
-			}},
-		},
-	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
-	assert.NotContains(t, rules, "media_assert_check",
-		"cn_generated must be a recognized check name")
-}
-
-func TestValidMediaCheck_DTMFTelephoneEvent(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "DUT", Type: types.ParticipantTypeDUT},
-			{Name: "UAS"},
-		},
-		Steps: []types.Step{
-			{Type: types.StepTypeMedia, From: "DUT", To: "UAS", Media: &types.MediaConfig{
-				Assertions: []types.MediaAssertRule{
-					{Participant: "UAS", Checks: []string{"dtmf_telephone_event"}},
-				},
-			}},
-		},
-	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
-	assert.NotContains(t, rules, "media_assert_check",
-		"dtmf_telephone_event must be a recognized check name")
-}
-
-func TestValidMediaPropertyAndCheck(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "DUT", Type: types.ParticipantTypeDUT},
-			{Name: "UAS"},
-		},
-		Steps: []types.Step{
-			{Type: types.StepTypeMedia, From: "DUT", To: "UAS", Media: &types.MediaConfig{
-				Assertions: []types.MediaAssertRule{
-					{Participant: "UAS", Properties: map[string]string{"codec": "PCMU", "srtp": "sdes"}, Checks: []string{"ssrc_stable", "bidirectional"}},
-				},
-			}},
-		},
-	}
-	errs := Validate(td)
-	for _, e := range errs {
-		assert.NotEqual(t, "media_assert_property", e.Rule, "valid media property should not error: %s", e.Message)
-		assert.NotEqual(t, "media_assert_check", e.Rule, "valid media check should not error: %s", e.Message)
-	}
-}
-
-func TestMediaAssertBothAmbiguous(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "DUT", Type: types.ParticipantTypeDUT},
-			{Name: "UAC"},
-			{Name: "UAS"},
-			{Name: "PROXY"},
-		},
-		Steps: []types.Step{
-			{Type: types.StepTypeMedia, From: "", To: "", Media: &types.MediaConfig{
-				Assertions: []types.MediaAssertRule{
-					{Participant: "both", Checks: []string{"bidirectional"}},
-				},
-			}},
-		},
-	}
-	errs := Validate(td)
-	var rules []string
-	for _, e := range errs {
-		rules = append(rules, e.Rule)
-	}
-	assert.Contains(t, rules, "media_assert_both_ambiguous")
-}
-
-func TestMediaAssertBothValidWhenNoteScoped(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "DUT", Type: types.ParticipantTypeDUT},
-			{Name: "UAC"},
-			{Name: "UAS"},
-			{Name: "PROXY"},
-		},
-		Steps: []types.Step{
-			// Note over UAC,UAS sets From=UAC, To=UAS — both is unambiguous
-			{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
-				Assertions: []types.MediaAssertRule{
-					{Participant: "both", Checks: []string{"bidirectional"}},
-				},
-			}},
-		},
-	}
-	errs := Validate(td)
-	for _, e := range errs {
-		assert.NotEqual(t, "media_assert_both_ambiguous", e.Rule, "Note-scoped both should not be ambiguous: %s", e.Message)
-	}
-}
-
-func TestMediaAssertBothValidWithTwoControlled(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "DUT", Type: types.ParticipantTypeDUT},
-			{Name: "UAC"},
-			{Name: "UAS"},
-		},
-		Steps: []types.Step{
-			{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
-				Assertions: []types.MediaAssertRule{
-					{Participant: "both", Checks: []string{"bidirectional"}},
-				},
-			}},
-		},
-	}
-	errs := Validate(td)
-	for _, e := range errs {
-		assert.NotEqual(t, "media_assert_both_ambiguous", e.Rule)
-	}
+func TestMediaAssertBothAmbiguity(t *testing.T) {
+	both := types.MediaAssertRule{Participant: "both", Checks: []string{"bidirectional"}}
+	const ambiguous = "media_assert_both_ambiguous"
+	checkRules(t, []ruleCase{
+		{"no scope among three controlled participants", mediaStepTD("", "", both, dutPart, types.Participant{Name: "UAC"}, types.Participant{Name: "UAS"}, types.Participant{Name: "PROXY"}), []string{ambiguous}, nil},
+		// Note over UAC,UAS sets From=UAC, To=UAS.
+		{"note-scoped", mediaStepTD("UAC", "UAS", both, dutPart, types.Participant{Name: "UAC"}, types.Participant{Name: "UAS"}, types.Participant{Name: "PROXY"}), nil, []string{ambiguous}},
+		{"two controlled", mediaStepTD("UAC", "UAS", both, dutPart, types.Participant{Name: "UAC"}, types.Participant{Name: "UAS"}), nil, []string{ambiguous}},
+	})
 }
 
 // --- TLS assertion validation ---
 
-func TestValidTLSAssertion(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP, Transport: "tls"},
-			{Name: "UAS", Type: types.ParticipantTypeDUT},
-		},
-		Steps: []types.Step{
-			{
+func TestTLSAssertionRules(t *testing.T) {
+	tlsRule := func(subject string, op types.AssertOp, value string) *types.TestDefinition {
+		return &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Type: types.ParticipantTypeSIP, Transport: "tls"}, {Name: "UAS", Type: types.ParticipantTypeDUT}},
+			Steps: []types.Step{{
 				From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
-				Assertions: []types.AssertRule{
-					{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertEquals, Value: "1.3"},
-				},
-			},
-		},
-	}
-	errs := Validate(td)
-	for _, e := range errs {
-		assert.NotEqual(t, "tls_unknown_subject", e.Rule)
-		assert.NotEqual(t, "assert_operator", e.Rule)
-	}
-}
-
-func TestTLSAssertionBadSubject(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP, Transport: "tls"},
-			{Name: "UAS", Type: types.ParticipantTypeDUT},
-		},
-		Steps: []types.Step{
-			{
-				From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
-				Assertions: []types.AssertRule{
-					{Domain: types.AssertTLS, Subject: "foobar", Operator: types.AssertEquals, Value: "x"},
-				},
-			},
-		},
-	}
-	errs := Validate(td)
-	found := false
-	for _, e := range errs {
-		if e.Rule == "tls_unknown_subject" {
-			found = true
+				Assertions: []types.AssertRule{{Domain: types.AssertTLS, Subject: subject, Operator: op, Value: value}},
+			}},
 		}
 	}
-	assert.True(t, found, "expected tls_unknown_subject error, got: %v", errs)
-}
-
-func TestTLSAssertionBadOperator(t *testing.T) {
-	td := &types.TestDefinition{
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP, Transport: "tls"},
-			{Name: "UAS", Type: types.ParticipantTypeDUT},
-		},
-		Steps: []types.Step{
-			{
-				From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
-				Assertions: []types.AssertRule{
-					// "version" does not support "contains"
-					{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertContains, Value: "1.3"},
-				},
-			},
-		},
-	}
-	errs := Validate(td)
-	found := false
-	for _, e := range errs {
-		if e.Rule == "assert_operator" {
-			found = true
-		}
-	}
-	assert.True(t, found, "expected assert_operator error, got: %v", errs)
+	checkRules(t, []ruleCase{
+		{"valid", tlsRule("version", types.AssertEquals, "1.3"), nil, []string{"tls_unknown_subject", "assert_operator"}},
+		{"unknown subject", tlsRule("foobar", types.AssertEquals, "x"), []string{"tls_unknown_subject"}, nil},
+		// "version" does not support "contains".
+		{"unsupported operator", tlsRule("version", types.AssertContains, "1.3"), []string{"assert_operator"}, nil},
+	})
 }
 
 func TestSDPModeDelayedWithGeneratedPart(t *testing.T) {
@@ -973,10 +582,7 @@ func TestSDPModeDelayedWithGeneratedPart(t *testing.T) {
 					StructuredBody: &types.BodyConfig{Parts: tc.parts},
 				}},
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			if tc.wantRule {
 				assert.Contains(t, rules, "sdp_mode_generated_part")
 			} else {
@@ -999,10 +605,7 @@ func TestSDPModeNoneOnACKOnly(t *testing.T) {
 					SDP: &types.SDPConfig{Mode: types.SDPModeNone},
 				}},
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			if tc.wantRule {
 				assert.Contains(t, rules, "sdp_mode_none_ack")
 			} else {
@@ -1020,10 +623,7 @@ func TestSDPModeNoneFromWebRTC(t *testing.T) {
 			SDP: &types.SDPConfig{Mode: types.SDPModeNone},
 		}},
 	}
-	var rules []string
-	for _, e := range Validate(td) {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Validate(td))
 	assert.Contains(t, rules, "sdp_mode_none_webrtc")
 }
 
@@ -1116,10 +716,7 @@ func TestAdvertiseAddrs(t *testing.T) {
 				Participants: []types.Participant{tt.p},
 				Steps:        []types.Step{{Index: 1, From: "UAC", To: "UAC", Method: "INVITE", Type: types.StepTypeSend}},
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			for _, want := range tt.wantRules {
 				assert.Contains(t, rules, want)
 			}
@@ -1168,10 +765,7 @@ func TestRetransmitAndCopiesRules(t *testing.T) {
 			if tc.bench {
 				td.Benchmark = &types.BenchmarkConfig{}
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			for _, r := range []string{"retransmit_step", "retransmit_transport", "assert_copies_step", "assert_copies_value", "assert_copies_benchmark"} {
 				if r == tc.wantRule {
 					assert.Contains(t, rules, r)
@@ -1211,10 +805,7 @@ func TestFromHost(t *testing.T) {
 					Headers: map[string]string{"From-Host": tt.host},
 				}},
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			if tt.wantRule {
 				assert.Contains(t, rules, "from_host")
 			} else {
@@ -1251,10 +842,7 @@ func TestAssertOperatorRule(t *testing.T) {
 				Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}},
 				Steps:        []types.Step{{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Assertions: []types.AssertRule{tc.rule}}},
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			if tc.want {
 				assert.Contains(t, rules, "assert_operator")
 			} else {
@@ -1292,10 +880,7 @@ func TestAssertRURIStep(t *testing.T) {
 		{types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Assertions: ruri}, true},
 	} {
 		td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: []types.Step{tc.step}}
-		var rules []string
-		for _, e := range Validate(td) {
-			rules = append(rules, e.Rule)
-		}
+		rules := ruleNames(Validate(td))
 		if tc.want {
 			assert.Contains(t, rules, "assert_ruri_step")
 		} else {
@@ -1368,13 +953,7 @@ func TestMediaNeedsPlaceholders(t *testing.T) {
 			}}},
 		}
 	}
-	rules := func(errs []Error) []string {
-		var out []string
-		for _, e := range errs {
-			out = append(out, e.Rule)
-		}
-		return out
-	}
+	rules := ruleNames
 	assert.Contains(t, rules(Validate(td("{mode}", false, "rtcp_mux"))), "rtcp_mux_check_participant", "an srtp placeholder does not exempt rtcp_mux")
 	assert.NotContains(t, rules(Validate(td("{mode}", false, "srtp_secure"))), "srtp_check_participant")
 	assert.Contains(t, rules(Participants(td("", false, "srtp_secure"))), "srtp_check_participant", "resolved to no SDES")
@@ -1414,10 +993,7 @@ func TestHeaderSubjectRules(t *testing.T) {
 	} {
 		step := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Assertions: []types.AssertRule{tc.rule}}
 		td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC", Transport: "tls"}, {Name: "UAS", Transport: "tls"}}, Steps: []types.Step{step}}
-		var rules []string
-		for _, e := range Validate(td) {
-			rules = append(rules, e.Rule)
-		}
+		rules := ruleNames(Validate(td))
 		if tc.want == "" {
 			assert.Empty(t, rules, "%+v", tc.rule)
 		} else {
@@ -1429,7 +1005,7 @@ func TestHeaderSubjectRules(t *testing.T) {
 // TestMediaChecksAreEvaluated: every media check validate accepts is one the
 // evaluator implements.
 func TestMediaChecksAreEvaluated(t *testing.T) {
-	for check := range validMediaChecks {
+	for _, check := range mediapkg.Checks() {
 		res := mediapkg.EvaluateCheck(check, mediapkg.Stats{})
 		if strings.Contains(res.Error, "unknown media check") {
 			cross := mediapkg.EvaluateCrossLegCheck(check, mediapkg.Stats{}, mediapkg.Stats{})
@@ -1450,10 +1026,7 @@ func TestRTPCodecValue(t *testing.T) {
 				Assertions: []types.MediaAssertRule{{Participant: "UAS", Properties: map[string]string{"rtp_codec": tc.codec}}},
 			}}},
 		}
-		var rules []string
-		for _, e := range Validate(td) {
-			rules = append(rules, e.Rule)
-		}
+		rules := ruleNames(Validate(td))
 		if tc.want {
 			assert.Contains(t, rules, "media_rtp_codec", tc.codec)
 		} else {
@@ -1502,10 +1075,7 @@ func TestRTCPMuxRules(t *testing.T) {
 			if tt.step.From != "" {
 				td.Steps = append(td.Steps, tt.step)
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			if tt.wantRule != "" {
 				assert.Contains(t, rules, tt.wantRule)
 			}
@@ -1519,10 +1089,7 @@ func TestRTCPMuxRules(t *testing.T) {
 		{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Media: "webrtc", RTCPMux: true},
 		{Name: "UAS", Bind: "127.0.0.1:15062"},
 	}}
-	var rules []string
-	for _, e := range Participants(td) {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Participants(td))
 	assert.Contains(t, rules, "rtcp_mux_webrtc", "a resolved media=webrtc is checked too")
 }
 
@@ -1554,10 +1121,7 @@ func TestRTCPMuxCheckUnscopedBoth(t *testing.T) {
 				},
 				Steps: tt.steps,
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			if tt.want {
 				assert.Contains(t, rules, "rtcp_mux_check_participant")
 			} else {
@@ -1581,7 +1145,7 @@ func TestReadsRTPAgreesWithEvaluators(t *testing.T) {
 	received.Clipping = true
 	received.PayloadRecv = map[uint8]int{0: 50}
 	received.DTMFEvents = []mediapkg.DTMFEvent{{Event: 1, EndOfEvent: true}}
-	for check := range validMediaChecks {
+	for _, check := range mediapkg.Checks() {
 		if mediapkg.IsCrossLegCheck(check) {
 			continue
 		}
@@ -1603,10 +1167,7 @@ func TestMediaVerifyEcho(t *testing.T) {
 				Direction: types.MediaDirectionSendRecv, Verify: tc.verify, EchoMode: tc.echo,
 			}}},
 		}
-		var rules []string
-		for _, e := range Validate(td) {
-			rules = append(rules, e.Rule)
-		}
+		rules := ruleNames(Validate(td))
 		assert.Equal(t, tc.want, slices.Contains(rules, "media_verify_echo"), "verify=%q echo=%v", tc.verify, tc.echo)
 	}
 }
@@ -1623,10 +1184,7 @@ func TestParticipantRTCP(t *testing.T) {
 		{types.Participant{Name: "UAS", RTCP: "off", RTCPMux: true}, true},
 		{types.Participant{Name: "UAS", RTCP: "off", Media: "webrtc"}, true},
 	} {
-		var rules []string
-		for _, e := range Validate(&types.TestDefinition{Participants: []types.Participant{tc.p}}) {
-			rules = append(rules, e.Rule)
-		}
+		rules := ruleNames(Validate(&types.TestDefinition{Participants: []types.Participant{tc.p}}))
 		if tc.want {
 			assert.Contains(t, rules, "participant_rtcp", "%+v", tc.p)
 		} else {
@@ -1643,11 +1201,7 @@ func TestOnsetAndPreviewRules(t *testing.T) {
 	}
 	parts := []types.Participant{{Name: "UAC"}, {Name: "UAS"}, {Name: "DUT", Type: types.ParticipantTypeDUT}}
 	rules := func(steps ...types.Step) []string {
-		var out []string
-		for _, e := range Validate(&types.TestDefinition{Participants: parts, Steps: steps}) {
-			out = append(out, e.Rule)
-		}
-		return out
+		return ruleNames(Validate(&types.TestDefinition{Participants: parts, Steps: steps}))
 	}
 	assert.NotContains(t, rules(media("100ms", "UAS")), "media_onset")
 	assert.Contains(t, rules(media("soon", "UAS")), "media_onset")
@@ -1685,10 +1239,7 @@ func TestCheckEvery(t *testing.T) {
 			Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}, {Name: "DUT", Type: types.ParticipantTypeDUT}},
 			Every:        []types.EveryAssertion{tc.e},
 		}
-		var rules []string
-		for _, e := range Validate(td) {
-			rules = append(rules, e.Rule)
-		}
+		rules := ruleNames(Validate(td))
 		if tc.want {
 			assert.Contains(t, rules, "assert_every", tc.name)
 		} else {
@@ -1734,20 +1285,14 @@ func TestRTPContinuousRules(t *testing.T) {
 		{"on media=webrtc", check("WEB"), false, true},
 		{"in a benchmark", check("UAC"), true, true},
 	}
-	var rules []string
-	for _, e := range Validate(&types.TestDefinition{Participants: parts, Steps: []types.Step{unscoped}}) {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Validate(&types.TestDefinition{Participants: parts, Steps: []types.Step{unscoped}}))
 	assert.Contains(t, rules, "media_rtp_continuous", "an unscoped property resolves to every controlled participant, the webrtc one too")
 	for _, tt := range tests {
 		td := &types.TestDefinition{Participants: parts, Steps: []types.Step{step(tt.ma)}}
 		if tt.bench {
 			td.Benchmark = &types.BenchmarkConfig{}
 		}
-		var rules []string
-		for _, e := range Validate(td) {
-			rules = append(rules, e.Rule)
-		}
+		rules := ruleNames(Validate(td))
 		if tt.want {
 			assert.Contains(t, rules, "media_rtp_continuous", tt.name)
 		} else {
@@ -1821,10 +1366,7 @@ func TestSSRCConstantRules(t *testing.T) {
 			if tt.bench {
 				td.Benchmark = &types.BenchmarkConfig{}
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			assert.Equal(t, tt.want, slices.Contains(rules, "media_ssrc_constant"), "rules: %v", rules)
 			assert.NotContains(t, rules, "media_assert_check")
 		})
@@ -1835,10 +1377,7 @@ func TestSSRCConstantRules(t *testing.T) {
 		{Type: types.StepTypeSend, From: "UAC", To: "DUT", Method: "INVITE", Dialog: "b"},
 		{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{{Participant: "UAC", Checks: []string{"ssrc_constant"}}}}},
 	}}
-	var rules []string
-	for _, e := range Validate(two) {
-		rules = append(rules, e.Rule)
-	}
+	rules := ruleNames(Validate(two))
 	assert.Contains(t, rules, "media_ssrc_constant")
 
 	// Steps before any @dialog run in "default": naming it later is one dialog.
@@ -1860,10 +1399,7 @@ func TestTrackedMediaAfterSetup(t *testing.T) {
 			Participants: []types.Participant{{Name: "UAC", Media: "webrtc"}, {Name: "DUT", Type: types.ParticipantTypeDUT}},
 			Steps:        []types.Step{{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{{Participant: "UAC", Checks: []string{check}}}}}},
 		}
-		var rules []string
-		for _, e := range Participants(td) {
-			rules = append(rules, e.Rule)
-		}
+		rules := ruleNames(Participants(td))
 		assert.Contains(t, rules, "media_"+check)
 	}
 }
@@ -1885,10 +1421,7 @@ func TestSessionRefreshRules(t *testing.T) {
 			if tt.bench {
 				td.Benchmark = &types.BenchmarkConfig{}
 			}
-			var rules []string
-			for _, e := range Validate(td) {
-				rules = append(rules, e.Rule)
-			}
+			rules := ruleNames(Validate(td))
 			assert.Equal(t, tt.want, slices.Contains(rules, "session_refresh"), "rules: %v", rules)
 		})
 	}

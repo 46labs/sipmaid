@@ -5,6 +5,7 @@ package parser
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,14 +62,14 @@ func extractMermaidBlock(input string) (string, error) {
 	// Skip to next line after ```mermaid.
 	nlIdx := strings.Index(input[contentStart:], "\n")
 	if nlIdx == -1 {
-		return "", fmt.Errorf("no content after mermaid fence")
+		return "", errors.New("no content after mermaid fence")
 	}
 	contentStart += nlIdx + 1
 
 	// Find the closing ```.
 	endIdx := strings.Index(input[contentStart:], fenceEnd)
 	if endIdx == -1 {
-		return "", fmt.Errorf("no closing ``` found")
+		return "", errors.New("no closing ``` found")
 	}
 
 	block := input[contentStart : contentStart+endIdx]
@@ -118,7 +119,7 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		}
 	}
 
-	for i := 0; i < len(lines); i++ {
+	for i := range lines {
 		line := strings.TrimSpace(lines[i])
 
 		// Skip empty lines, sequenceDiagram header, rect/end.
@@ -138,72 +139,13 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 				currentDialog = attr.value
 				continue
 			}
-			// CSeq override (post-message): attach to the most
-			// recent step. @cseq is a receive-side validation
-			// override only — it does not alter what the test
-			// sends, it only changes what the validator accepts.
-			if attr.key == "cseq" {
+			// A post-step annotation applies to the step above.
+			if apply, ok := postStepAttrs[attr.key]; ok {
 				if lastStepIndex < 0 {
-					td.Warnings = append(td.Warnings, fmt.Sprintf("@cseq %q before any step; ignored", attr.value))
+					td.Warnings = append(td.Warnings, beforeAnyStep(attr))
 					continue
 				}
-				applyCSeqOverride(&td.Steps[lastStepIndex], attr.value, &td.Warnings)
-				continue
-			}
-			// Branch label (post-message): scopes the step to one early
-			// dialog in an INVITE fork group. Post-step, not carry-forward.
-			if attr.key == "branch" {
-				if lastStepIndex < 0 {
-					td.Warnings = append(td.Warnings, fmt.Sprintf("@branch %q before any step; ignored", attr.value))
-					continue
-				}
-				td.Steps[lastStepIndex].Branch = strings.TrimSpace(attr.value)
-				continue
-			}
-			// Reliable provisional (cluster 2 M4 — post-step). Marks
-			// a 1xx response step as reliable per RFC 3262: the
-			// sender adds RSeq + Require:100rel; the receiver
-			// queues a PRACK confirmation (scripted explicitly).
-			if attr.key == "reliable" {
-				if lastStepIndex < 0 {
-					td.Warnings = append(td.Warnings, "@reliable before any step; ignored")
-					continue
-				}
-				step := &td.Steps[lastStepIndex]
-				if !step.IsProvisional() {
-					td.Warnings = append(td.Warnings, fmt.Sprintf("@reliable on step %d (status %d) is only meaningful on 1xx responses; ignored", step.Index, step.StatusCode))
-					continue
-				}
-				step.Reliable = flagOn(attr.value)
-				continue
-			}
-			// @retransmit [count=N] [delay=D] (post-step): exact copies of
-			// the request above, defaults one copy after 1ms.
-			if attr.key == "retransmit" {
-				if lastStepIndex < 0 {
-					td.Warnings = append(td.Warnings, "@retransmit before any step; ignored")
-					continue
-				}
-				count, delay, err := parseRetransmit(attr.value)
-				if err != nil {
-					td.Warnings = append(td.Warnings, fmt.Sprintf("@retransmit on step %d: %v; ignored", td.Steps[lastStepIndex].Index, err))
-					continue
-				}
-				td.Steps[lastStepIndex].Retransmit = count
-				td.Steps[lastStepIndex].RetransmitDelay = delay
-				continue
-			}
-			// Codex v2 MEDIUM 6: @allow_illegal opts a step out of the
-			// runtime's RFC-legality gates so negative scenarios can
-			// put an illegal message on the wire and assert the peer
-			// reject path. Affects outbound UPDATE pre-1xx (RFC 3311
-			// §5.1) and @reliable 1xx without peer 100rel (RFC 3262 §3).
-			if attr.key == "allow_illegal" {
-				if lastStepIndex < 0 {
-					td.Warnings = append(td.Warnings, "@allow_illegal before any step; ignored")
-					continue
-				}
-				td.Steps[lastStepIndex].AllowIllegal = flagOn(attr.value)
+				apply(&td.Steps[lastStepIndex], attr.value, &td.Warnings)
 				continue
 			}
 			pending = append(pending, attr)
@@ -306,14 +248,16 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 			step.Dialog = currentDialog
 		}
 		if hasMediaAttrs(pending) {
-			applyStepAttrs(&step, pending, &td.Warnings)
-			// Remove consumed media attrs from pending.
-			var remaining []attribute
+			// The media attrs are this step's; the rest stay pending.
+			var media, remaining []attribute
 			for _, a := range pending {
-				if a.key != "media" && !strings.HasPrefix(a.key, "media.") {
+				if a.key == "media" || strings.HasPrefix(a.key, "media.") {
+					media = append(media, a)
+				} else {
 					remaining = append(remaining, a)
 				}
 			}
+			applyStepAttrs(&step, media, &td.Warnings)
 			pending = remaining
 		}
 		if step.Media == nil {
@@ -339,21 +283,11 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 
 // parseAttribute extracts a "%% @key value" annotation.
 func parseAttribute(line string) (attribute, bool) {
-	if !strings.HasPrefix(line, "%%") {
+	rest, ok := strings.CutPrefix(line, "%%")
+	if !ok {
 		return attribute{}, false
 	}
-	rest := strings.TrimSpace(strings.TrimPrefix(line, "%%"))
-	if !strings.HasPrefix(rest, "@") {
-		return attribute{}, false
-	}
-	rest = rest[1:] // strip @
-	parts := strings.SplitN(rest, " ", 2)
-	key := parts[0]
-	value := ""
-	if len(parts) > 1 {
-		value = strings.TrimSpace(parts[1])
-	}
-	return attribute{key: key, value: value}, true
+	return splitAttr(rest)
 }
 
 // ---------- parseNoteAttribute ----------
@@ -363,23 +297,22 @@ func parseNoteAttribute(line string) (attribute, bool) {
 	if !isNote(line) {
 		return attribute{}, false
 	}
-	// Extract text after the colon.
-	colonIdx := strings.Index(line, ":")
-	if colonIdx == -1 {
+	_, after, ok := strings.Cut(line, ":")
+	if !ok {
 		return attribute{}, false
 	}
-	text := strings.TrimSpace(line[colonIdx+1:])
-	if !strings.HasPrefix(text, "@") {
+	return splitAttr(after)
+}
+
+// splitAttr reads "@key value" from text, the key running to the first
+// space; false without the @.
+func splitAttr(text string) (attribute, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(text), "@")
+	if !ok {
 		return attribute{}, false
 	}
-	text = text[1:] // strip @
-	parts := strings.SplitN(text, " ", 2)
-	key := parts[0]
-	value := ""
-	if len(parts) > 1 {
-		value = strings.TrimSpace(parts[1])
-	}
-	return attribute{key: key, value: value}, true
+	key, value, _ := strings.Cut(rest, " ")
+	return attribute{key: key, value: strings.TrimSpace(value)}, true
 }
 
 // ---------- isNote ----------
@@ -400,9 +333,9 @@ func parseParticipant(line string) (types.Participant, bool) {
 	rest := strings.TrimSpace(line[len("participant "):])
 
 	var p types.Participant
-	if idx := strings.Index(rest, " as "); idx != -1 {
-		p.Name = strings.TrimSpace(rest[:idx])
-		p.Alias = strings.TrimSpace(rest[idx+4:])
+	if before, after, ok := strings.Cut(rest, " as "); ok {
+		p.Name = strings.TrimSpace(before)
+		p.Alias = strings.TrimSpace(after)
 	} else {
 		p.Name = rest
 	}
@@ -433,8 +366,8 @@ func parseMessage(line string) (types.Step, bool) {
 		rest := line[idx+len(a.op):]
 
 		// Split on colon for "To: Label".
-		colonIdx := strings.Index(rest, ":")
-		if colonIdx == -1 {
+		before, after, ok := strings.Cut(rest, ":")
+		if !ok {
 			// No label — just from->to.
 			to := strings.TrimSpace(rest)
 			return types.Step{
@@ -445,8 +378,8 @@ func parseMessage(line string) (types.Step, bool) {
 			}, true
 		}
 
-		to := strings.TrimSpace(rest[:colonIdx])
-		label := strings.TrimSpace(rest[colonIdx+1:])
+		to := strings.TrimSpace(before)
+		label := strings.TrimSpace(after)
 
 		step := types.Step{
 			From:   from,
@@ -472,132 +405,167 @@ func parseMessage(line string) (types.Step, bool) {
 
 // ---------- applyConfigAttrs ----------
 
-// applyConfigAttrs applies test-level attributes to the TestDefinition.
+// configAttrs sets a test-level %% annotation on the definition.
+var configAttrs = map[string]func(td *types.TestDefinition, value string){
+	"name":        func(td *types.TestDefinition, v string) { td.Name = v },
+	"description": func(td *types.TestDefinition, v string) { td.Description = v },
+	"tags":        func(td *types.TestDefinition, v string) { td.Tags = append(td.Tags, ParseTags(v)...) },
+	"timeout": func(td *types.TestDefinition, v string) {
+		if d, err := time.ParseDuration(v); err == nil {
+			td.Timeout = d
+		}
+	},
+	"media.codec": func(td *types.TestDefinition, v string) {
+		ensureMediaDefaults(td)
+		td.MediaDefaults.Codec = v
+	},
+	"media.send_cn": func(td *types.TestDefinition, v string) {
+		ensureMediaDefaults(td)
+		if on, ok := lenientBool(v); ok {
+			td.MediaDefaults.SendCN = on
+		} else {
+			td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @media.send_cn value %q; expected true|false|on|off|yes|no|1|0", v))
+		}
+	},
+	"srtp.rekey": func(td *types.TestDefinition, v string) {
+		ensureMediaDefaults(td)
+		if on, ok := lenientBool(v); ok {
+			td.MediaDefaults.SRTPRekey = on
+		} else {
+			td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @srtp.rekey value %q; expected true|false|on|off|yes|no|1|0", v))
+		}
+	},
+	"media.sample": func(td *types.TestDefinition, v string) {
+		ensureBenchmark(td)
+		td.Benchmark.MediaSamplePct = atof(v)
+	},
+	"setup.run": func(td *types.TestDefinition, v string) {
+		ensureSetup(td)
+		td.Setup.Run = v
+	},
+	// The raw JSON string is kept as a single param entry.
+	"setup.params": func(td *types.TestDefinition, v string) {
+		ensureSetup(td)
+		if td.Setup.Params == nil {
+			td.Setup.Params = make(map[string]string)
+		}
+		td.Setup.Params["_raw"] = v
+	},
+	"teardown.run": func(td *types.TestDefinition, v string) {
+		ensureTeardown(td)
+		td.Teardown.Run = v
+	},
+	"teardown.params": func(td *types.TestDefinition, v string) {
+		ensureTeardown(td)
+		if td.Teardown.Params == nil {
+			td.Teardown.Params = make(map[string]string)
+		}
+		td.Teardown.Params["_raw"] = v
+	},
+	"cps": func(td *types.TestDefinition, v string) {
+		ensureBenchmark(td)
+		td.Benchmark.CPS = atoi(v)
+	},
+	"concurrency": func(td *types.TestDefinition, v string) {
+		ensureBenchmark(td)
+		td.Benchmark.Concurrency = atoi(v)
+	},
+	"calls": func(td *types.TestDefinition, v string) {
+		ensureBenchmark(td)
+		td.Benchmark.Calls = atoi(v)
+	},
+	"duration": func(td *types.TestDefinition, v string) {
+		ensureBenchmark(td)
+		if d, err := time.ParseDuration(v); err == nil {
+			td.Benchmark.Duration = d
+		}
+	},
+	"pass.threshold": func(td *types.TestDefinition, v string) {
+		ensureBenchmark(td)
+		td.Benchmark.PassThreshold = atof(v)
+	},
+	// Every @tier is kept, malformed ones too: validation rejects a tier
+	// missing cps/duration rather than running fewer tiers than written.
+	"tier": func(td *types.TestDefinition, v string) {
+		ensureBenchmark(td)
+		td.Benchmark.Tiers = append(td.Benchmark.Tiers, parseTier(v))
+	},
+	"from": func(td *types.TestDefinition, v string) { td.From = parseGenerateConfig(v) },
+	"to":   func(td *types.TestDefinition, v string) { td.To = parseGenerateConfig(v) },
+	"session.refresh": func(td *types.TestDefinition, v string) {
+		td.SessionRefresh = strings.ToLower(strings.TrimSpace(v))
+	},
+	// `%% @capture none` disables per-test pcap recording. Any other value
+	// is reserved (e.g. `@capture sip-only`) and warned about.
+	"capture": func(td *types.TestDefinition, v string) {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "none", "off", "false":
+			td.CaptureDisabled = true
+		case "", "on", "true", "all":
+			td.CaptureDisabled = false
+		default:
+			td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @capture value %q; expected none|off|false|on|true|all", v))
+		}
+	},
+}
+
+// applyConfigAttrs applies test-level annotations; `participant.NAME` ones
+// go to applyParticipantAttr. An unknown key, or a step annotation with no
+// step below it, is warned about and ignored.
 func applyConfigAttrs(td *types.TestDefinition, attrs []attribute) {
 	for _, a := range attrs {
-		switch a.key {
-		case "name":
-			td.Name = a.value
-		case "description":
-			td.Description = a.value
-		case "tags":
-			parts := strings.Split(a.value, ",")
-			for _, p := range parts {
-				tag := strings.TrimSpace(p)
-				if tag != "" {
-					td.Tags = append(td.Tags, tag)
-				}
-			}
-		case "timeout":
-			if d, err := time.ParseDuration(a.value); err == nil {
-				td.Timeout = d
-			}
-		case "media.codec":
-			ensureMediaDefaults(td)
-			td.MediaDefaults.Codec = a.value
-		case "media.sample_rate":
-			ensureMediaDefaults(td)
-			td.MediaDefaults.SampleRate = atoi(a.value)
-		case "media.send_cn":
-			ensureMediaDefaults(td)
-			v := strings.ToLower(strings.TrimSpace(a.value))
-			switch v {
-			case "true", "1", "on", "yes":
-				td.MediaDefaults.SendCN = true
-			case "false", "0", "off", "no", "":
-				td.MediaDefaults.SendCN = false
-			default:
-				td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @media.send_cn value %q; expected true|false|on|off|yes|no|1|0", a.value))
-			}
-		case "srtp.rekey":
-			ensureMediaDefaults(td)
-			switch strings.ToLower(strings.TrimSpace(a.value)) {
-			case "true", "1", "on", "yes":
-				td.MediaDefaults.SRTPRekey = true
-			case "false", "0", "off", "no", "":
-				td.MediaDefaults.SRTPRekey = false
-			default:
-				td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @srtp.rekey value %q; expected true|false|on|off|yes|no|1|0", a.value))
-			}
-		case "media.sample":
-			ensureBenchmark(td)
-			td.Benchmark.MediaSamplePct = atof(a.value)
-		case "setup.run":
-			ensureSetup(td)
-			td.Setup.Run = a.value
-		case "setup.params":
-			ensureSetup(td)
-			if td.Setup.Params == nil {
-				td.Setup.Params = make(map[string]string)
-			}
-			// Store the raw JSON string as a single param entry.
-			td.Setup.Params["_raw"] = a.value
-		case "teardown.run":
-			ensureTeardown(td)
-			td.Teardown.Run = a.value
-		case "teardown.params":
-			ensureTeardown(td)
-			if td.Teardown.Params == nil {
-				td.Teardown.Params = make(map[string]string)
-			}
-			td.Teardown.Params["_raw"] = a.value
-		case "cps":
-			ensureBenchmark(td)
-			td.Benchmark.CPS = atoi(a.value)
-		case "concurrency":
-			ensureBenchmark(td)
-			td.Benchmark.Concurrency = atoi(a.value)
-		case "calls":
-			ensureBenchmark(td)
-			td.Benchmark.Calls = atoi(a.value)
-		case "duration":
-			ensureBenchmark(td)
-			if d, err := time.ParseDuration(a.value); err == nil {
-				td.Benchmark.Duration = d
-			}
-		case "ramp":
-			ensureBenchmark(td)
-			td.Benchmark.RampUp = parseRamp(a.value)
-		case "call.duration":
-			ensureBenchmark(td)
-			td.Benchmark.CallDuration = parseDurationRange(a.value)
-		case "pass.threshold":
-			ensureBenchmark(td)
-			td.Benchmark.PassThreshold = atof(a.value)
-		case "tier":
-			ensureBenchmark(td)
-			// Append every @tier, even malformed ones — validation rejects a
-			// tier missing cps/duration rather than silently dropping the line
-			// (which would run fewer tiers than the author wrote).
-			td.Benchmark.Tiers = append(td.Benchmark.Tiers, parseTier(a.value))
-		case "from":
-			td.From = parseGenerateConfig(a.value)
-		case "to":
-			td.To = parseGenerateConfig(a.value)
-		case "session.refresh":
-			td.SessionRefresh = strings.ToLower(strings.TrimSpace(a.value))
-		case "capture":
-			// `%% @capture none` disables per-test pcap recording.
-			// Any other non-empty value is reserved for future
-			// granularity (e.g. `@capture sip-only`) and currently
-			// warned about so authors don't silently misconfigure.
-			v := strings.ToLower(strings.TrimSpace(a.value))
-			switch v {
-			case "none", "off", "false":
-				td.CaptureDisabled = true
-			case "", "on", "true", "all":
-				td.CaptureDisabled = false
-			default:
-				td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @capture value %q; expected none|off|false|on|true|all", a.value))
-			}
-		default:
-			// Check for participant config: participant.NAME key=value...
-			if strings.HasPrefix(a.key, "participant.") {
-				name := strings.TrimPrefix(a.key, "participant.")
-				applyParticipantAttr(td, name, a.value)
-			}
+		if set, ok := configAttrs[a.key]; ok {
+			set(td, a.value)
+		} else if name, ok := strings.CutPrefix(a.key, "participant."); ok {
+			applyParticipantAttr(td, name, a.value)
+		} else if _, step := stepAttrs[a.key]; step {
+			td.Warnings = append(td.Warnings, fmt.Sprintf("@%s is a step annotation with no step below it; ignored", a.key))
+		} else if _, post := postStepAttrs[a.key]; post || a.key == "dialog" {
+			td.Warnings = append(td.Warnings, fmt.Sprintf("@%s works as a %%%% line, not in a Note; ignored", a.key))
+		} else {
+			td.Warnings = append(td.Warnings, fmt.Sprintf("unknown annotation @%s; ignored", a.key))
 		}
 	}
+}
+
+// participantAttrs sets one key of a `participant.NAME key=value` annotation.
+var participantAttrs = map[string]func(p *types.Participant, v string){
+	"bind":            func(p *types.Participant, v string) { p.Bind = v },
+	"advertise_sip":   func(p *types.Participant, v string) { p.AdvertiseSIP = v },
+	"advertise_media": func(p *types.Participant, v string) { p.AdvertiseMedia = v },
+	"transport":       func(p *types.Participant, v string) { p.Transport = v },
+	"type": func(p *types.Participant, v string) {
+		switch strings.ToLower(v) {
+		case "dut", "passthrough":
+			p.Type = types.ParticipantTypeDUT
+		default:
+			p.Type = types.ParticipantTypeSIP
+		}
+	},
+	"target":             func(p *types.Participant, v string) { p.Target = v },
+	"tls_insecure":       func(p *types.Participant, v string) { p.TLSInsecure = strings.ToLower(v) == "true" },
+	"tls_server_name":    func(p *types.Participant, v string) { p.TLSServerName = v },
+	"origin":             func(p *types.Participant, v string) { p.Origin = v },
+	"domain":             func(p *types.Participant, v string) { p.Domain = v },
+	"auth_user":          func(p *types.Participant, v string) { p.AuthUser = v },
+	"auth_pass":          func(p *types.Participant, v string) { p.AuthPass = v },
+	"media":              func(p *types.Participant, v string) { p.Media = v },
+	"video":              func(p *types.Participant, v string) { p.Video = v },
+	"codec":              func(p *types.Participant, v string) { p.Codec = v },
+	"srtp":               func(p *types.Participant, v string) { p.SRTP = v },
+	"srtp_crypto":        func(p *types.Participant, v string) { p.SRTPCrypto = v },
+	"stir_cert":          func(p *types.Participant, v string) { p.STIRCertFile = v },
+	"stir_key":           func(p *types.Participant, v string) { p.STIRKeyFile = v },
+	"stir_cert_url":      func(p *types.Participant, v string) { p.STIRCertURL = v },
+	"stir_attest":        func(p *types.Participant, v string) { p.STIRAttest = strings.ToUpper(v) },
+	"stir_trust_anchors": func(p *types.Participant, v string) { p.STIRTrustAnchorsFile = v },
+	"rtcp_mux":           func(p *types.Participant, v string) { p.RTCPMux = strictBool(v) },
+	"cn":                 func(p *types.Participant, v string) { p.CN = strictBool(v) },
+	"rtcp":               func(p *types.Participant, v string) { p.RTCP = v }, // a setup placeholder keeps its case
+	// The per-participant 100rel opt-in (RFC 3262): "100rel" goes into
+	// Supported on the outbound INVITE and 200.
+	"reliable100rel":  func(p *types.Participant, v string) { p.Reliable100rel = strictBool(v) },
+	"reliable_100rel": func(p *types.Participant, v string) { p.Reliable100rel = strictBool(v) },
 }
 
 // applyParticipantAttr applies "bind=0.0.0.0:5060 transport=udp" key=value
@@ -616,259 +584,213 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 		p = &td.Participants[len(td.Participants)-1]
 	}
 
-	kvs := splitKV(value)
-	for _, kv := range kvs {
-		k, v := kv[0], kv[1]
-		switch k {
-		case "bind":
-			p.Bind = v
-		case "advertise_sip":
-			p.AdvertiseSIP = v
-		case "advertise_media":
-			p.AdvertiseMedia = v
-		case "transport":
-			p.Transport = v
-		case "type":
-			switch strings.ToLower(v) {
-			case "dut", "passthrough":
-				p.Type = types.ParticipantTypeDUT
-			default:
-				p.Type = types.ParticipantTypeSIP
-			}
-		case "target":
-			p.Target = v
-		case "tls_insecure":
-			p.TLSInsecure = strings.ToLower(v) == "true"
-		case "tls_server_name":
-			p.TLSServerName = v
-		case "origin":
-			p.Origin = v
-		case "domain":
-			p.Domain = v
-		case "auth_user":
-			p.AuthUser = v
-		case "auth_pass":
-			p.AuthPass = v
-		case "media":
-			p.Media = v
-		case "video":
-			p.Video = v
-		case "codec":
-			p.Codec = v
-		case "srtp":
-			p.SRTP = v
-		case "srtp_crypto":
-			p.SRTPCrypto = v
-		case "stir_cert":
-			p.STIRCertFile = v
-		case "stir_key":
-			p.STIRKeyFile = v
-		case "stir_cert_url":
-			p.STIRCertURL = v
-		case "stir_attest":
-			p.STIRAttest = strings.ToUpper(v)
-		case "stir_trust_anchors":
-			p.STIRTrustAnchorsFile = v
-		case "rtcp_mux":
-			p.RTCPMux = strings.EqualFold(v, "true") || v == "1"
-		case "cn":
-			p.CN = strings.EqualFold(v, "true") || v == "1"
-		case "rtcp":
-			p.RTCP = v // a setup placeholder keeps its case
-		case "reliable100rel", "reliable_100rel":
-			// Cluster 2 M4: per-participant 100rel opt-in. Renders
-			// "100rel" into Supported header on outbound INVITE/200
-			// (RFC 3262). Acceptable values: "true"/"false" or "1"/"0".
-			// Codex v1 MEDIUM 6: track explicit-set so CarrierProfile
-			// teams/zoom force-true does NOT override an explicit
-			// false.
-			p.Reliable100rel = strings.ToLower(v) == "true" || v == "1"
-			p.Reliable100relSet = true
-		case "carrier_profile", "profile":
-			// Cluster 2 M5: carrier-empirical defaults. Resolved at
-			// Diago.Start via Participant.ApplyCarrierProfile.
-			p.CarrierProfile = strings.ToLower(v)
+	for _, kv := range splitKV(value) {
+		if set, ok := participantAttrs[kv[0]]; ok {
+			set(p, kv[1])
+		} else {
+			td.Warnings = append(td.Warnings, fmt.Sprintf("unknown attribute %s= on participant %s; ignored", kv[0], name))
 		}
 	}
 }
 
-// applyCSeqOverride handles the `@cseq <method>` / `@cseq skip`
-// annotation. Trims whitespace, normalizes "skip" case-insensitively,
-// warns on malformed input (bare/whitespace value), warns on a
-// duplicate annotation (last-write-wins), and warns when applied to
-// a request step (sender-side override is not supported in this
-// release).
-func applyCSeqOverride(step *types.Step, raw string, warnings *[]string) {
-	v := strings.TrimSpace(raw)
-	if v == "" {
-		*warnings = append(*warnings, "@cseq with no value; ignored")
-		return
+// postStepAttrs are the %% annotations that apply to the step above them:
+// each needs a step above (warned and ignored otherwise) and sets a field.
+// @branch scopes the step to one early dialog of an INVITE fork group;
+// @reliable marks a 1xx reliable
+// (RFC 3262: RSeq and Require:100rel out, a scripted PRACK in); @retransmit
+// repeats the request above, one copy after 1ms by default; @allow_illegal
+// opts the step out of the RFC-legality gates for negative tests (an UPDATE
+// before the first 1xx, RFC 3311 §5.1; a reliable 1xx without peer 100rel,
+// RFC 3262 §3).
+var postStepAttrs = map[string]func(step *types.Step, value string, warnings *[]string){
+	"branch": func(step *types.Step, value string, _ *[]string) {
+		step.Branch = strings.TrimSpace(value)
+	},
+	"reliable": func(step *types.Step, value string, warnings *[]string) {
+		if !step.IsProvisional() {
+			*warnings = append(*warnings, fmt.Sprintf("@reliable on step %d (status %d) is only meaningful on 1xx responses; ignored", step.Index, step.StatusCode))
+			return
+		}
+		step.Reliable = flagOn(value)
+	},
+	"retransmit": func(step *types.Step, value string, warnings *[]string) {
+		count, delay, err := parseRetransmit(value)
+		if err != nil {
+			*warnings = append(*warnings, fmt.Sprintf("@retransmit on step %d: %v; ignored", step.Index, err))
+			return
+		}
+		step.Retransmit, step.RetransmitDelay = count, delay
+	},
+	"allow_illegal": func(step *types.Step, value string, _ *[]string) {
+		step.AllowIllegal = flagOn(value)
+	},
+}
+
+// beforeAnyStep is the warning for a post-step annotation with no step above.
+func beforeAnyStep(attr attribute) string {
+	if attr.value == "" {
+		return fmt.Sprintf("@%s before any step; ignored", attr.key)
 	}
-	if strings.EqualFold(v, "skip") {
-		v = "skip"
-	}
-	if step.CSeqOverride != "" {
-		*warnings = append(*warnings, fmt.Sprintf("duplicate @cseq annotation on step %d; using the last value %q", step.Index, v))
-	}
-	step.CSeqOverride = v
-	if step.Type == types.StepTypeSend {
-		// CSeq validation only runs on response steps. An @cseq
-		// annotation on an outbound request step is recorded for
-		// forward compatibility but has no v1 effect — warn so the
-		// scenario author knows their intent is not honored.
-		*warnings = append(*warnings, fmt.Sprintf("@cseq %q on request step %d: CSeq validation only runs on response steps; this override has no effect in this release", v, step.Index))
-	}
+	return fmt.Sprintf("@%s %q before any step; ignored", attr.key, attr.value)
 }
 
 // ---------- applyStepAttrs ----------
 
-// applyStepAttrs applies per-step attributes to a step. Unrecognized
-// values append to warnings rather than failing the parse.
+// stepAttrs sets a per-step annotation. An unrecognized value appends to
+// warnings rather than failing the parse; a malformed one is dropped.
+var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]string){
+	"timeout": func(step *types.Step, v string, _ *[]string) {
+		if d, err := time.ParseDuration(v); err == nil {
+			step.Timeout = d
+		}
+	},
+	// "Name: value"
+	"header": func(step *types.Step, v string, _ *[]string) {
+		if step.Headers == nil {
+			step.Headers = make(map[string]string)
+		}
+		if name, val, ok := strings.Cut(v, ":"); ok {
+			step.Headers[strings.TrimSpace(name)] = strings.TrimSpace(val)
+		}
+	},
+	// `@body VALUE` is the structured body's content.
+	"body": func(step *types.Step, v string, _ *[]string) {
+		ensureStructuredBody(step)
+		step.StructuredBody.Content = v
+	},
+	"body.type": func(step *types.Step, v string, _ *[]string) {
+		ensureStructuredBody(step)
+		step.StructuredBody.ContentType = v
+	},
+	"body.content": func(step *types.Step, v string, _ *[]string) {
+		ensureStructuredBody(step)
+		step.StructuredBody.Content = v
+	},
+	"body.file": func(step *types.Step, v string, _ *[]string) {
+		ensureStructuredBody(step)
+		step.StructuredBody.File = v
+	},
+	"body.part": func(step *types.Step, v string, _ *[]string) {
+		part, ok := parseBodyPart(v)
+		if !ok {
+			return
+		}
+		ensureStructuredBody(step)
+		step.StructuredBody.Parts = append(step.StructuredBody.Parts, part)
+	},
+	// A NOTIFY message/sipfrag body (RFC 3420 §2, RFC 5589 §7) from a SIP
+	// status line such as "200 OK"; an invalid line is dropped.
+	"body.sipfrag": func(step *types.Step, v string, _ *[]string) {
+		line, valid := parseSipfragStatusLine(v)
+		if !valid {
+			return
+		}
+		ensureStructuredBody(step)
+		step.StructuredBody.ContentType = "message/sipfrag;version=2.0"
+		step.StructuredBody.Content = "SIP/2.0 " + line
+	},
+	"sdp.direction": func(step *types.Step, v string, _ *[]string) {
+		ensureSDP(step)
+		step.SDP.Direction = v
+	},
+	"sdp.codec": func(step *types.Step, v string, _ *[]string) {
+		ensureSDP(step)
+		for p := range strings.SplitSeq(v, ",") {
+			if c := strings.TrimSpace(p); c != "" {
+				step.SDP.Codecs = append(step.SDP.Codecs, c)
+			}
+		}
+	},
+	"sdp.mode": func(step *types.Step, v string, warnings *[]string) {
+		mode := strings.ToLower(strings.TrimSpace(v))
+		switch mode {
+		case types.SDPModeEarly, types.SDPModeDelayed, types.SDPModeNone:
+			ensureSDP(step)
+			step.SDP.Mode = mode
+		default:
+			if warnings != nil {
+				*warnings = append(*warnings, fmt.Sprintf("unrecognized @sdp.mode value %q; expected early|delayed|none", v))
+			}
+		}
+	},
+	"sdp.preview": func(step *types.Step, v string, _ *[]string) {
+		ensureSDP(step)
+		step.SDP.Preview = flagOn(v)
+	},
+	"sdp.crypto": func(step *types.Step, v string, _ *[]string) {
+		ensureSDP(step)
+		step.SDP.Crypto = v
+	},
+	"sdp.rtcp-mux": func(step *types.Step, v string, _ *[]string) {
+		ensureSDP(step)
+		b := strings.ToLower(strings.TrimSpace(v)) != "false"
+		step.SDP.RTCPMux = &b
+	},
+	"media": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		parseMediaShorthand(step.Media, v)
+	},
+	// Two forms: `@media.play <file>` plays from step.From; `@media.play
+	// <participant>=<file>` names the side, and twice gives bidirectional
+	// media. Both can coexist on one step. The `=` separator avoids
+	// ambiguity with filenames containing spaces.
+	"media.play": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		if who, file, ok := strings.Cut(v, "="); ok && who != "" {
+			if step.Media.PlayFiles == nil {
+				step.Media.PlayFiles = make(map[string]string)
+			}
+			step.Media.PlayFiles[strings.TrimSpace(who)] = strings.TrimSpace(file)
+		} else {
+			step.Media.PlayFile = v
+		}
+	},
+	// `@media.dtmf <participant>=<digits>`, sent after that side's playback;
+	// a value without "=" names no participant and is dropped.
+	"media.dtmf": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		if who, digits, ok := strings.Cut(v, "="); ok && who != "" {
+			if step.Media.DTMF == nil {
+				step.Media.DTMF = make(map[string]string)
+			}
+			step.Media.DTMF[strings.TrimSpace(who)] = strings.TrimSpace(digits)
+		}
+	},
+	"media.verify": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		step.Media.Verify = types.MediaVerify(v)
+	},
+	"media.echoMode": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		enabled := false
+		if res, err := strconv.ParseBool(v); err == nil {
+			enabled = res
+		}
+		step.Media.EchoMode = enabled
+	},
+	"media.playCount": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		if c, err := strconv.ParseUint(v, 10, 64); err == nil {
+			step.Media.PlayCount = c
+		}
+	},
+}
+
+// applyStepAttrs applies per-step attributes to a step. An unknown key, or
+// a test-level annotation placed after the participants, is warned about
+// and ignored.
 func applyStepAttrs(step *types.Step, attrs []attribute, warnings *[]string) {
 	for _, a := range attrs {
-		switch a.key {
-		case "timeout":
-			if d, err := time.ParseDuration(a.value); err == nil {
-				step.Timeout = d
-			}
-		case "header":
-			if step.Headers == nil {
-				step.Headers = make(map[string]string)
-			}
-			// Header value format: "Name: value"
-			colonIdx := strings.Index(a.value, ":")
-			if colonIdx != -1 {
-				hName := strings.TrimSpace(a.value[:colonIdx])
-				hVal := strings.TrimSpace(a.value[colonIdx+1:])
-				step.Headers[hName] = hVal
-			}
-		case "body":
-			step.Body = a.value
-		case "body_type":
-			step.BodyType = a.value
-		case "body.type":
-			ensureStructuredBody(step)
-			step.StructuredBody.ContentType = a.value
-		case "body.content":
-			ensureStructuredBody(step)
-			step.StructuredBody.Content = a.value
-		case "body.file":
-			ensureStructuredBody(step)
-			step.StructuredBody.File = a.value
-		case "body.part":
-			part, ok := parseBodyPart(a.value)
-			if !ok {
-				continue
-			}
-			ensureStructuredBody(step)
-			step.StructuredBody.Parts = append(step.StructuredBody.Parts, part)
-		case "body.sipfrag":
-			// Cluster 3 M4: NOTIFY message/sipfrag body builder per
-			// RFC 3420 §2 + RFC 5589 §7. Annotation value is the
-			// SIP status line (e.g. "100 Trying", "200 OK"). Parser
-			// validates "\d{3} .+" and emits ContentType
-			// message/sipfrag;version=2.0 + body "SIP/2.0 <line>".
-			// Invalid lines are silently dropped here (matches
-			// neighboring cases); the runner-side will emit no body
-			// rather than the wrong one.
-			line, valid := parseSipfragStatusLine(a.value)
-			if !valid {
-				continue
-			}
-			ensureStructuredBody(step)
-			step.StructuredBody.ContentType = "message/sipfrag;version=2.0"
-			step.StructuredBody.Content = "SIP/2.0 " + line
-		case "sdp.direction":
-			ensureSDP(step)
-			step.SDP.Direction = a.value
-		case "sdp.codec":
-			ensureSDP(step)
-			parts := strings.Split(a.value, ",")
-			for _, p := range parts {
-				c := strings.TrimSpace(p)
-				if c != "" {
-					step.SDP.Codecs = append(step.SDP.Codecs, c)
-				}
-			}
-		case "sdp.mode":
-			mode := strings.ToLower(strings.TrimSpace(a.value))
-			switch mode {
-			case types.SDPModeEarly, types.SDPModeDelayed, types.SDPModeNone:
-				ensureSDP(step)
-				step.SDP.Mode = mode
-			default:
-				if warnings != nil {
-					*warnings = append(*warnings, fmt.Sprintf("unrecognized @sdp.mode value %q; expected early|delayed|none", a.value))
-				}
-			}
-		case "sdp.preview":
-			ensureSDP(step)
-			step.SDP.Preview = flagOn(a.value)
-		case "sdp.crypto":
-			ensureSDP(step)
-			step.SDP.Crypto = a.value
-		case "sdp.rtcp-mux":
-			ensureSDP(step)
-			val := strings.ToLower(strings.TrimSpace(a.value))
-			b := val != "false"
-			step.SDP.RTCPMux = &b
-		case "media":
-			ensureMedia(step)
-			parseMediaShorthand(step.Media, a.value)
-		case "media.play":
-			ensureMedia(step)
-			// Two accepted forms:
-			//   @media.play <file>                  — legacy single file, plays from step.From
-			//   @media.play <participant>=<file>    — explicit participant
-			// The latter enables bidirectional media when used twice (one
-			// per side). Both forms can coexist on the same step. The `=`
-			// separator avoids ambiguity with filenames containing spaces.
-			if i := strings.Index(a.value, "="); i > 0 {
-				if step.Media.PlayFiles == nil {
-					step.Media.PlayFiles = make(map[string]string)
-				}
-				step.Media.PlayFiles[strings.TrimSpace(a.value[:i])] = strings.TrimSpace(a.value[i+1:])
-			} else {
-				step.Media.PlayFile = a.value
-			}
-		case "media.dtmf":
-			// @media.dtmf <participant>=<digits>: sent after that side's playback.
-			ensureMedia(step)
-			if i := strings.Index(a.value, "="); i > 0 {
-				if step.Media.DTMF == nil {
-					step.Media.DTMF = make(map[string]string)
-				}
-				step.Media.DTMF[strings.TrimSpace(a.value[:i])] = strings.TrimSpace(a.value[i+1:])
-			}
-			// A value without "=" names no participant and is dropped, like
-			// any other malformed attribute.
-		case "media.verify":
-			ensureMedia(step)
-			step.Media.Verify = types.MediaVerify(a.value)
-		case "media.echoMode":
-			ensureMedia(step)
-			enabled := false
-			if res, err := strconv.ParseBool(a.value); err == nil {
-				enabled = res
-			}
-			step.Media.EchoMode = enabled
-		case "media.threshold":
-			ensureMedia(step)
-			step.Media.Threshold = atof(a.value)
-		case "media.direction":
-			ensureMedia(step)
-			step.Media.Direction = types.MediaDirection(a.value)
-		case "media.duration":
-			ensureMedia(step)
-			if d, err := time.ParseDuration(a.value); err == nil {
-				step.Media.Duration = d
-			}
-		case "media.playCount":
-			c, err := strconv.ParseUint(a.value, 10, 64)
-
-			if err == nil {
-				step.Media.PlayCount = c
-			}
+		if set, ok := stepAttrs[a.key]; ok {
+			set(step, a.value, warnings)
+		} else if warnings == nil {
+			continue
+		} else if _, cfg := configAttrs[a.key]; cfg || strings.HasPrefix(a.key, "participant.") {
+			*warnings = append(*warnings, fmt.Sprintf("@%s is a test-level annotation and belongs before the participants; ignored on step %d", a.key, step.Index))
+		} else if _, post := postStepAttrs[a.key]; post || a.key == "dialog" {
+			*warnings = append(*warnings, fmt.Sprintf("@%s works as a %%%% line, not in a Note; ignored on step %d", a.key, step.Index))
+		} else {
+			*warnings = append(*warnings, fmt.Sprintf("unknown annotation @%s; ignored", a.key))
 		}
 	}
 }
@@ -903,22 +825,22 @@ func hasMediaAttrs(attrs []attribute) bool {
 // extractNoteText extracts the display text from a Note line.
 // e.g. "Note over UAC,UAS: RTP Media" -> "RTP Media"
 func extractNoteText(line string) string {
-	colonIdx := strings.Index(line, ":")
-	if colonIdx == -1 {
+	_, after, ok := strings.Cut(line, ":")
+	if !ok {
 		return ""
 	}
-	return strings.TrimSpace(line[colonIdx+1:])
+	return strings.TrimSpace(after)
 }
 
 // extractNoteParticipants extracts participant names from a Note line.
 // e.g. "Note over UAC,UAS: text" -> ("UAC", "UAS")
 // "Note right of UAC: text" -> ("UAC", "")
 func extractNoteParticipants(line string) (string, string) {
-	colonIdx := strings.Index(line, ":")
-	if colonIdx == -1 {
+	before, _, ok := strings.Cut(line, ":")
+	if !ok {
 		return "", ""
 	}
-	prefix := strings.TrimSpace(line[:colonIdx])
+	prefix := strings.TrimSpace(before)
 	// Remove "Note" prefix.
 	prefix = strings.TrimSpace(prefix[4:])
 
@@ -959,143 +881,43 @@ func extractNoteParticipants(line string) (string, string) {
 //	assert.body.content contains 200 OK
 func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 	rest := strings.TrimPrefix(key, "assert.")
-
-	// assert.sdp.SUBJECT
-	if strings.HasPrefix(rest, "sdp.") {
-		subject := strings.TrimPrefix(rest, "sdp.")
-		op, val := parseAssertOpValue(value)
-		return types.AssertRule{
-			Domain:   types.AssertSDP,
-			Subject:  subject,
-			Operator: op,
-			Value:    val,
-		}, true
-	}
-
-	// assert.body OP [VALUE]: the whole body, as the README documents it.
-	if rest == "body" {
-		op, val := parseAssertOpValue(value)
-		return types.AssertRule{
-			Domain:   types.AssertBody,
-			Subject:  "content",
-			Operator: op,
-			Value:    val,
-		}, true
-	}
-
-	// Both must precede the generic "body." prefix below, which would
-	// otherwise swallow them as subjects "parts" and "part".
-	if rest == "body.parts" {
-		op, val := parseAssertOpValue(value)
-		return types.AssertRule{
-			Domain:   types.AssertBody,
-			Subject:  "parts",
-			Operator: op,
-			Value:    val,
-		}, true
-	}
-
-	if rest == "body.part" {
+	op, val := parseAssertOpValue(value)
+	switch {
+	case rest == "body.part":
 		return parseBodyPartAssert(value)
-	}
-
-	// assert.body.SUBJECT
-	if strings.HasPrefix(rest, "body.") {
-		subject := strings.TrimPrefix(rest, "body.")
-		op, val := parseAssertOpValue(value)
-		return types.AssertRule{
-			Domain:   types.AssertBody,
-			Subject:  subject,
-			Operator: op,
-			Value:    val,
-		}, true
-	}
-
-	// assert.header SUBJECT OP [VALUE]
-	if rest == "header" {
+	case rest == "body":
+		// The whole body, as the README documents it.
+		return types.AssertRule{Domain: types.AssertBody, Subject: "content", Operator: op, Value: val}, true
+	case rest == "header":
+		// SUBJECT OP [VALUE]: the subject is the header name.
 		parts := strings.Fields(value)
 		if len(parts) < 2 {
 			return types.AssertRule{}, false
 		}
-		subject := parts[0]
-		op := types.AssertOp(parts[1])
-		val := ""
-		if len(parts) > 2 {
-			val = strings.Join(parts[2:], " ")
+		return types.AssertRule{Domain: types.AssertHeader, Subject: parts[0], Operator: types.AssertOp(parts[1]), Value: strings.Join(parts[2:], " ")}, true
+	case rest == "allow":
+		return types.AssertRule{Domain: types.AssertAllow, Operator: op, Value: val}, true
+	case rest == "ruri" || strings.HasPrefix(rest, "ruri."):
+		return types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI" + strings.TrimPrefix(rest, "ruri"), Operator: op, Value: val}, true
+	case rest == "copies":
+		return types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertEquals, Value: strings.TrimSpace(value)}, true
+	}
+	for _, d := range assertDomains {
+		if subject, ok := strings.CutPrefix(rest, d.prefix); ok {
+			return types.AssertRule{Domain: d.domain, Subject: subject, Operator: op, Value: val}, true
 		}
-		return types.AssertRule{
-			Domain:   types.AssertHeader,
-			Subject:  subject,
-			Operator: op,
-			Value:    val,
-		}, true
 	}
-
-	// assert.allow OP VALUE
-	if rest == "allow" {
-		op, val := parseAssertOpValue(value)
-		return types.AssertRule{
-			Domain:   types.AssertAllow,
-			Operator: op,
-			Value:    val,
-		}, true
-	}
-
-	// assert.tls.SUBJECT (recognized but not yet evaluated at runtime)
-	if strings.HasPrefix(rest, "tls.") {
-		subject := strings.TrimPrefix(rest, "tls.")
-		op, val := parseAssertOpValue(value)
-		return types.AssertRule{
-			Domain:   types.AssertTLS,
-			Subject:  subject,
-			Operator: op,
-			Value:    val,
-		}, true
-	}
-
-	// assert.ice.SUBJECT (recognized but not yet evaluated at runtime)
-	if strings.HasPrefix(rest, "ice.") {
-		subject := strings.TrimPrefix(rest, "ice.")
-		op, val := parseAssertOpValue(value)
-		return types.AssertRule{
-			Domain:   types.AssertICE,
-			Subject:  subject,
-			Operator: op,
-			Value:    val,
-		}, true
-	}
-
-	// assert.ruri[.PART] OP VALUE
-	if rest == "ruri" || strings.HasPrefix(rest, "ruri.") {
-		op, val := parseAssertOpValue(value)
-		subject := "Request-URI" + strings.TrimPrefix(rest, "ruri")
-		return types.AssertRule{Domain: types.AssertRURI, Subject: subject, Operator: op, Value: val}, true
-	}
-
-	// assert.copies N
-	if rest == "copies" {
-		return types.AssertRule{
-			Domain:   types.AssertCopies,
-			Operator: types.AssertEquals,
-			Value:    strings.TrimSpace(value),
-		}, true
-	}
-
-	// assert.identity.SUBJECT — STIR/SHAKEN Identity-header assertions.
-	// Subjects: "verified" (true/false), "attestation" (A/B/C),
-	// "origid" (UUID string).
-	if strings.HasPrefix(rest, "identity.") {
-		subject := strings.TrimPrefix(rest, "identity.")
-		op, val := parseAssertOpValue(value)
-		return types.AssertRule{
-			Domain:   types.AssertIdentity,
-			Subject:  subject,
-			Operator: op,
-			Value:    val,
-		}, true
-	}
-
 	return types.AssertRule{}, false
+}
+
+// assertDomains are the @assert.PREFIX.SUBJECT keys: the prefix names the
+// domain, what follows it the subject.
+var assertDomains = []struct {
+	prefix string
+	domain types.AssertDomain
+}{
+	{"sdp.", types.AssertSDP}, {"body.", types.AssertBody}, {"tls.", types.AssertTLS},
+	{"ice.", types.AssertICE}, {"identity.", types.AssertIdentity},
 }
 
 // parseAssertOpValue parses a value string into operator and value.
@@ -1103,40 +925,18 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 // For SDP fields like "crypto AES_CM_128..." where the value is just a value,
 // it defaults to equals.
 func parseAssertOpValue(value string) (types.AssertOp, string) {
-	parts := strings.SplitN(value, " ", 2)
-	if len(parts) == 0 {
-		return types.AssertPresent, ""
+	first, rest, _ := strings.Cut(value, " ")
+	if op := types.AssertOp(first); slices.Contains(knownOps, op) {
+		return op, rest
 	}
-
-	first := parts[0]
-	rest := ""
-	if len(parts) > 1 {
-		rest = parts[1]
-	}
-
-	switch types.AssertOp(first) {
-	case types.AssertPresent:
-		return types.AssertPresent, rest
-	case types.AssertAbsent:
-		return types.AssertAbsent, rest
-	case types.AssertMatches:
-		return types.AssertMatches, rest
-	case types.AssertContains:
-		return types.AssertContains, rest
-	case types.AssertEquals:
-		return types.AssertEquals, rest
-	case types.AssertFormat:
-		return types.AssertFormat, rest
-	case types.AssertStable:
-		return types.AssertStable, rest
-	case types.AssertRange:
-		return types.AssertRange, rest
-	case types.AssertCount:
-		return types.AssertCount, rest
-	}
-
 	// Not a known operator — treat entire value as the assertion value with equals.
 	return types.AssertEquals, value
+}
+
+// knownOps are the operators an assertion value may start with.
+var knownOps = []types.AssertOp{
+	types.AssertPresent, types.AssertAbsent, types.AssertMatches, types.AssertContains,
+	types.AssertEquals, types.AssertFormat, types.AssertStable, types.AssertRange, types.AssertCount,
 }
 
 // ---------- parseMediaAssertAnnotation ----------
@@ -1158,8 +958,8 @@ func parseMediaAssertAnnotation(value string) (types.MediaAssertRule, bool) {
 	}
 
 	for _, f := range fields[1:] {
-		if eqIdx := strings.Index(f, "="); eqIdx != -1 {
-			rule.Properties[f[:eqIdx]] = f[eqIdx+1:]
+		if before, after, ok := strings.Cut(f, "="); ok {
+			rule.Properties[before] = after
 		} else {
 			rule.Checks = append(rule.Checks, f)
 		}
@@ -1168,44 +968,12 @@ func parseMediaAssertAnnotation(value string) (types.MediaAssertRule, bool) {
 	return rule, true
 }
 
-// ---------- parseRamp ----------
-
-// parseRamp parses "0-500 over 30s" into a RampConfig.
-func parseRamp(value string) *types.RampConfig {
-	// Split on " over "
-	parts := strings.SplitN(value, " over ", 2)
-	if len(parts) != 2 {
-		return nil
-	}
-	rangePart := parts[0]
-	durPart := strings.TrimSpace(parts[1])
-
-	// Parse range "0-500"
-	dashIdx := strings.Index(rangePart, "-")
-	if dashIdx == -1 {
-		return nil
-	}
-	from := atoi(rangePart[:dashIdx])
-	to := atoi(rangePart[dashIdx+1:])
-
-	d, err := time.ParseDuration(durPart)
-	if err != nil {
-		return nil
-	}
-
-	return &types.RampConfig{
-		From:     from,
-		To:       to,
-		Duration: d,
-	}
-}
-
 // parseTier parses one `@tier cps=1000 concurrency=10000 duration=60s` line
 // into a RampTier. Missing/invalid cps or duration leave the field zero, which
 // validation rejects (benchmark_tier) — the tier is never silently dropped.
 func parseTier(value string) types.RampTier {
 	var t types.RampTier
-	for _, field := range strings.Fields(value) {
+	for field := range strings.FieldsSeq(value) {
 		k, v, ok := strings.Cut(field, "=")
 		if !ok {
 			continue
@@ -1230,32 +998,6 @@ func parseTier(value string) types.RampTier {
 		}
 	}
 	return t
-}
-
-// ---------- parseDurationRange ----------
-
-// parseDurationRange parses "30s-120s" into a DurationRange.
-func parseDurationRange(value string) *types.DurationRange {
-	dashIdx := strings.Index(value, "-")
-	if dashIdx == -1 {
-		return nil
-	}
-	minStr := value[:dashIdx]
-	maxStr := value[dashIdx+1:]
-
-	minD, err := time.ParseDuration(minStr)
-	if err != nil {
-		return nil
-	}
-	maxD, err := time.ParseDuration(maxStr)
-	if err != nil {
-		return nil
-	}
-
-	return &types.DurationRange{
-		Min: minD,
-		Max: maxD,
-	}
 }
 
 // ---------- parseGenerateConfig ----------
@@ -1322,6 +1064,36 @@ func ensureSDP(step *types.Step) {
 func flagOn(value string) bool {
 	v := strings.ToLower(strings.TrimSpace(value))
 	return v == "" || v == "true" || v == "1"
+}
+
+// strictBool reads a participant flag: true or 1 turns it on, any other
+// value leaves it off.
+func strictBool(value string) bool {
+	return strings.EqualFold(value, "true") || value == "1"
+}
+
+// lenientBool reads a scenario-wide switch: true, 1, on and yes turn it on;
+// false, 0, off, no and no value turn it off; ok is false for any other
+// spelling.
+func lenientBool(value string) (on, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "1", "on", "yes":
+		return true, true
+	case "false", "0", "off", "no", "":
+		return false, true
+	}
+	return false, false
+}
+
+// ParseTags splits a comma-separated tag list, blanks dropped.
+func ParseTags(s string) []string {
+	var tags []string
+	for _, t := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' }) {
+		if t = strings.TrimSpace(t); t != "" {
+			tags = append(tags, t)
+		}
+	}
+	return tags
 }
 
 // parseEvery parses "[at=PARTICIPANT] FILTER header SUBJECT OP VALUE" or
@@ -1410,13 +1182,13 @@ func ensureStructuredBody(step *types.Step) {
 // splitKV splits "key1=val1 key2=val2" into a slice of [key, value] pairs.
 func splitKV(s string) [][2]string {
 	var result [][2]string
-	fields := strings.Fields(s)
-	for _, f := range fields {
-		eqIdx := strings.Index(f, "=")
-		if eqIdx == -1 {
+	fields := strings.FieldsSeq(s)
+	for f := range fields {
+		before, after, ok := strings.Cut(f, "=")
+		if !ok {
 			continue
 		}
-		result = append(result, [2]string{f[:eqIdx], f[eqIdx+1:]})
+		result = append(result, [2]string{before, after})
 	}
 	return result
 }
@@ -1434,7 +1206,7 @@ func atof(s string) float64 {
 // parseSipfragStatusLine validates and trims a @body.sipfrag value.
 // Acceptable: "<code> <reason>" where code is a 3-digit SIP status
 // and reason is non-empty. Returns the trimmed line and true on
-// success, "" and false otherwise. Cluster 3 M4 (RFC 3420 / 5589).
+// success, "" and false otherwise (RFC 3420, RFC 5589).
 func parseSipfragStatusLine(v string) (string, bool) {
 	line := strings.TrimSpace(v)
 	sp := strings.IndexByte(line, ' ')
@@ -1458,7 +1230,7 @@ func parseSipfragStatusLine(v string) (string, bool) {
 // 1ms.
 func parseRetransmit(value string) (int, time.Duration, error) {
 	count, delay := 1, time.Millisecond
-	for _, field := range strings.Fields(value) {
+	for field := range strings.FieldsSeq(value) {
 		k, v, ok := strings.Cut(field, "=")
 		if !ok {
 			return 0, 0, fmt.Errorf("expected count=N or delay=D, got %q", field)

@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
-	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // dtmfPayload constructs an RFC 4733 telephone-event payload (4 bytes).
@@ -44,38 +43,8 @@ func TestDiago_DTMF_DetectedThroughObserver(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac := NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}))
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	// Establish a media session via INVITE/200/ACK.
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
-	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}))
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-	time.Sleep(100 * time.Millisecond)
+	p := newPair(t, ctx, rtpArmed())
+	uac, uas := p.UAC, p.UAS
 
 	// Wire the media.Collector as the UAS observer — the runner does
 	// the same at media-step time.
@@ -114,11 +83,10 @@ func TestDiago_DTMF_DetectedThroughObserver(t *testing.T) {
 			Payload: dtmfPayload(5, end, 10, durations[i]),
 		}
 		require.NoError(t, uac.RtpWriter().Writer().WriteRTP(pkt))
-		time.Sleep(5 * time.Millisecond)
 	}
 
-	// Allow inbound RTP to drain through the UAS read loop.
-	time.Sleep(200 * time.Millisecond)
+	// All three packets have been through the UAS read loop.
+	require.Eventually(t, func() bool { return collector.Stats().PacketsRecv >= 3 }, 5*time.Second, 5*time.Millisecond)
 
 	stats := collector.Stats()
 	require.Len(t, stats.DTMFEvents, 1, "one digit must produce one aggregated event")
@@ -138,37 +106,8 @@ func TestDiago_DTMF_InterleavedWithUlaw(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac := NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}))
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
-	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}))
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-	time.Sleep(100 * time.Millisecond)
+	p := newPair(t, ctx, rtpArmed())
+	uac, uas := p.UAC, p.UAS
 
 	collector := mediapkg.New("UAS")
 	collector.Start()
@@ -215,7 +154,6 @@ func TestDiago_DTMF_InterleavedWithUlaw(t *testing.T) {
 		require.NoError(t, uac.RtpWriter().Writer().WriteRTP(pkt))
 		seq++
 		rtpTS += 160
-		time.Sleep(5 * time.Millisecond)
 	}
 
 	writeDTMF := func(end bool, duration uint16) {
@@ -234,20 +172,20 @@ func TestDiago_DTMF_InterleavedWithUlaw(t *testing.T) {
 		}
 		require.NoError(t, uac.RtpWriter().Writer().WriteRTP(pkt))
 		seq++
-		time.Sleep(5 * time.Millisecond)
 	}
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		writeUlaw()
 	}
 	for i, end := range []bool{false, false, true} {
 		writeDTMF(end, uint16(160*(i+1)))
 	}
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		writeUlaw()
 	}
 
-	time.Sleep(200 * time.Millisecond)
+	// 3 ulaw frames, 3 telephone-event packets, 3 ulaw frames.
+	require.Eventually(t, func() bool { return collector.Stats().PacketsRecv >= 9 }, 5*time.Second, 5*time.Millisecond)
 
 	stats := collector.Stats()
 	assert.Greater(t, stats.EnergyRecv, 0.0,

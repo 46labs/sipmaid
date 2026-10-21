@@ -92,7 +92,7 @@ func TestAdvertisedAddressOnTheWire(t *testing.T) {
 	body := string(uas.LastReceivedBody())
 	require.NotEmpty(t, body, "INVITE carried no SDP")
 	assert.Contains(t, body, "c=IN IP4 "+advMediaHost, "SDP connection address")
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		if strings.HasPrefix(line, "o=") {
 			assert.Contains(t, line, advMediaHost, "SDP origin address")
 		}

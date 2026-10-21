@@ -31,12 +31,8 @@ var tlsVersionNumber = map[string]uint16{
 // EvaluateTLS evaluates a TLS assertion rule against a tls.ConnectionState.
 // If state is nil, the assertion fails with "no TLS connection state available".
 func EvaluateTLS(rule types.AssertRule, state *tls.ConnectionState) Result {
-	fail := func(msg string) Result {
-		return Result{Rule: rule, Passed: false, Error: msg}
-	}
-
 	if state == nil {
-		return fail("no TLS connection state available")
+		return fail(rule, "", "no TLS connection state available")
 	}
 	if !Supported(rule) {
 		return unsupported(rule)
@@ -44,19 +40,19 @@ func EvaluateTLS(rule types.AssertRule, state *tls.ConnectionState) Result {
 
 	switch rule.Subject {
 	case "version":
-		return evaluateTLSVersion(rule, state, fail)
+		return evaluateTLSVersion(rule, state)
 	case "cipher":
-		return evaluateTLSCipher(rule, state, fail)
+		return evaluateTLSCipher(rule, state)
 	case "sni":
-		return evaluateTLSSNI(rule, state, fail)
+		return evaluateTLSSNI(rule, state)
 	case "cert_valid_for", "cert_names":
 		return evaluateTLSCert(rule, state)
 	default:
-		return fail(fmt.Sprintf("unknown TLS subject %q (valid: version, cipher, sni, cert_valid_for, cert_names)", rule.Subject))
+		return fail(rule, "", fmt.Sprintf("unknown TLS subject %q (valid: version, cipher, sni, cert_valid_for, cert_names)", rule.Subject))
 	}
 }
 
-func evaluateTLSVersion(rule types.AssertRule, state *tls.ConnectionState, fail func(string) Result) Result {
+func evaluateTLSVersion(rule types.AssertRule, state *tls.ConnectionState) Result {
 	actual := tlsVersionName[state.Version]
 	if actual == "" {
 		actual = fmt.Sprintf("0x%04x", state.Version)
@@ -70,22 +66,22 @@ func evaluateTLSVersion(rule types.AssertRule, state *tls.ConnectionState, fail 
 	case types.AssertRange:
 		// Only ">=X.Y" is supported.
 		if !strings.HasPrefix(rule.Value, ">=") {
-			return fail(fmt.Sprintf("unsupported range expression %q — only >=X.Y is supported", rule.Value))
+			return fail(rule, "", fmt.Sprintf("unsupported range expression %q — only >=X.Y is supported", rule.Value))
 		}
 		minStr := strings.TrimPrefix(rule.Value, ">=")
 		minVer, ok := tlsVersionNumber[minStr]
 		if !ok {
-			return fail(fmt.Sprintf("unsupported range expression %q — unknown TLS version %q", rule.Value, minStr))
+			return fail(rule, "", fmt.Sprintf("unsupported range expression %q — unknown TLS version %q", rule.Value, minStr))
 		}
 		passed := state.Version >= minVer
 		return Result{Rule: rule, Passed: passed, Actual: actual}
 
 	default:
-		return fail(fmt.Sprintf("unsupported operator %q for TLS subject \"version\" (valid: equals, range)", rule.Operator))
+		return fail(rule, "", fmt.Sprintf("unsupported operator %q for TLS subject \"version\" (valid: equals, range)", rule.Operator))
 	}
 }
 
-func evaluateTLSCipher(rule types.AssertRule, state *tls.ConnectionState, fail func(string) Result) Result {
+func evaluateTLSCipher(rule types.AssertRule, state *tls.ConnectionState) Result {
 	actual := tls.CipherSuiteName(state.CipherSuite)
 
 	switch rule.Operator {
@@ -98,11 +94,11 @@ func evaluateTLSCipher(rule types.AssertRule, state *tls.ConnectionState, fail f
 		return Result{Rule: rule, Passed: passed, Actual: actual}
 
 	default:
-		return fail(fmt.Sprintf("unsupported operator %q for TLS subject \"cipher\" (valid: equals, contains)", rule.Operator))
+		return fail(rule, "", fmt.Sprintf("unsupported operator %q for TLS subject \"cipher\" (valid: equals, contains)", rule.Operator))
 	}
 }
 
-func evaluateTLSSNI(rule types.AssertRule, state *tls.ConnectionState, fail func(string) Result) Result {
+func evaluateTLSSNI(rule types.AssertRule, state *tls.ConnectionState) Result {
 	actual := state.ServerName
 
 	switch rule.Operator {
@@ -117,13 +113,13 @@ func evaluateTLSSNI(rule types.AssertRule, state *tls.ConnectionState, fail func
 	case types.AssertMatches:
 		re, err := regexp.Compile(rule.Value)
 		if err != nil {
-			return fail(fmt.Sprintf("invalid regex %q: %v", rule.Value, err))
+			return fail(rule, "", fmt.Sprintf("invalid regex %q: %v", rule.Value, err))
 		}
 		passed := re.MatchString(actual)
 		return Result{Rule: rule, Passed: passed, Actual: actual}
 
 	default:
-		return fail(fmt.Sprintf("unsupported operator %q for TLS subject \"sni\" (valid: equals, contains, matches)", rule.Operator))
+		return fail(rule, "", fmt.Sprintf("unsupported operator %q for TLS subject \"sni\" (valid: equals, contains, matches)", rule.Operator))
 	}
 }
 
@@ -132,7 +128,7 @@ func evaluateTLSSNI(rule types.AssertRule, state *tls.ConnectionState, fail func
 // failing; cert_names contains NAME finds it among the CN and DNS SANs.
 func evaluateTLSCert(rule types.AssertRule, state *tls.ConnectionState) Result {
 	if len(state.PeerCertificates) == 0 {
-		return Result{Rule: rule, Error: "the peer presented no certificate"}
+		return fail(rule, "", "the peer presented no certificate")
 	}
 	cert := state.PeerCertificates[0]
 	names := certNames(cert)
@@ -147,18 +143,18 @@ func evaluateTLSCert(rule types.AssertRule, state *tls.ConnectionState) Result {
 	}
 	host := rule.Value
 	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
-		return Result{Rule: rule, Actual: actual, Error: fmt.Sprintf("%s is an IP address, not an FQDN", host)}
+		return fail(rule, actual, host+" is an IP address, not an FQDN")
 	}
 	if cert.VerifyHostname(host) == nil {
-		return Result{Rule: rule, Passed: true, Actual: actual}
+		return pass(rule, actual)
 	}
 	// VerifyHostname reads SANs only; the CN goes through it as the sole name.
 	cn := *cert
 	cn.DNSNames, cn.IPAddresses = []string{cert.Subject.CommonName}, nil
 	if cert.Subject.CommonName != "" && cn.VerifyHostname(host) == nil {
-		return Result{Rule: rule, Passed: true, Actual: actual}
+		return pass(rule, actual)
 	}
-	return Result{Rule: rule, Actual: actual, Error: fmt.Sprintf("certificate is not valid for %s", host)}
+	return fail(rule, actual, "certificate is not valid for "+host)
 }
 
 func certNames(cert *x509.Certificate) []string {

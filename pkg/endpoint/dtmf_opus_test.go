@@ -17,10 +17,11 @@ func TestTelephoneEventPT(t *testing.T) {
 	}{
 		{"announced 101", "m=audio 4000 RTP/AVP 0 101\r\na=rtpmap:101 telephone-event/8000\r\n", 101},
 		{"announced 126", "m=audio 4000 RTP/AVP 0 126\r\na=rtpmap:126 telephone-event/8000\r\na=fmtp:126 0-16\r\n", 126},
-		{"case of the name", "a=rtpmap:100 Telephone-Event/8000\r\n", 100},
-		{"48 kHz only is not the 8 kHz event", "a=rtpmap:110 telephone-event/48000\r\n", 0},
+		{"case of the name", "m=audio 4000 RTP/AVP 0 100\r\na=rtpmap:100 Telephone-Event/8000\r\n", 100},
+		{"48 kHz only is not the 8 kHz event", "m=audio 4000 RTP/AVP 0 110\r\na=rtpmap:110 telephone-event/48000\r\n", 0},
 		{"none", "m=audio 4000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n", 0},
-		{"static range refused", "a=rtpmap:13 telephone-event/8000\r\n", 0},
+		{"not on the m= line", "m=audio 4000 RTP/AVP 0\r\na=rtpmap:101 telephone-event/8000\r\n", 0},
+		{"static range refused", "m=audio 4000 RTP/AVP 0 13\r\na=rtpmap:13 telephone-event/8000\r\n", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -38,22 +39,25 @@ func TestApplyPeerTelephoneEvent(t *testing.T) {
 	c := callWithMedia(t, sess)
 	before := len(sess.Codecs)
 
-	applyPeerTelephoneEvent(c, []byte("a=rtpmap:101 telephone-event/8000\r\n"))
+	announcing := func(pt string) []byte {
+		return []byte("m=audio 4000 RTP/AVP 0 " + pt + "\r\na=rtpmap:" + pt + " telephone-event/8000\r\n")
+	}
+	applyPeerTelephoneEvent(c, announcing("101"))
 	assert.Len(t, sess.Codecs, before, "101 is already in the default list")
 
-	applyPeerTelephoneEvent(c, []byte("a=rtpmap:126 telephone-event/8000\r\n"))
+	applyPeerTelephoneEvent(c, announcing("126"))
 	require.Len(t, sess.Codecs, before+1)
 	added := sess.Codecs[before]
 	assert.Equal(t, uint8(126), added.PayloadType)
 	assert.Equal(t, media.CodecTelephoneEvent8000.Name, added.Name)
 
-	applyPeerTelephoneEvent(c, []byte("a=rtpmap:126 telephone-event/8000\r\n"))
+	applyPeerTelephoneEvent(c, announcing("126"))
 	assert.Len(t, sess.Codecs, before+1, "idempotent")
 
-	applyPeerTelephoneEvent(c, []byte("a=rtpmap:0 PCMU/8000\r\n"))
+	applyPeerTelephoneEvent(c, []byte("m=audio 4000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
 	assert.Len(t, sess.Codecs, before+1, "no event announced, nothing added")
 
-	applyPeerTelephoneEvent(newCall(), []byte("a=rtpmap:126 telephone-event/8000\r\n"))
+	applyPeerTelephoneEvent(newCall(), announcing("126"))
 }
 
 func TestCodecsFor(t *testing.T) {

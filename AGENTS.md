@@ -5,7 +5,7 @@
 SIP/RTP test framework where each test is a Mermaid sequence diagram in a `.md`
 file. Pure Go on `sipgo` (SIP) and `diago` (media). Validates SBC/DUT behavior:
 signaling, SDP, TLS, RTP media, plus benchmark load testing. Module
-`github.com/46labs/sipmaid`, Go 1.26 minimum, built with 1.27.2. Test syntax (annotations, assertion
+`github.com/46labs/sipmaid`, Go 1.26 minimum, built with 1.27.3. Test syntax (annotations, assertion
 keywords, media checks) is documented in `README.md`.
 
 ## Architecture
@@ -28,12 +28,12 @@ flowchart LR
 - `pkg/parser`: Mermaid sequenceDiagram (raw or fenced) into `types.TestDefinition`. `%% @key value` and `Note @key value` annotations carry all config.
 - `pkg/types`: the AST. `TestDefinition` -> `Participant` + `Step` + optional `Benchmark`. Steps are `Send`, `Response`, or `Media`. No execution logic here.
 - `pkg/runner`: sequential per-test executor (`Runner.Run`). One step at a time, stops remaining steps on first failure, still runs dialog cleanup and post-test message audit. `BenchmarkRunner` is the separate concurrent path (CPS rate limit via `golang.org/x/time/rate`, ephemeral endpoints per call via `CallFactory`).
-- `pkg/endpoint`: `Endpoint` interface over SIP/media. `Diago` is real, `Mock` is the test double; both have compile-time `var _ Endpoint` checks. The runner only knows the interface.
+- `pkg/endpoint`: `Endpoint` interface over SIP/media. `Session` is the real implementation, one call on a `Diago` socket; `Diago` embeds the `Session` of its functional call and adds `Start`, `Stop` and the endpoint-wide setters; `Mock` is the test double, reporting zero values where it keeps no state. All three carry compile-time `var _ Endpoint` checks. The runner only knows the interface. `Diago` is split by concern: `diago.go` (type, call registry, accessors, `Stop`), `diago_start.go` (listener, UA, client, TLS), `diago_send.go` (UAC requests, `sendOp`), `diago_respond.go` (UAS responses, `respondOp`), `diago_receive.go` (inbound handlers, re-INVITE classification, expect and match), `diago_body.go` (SDP and multipart bodies), `diago_media.go`, `diago_stir.go`.
 - `pkg/dialog`: per-dialog state machine (`Phase` x `Event` table in `state.go`). `@dialog` switches context; `{dialog.name.field}` resolves against it.
 - `pkg/assert`: one evaluator per domain (header, sdp, tls, body). `pkg/media` evaluates RTP/RTCP stream checks against collected stats.
 - `pkg/sipmime`: multipart body assembly and parsing. Named to avoid shadowing the stdlib `mime` it wraps. `SDPFromBody` is the single extraction point every SDP-consuming site funnels through; a multipart body with zero or 2+ SDP parts yields none by design.
-- `pkg/setup`: `Registry` of named `setup.Func` hooks for DUT provisioning. `pkg/variables`: `{var}` substitution. `pkg/generate`: benchmark number generation. `pkg/report`: markdown, plus the `--json` run report (`run.go`). `pkg/audio`: PCM cross-correlation (best over a half-second lag window) and Ogg Opus demuxing.
-- `pkg/sdp`: splits a description into media sections. diago negotiates one audio section and reads every `a=` line as session-wide, so `applyRemoteSDP` hands it the audio section only; every received description is kept on the call per dialog (the media owner's `inbound`) and an answer declines the other sections of its dialog's offer with port 0 at their offered position, repeating the audio mid. `video=recvonly` adds the browser's receive-only video section to a WebRTC offer (`webrtc.Decorate`).
+- `pkg/setup`: `Registry` of named `setup.Func` hooks for DUT provisioning. `pkg/variables`: `{var}` substitution. `pkg/generate`: benchmark number generation. `pkg/report`: the result types the runner fills (`FunctionalResult`), the console view, markdown, plus the `--json` run report (`run.go`). `pkg/audio`: PCM cross-correlation (best over a half-second lag window) and Ogg Opus demuxing.
+- `pkg/sdp`: the one SDP reader and rewriter (`Split`/`Join`, `Formats`, `Direction`, `Cryptos`, `ParseOrigin`, `Has`, `EditAudio`, `EditOrigin`, the `Suites` table). Readers accept CRLF or LF, read the first audio section with a port, and take an attribute from that section or, failing that, the session (RFC 8866 §5.13); a payload type counts only when the `m=` line lists it, static types by RFC 3551, names compare in any case. Rewriters edit the audio section only and emit CRLF; `EditCryptos` on a body is the key normalizer and reaches every `a=crypto` line, since diago reads them all. `AudioOnly` keeps a sole declined audio section so an answer keeps the offer's `m=` count. `pkg/sdp/sdptest` holds the shared bodies every package pins its readers against (`-sdptest.update`). diago negotiates one audio section and reads every `a=` line as session-wide, so `applyRemoteSDP` hands it the audio section only; every received description is kept on the call per dialog (the media owner's `inbound`) and an answer declines the other sections of its dialog's offer with port 0 at their offered position, repeating the audio mid. `video=recvonly` adds the browser's receive-only video section to a WebRTC offer (`webrtc.Decorate`).
 - `pkg/endpoint` media: one `mediaOwner` goroutine per call runs every change to the call's media session, RTP session and received descriptions; readers load its published `mediaView`. The packet reader and writer ride a stable `rtpPath`, so observers swap in without rebuilding them (`media_owner.go`). A re-INVITE's SDP negotiates on a fork of the media session and the owner switches RTP to it at the commit point (`media_exchange.go`, spec `docs/specs/2026-10-14-reinvite-media-update-design.md`).
 - `pkg/rtpmux`: the RTP and RTCP `net.PacketConn` pair diago reads over one flow, fed by its owner: the WebRTC ICE conn, or for `rtcp_mux=true` the plain call's RTP socket (`pkg/endpoint/rtcpmux.go`). RTCP is told apart by payload type (RFC 5761 §4). The plain mux follows the committed remote description: `applyRemoteSDP`, and a re-INVITE's commit.
 - `pkg/webrtc`: the media stack behind `media=webrtc`. A pion/ice agent over one UDP socket, an RFC 7983 demux that turns the selected pair into the RTP and RTCP `net.PacketConn`s diago expects, and the SDP decoration/validation for ICE, DTLS-SRTP and rtcp-mux. diago keeps RTP, SRTP and RTCP; `pkg/endpoint/webrtc.go` wires the two. WebRTC-side assertions (`srtp=dtls`, `ice=connected`) read endpoint state, not SDP.
@@ -46,7 +46,7 @@ provisioning hooks.
 ## Setup
 
 ```bash
-nix develop                     # or direnv allow; pins Go 1.27.2, golangci-lint, govulncheck, just
+nix develop                     # or direnv allow; pins Go 1.27, golangci-lint, govulncheck, just
 go build ./cmd/sipmaid          # produces ./sipmaid (gitignored)
 ```
 
@@ -70,7 +70,9 @@ go test ./... -race                              # unit + loopback-bound runner 
 go test ./pkg/parser/ -run TestParse_Benchmark   # single test
 go test -tags integration ./...                  # integration; needs real SIP infra
 go vet ./...
-golangci-lint run                                # no .golangci.yml; defaults
+golangci-lint run                                # .golangci.yml: standard set plus the linters the simplification pass cleaned
+SIPMAID_CORPUS=~/.local/dev/pee/e2e/sip go test . -run TestCorpus   # parse + validate a scenario tree
+go test . -run 'TestScenarios|TestReportGolden' -update             # rewrite tests/golden and testdata/report
 ```
 
 Integration tests carry `//go:build integration` and are excluded from the
@@ -79,10 +81,12 @@ default run. `pkg/runner/integration_v2_test.go` is the inverse (`//go:build
 package owns a disjoint loopback port range (endpoint `15070-15096`, runner
 `15080-15082`); keep them disjoint so `go test ./...` stays parallel-safe.
 `TestScenarios` (root package) runs every `tests/*.md` without a DUT through
-`Run`, moving their 15060/15062 binds to free ports. Dynamically chosen test
+`Run`, moving their 15060/15062 binds to free ports, and compares the SIP each
+endpoint captured with `tests/golden/<scenario>.txt`. Dynamically chosen test
 ports come from below the kernel's ephemeral range, so no other process takes
 them between probe and bind, and below the compose rtpengine's 30000-30099:
-`freeUDPPort` (pkg/endpoint) 20000-24999, `TestScenarios` 25000-29999.
+`freeUDPPort` (pkg/endpoint) 20000-24999, `TestScenarios` 25000-29999, the
+pkg/runner loopback benchmark tests 17000-17999.
 
 ## Code Conventions
 
@@ -109,8 +113,8 @@ them between probe and bind, and below the compose rtpengine's 30000-30099:
 
 ### Go
 
-- `go 1.26.0` in go.mod (PEE `e2e/sip` imports sipmaid and pins 1.26), `toolchain go1.27.2`. The dev shell (`nix develop`, or direnv via `.envrc`) pins Go, golangci-lint and govulncheck.
-- Table-driven tests. `Mock` and `Diago` both satisfy compile-time `var _ Endpoint`.
+- `go 1.26.0` in go.mod (PEE `e2e/sip` imports sipmaid and pins 1.26), `toolchain go1.27.3`. The dev shell (`nix develop`, or direnv via `.envrc`) pins Go, golangci-lint and govulncheck.
+- Table-driven tests. `Mock`, `Diago` and `Session` satisfy compile-time `var _ Endpoint`.
 - New AST fields go in `pkg/types`; no execution logic in that package.
 - Integration tests use fixed loopback ports — keep package ranges disjoint (see Test).
 
@@ -136,13 +140,14 @@ Specs use a conflict-threaded review format for cross-agent review cycles:
 - Specs live in `docs/specs/` and implementation plans in `docs/plans/` (dated filenames). Conflict-marker decision blocks remain in final docs.
 - DUT participants (`type=passthrough`) are not controlled. The runner detects an uncontrolled sender/receiver and expects the message at the controlled peer instead of sending it.
 - Setup hooks return `variables.Variables`. Keys prefixed `host_override:` become per-target host rewrites; other `{var}` keys resolve into participant fields before endpoints start.
-- After every test the runner sends BYE from every controlled endpoint and audits each message log: every observed SIP message must be accounted for by a step or the test fails.
-- Media collectors attach only for media steps with check assertions (or a `dtmf=` property), started before the step and stopped after.
+- After every test the runner sends BYE from every controlled endpoint and waits for each BYE's final response (`Endpoint.AwaitFinal`, by the BYE's branch, CSeq and method), `byeFinalCeiling` at most, then audits each message log once no endpoint has logged a SIP message for `auditQuiet` (`Endpoint.LastMessage`, per call, sent or received), `auditQuietCeiling` at most: every observed SIP message must be accounted for by a step or the test fails. The runner has no settle sleeps; `pkg/runner/wait.go` holds the waits and their bounds.
+- Media collectors attach only for media steps with check assertions (or a `dtmf=` property), started before the step and stopped after. A media step that judges its media, by assertions or audio verify, keeps collecting for `mediaTail` (200 ms) after the media ends, as RTCP, comfort noise and late RTP have no end signal; a step that judges nothing stops at once.
 - In a scenario, `%% @assert.*` lines attach to the step **above** them and `%% @header` lines to the step **below**; an assertion on a `DUT-->>UAC` response evaluates against the UAC's last received message, one on `UAC->>DUT` against the UAC's last sent message, and one on a request between two controlled endpoints against the sender's (the receiver never consumes it).
 - The compose DUT (`e2e/`) runs in CI (`.github/workflows/dut.yml`) on changes to `e2e/`, `pkg/`, `cmd/`, `audio/` or the root package; the rtpengine and OpenSIPS images (ghcr.io/46labs, OpenSIPS 3.6 at PEE's commit, with `proto_wss`) are pinned by digest. It serves `wss` on 5063 behind digest auth (realm `sipmaid-dut`, one credential `alice`/`secret`), and picks rtpengine flags by the SDP body: a `UDP/TLS/RTP/SAVPF` body is the browser side. A reply with SDP to an INVITE without one is anchored as the offer, the ACK to that 2xx as the answer, and SDP in any other ACK is stripped (as PEE #1007 does); anchored SDP carries an rtpengine port, 30000-30099. A config change needs `just -f e2e/justfile recreate` (a plain `restart` can leave opensips stopped).
 - SDP in an unreliable 18x is a preview (RFC 6337 §3.1.1): early media, no offer/answer state, in both directions (`reliableProvisional`).
 - `%% @session.refresh answer`: a refresh (re-INVITE repeating the committed `o=` id and version, or a bodyless UPDATE, on an idle confirmed dialog matched by Call-ID and both tags) is classified in the receive handler under `offerMu`, before its own role and ownership change, and answered by `respondTo` (`refresh.go`). It is kept out of `pendingTx`, `incoming` and the request ordinals; it, its 200 and its ACK are logged `Auto` and the audit skips them. `offersOut` counts this side's in-dialog INVITE/UPDATE/PRACK offers until their final response, per call: one media exchange per call.
 - CN (`cn=true`) is a post-render SDP edit (`withCN`, via `localEdits`), never a diago codec. `ssrc_constant` and `rtp_continuous` read sipmaid's own transport (`rtptransport.go`), which `run.go` turns on when a scenario asserts either.
 - A `%%` line that is not an `@` annotation is a comment, arrows in it included.
+- SDP is parsed through `pkg/sdp`, never by splitting lines in place.
 - Do not run compose-DUT timing scenarios (`rtp_continuous`, `onset`) alongside `go test -race ./...`: CPU starvation stalls the whole sipmaid process past the 200ms bound.
 - SDP in an ACK settles only the offer its own 2xx carried (`dialog.State.OfferIn2xx`); every ACK-side offer/answer decision checks it. A media exchange is keyed by (dialog, CSeq, direction): CSeq numbers count per direction. A response repeated byte for byte is a retransmission, whatever the step: it is logged with `Retransmit` and goes no further.

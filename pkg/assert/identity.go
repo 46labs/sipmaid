@@ -2,6 +2,7 @@ package assert
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/types"
@@ -17,16 +18,13 @@ import (
 //   - "attestation": equals A|B|C        (ATIS-1000074 attest claim)
 //   - "origid":      equals|present|matches the origid UUID
 func EvaluateIdentity(rule types.AssertRule, result *types.STIRResult) Result {
-	fail := func(msg string) Result {
-		return Result{Rule: rule, Passed: false, Error: msg}
-	}
 	if result == nil {
-		return fail("no STIR/SHAKEN verification ran on the receiving endpoint (missing stir_trust_anchors?)")
+		return fail(rule, "", "no STIR/SHAKEN verification ran on the receiving endpoint (missing stir_trust_anchors?)")
 	}
 
 	switch rule.Subject {
 	case "verified":
-		actual := boolStr(result.Verified)
+		actual := strconv.FormatBool(result.Verified)
 		switch rule.Operator {
 		case types.AssertEquals:
 			passed := actual == strings.ToLower(rule.Value)
@@ -38,7 +36,7 @@ func EvaluateIdentity(rule types.AssertRule, result *types.STIRResult) Result {
 		case types.AssertPresent:
 			return Result{Rule: rule, Passed: result.Verified, Actual: actual}
 		default:
-			return fail(fmt.Sprintf("unsupported operator %q for identity.verified (valid: equals, present)", rule.Operator))
+			return fail(rule, "", fmt.Sprintf("unsupported operator %q for identity.verified (valid: equals, present)", rule.Operator))
 		}
 
 	case "attestation":
@@ -50,7 +48,7 @@ func EvaluateIdentity(rule types.AssertRule, result *types.STIRResult) Result {
 		case types.AssertPresent:
 			return Result{Rule: rule, Passed: actual != "", Actual: actual}
 		default:
-			return fail(fmt.Sprintf("unsupported operator %q for identity.attestation (valid: equals, present)", rule.Operator))
+			return fail(rule, "", fmt.Sprintf("unsupported operator %q for identity.attestation (valid: equals, present)", rule.Operator))
 		}
 
 	case "origid":
@@ -63,17 +61,10 @@ func EvaluateIdentity(rule types.AssertRule, result *types.STIRResult) Result {
 		case types.AssertMatches:
 			return Result{Rule: rule, Passed: strings.Contains(actual, rule.Value), Actual: actual}
 		default:
-			return fail(fmt.Sprintf("unsupported operator %q for identity.origid (valid: equals, present, matches)", rule.Operator))
+			return fail(rule, "", fmt.Sprintf("unsupported operator %q for identity.origid (valid: equals, present, matches)", rule.Operator))
 		}
 
 	default:
-		return fail(fmt.Sprintf("unknown identity subject %q (valid: verified, attestation, origid)", rule.Subject))
+		return fail(rule, "", fmt.Sprintf("unknown identity subject %q (valid: verified, attestation, origid)", rule.Subject))
 	}
-}
-
-func boolStr(b bool) string {
-	if b {
-		return "true"
-	}
-	return "false"
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -62,7 +63,7 @@ func runValidate(cmd *cobra.Command, args []string) error {
 	}
 
 	if hasErr {
-		return fmt.Errorf("one or more files failed validation")
+		return errors.New("one or more files failed validation")
 	}
 	return nil
 }

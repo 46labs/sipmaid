@@ -1,11 +1,12 @@
 package report
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -144,10 +145,8 @@ func (r *RunReport) AddSetupError(err error) {
 // to one if capped first.
 func (r *RunReport) AddError(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
-	for _, e := range r.Errors {
-		if e == msg {
-			return
-		}
+	if slices.Contains(r.Errors, msg) {
+		return
 	}
 	r.Errors = append(r.Errors, msg)
 }
@@ -266,7 +265,7 @@ func SummarizeFunctional(file string, fr FunctionalResult) ScenarioReport {
 			Index:  st.Index,
 			Dialog: st.Dialog,
 			Label:  st.Label,
-			Error:  OneLine(st.Error),
+			Error:  OneLine(errString(st.Error)),
 		}
 		break
 	}
@@ -359,12 +358,11 @@ func benchmarkReason(br BenchmarkResult) string {
 		cats = append(cats, string(cat))
 	}
 	// Most frequent first, then by name so equal counts render deterministically.
-	sort.Slice(cats, func(i, j int) bool {
-		ci, cj := br.Failures[FailCategory(cats[i])], br.Failures[FailCategory(cats[j])]
-		if ci != cj {
-			return ci > cj
+	slices.SortFunc(cats, func(a, b string) int {
+		if c := cmp.Compare(br.Failures[FailCategory(b)], br.Failures[FailCategory(a)]); c != 0 {
+			return c
 		}
-		return cats[i] < cats[j]
+		return strings.Compare(a, b)
 	})
 	parts := make([]string, 0, len(cats))
 	for _, c := range cats {
@@ -405,14 +403,11 @@ func flattenLine(s string) string {
 func OneLine(s string) string {
 	// Non-blank, because fmt.Errorf("\n%s", out) would reduce to "".
 	s = strings.TrimSpace(s)
-	for _, line := range strings.Split(s, "\n") {
+	for line := range strings.SplitSeq(s, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			s = line
 			break
 		}
 	}
-	if r := []rune(s); len(r) > maxDetailLen {
-		s = string(r[:maxDetailLen]) + "…"
-	}
-	return s
+	return truncate(s)
 }

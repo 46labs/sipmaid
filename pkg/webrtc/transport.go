@@ -63,7 +63,7 @@ func New(bindIP, advertiseIP net.IP) (t *Transport, err error) {
 	}
 	t.mux = ice.NewUDPMuxDefault(params)
 
-	if err = t.newAgent(bindIP, advertiseIP, wildcard); err != nil {
+	if err := t.newAgent(bindIP, advertiseIP, wildcard); err != nil {
 		return nil, err
 	}
 	cands, err := t.gather()
@@ -118,7 +118,7 @@ func (t *Transport) gather() ([]string, error) {
 			close(done)
 			return
 		}
-		if key := c.Address() + ":" + itoa(c.Port()); !seen[key] {
+		if key := c.Address() + ":" + strconv.Itoa(c.Port()); !seen[key] {
 			seen[key] = true
 			cands = append(cands, c.Marshal())
 		}
@@ -138,8 +138,6 @@ func (t *Transport) gather() ([]string, error) {
 	}
 	return cands, nil
 }
-
-func itoa(i int) string { return strconv.Itoa(i) }
 
 // Local returns the ICE credentials and candidates for the SDP.
 func (t *Transport) Local() Local { return t.local }

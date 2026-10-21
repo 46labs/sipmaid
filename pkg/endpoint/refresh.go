@@ -3,7 +3,7 @@ package endpoint
 import (
 	"context"
 	"log"
-	"strings"
+	"strconv"
 	"sync"
 	"time"
 
@@ -32,18 +32,12 @@ type AutoAnswer struct {
 	Err    error
 }
 
-// RefreshReporter is implemented by endpoints that answer session refreshes.
-type RefreshReporter interface {
-	AutoAnswered() []AutoAnswer
-}
-
 // AnswerRefreshes turns on answering session refreshes without a step.
 func (d *Diago) AnswerRefreshes(on bool) { d.refreshes.Store(on) }
 
-// AutoAnswered lists the current call's refreshes answered without a step,
-// once those in flight have their outcome.
-func (d *Diago) AutoAnswered() []AutoAnswer {
-	c := d.currentCall
+// autoAnswered lists c's refreshes answered without a step, once those in
+// flight have their outcome.
+func (d *Diago) autoAnswered(c *call) []AutoAnswer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for c.autoInFlight > 0 {
@@ -70,7 +64,7 @@ func refreshSnapshot(c *call, ds *dialog.State) refreshCandidate {
 	}
 	var committed []byte
 	c.media.do(func() { committed = c.media.committed })
-	return refreshCandidate{idle: true, origin: originLine(committed)}
+	return refreshCandidate{idle: true, origin: originKey(committed)}
 }
 
 // refresh reports a request that only refreshes the session: an UPDATE
@@ -84,19 +78,17 @@ func (r refreshCandidate) refresh(method string, role SDPRole, bodyless bool, of
 	case bodyless:
 		return method == "UPDATE"
 	}
-	return role == SDPRoleOffer && r.origin != "" && originLine(offer) == r.origin
+	return role == SDPRoleOffer && r.origin != "" && originKey(offer) == r.origin
 }
 
-// originLine is the session id and version of body's o= line, "" without
-// a well-formed one.
-func originLine(body []byte) string {
-	session, _ := sdp.Split(body)
-	for _, l := range session {
-		if f := strings.Fields(strings.TrimPrefix(l, "o=")); strings.HasPrefix(l, "o=") && len(f) == 6 {
-			return f[1] + " " + f[2]
-		}
+// originKey is the session id and version of body's o= line, "" without a
+// well-formed one.
+func originKey(body []byte) string {
+	o, ok := sdp.ParseOrigin(body)
+	if !ok {
+		return ""
 	}
-	return ""
+	return strconv.FormatUint(o.ID, 10) + " " + strconv.FormatUint(o.Version, 10)
 }
 
 // answerRefresh sends the 200 to a refresh the handler kept from steps.
@@ -148,10 +140,5 @@ func inDialog(ds *dialog.State, req *sip.Request) bool {
 		return false
 	}
 	id := ds.Identity()
-	toTag, _ := req.To().Params.Get("tag")
-	var fromTag string
-	if from := req.From(); from != nil {
-		fromTag, _ = from.Params.Get("tag")
-	}
-	return id.CallID == msgCallID(req) && id.LocalTag == toTag && id.RemoteTag == fromTag
+	return id.CallID == msgCallID(req) && id.LocalTag == tagOf(req.To()) && id.RemoteTag == tagOf(req.From())
 }

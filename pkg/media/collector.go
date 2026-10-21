@@ -162,14 +162,8 @@ func (c *Collector) Stats() Stats {
 
 	// Defensive copies of the RTCP-source maps so callers can't mutate
 	// collector internals through the snapshot.
-	sourcesRecv := make(map[uint32]int, len(c.rtcpSourceSSRCsRecv))
-	for k, v := range c.rtcpSourceSSRCsRecv {
-		sourcesRecv[k] = v
-	}
-	sourcesSent := make(map[uint32]int, len(c.rtcpSourceSSRCsSent))
-	for k, v := range c.rtcpSourceSSRCsSent {
-		sourcesSent[k] = v
-	}
+	sourcesRecv := maps.Clone(c.rtcpSourceSSRCsRecv)
+	sourcesSent := maps.Clone(c.rtcpSourceSSRCsSent)
 
 	// Defensive copy of the DTMF events slice so callers can't mutate
 	// the Collector's internal log through the snapshot.
@@ -217,8 +211,8 @@ func decodeG711(pt uint8, b byte) (int16, bool) {
 // OnRTPRead handles an inbound RTP packet.
 // It tracks SSRC, packet count, energy (G.711 only), voiced packets of
 // other codecs, CN detection (PT 13), clipping (first 200ms, threshold
-// ±7800), and DTMF telephone-events (cluster 5 #4 — heuristic detection
-// on dynamic PT 96-127 with a valid 4-byte payload shape).
+// ±7800), and DTMF telephone-events (heuristic: dynamic PT 96-127 with a
+// valid 4-byte payload shape).
 func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -240,7 +234,7 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	}
 
 	// Energy and clipping — G.711 only.
-	if _, g711 := decodeG711(pt, 0); g711 && len(pkt.Payload) > 0 {
+	if _, isG711 := decodeG711(pt, 0); isG711 && len(pkt.Payload) > 0 {
 		inWindow := c.started && ts.Sub(c.startAt) <= clippingWindow
 		for _, b := range pkt.Payload {
 			sample, _ := decodeG711(pt, b)
@@ -265,8 +259,7 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	// stored DTMFEvent (Duration = max across blocks, EndOfEvent
 	// latches if any block sets it). This is faithful to §2.5.1's
 	// redundancy use case (the documented intent) and lossy for the
-	// hypothetical multi-distinct-digit case (out of scope for
-	// cluster-5 cert — see plan decision record).
+	// hypothetical multi-distinct-digit case, which is out of scope.
 	events := parseDTMFEvents(pkt)
 	for _, ev := range events {
 		c.recordDTMFLocked(ev)
@@ -279,7 +272,7 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 // hasSound reports a packet carrying sound: G.711 above silence, or a
 // packet of another codec isVoicedOpaque counts.
 func hasSound(pkt *rtp.Packet) bool {
-	if _, g711 := decodeG711(pkt.PayloadType, 0); !g711 || len(pkt.Payload) == 0 {
+	if _, isG711 := decodeG711(pkt.PayloadType, 0); !isG711 || len(pkt.Payload) == 0 {
 		return isVoicedOpaque(pkt.PayloadType, pkt.Payload, len(parseDTMFEvents(pkt)) > 0)
 	}
 	var sq float64
@@ -297,7 +290,7 @@ func isVoicedOpaque(pt uint8, payload []byte, dtmf bool) bool {
 	if dtmf || pt == payloadTypeCN {
 		return false
 	}
-	if _, g711 := decodeG711(pt, 0); g711 {
+	if _, isG711 := decodeG711(pt, 0); isG711 {
 		return false
 	}
 	return len(payload) > voicedMinPayload
@@ -325,9 +318,9 @@ func (c *Collector) recordDTMFLocked(ev DTMFEvent) {
 
 // OnRTPWrite handles an outbound RTP packet.
 // It tracks SSRC, packet count, energy (G.711 only), voiced packets of
-// other codecs, and CN emission (PT 13). Cluster 5 #5: CNSent latches true so cert assertions can
-// verify the local endpoint generated CN regardless of whether the
-// peer accepted it on the wire.
+// other codecs, and CN emission (PT 13). CNSent latches true, so assertions
+// can verify the local endpoint generated CN whether or not the peer
+// accepted it.
 func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -345,7 +338,7 @@ func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 		c.firstSoundSent = ts
 	}
 
-	if _, g711 := decodeG711(pt, 0); g711 && len(pkt.Payload) > 0 {
+	if _, isG711 := decodeG711(pt, 0); isG711 && len(pkt.Payload) > 0 {
 		for _, b := range pkt.Payload {
 			sample, _ := decodeG711(pt, b)
 			c.sumSqSent += float64(sample) * float64(sample)
@@ -362,8 +355,8 @@ func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 // source SSRC (or set of SSRCs for SDES/BYE) is also tracked so the
 // cross-leg passthrough check can require SSRC continuity.
 //
-// Diago's RTCP read path (emiago/diago v0.28.0 media/rtp_parse.go:105)
-// only constructs SR/RR/SDES/BYE; every other type — including PLI/FIR
+// Diago's RTCP read path (media/rtp_parse.go) only constructs
+// SR/RR/SDES/BYE; every other type — including PLI/FIR
 // (PSFB=206) and NACK (RTPFB=205) — arrives as *rtcp.RawPacket. The
 // raw bytes are decoded via Header() + offset-4 SenderSSRC lookup so
 // feedback packets are not silently misfiled into Other.

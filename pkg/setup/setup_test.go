@@ -3,7 +3,7 @@ package setup
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"testing"
 
 	"github.com/46labs/sipmaid/pkg/variables"
@@ -74,7 +74,7 @@ func TestSetupWithAsyncJob(t *testing.T) {
 	require.Nil(t, <-okRes.AsyncJobResult)
 
 	// async error
-	expectedErr := fmt.Errorf("expected async error")
+	expectedErr := errors.New("expected async error")
 	mockErr := &mockSetup{
 		asyncJob: func() error { return expectedErr },
 	}

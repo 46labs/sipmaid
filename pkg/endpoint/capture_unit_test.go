@@ -18,7 +18,7 @@ import (
 // "at least one packet record was written."
 const pcapHeaderLen = 24
 
-func TestIsUDPTransport(t *testing.T) {
+func TestTransportIsUDP(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		in   string
@@ -37,7 +37,8 @@ func TestIsUDPTransport(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.in, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, c.want, isUDPTransport(c.in))
+			d := &Diago{cfg: types.Participant{Transport: c.in}}
+			assert.Equal(t, c.want, d.transport() == types.TransportUDP)
 		})
 	}
 }
@@ -62,66 +63,39 @@ func fakeSIPMessage(t *testing.T, source, dest string) sip.Message {
 	return req
 }
 
-func TestCaptureSIPMessage_TLSTransport_Skipped(t *testing.T) {
+func TestCaptureSIPMessage_ByTransport(t *testing.T) {
 	t.Parallel()
-	w, buf := newCaptureBuffer(t)
+	for _, tc := range []struct {
+		name      string
+		transport string
+		records   bool
+		msg       string
+	}{
+		{"tls", "tls", false, "TLS transport must not produce SIP capture frames (B1 gate)"},
+		{"tcp", "tcp", false, "TCP transport must not produce SIP capture frames (B1 gate)"},
+		{"udp", "udp", true, "UDP transport must produce SIP capture frames"},
+		// Empty transport defaults to UDP: sipmaid scenarios that omit
+		// @participant.X transport=... must still record.
+		{"empty", "", true, "empty transport (default UDP) must produce SIP capture frames"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, buf := newCaptureBuffer(t)
 
-	d := &Diago{cfg: types.Participant{Bind: "127.0.0.1:5060", Transport: "tls"}}
-	d.captureWriter.Store(w)
+			d := &Diago{cfg: types.Participant{Bind: "127.0.0.1:5060", Transport: tc.transport}}
+			d.captureWriter.Store(w)
 
-	msg := fakeSIPMessage(t, "127.0.0.1:5060", "127.0.0.1:5070")
-	d.captureSIPMessage(captureDirectionOutbound, msg)
-	require.NoError(t, w.Close())
+			msg := fakeSIPMessage(t, "127.0.0.1:5060", "127.0.0.1:5070")
+			d.captureSIPMessage(captureDirectionOutbound, msg)
+			require.NoError(t, w.Close())
 
-	assert.Equal(t, pcapHeaderLen, buf.Len(),
-		"TLS transport must not produce SIP capture frames (B1 gate)")
-}
-
-func TestCaptureSIPMessage_TCPTransport_Skipped(t *testing.T) {
-	t.Parallel()
-	w, buf := newCaptureBuffer(t)
-
-	d := &Diago{cfg: types.Participant{Bind: "127.0.0.1:5060", Transport: "tcp"}}
-	d.captureWriter.Store(w)
-
-	msg := fakeSIPMessage(t, "127.0.0.1:5060", "127.0.0.1:5070")
-	d.captureSIPMessage(captureDirectionOutbound, msg)
-	require.NoError(t, w.Close())
-
-	assert.Equal(t, pcapHeaderLen, buf.Len(),
-		"TCP transport must not produce SIP capture frames (B1 gate)")
-}
-
-func TestCaptureSIPMessage_UDPTransport_Records(t *testing.T) {
-	t.Parallel()
-	w, buf := newCaptureBuffer(t)
-
-	d := &Diago{cfg: types.Participant{Bind: "127.0.0.1:5060", Transport: "udp"}}
-	d.captureWriter.Store(w)
-
-	msg := fakeSIPMessage(t, "127.0.0.1:5060", "127.0.0.1:5070")
-	d.captureSIPMessage(captureDirectionOutbound, msg)
-	require.NoError(t, w.Close())
-
-	assert.Greater(t, buf.Len(), pcapHeaderLen,
-		"UDP transport must produce SIP capture frames")
-}
-
-func TestCaptureSIPMessage_EmptyTransport_Records(t *testing.T) {
-	t.Parallel()
-	// Empty transport defaults to UDP — sipmaid scenarios that omit
-	// @participant.X transport=... must still record.
-	w, buf := newCaptureBuffer(t)
-
-	d := &Diago{cfg: types.Participant{Bind: "127.0.0.1:5060", Transport: ""}}
-	d.captureWriter.Store(w)
-
-	msg := fakeSIPMessage(t, "127.0.0.1:5060", "127.0.0.1:5070")
-	d.captureSIPMessage(captureDirectionOutbound, msg)
-	require.NoError(t, w.Close())
-
-	assert.Greater(t, buf.Len(), pcapHeaderLen,
-		"empty transport (default UDP) must produce SIP capture frames")
+			if tc.records {
+				assert.Greater(t, buf.Len(), pcapHeaderLen, tc.msg)
+			} else {
+				assert.Equal(t, pcapHeaderLen, buf.Len(), tc.msg)
+			}
+		})
+	}
 }
 
 func TestCaptureSIPMessage_NoWriter_NoOp(t *testing.T) {
@@ -141,29 +115,30 @@ func TestCaptureSIPMessage_NoWriter_NoOp(t *testing.T) {
 // with an empty Source() can't replicate the path because sipgo's
 // Request.Source() falls back to the Via host when src is unset.
 
-func TestCaptureRTP_SRTPActive_Skipped(t *testing.T) {
+func TestCaptureRTPAndRTCP_SRTPActive_Skipped(t *testing.T) {
 	t.Parallel()
-	w, buf := newCaptureBuffer(t)
-	d := &Diago{cfg: types.Participant{Bind: "127.0.0.1:5060", Transport: "udp", SRTP: "sdes"}}
-	d.captureWriter.Store(w)
+	for _, tc := range []struct {
+		name    string
+		capture func(d *Diago)
+		msg     string
+	}{
+		// captureRTP must short-circuit before reaching the mediaSess check when
+		// SRTP is active. A nil packet is fine: the SRTP gate runs before any
+		// packet dereference.
+		{"rtp", func(d *Diago) { d.captureRTP(captureDirectionOutbound, nil, time.Time{}) },
+			"SRTP scenarios must not produce RTP capture frames (B2 gate)"},
+		{"rtcp", func(d *Diago) { d.captureRTCP(captureDirectionInbound, nil, time.Time{}) },
+			"SRTP scenarios must not produce RTCP capture frames (B2 gate)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, buf := newCaptureBuffer(t)
+			d := &Diago{cfg: types.Participant{Bind: "127.0.0.1:5060", Transport: "udp", SRTP: "sdes"}}
+			d.captureWriter.Store(w)
 
-	// captureRTP must short-circuit before reaching the mediaSess
-	// check when SRTP is active. nil packet is fine — the SRTP gate
-	// runs before any packet dereference.
-	d.captureRTP(captureDirectionOutbound, nil, time.Time{})
-	require.NoError(t, w.Close())
-	assert.Equal(t, pcapHeaderLen, buf.Len(),
-		"SRTP scenarios must not produce RTP capture frames (B2 gate)")
-}
-
-func TestCaptureRTCP_SRTPActive_Skipped(t *testing.T) {
-	t.Parallel()
-	w, buf := newCaptureBuffer(t)
-	d := &Diago{cfg: types.Participant{Bind: "127.0.0.1:5060", Transport: "udp", SRTP: "sdes"}}
-	d.captureWriter.Store(w)
-
-	d.captureRTCP(captureDirectionInbound, nil, time.Time{})
-	require.NoError(t, w.Close())
-	assert.Equal(t, pcapHeaderLen, buf.Len(),
-		"SRTP scenarios must not produce RTCP capture frames (B2 gate)")
+			tc.capture(d)
+			require.NoError(t, w.Close())
+			assert.Equal(t, pcapHeaderLen, buf.Len(), tc.msg)
+		})
+	}
 }

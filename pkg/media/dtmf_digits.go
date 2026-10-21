@@ -1,8 +1,9 @@
 package media
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/assert"
@@ -35,11 +36,11 @@ func DTMFString(events []DTMFEvent) string {
 			sorted = append(sorted, ev)
 		}
 	}
-	sort.SliceStable(sorted, func(i, j int) bool {
-		if sorted[i].SSRC != sorted[j].SSRC {
-			return sorted[i].SSRC < sorted[j].SSRC
+	slices.SortStableFunc(sorted, func(a, b DTMFEvent) int {
+		if c := cmp.Compare(a.SSRC, b.SSRC); c != 0 {
+			return c
 		}
-		return sorted[i].StartTimestamp < sorted[j].StartTimestamp
+		return cmp.Compare(a.StartTimestamp, b.StartTimestamp)
 	})
 	out := make([]byte, 0, len(sorted))
 	for _, ev := range sorted {

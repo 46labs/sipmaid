@@ -51,7 +51,6 @@ func TestParseTestConfig(t *testing.T) {
   %% @participant.UAS bind=0.0.0.0:5062 transport=udp
   %% @participant.DUT type=passthrough target=10.0.0.1:5060
   %% @media.codec PCMU
-  %% @media.sample_rate 8000
   %% @setup.run provisioning.CreateTrunk
   %% @setup.params {"name":"test"}
   %% @teardown.run provisioning.DeleteTrunk
@@ -82,9 +81,6 @@ func TestParseTestConfig(t *testing.T) {
 	}
 	if td.MediaDefaults.Codec != "PCMU" {
 		t.Errorf("codec: got %q", td.MediaDefaults.Codec)
-	}
-	if td.MediaDefaults.SampleRate != 8000 {
-		t.Errorf("sample_rate: got %d", td.MediaDefaults.SampleRate)
 	}
 	if td.Setup.Run != "provisioning.CreateTrunk" {
 		t.Errorf("setup.run: got %q", td.Setup.Run)
@@ -206,7 +202,6 @@ func TestParseMediaStep(t *testing.T) {
   %% @media.verify both
   %% @media.echoMode true
   %% @media.playCount 5
-  %% @media.threshold 0.85
   Note over UAC,UAS: RTP Media
 
   UAC->>UAS: BYE
@@ -240,9 +235,6 @@ func TestParseMediaStep(t *testing.T) {
 	}
 	if mediaStep.Media.Verify != types.MediaVerifyBoth {
 		t.Errorf("media verify: got %q", mediaStep.Media.Verify)
-	}
-	if mediaStep.Media.Threshold != 0.85 {
-		t.Errorf("media threshold: got %f", mediaStep.Media.Threshold)
 	}
 	if !mediaStep.Media.EchoMode {
 		t.Errorf("media EchoMode: got %v", mediaStep.Media.EchoMode)
@@ -694,8 +686,6 @@ func TestParseBenchmarkAnnotations(t *testing.T) {
   %% @cps 500
   %% @concurrency 200
   %% @duration 300s
-  %% @ramp 0-500 over 30s
-  %% @call.duration 30s-120s
   %% @from random +1NXXNXXXXXX
   %% @to file numbers/dest.csv
   %% @participant.UAC bind=0.0.0.0:0 transport=udp
@@ -712,13 +702,6 @@ func TestParseBenchmarkAnnotations(t *testing.T) {
 	assert.Equal(t, 500, td.Benchmark.CPS)
 	assert.Equal(t, 200, td.Benchmark.Concurrency)
 	assert.Equal(t, 300*time.Second, td.Benchmark.Duration)
-	require.NotNil(t, td.Benchmark.RampUp)
-	assert.Equal(t, 0, td.Benchmark.RampUp.From)
-	assert.Equal(t, 500, td.Benchmark.RampUp.To)
-	assert.Equal(t, 30*time.Second, td.Benchmark.RampUp.Duration)
-	require.NotNil(t, td.Benchmark.CallDuration)
-	assert.Equal(t, 30*time.Second, td.Benchmark.CallDuration.Min)
-	assert.Equal(t, 120*time.Second, td.Benchmark.CallDuration.Max)
 	require.NotNil(t, td.From)
 	assert.Equal(t, types.GenerateRandom, td.From.Type)
 	assert.Equal(t, "+1NXXNXXXXXX", td.From.Pattern)
@@ -1018,138 +1001,6 @@ func TestParseIdentityAssertAnnotation(t *testing.T) {
 	assert.Empty(t, td.Warnings, "identity assertions should not produce warnings")
 }
 
-func TestParseCSeqOverride(t *testing.T) {
-	t.Run("plain method override", func(t *testing.T) {
-		input := `sequenceDiagram
-  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
-  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
-
-  participant UAC
-  participant UAS
-
-  UAC->>UAS: INVITE
-  UAS->>UAC: 200 OK
-  %% @cseq BYE
-`
-		td, err := Parse(input)
-		require.NoError(t, err)
-		require.Len(t, td.Steps, 2)
-		assert.Empty(t, td.Steps[0].CSeqOverride, "INVITE step should not be tagged")
-		assert.Equal(t, "BYE", td.Steps[1].CSeqOverride, "200 OK should carry the override")
-		assert.Empty(t, td.Warnings, "valid override should not warn")
-	})
-
-	t.Run("skip sentinel normalized", func(t *testing.T) {
-		input := `sequenceDiagram
-  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
-  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
-
-  participant UAC
-  participant UAS
-
-  UAC->>UAS: INVITE
-  UAS->>UAC: 200 OK
-  %% @cseq SKIP
-`
-		td, err := Parse(input)
-		require.NoError(t, err)
-		assert.Equal(t, "skip", td.Steps[1].CSeqOverride, "SKIP should be normalized to lowercase skip")
-		assert.Empty(t, td.Warnings)
-	})
-
-	t.Run("bare @cseq with no value warns", func(t *testing.T) {
-		input := `sequenceDiagram
-  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
-  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
-
-  participant UAC
-  participant UAS
-
-  UAC->>UAS: INVITE
-  UAS->>UAC: 200 OK
-  %% @cseq
-`
-		td, err := Parse(input)
-		require.NoError(t, err)
-		assert.Empty(t, td.Steps[1].CSeqOverride)
-		require.NotEmpty(t, td.Warnings)
-		assert.Contains(t, td.Warnings[0], "@cseq with no value")
-	})
-
-	t.Run("duplicate @cseq emits warning, last value wins", func(t *testing.T) {
-		input := `sequenceDiagram
-  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
-  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
-
-  participant UAC
-  participant UAS
-
-  UAC->>UAS: INVITE
-  UAS->>UAC: 200 OK
-  %% @cseq BYE
-  %% @cseq CANCEL
-`
-		td, err := Parse(input)
-		require.NoError(t, err)
-		assert.Equal(t, "CANCEL", td.Steps[1].CSeqOverride, "last value wins")
-		require.NotEmpty(t, td.Warnings)
-		assert.Contains(t, td.Warnings[0], "duplicate @cseq")
-	})
-
-	t.Run("unknown SIP method stored as literal", func(t *testing.T) {
-		input := `sequenceDiagram
-  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
-  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
-
-  participant UAC
-  participant UAS
-
-  UAC->>UAS: INVITE
-  UAS->>UAC: 200 OK
-  %% @cseq TRANSFER
-`
-		td, err := Parse(input)
-		require.NoError(t, err)
-		assert.Equal(t, "TRANSFER", td.Steps[1].CSeqOverride, "literal value preserved for forward compat")
-	})
-
-	t.Run("@cseq on outbound request step warns (no v1 effect)", func(t *testing.T) {
-		input := `sequenceDiagram
-  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
-  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
-
-  participant UAC
-  participant UAS
-
-  UAC->>UAS: INVITE
-  %% @cseq BYE
-`
-		td, err := Parse(input)
-		require.NoError(t, err)
-		assert.Equal(t, "BYE", td.Steps[0].CSeqOverride, "field still populated for forward compat")
-		require.NotEmpty(t, td.Warnings)
-		assert.Contains(t, td.Warnings[0], "request step")
-		assert.Contains(t, td.Warnings[0], "has no effect")
-	})
-
-	t.Run("@cseq skip on outbound request step also warns", func(t *testing.T) {
-		input := `sequenceDiagram
-  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
-  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
-
-  participant UAC
-  participant UAS
-
-  UAC->>UAS: INVITE
-  %% @cseq skip
-`
-		td, err := Parse(input)
-		require.NoError(t, err)
-		assert.Equal(t, "skip", td.Steps[0].CSeqOverride)
-		require.NotEmpty(t, td.Warnings, "skip on request step should still warn (validation runs on responses only)")
-	})
-}
-
 // TestParseUnplacedAssertions: an assertion the parser cannot parse, or that
 // comes before any step, is recorded for validate instead of dropped.
 func TestParseUnplacedAssertions(t *testing.T) {
@@ -1442,7 +1293,7 @@ func TestParseReliableOnNonProvisionalIgnored(t *testing.T) {
 func TestParseParticipantReliable100rel(t *testing.T) {
 	input := `sequenceDiagram
   %% @participant.UAC bind=0.0.0.0:5060 transport=udp reliable100rel=true
-  %% @participant.UAS bind=0.0.0.0:5061 transport=udp carrier_profile=teams
+  %% @participant.UAS bind=0.0.0.0:5061 transport=udp
 
   participant UAC
   participant UAS
@@ -1469,8 +1320,8 @@ func TestParseParticipantReliable100rel(t *testing.T) {
 	if !uac.Reliable100rel {
 		t.Errorf("UAC Reliable100rel: got %v, want true", uac.Reliable100rel)
 	}
-	if uas.CarrierProfile != "teams" {
-		t.Errorf("UAS CarrierProfile: got %q, want %q", uas.CarrierProfile, "teams")
+	if uas.Reliable100rel {
+		t.Errorf("UAS Reliable100rel: got %v, want false", uas.Reliable100rel)
 	}
 }
 
@@ -1777,23 +1628,6 @@ func TestParseSDPPreview(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, td.Steps[1].SDP)
 	require.True(t, td.Steps[1].SDP.Preview)
-}
-
-func TestParseRTCPMux(t *testing.T) {
-	tests := []struct {
-		value string
-		want  bool
-	}{{"true", true}, {"TRUE", true}, {"1", true}, {"false", false}, {"yes", false}}
-	for _, tt := range tests {
-		t.Run(tt.value, func(t *testing.T) {
-			td, err := Parse("sequenceDiagram\n  %% @participant.UAC bind=127.0.0.1:15060 rtcp_mux=" + tt.value + "\n  participant UAC\n  participant UAS\n  UAC->>UAS: INVITE\n")
-			require.NoError(t, err)
-			uac := findParticipant(td, "UAC")
-			require.NotNil(t, uac)
-			assert.Equal(t, tt.want, uac.RTCPMux)
-			assert.False(t, findParticipant(td, "UAS").RTCPMux)
-		})
-	}
 }
 
 // TestParse_CommentWithArrow: a %% comment is not a step, even with an arrow.

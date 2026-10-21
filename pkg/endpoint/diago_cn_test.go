@@ -4,6 +4,7 @@ package endpoint
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -27,41 +28,8 @@ func TestDiago_CN_EmittedDuringSilence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", CN: true}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	// UAC opts into CN generation.
-	uac := NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{
-		Name: "UAC", Bind: uacAddr, Transport: "udp",
-		SendCN: true, CN: true,
-	}))
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
-	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}))
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-	time.Sleep(100 * time.Millisecond)
+	p := newPair(t, ctx, withUAC(types.Participant{SendCN: true, CN: true}), withUAS(types.Participant{CN: true}), rtpArmed())
+	uac := p.UAC
 
 	// Wire UAC-side Collector to observe write callbacks; CN packets
 	// emitted by the goroutine fire OnRTPWrite which latches CNSent.
@@ -70,10 +38,8 @@ func TestDiago_CN_EmittedDuringSilence(t *testing.T) {
 	t.Cleanup(func() { uacCollector.Stop() })
 	uac.SetRTPObserver(uacCollector)
 
-	// Wait long enough for the CN goroutine (100 ms ticker) to emit
-	// at least a few packets. 300 ms gives 2-3 CN packets in steady
-	// state.
-	time.Sleep(300 * time.Millisecond)
+	// The CN goroutine ticks every 100 ms: wait for its second packet.
+	require.Eventually(t, func() bool { return uacCollector.Stats().PacketsSent >= 2 }, 5*time.Second, 10*time.Millisecond)
 
 	stats := uacCollector.Stats()
 	assert.True(t, stats.CNSent,
@@ -95,40 +61,8 @@ func TestDiago_CN_DoesNotInterleaveAudio(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", CN: true}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac := NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{
-		Name: "UAC", Bind: uacAddr, Transport: "udp",
-		SendCN: true, CN: true,
-	}))
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
-	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}))
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-	time.Sleep(100 * time.Millisecond)
+	p := newPair(t, ctx, withUAC(types.Participant{SendCN: true, CN: true}), withUAS(types.Participant{CN: true}), rtpArmed())
+	uac := p.UAC
 
 	// Observe UAC's SEND side directly via an in-process observer.
 	// Going through the UAS read path would depend on diago's
@@ -139,8 +73,9 @@ func TestDiago_CN_DoesNotInterleaveAudio(t *testing.T) {
 	recorder := &writePTRecorder{}
 	uac.SetRTPObserver(recorder)
 
-	// Drain the CN-only warmup so the audio window starts cleanly.
-	time.Sleep(250 * time.Millisecond)
+	// Let the CN goroutine send once, so the audio window starts with it
+	// running, then clear the warmup.
+	require.Eventually(t, func() bool { return slices.Contains(recorder.snapshot(), uint8(13)) }, 5*time.Second, 10*time.Millisecond)
 	recorder.reset()
 
 	// Burst 10 ulaw frames under sendMu (via PlayAudio's mutex
@@ -154,16 +89,14 @@ func TestDiago_CN_DoesNotInterleaveAudio(t *testing.T) {
 	for i := range ulawSilence {
 		ulawSilence[i] = 0xFF
 	}
-	for i := 0; i < nAudio; i++ {
+	for range nAudio {
 		_, err := w.WriteSamples(ulawSilence, 160, false, 0) // PT=0 ulaw
 		require.NoError(t, err)
+		// One 20 ms frame period: the burst has to outlast the CN
+		// goroutine's 100 ms tick for sendMu to be what keeps CN out.
 		time.Sleep(20 * time.Millisecond)
 	}
 	uac.currentCall.sendMu.Unlock()
-
-	// Allow any CN packets that wanted to fire during the burst to
-	// queue and drain into the recorder.
-	time.Sleep(50 * time.Millisecond)
 
 	sent := recorder.snapshot()
 
@@ -199,55 +132,20 @@ func TestDiago_CN_NotStartedWhenDisabled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
 	// UAC explicitly does NOT set SendCN.
-	uac := NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{
-		Name: "UAC", Bind: uacAddr, Transport: "udp",
-		// SendCN omitted — defaults false.
-	}))
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
-	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}))
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-	time.Sleep(200 * time.Millisecond)
+	uac := newPair(t, ctx, rtpArmed()).UAC
 
 	uac.mu.Lock()
 	cnDoneChan := uac.cnDone
 	uac.mu.Unlock()
 	assert.Nil(t, cnDoneChan, "SendCN=false must not allocate the cnDone channel — no goroutine spawned")
 
-	// Confirm no CN packets emitted: install observer post-ACK and
-	// wait three CN-tick intervals.
+	// Confirm no CN packets emitted: install observer post-ACK and watch
+	// three CN-tick intervals.
 	recorder := &writePTRecorder{}
 	uac.SetRTPObserver(recorder)
-	time.Sleep(350 * time.Millisecond)
-	for _, pt := range recorder.snapshot() {
-		assert.NotEqual(t, uint8(13), pt, "SendCN=false must not emit any CN (PT 13) packets")
-	}
+	assert.Never(t, func() bool { return slices.Contains(recorder.snapshot(), uint8(13)) }, 350*time.Millisecond, 10*time.Millisecond,
+		"SendCN=false must not emit any CN (PT 13) packets")
 }
 
 // writePTRecorder is a minimal RTPObserver that records the

@@ -52,41 +52,6 @@ func TestBenchmarkIntegration_FullRun(t *testing.T) {
 	assert.Contains(t, md, "PASS")
 }
 
-func TestBenchmarkIntegration_WithRamp(t *testing.T) {
-	td := &types.TestDefinition{
-		Name: "bench-ramp",
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP, Bind: "127.0.0.1:0"},
-			{Name: "DUT", Type: types.ParticipantTypeDUT},
-		},
-		Steps: []types.Step{
-			{Index: 0, Type: types.StepTypeSend, From: "UAC", To: "DUT", Method: "INVITE"},
-		},
-		Benchmark: &types.BenchmarkConfig{
-			CPS:           10,
-			Concurrency:   10,
-			Duration:      600 * time.Millisecond,
-			PassThreshold: 0,
-			RampUp: &types.RampConfig{
-				From:     1,
-				To:       10,
-				Duration: 400 * time.Millisecond,
-			},
-		},
-	}
-
-	callFactory := func(from, to string, _ bool) (map[string]endpoint.Endpoint, error) {
-		uac := endpoint.NewMock("UAC")
-		uac.QueueResponse(types.Step{StatusCode: 200, Method: "INVITE"})
-		return map[string]endpoint.Endpoint{"UAC": uac}, nil
-	}
-
-	br := NewBenchmarkRunner(td, callFactory, nil)
-	result := br.Run(context.Background())
-
-	assert.Greater(t, result.TotalCalls, 0)
-}
-
 func TestBenchmarkIntegration_MediaSamplingSemantics(t *testing.T) {
 	// Test that:
 	// 1. Unsampled calls skip media assertions entirely

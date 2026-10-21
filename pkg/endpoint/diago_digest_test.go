@@ -20,37 +20,9 @@ const (
 	digestNonce = "dcd98b7102dd2f0e8b11d0f600bfb0c093"
 )
 
-// digestPair starts a UAS and a UAC over UDP; the UAC belongs to the
-// digestRealm domain with credentials, the UAS plays the challenging proxy.
-func digestPair(t *testing.T, ctx context.Context) (uac, uas *Diago) {
-	t.Helper()
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas = NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac = NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{
-		Name: "UAC", Bind: uacAddr, Transport: "udp",
-		Domain: digestRealm, AuthUser: "alice", AuthPass: "secret",
-	}))
-	t.Cleanup(func() { _ = uac.Stop() })
-	return uac, uas
-}
+// digestUAC puts the UAC in the digestRealm domain with credentials; the UAS
+// plays the challenging proxy.
+var digestUAC = withUAC(types.Participant{Domain: digestRealm, AuthUser: "alice", AuthPass: "secret"})
 
 // verifyCredentials recomputes the response the way a server does, from the
 // credentials' own cnonce, and checks it against the configured password.
@@ -74,7 +46,8 @@ func verifyCredentials(t *testing.T, header, method, user, pass string) *digest.
 func TestDiagoDigestRegister(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	uac, uas := digestPair(t, ctx)
+	p := newPair(t, ctx, digestUAC)
+	uac, uas := p.UAC, p.UAS
 
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "REGISTER", Type: types.StepTypeSend,
 		Headers: map[string]string{"Expires": "120"}}))
@@ -119,7 +92,8 @@ func TestDiagoDigestRegister(t *testing.T) {
 func TestDiagoDigestInviteCall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	uac, uas := digestPair(t, ctx)
+	p := newPair(t, ctx, digestUAC)
+	uac, uas := p.UAC, p.UAS
 
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 		Headers: map[string]string{"From-User": "+15551234567", "To-User": "+18005551234"}}))
@@ -184,7 +158,8 @@ func TestDiagoDigestInviteCall(t *testing.T) {
 func TestDiagoDigestExplicitHeaderWins(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	uac, uas := digestPair(t, ctx)
+	p := newPair(t, ctx, digestUAC)
+	uac, uas := p.UAC, p.UAS
 
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "REGISTER", Type: types.StepTypeSend}))
 	_, err := uas.Expect(ctx, types.Step{Method: "REGISTER", Type: types.StepTypeSend}, 5*time.Second)

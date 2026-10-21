@@ -165,15 +165,13 @@ type Participant struct {
 	STIRTrustAnchorsFile string // path to trusted CA bundle (PEM) for verification
 
 	// AdvertiseMethods is the value of the Allow header on outbound
-	// INVITE / 200 OK. Default (empty) becomes the cluster-3 method
-	// set: [INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY].
-	// Cluster 2 (PRACK + UPDATE) will additively extend this list.
+	// INVITE / 200 OK. Empty means INVITE, ACK, BYE, CANCEL, OPTIONS,
+	// REFER, NOTIFY, PRACK and UPDATE.
 	AdvertiseMethods []string
 
 	// SendCN, when true, instructs this endpoint to emit RFC 3389
 	// Comfort Noise packets during silence windows. Inherited from
 	// TestDefinition.MediaDefaults.SendCN unless set per-participant.
-	// Cluster 5 #5.
 	SendCN bool
 
 	// SRTPRekey is TestDefinition.MediaDefaults.SRTPRekey, copied onto
@@ -181,13 +179,9 @@ type Participant struct {
 	SRTPRekey bool
 
 	// SupportedOptionTags is the value of the Supported header on
-	// outbound INVITE / 200 OK. Empty by default — do NOT default-on
-	// "replaces"; non-transfer scenarios should not advertise Replaces
-	// capability (codex v3 HIGH). Transfer participants opt in:
-	//     SupportedOptionTags: []string{"replaces"}
-	// Cluster 2 adds "100rel" via Reliable100rel below; the rendered
-	// Supported header is the union of explicit tags + the 100rel tag
-	// when Reliable100rel is true.
+	// outbound INVITE / 200 OK. Empty by default: a participant advertises
+	// "replaces" only when configured with it (SupportedOptionTags:
+	// []string{"replaces"}), as transfer scenarios do. Reliable100rel adds "100rel" to the header.
 	SupportedOptionTags []string
 
 	// Reliable100rel enables the 100rel option tag (RFC 3262) for
@@ -197,33 +191,8 @@ type Participant struct {
 	//     SupportedOptionTags entries).
 	//   - The UAS may upgrade specific 18x to reliable via the
 	//     `%% @reliable` annotation on the response step.
-	// Default false; carriers requiring rel1xx-disable (Webex Local
-	// Gateway) should leave this false or set CarrierProfile="webex".
+	// Default false.
 	Reliable100rel bool
-
-	// Reliable100relSet records whether Reliable100rel was set
-	// explicitly by the test author. Codex v1 MEDIUM 6: Go zero-value
-	// false is indistinguishable from "user didn't set" — so
-	// CarrierProfile force-true on teams/zoom would silently
-	// override an explicit false. This flag makes intent unambiguous:
-	// ApplyCarrierProfile only writes when Reliable100relSet is
-	// false. Parser sets it on @reliable100rel= attribute.
-	Reliable100relSet bool
-
-	// CarrierProfile applies cert-empirical defaults to other
-	// Participant fields. Valid values:
-	//   "teams"  → Reliable100rel=true (empirical from cert traces).
-	//   "zoom"   → Reliable100rel=true (Zoom BYOC requires PRACK +
-	//              100rel for early-media confirmation).
-	//   "webex"  → Reliable100rel=false; Supported:100rel
-	//              advertisement suppressed even if 100rel is in
-	//              SupportedOptionTags (Cisco Webex Local Gateway:
-	//              "rel1xx disable" trunk policy).
-	//   "generic" or "" → no carrier defaults applied.
-	// Explicit per-field overrides beat the profile. Resolved at
-	// participant construction; downstream code reads the resolved
-	// fields, not the profile string.
-	CarrierProfile string
 }
 
 // Setting is a participant attribute a setup variable may resolve.
@@ -250,48 +219,14 @@ func (p *Participant) IsControlled() bool {
 	return p.Type != ParticipantTypeDUT
 }
 
-// ApplyCarrierProfile resolves CarrierProfile-driven defaults onto
-// explicit fields. Idempotent. EXPLICIT settings win over profile
-// defaults — codex v1 MEDIUM 6: tracking is via Reliable100relSet so
-// an explicit `false` survives a teams/zoom profile.
-func (p *Participant) ApplyCarrierProfile() {
-	switch p.CarrierProfile {
-	case "teams", "zoom":
-		// Both certify reliable provisional responses for early-media
-		// confirmation. Only set when the user did NOT explicitly
-		// set Reliable100rel — distinguish "user set false" from
-		// "user didn't set anything".
-		if !p.Reliable100relSet {
-			p.Reliable100rel = true
-			p.Reliable100relSet = true
-		}
-	case "webex":
-		// Webex Local Gateway: "rel1xx disable" trunk policy — force
-		// off regardless of earlier override. The whole point of the
-		// webex profile is to MATCH Cisco's policy, so even an
-		// explicit Reliable100rel=true is overruled.
-		p.Reliable100rel = false
-		p.Reliable100relSet = true
-	}
-}
-
-// WebexProfileSuppresses100rel reports whether this participant's
-// carrier profile mandates suppression of Supported:100rel
-// advertisement, even when other tags are set. Read by the Allow /
-// Supported header renderer in pkg/endpoint.
-func (p *Participant) WebexProfileSuppresses100rel() bool {
-	return p.CarrierProfile == "webex"
-}
-
 // MediaDefaults holds default media configuration for the test.
 type MediaDefaults struct {
-	Codec      string
-	SampleRate int
+	Codec string
 
 	// SendCN, when true, instructs controlled endpoints to emit RFC 3389
 	// Comfort Noise (RTP payload type 13) packets during silence windows
 	// — i.e. any time PlayAudio is not actively pushing audio frames.
-	// Default off. Set via `%% @media.send_cn true`. Cluster 5 #5.
+	// Default off. Set via `%% @media.send_cn true`.
 	SendCN bool
 
 	// SRTPRekey gives every SDES offer and answer a new key, so a test can
@@ -316,8 +251,6 @@ type Step struct {
 	Type           StepType
 	Timeout        time.Duration
 	Headers        map[string]string
-	Body           string
-	BodyType       string
 	Media          *MediaConfig
 	Dashed         bool
 	Label          string
@@ -330,12 +263,8 @@ type Step struct {
 	// matched wire message should carry. Stamped by the runner via
 	// request/response pairing (LIFO stack keyed on active dialog +
 	// From/To). Empty on request steps and on response steps the
-	// runner could not pair (orphan response). Validation order in
-	// the Diago receiver:
-	//   1. CSeqOverride == "skip" → no validation
-	//   2. CSeqOverride != ""     → expect = CSeqOverride
-	//   3. ExpectedCSeqMethod set → expect = ExpectedCSeqMethod
-	//   4. otherwise              → no validation
+	// runner could not pair (orphan response), in which case the Diago
+	// receiver does not validate the CSeq.
 	ExpectedCSeqMethod string
 
 	// ExpectedRequestOrdinal is the paired request's 1-based position among
@@ -343,14 +272,6 @@ type Step struct {
 	// were sent by this step. 0 when unpaired.
 	ExpectedRequestOrdinal int
 	ExpectedRequestsSent   int
-
-	// CSeqOverride is the scenario's optional `@cseq <method>`
-	// annotation. Empty for the default transparent path. Special
-	// value "skip" disables CSeq validation entirely for the step.
-	// Receive-side only in this release; an override on an outbound
-	// request step generates a parser warning and is otherwise a
-	// no-op.
-	CSeqOverride string
 
 	// Branch is the scenario's optional `@branch <label>` annotation,
 	// scoping the step to one early dialog within an INVITE fork group.
@@ -367,7 +288,7 @@ type Step struct {
 	Reliable bool
 
 	// AllowIllegal lets a scenario explicitly opt out of the runtime's
-	// RFC-legality gates (codex v2 MEDIUM 6) so negative tests can put
+	// RFC-legality gates so negative tests can put
 	// an illegal message on the wire and assert the peer's reject
 	// response. Currently consulted by:
 	//   - Outbound UPDATE pre-1xx + pre-Answered (RFC 3311 §5.1):
@@ -414,7 +335,6 @@ type MediaConfig struct {
 	// PlayFile and PlayFiles coexist — both fire if both are set.
 	PlayFiles  map[string]string
 	Verify     MediaVerify
-	Threshold  float64
 	Assertions []MediaAssertRule
 	EchoMode   bool
 	PlayCount  uint64
@@ -626,8 +546,6 @@ type BenchmarkConfig struct {
 	// first stops dispatch.
 	Calls          int
 	Duration       time.Duration
-	RampUp         *RampConfig
-	CallDuration   *DurationRange
 	PassThreshold  float64
 	MediaSamplePct float64
 	// Tiers, when non-empty, runs the benchmark as a ramp: each tier is a fixed
@@ -636,26 +554,12 @@ type BenchmarkConfig struct {
 	Tiers []RampTier
 }
 
-// RampConfig defines a ramp-up profile for benchmark tests (a linear CPS climb
-// within a single run — distinct from Tiers, a sequence of fixed levels).
-type RampConfig struct {
-	From     int
-	To       int
-	Duration time.Duration
-}
-
 // RampTier is one load level in a benchmark ramp: dispatch at CPS with the
 // given concurrency cap for Duration, then move to the next tier.
 type RampTier struct {
 	CPS         int
 	Concurrency int
 	Duration    time.Duration
-}
-
-// DurationRange defines a min/max call duration range for benchmark tests.
-type DurationRange struct {
-	Min time.Duration
-	Max time.Duration
 }
 
 // ParseStatusCode extracts a numeric status code from a label like "200 OK".

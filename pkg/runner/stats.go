@@ -1,7 +1,9 @@
 package runner
 
 import (
-	"sort"
+	"cmp"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -92,7 +94,7 @@ func (a *StatsAggregator) Result(name string, cpsTarget, concurrency int, durati
 	failures := make(map[report.FailCategory]int)
 	detailHist := make(map[report.FailCategory]map[string]int)
 
-	var durations []time.Duration
+	durations := make([]time.Duration, 0, len(results))
 	for _, r := range results {
 		if r.Passed {
 			successful++
@@ -179,11 +181,11 @@ func rankDetails(hist map[report.FailCategory]map[string]int) map[report.FailCat
 		for d, n := range byDetail {
 			details = append(details, report.FailDetail{Detail: d, Count: n})
 		}
-		sort.Slice(details, func(i, j int) bool {
-			if details[i].Count != details[j].Count {
-				return details[i].Count > details[j].Count
+		slices.SortFunc(details, func(a, b report.FailDetail) int {
+			if c := cmp.Compare(b.Count, a.Count); c != 0 {
+				return c
 			}
-			return details[i].Detail < details[j].Detail
+			return strings.Compare(a.Detail, b.Detail)
 		})
 		out[cat] = details
 	}
@@ -197,9 +199,7 @@ func computeLatency(durations []time.Duration) report.LatencyStats {
 		return report.LatencyStats{}
 	}
 
-	sort.Slice(durations, func(i, j int) bool {
-		return durations[i] < durations[j]
-	})
+	slices.Sort(durations)
 
 	n := len(durations)
 	idx := func(pct float64) int {

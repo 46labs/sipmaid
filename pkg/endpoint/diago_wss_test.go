@@ -423,7 +423,7 @@ func wssRegisterTwice(t *testing.T, closeAfterFirst bool) []string {
 	}))
 	t.Cleanup(func() { _ = uac.Stop() })
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if i == 1 && closeAfterFirst {
 			// sipgo learns of the close from its read loop; give it the
 			// chance before the next send asks for a connection.

@@ -9,9 +9,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
-	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // TestDiago_LocalNegotiatedSDP_StickyAcrossACK pins the cluster-5 #7
@@ -28,38 +25,8 @@ func TestDiago_LocalNegotiatedSDP_StickyAcrossACK(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac := NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}))
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	// Full INVITE / 200 OK / ACK cycle.
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
-	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}))
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-	time.Sleep(100 * time.Millisecond)
+	p := newPair(t, ctx, established())
+	uac, uas := p.UAC, p.UAS
 
 	// After ACK, LastSentBody on UAC is the ACK (no SDP); LastSentBody
 	// on UAS is the 200 OK (has SDP). The sticky accessors below must

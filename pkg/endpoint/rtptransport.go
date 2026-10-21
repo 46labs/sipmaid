@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"net"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/rtpmux"
+	"github.com/46labs/sipmaid/pkg/sdp"
 )
 
 // rtpTransport owns a plain RTP call's sockets: RTP on port P, RTCP on P+1.
@@ -53,31 +53,31 @@ type transportConfig struct {
 
 // newRTPTransport binds P and P+1 on ip.
 func newRTPTransport(ip net.IP, cfg transportConfig) (*rtpTransport, error) {
-	var rtp, rtcp *net.UDPConn
+	var rtpConn, rtcpConn *net.UDPConn
 	var err error
 	for range 16 {
-		if rtp, err = net.ListenUDP("udp", &net.UDPAddr{IP: ip}); err != nil {
+		if rtpConn, err = net.ListenUDP("udp", &net.UDPAddr{IP: ip}); err != nil {
 			return nil, err
 		}
-		port := rtp.LocalAddr().(*net.UDPAddr).Port
-		if rtcp, err = net.ListenUDP("udp", &net.UDPAddr{IP: ip, Port: port + 1}); err == nil {
+		port := rtpConn.LocalAddr().(*net.UDPAddr).Port
+		if rtcpConn, err = net.ListenUDP("udp", &net.UDPAddr{IP: ip, Port: port + 1}); err == nil {
 			break
 		}
-		_ = rtp.Close()
+		_ = rtpConn.Close()
 	}
 	if err != nil {
 		return nil, err
 	}
-	m := &rtpTransport{rtp: rtp, rtcp: rtcp, mux: cfg.mux, silent: cfg.silent, srtpProfile: cfg.profile}
+	m := &rtpTransport{rtp: rtpConn, rtcp: rtcpConn, mux: cfg.mux, silent: cfg.silent, srtpProfile: cfg.profile}
 	if cfg.track {
 		m.cont = &mediapkg.Continuity{}
 	}
-	m.pair = rtpmux.New(rtp.LocalAddr(), m, func() {
+	m.pair = rtpmux.New(rtpConn.LocalAddr(), m, func() {
 		_ = m.rtp.Close()
 		_ = m.rtcp.Close()
 	})
-	go m.read(rtp, true)
-	go m.read(rtcp, false)
+	go m.read(rtpConn, true)
+	go m.read(rtcpConn, false)
 	return m, nil
 }
 
@@ -214,7 +214,7 @@ func (m *rtpTransport) follow(remote []byte) {
 	if m == nil {
 		return
 	}
-	m.active.Store(m.mux && mediapkg.HasSDPRTCPMux(remote))
+	m.active.Store(m.mux && sdp.Has(remote, "a=rtcp-mux"))
 	if m.cont != nil {
 		m.cont.SetPayloads(mediapkg.PayloadClocks(remote))
 	}
@@ -234,12 +234,14 @@ func (m *rtpTransport) follow(remote []byte) {
 // and re-encrypted under diago's until diago takes a new session; a peer back
 // on diago's key stays re-encrypted, as the re-encrypted SRTCP moved diago's
 // index past the peer's.
-func (m *rtpTransport) negotiate(line string) {
+func (m *rtpTransport) negotiate(c sdp.Crypto) {
 	if m == nil || m.srtpProfile == 0 {
 		return
 	}
-	remote := []byte(line)
-	key := sdesInline(remote, m.srtpProfile)
+	key := ""
+	if sdp.Suites[c.Suite].Profile == m.srtpProfile {
+		key = sdesKeyID(c)
+	}
 	m.verifyMu.Lock()
 	defer m.verifyMu.Unlock()
 	switch {
@@ -248,7 +250,7 @@ func (m *rtpTransport) negotiate(line string) {
 	case m.held != nil && m.out == nil:
 		m.out = sdesContextFor(m.held.inline, m.srtpProfile)
 	}
-	m.verify, m.verifyKey = sdesContext(remote, m.srtpProfile), key
+	m.verify, m.verifyKey = sdesContextFor(key, m.srtpProfile), key
 }
 
 // takeContinuity returns the continuity window since the last take; false
@@ -280,22 +282,25 @@ func (m *rtpTransport) srtpCounts() mediapkg.SRTPCounts {
 	return m.srtp
 }
 
-// sdesInline is the key parameter of the first a=crypto line of profile, as
-// diago picks it, without the lifetime: the key and MKI that identify it.
-// Empty for none.
+// sdesInline is the key of the first a=crypto line of profile, as diago
+// picks it, without the lifetime: the key and MKI that identify it. Empty
+// for none.
 func sdesInline(audio []byte, profile srtp.ProtectionProfile) string {
-	for _, line := range strings.Split(string(audio), "\n") {
-		f := strings.Fields(line)
-		if len(f) >= 3 && strings.HasPrefix(f[0], "a=crypto:") && srtpSuites[f[1]] == profile {
-			inline, _ := strings.CutPrefix(f[2], "inline:")
-			parts := strings.Split(inline, "|") // key[|lifetime][|MKI:length]
-			if mki := parts[len(parts)-1]; len(parts) > 1 && strings.Contains(mki, ":") {
-				return parts[0] + "|" + mki
-			}
-			return parts[0]
+	for _, c := range sdp.Cryptos(audio) {
+		if c.Key != "" && sdp.Suites[c.Suite].Profile == profile {
+			return sdesKeyID(c)
 		}
 	}
 	return ""
+}
+
+// sdesKeyID is what identifies c's key: the key with its MKI, as
+// key[|MKI:length]; "" for a line without a key.
+func sdesKeyID(c sdp.Crypto) string {
+	if c.Key != "" && c.MKI != "" {
+		return c.Key + "|" + c.MKI
+	}
+	return c.Key
 }
 
 // sdesContext keys a context from the first a=crypto line of profile, as
@@ -304,7 +309,7 @@ func sdesContext(audio []byte, profile srtp.ProtectionProfile) *srtp.Context {
 	return sdesContextFor(sdesInline(audio, profile), profile)
 }
 
-// sdesContextFor keys a context from an RFC 4568 §9.2 key parameter.
+// sdesContextFor keys a context from a key identity (sdesKeyID).
 func sdesContextFor(inline string, profile srtp.ProtectionProfile) *srtp.Context {
 	if inline == "" {
 		return nil
@@ -334,26 +339,12 @@ func sdesContextFor(inline string, profile srtp.ProtectionProfile) *srtp.Context
 	return ctx
 }
 
-// srtpSuites names the SDES suites (RFC 4568, RFC 6188, RFC 7714), with
-// diago's spelling of the AES-256 one.
-var srtpSuites = map[string]srtp.ProtectionProfile{
-	"AES_CM_128_HMAC_SHA1_80": srtp.ProtectionProfileAes128CmHmacSha1_80,
-	"AES_CM_128_HMAC_SHA1_32": srtp.ProtectionProfileAes128CmHmacSha1_32,
-	"AES_256_CM_HMAC_SHA1_80": srtp.ProtectionProfileAes256CmHmacSha1_80,
-	"AES_CM_256_HMAC_SHA1_80": srtp.ProtectionProfileAes256CmHmacSha1_80,
-	"AES_256_CM_HMAC_SHA1_32": srtp.ProtectionProfileAes256CmHmacSha1_32,
-	"AEAD_AES_128_GCM":        srtp.ProtectionProfileAeadAes128Gcm,
-	"AEAD_AES_256_GCM":        srtp.ProtectionProfileAeadAes256Gcm,
-}
-
-var sdesLifetime = regexp.MustCompile(`(a=crypto:\S+ \S+ inline:[^|\s]+)\|[^|:\s]+`)
-
 // sdesKeysForDiago drops the lifetime from each a=crypto key: diago
 // base64-decodes everything after inline:, so `inline:KEY|2^31` fails it.
 // An MKI stays: diago has none, so that call fails at setup rather than
 // decrypting nothing.
 func sdesKeysForDiago(audio []byte) []byte {
-	return sdesLifetime.ReplaceAll(audio, []byte("$1"))
+	return sdp.EditCryptos(audio, func(c *sdp.Crypto) { c.Lifetime = "" })
 }
 
 var _ rtpmux.Writer = (*rtpTransport)(nil)

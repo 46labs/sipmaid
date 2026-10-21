@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
+	"github.com/46labs/sipmaid/pkg/report"
 	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/sipmime"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -31,48 +31,14 @@ import (
 
 const defaultStepTimeout = 5 * time.Second
 
-// Result holds the outcome of a complete test run.
-type Result struct {
-	Name              string
-	Passed            bool
-	Duration          time.Duration
-	Steps             []StepResult
-	Assertions        []AssertResult
-	Dialogs           []string          // dialog names in declaration order
-	DialogTransitions map[string]string // dialog name -> "init -> dialing -> answered -> ..."
-	Refreshes         []Refresh         // session refreshes answered without a step
-	Error             error
+// stepPass is step's result after it ran as expected.
+func stepPass(step types.Step, start time.Time) report.StepResult {
+	return report.StepResult{Index: step.Index, Label: stepLabel(step), Passed: true, Duration: time.Since(start)}
 }
 
-// Refresh is a session refresh a participant answered without a step
-// (@session.refresh answer).
-type Refresh struct {
-	Participant string
-	Method      string
-	CSeq        uint32
-	At          time.Time
-	Err         error // the 200 did not go out
-}
-
-// AssertResult pairs a step-level assertion with its dialog context.
-type AssertResult struct {
-	StepIndex int
-	Dialog    string
-	Result    assertpkg.Result
-}
-
-// StepResult holds the outcome of a single step execution.
-type StepResult struct {
-	Index      int
-	Expected   string
-	Actual     string
-	Passed     bool
-	Skipped    bool
-	IsMedia    bool
-	Duration   time.Duration
-	AudioScore float64
-	Dialog     string
-	Error      error
+// stepFail is step's result when err stopped it.
+func stepFail(step types.Step, start time.Time, err error) report.StepResult {
+	return report.StepResult{Index: step.Index, Label: stepLabel(step), Duration: time.Since(start), Error: err}
 }
 
 // Runner executes a test definition against a set of endpoints.
@@ -146,7 +112,7 @@ func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, vars 
 
 // Run executes all steps in the test definition sequentially.
 // It applies the test-level timeout and skips remaining steps on failure.
-func (r *Runner) Run(ctx context.Context) Result {
+func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 	start := time.Now()
 
 	timeout := r.td.Timeout
@@ -156,7 +122,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	result := Result{
+	result := report.FunctionalResult{
 		Name:   r.td.Name,
 		Passed: true,
 	}
@@ -167,18 +133,18 @@ func (r *Runner) Run(ctx context.Context) Result {
 	// on receivers a copies assertion reads.
 	for _, step := range r.td.Steps {
 		for _, a := range step.Assertions {
-			if cc, ok := r.endpoints[step.To].(endpoint.CopyCounter); ok && a.Domain == types.AssertCopies {
-				cc.CountCopies()
+			if ep, ok := r.endpoints[step.To]; ok && a.Domain == types.AssertCopies {
+				ep.CountCopies()
 			}
 		}
 	}
 	for _, step := range r.td.Steps {
 		if failed {
-			result.Steps = append(result.Steps, StepResult{
-				Index:    step.Index,
-				Expected: stepLabel(step),
-				Skipped:  true,
-			})
+			sr := report.StepResult{Index: step.Index, Label: stepLabel(step), Skipped: true}
+			result.Steps = append(result.Steps, sr)
+			if step.Type == types.StepTypeMedia {
+				result.RecordMedia(step, sr)
+			}
 			continue
 		}
 
@@ -187,6 +153,16 @@ func (r *Runner) Run(ctx context.Context) Result {
 			r.dm.Set(step.Dialog)
 			for _, ep := range r.endpoints {
 				ep.SetDialog(step.Dialog)
+			}
+		}
+
+		// record keeps an assertion's result on this step; a failure stops
+		// the remaining steps.
+		record := func(ar assertpkg.Result) {
+			result.Assertions = append(result.Assertions, report.AssertionResult{StepIndex: step.Index, Dialog: r.dm.ActiveName(), Result: ar})
+			if !ar.Passed {
+				failed = true
+				result.Passed = false
 			}
 		}
 
@@ -262,173 +238,157 @@ func (r *Runner) Run(ctx context.Context) Result {
 		// this role (foreign leg in a shared-endpoint benchmark), so there is no
 		// message context to assert against — skip their assertions too.
 		if len(resolvedStep.Assertions) > 0 && !sr.Skipped {
-			headers, body := r.getAssertionContext(step)
-
-			for _, rule := range resolvedStep.Assertions {
-				var ar assertpkg.Result
-				value, refErr := assertpkg.ResolveMessageRefs(rule.Value, headers)
-				if refErr == nil {
-					rule.Value = value
-				}
-				switch {
-				case refErr != nil:
-					ar = assertpkg.Result{Rule: rule, Error: refErr.Error()}
-				case rule.Domain == types.AssertHeader:
-					ar = assertpkg.EvaluateHeader(rule, headers)
-				case rule.Domain == types.AssertAllow:
-					allow := ""
-					if headers != nil {
-						allow = headerValue(headers, "Allow")
-					}
-					ar = assertpkg.EvaluateAllow(rule, allow)
-				case rule.Domain == types.AssertSDP:
-					ct := ""
-					if headers != nil {
-						ct = headerValue(headers, "Content-Type")
-					}
-					ar = assertpkg.EvaluateSDPIn(rule, ct, body)
-				case rule.Domain == types.AssertBody:
-					contentType := ""
-					if headers != nil {
-						contentType = headerValue(headers, "Content-Type")
-					}
-					ar = assertpkg.EvaluateBody(rule, contentType, string(body))
-				case rule.Domain == types.AssertTLS:
-					tc := r.getTransportContext(step)
-					ar = assertpkg.EvaluateTLS(rule, tc.TLS)
-				case rule.Domain == types.AssertIdentity:
-					ar = assertpkg.EvaluateIdentity(rule, r.getSTIRResult(step))
-				case rule.Domain == types.AssertRURI:
-					ar = r.evaluateRURI(step, rule)
-				case rule.Domain == types.AssertCopies:
-					// Counted after the last step: a copy a DUT forwards
-					// can land after the step that received the original.
-					if pc, err := r.pendingCopies(step, rule); err != nil {
-						ar = assertpkg.Result{Rule: rule, Error: err.Error()}
-					} else {
-						pc.dialog = r.dm.ActiveName()
-						copiesChecks = append(copiesChecks, pc)
-						continue
-					}
-				default:
-					ar = assertpkg.Result{
-						Rule:   rule,
-						Passed: false,
-						Error:  fmt.Sprintf("assertion domain %q is not yet implemented", rule.Domain),
-					}
-				}
-
-				result.Assertions = append(result.Assertions, AssertResult{
-					StepIndex: step.Index,
-					Dialog:    r.dm.ActiveName(),
-					Result:    ar,
-				})
-
-				if !ar.Passed {
-					failed = true
-					result.Passed = false
-				}
-			}
+			copiesChecks = append(copiesChecks, r.evaluateStepAssertions(step, resolvedStep, record)...)
 		}
 
 		// Evaluate media assertions on this step.
 		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
-			for _, ma := range step.Media.Assertions {
-				// Property-based assertions (srtp, crypto, rtp, codec).
-				for propKey, propVal := range ma.Properties {
-					ar := r.evaluateMediaProperty(ma.Participant, propKey, propVal, step)
-					result.Assertions = append(result.Assertions, AssertResult{
-						StepIndex: step.Index,
-						Dialog:    r.dm.ActiveName(),
-						Result:    ar,
-					})
-					if !ar.Passed {
-						failed = true
-						result.Passed = false
-					}
-				}
-				// Check-based assertions evaluated against collected RTP/RTCP stats.
-				if len(ma.Checks) > 0 {
-					// Expand "both" using the same fallback as property assertions.
-					checkParticipants := []string{ma.Participant}
-					if ma.Participant == "both" {
-						checkParticipants = r.bothTargets(step)
-					}
-					for _, check := range ma.Checks {
-						if mediapkg.IsCrossLegCheck(check) {
-							// Cross-leg (passthrough / terminated): require exactly 2
-							// participants in scope. Forking scenarios with >2 collectors
-							// would need explicit leg-pairing grammar; not in cluster-5
-							// scope (would surface as a separate cluster).
-							var ar assertpkg.Result
-							switch len(checkParticipants) {
-							case 2:
-								statsA := r.getCollectorStats(checkParticipants[0])
-								statsB := r.getCollectorStats(checkParticipants[1])
-								ar = mediapkg.EvaluateCrossLegCheck(check, statsA, statsB)
-							default:
-								ar = assertpkg.Result{
-									Rule: types.AssertRule{
-										Domain:   types.AssertMedia,
-										Subject:  check,
-										Operator: types.AssertPresent,
-									},
-									Passed: false,
-									Error: fmt.Sprintf(
-										"cross-leg check %q requires exactly 2 participants in scope; got %d (%v) — use '@assert.media both %s' on a 2-endpoint scenario",
-										check, len(checkParticipants), checkParticipants, check,
-									),
-								}
-							}
-							result.Assertions = append(result.Assertions, AssertResult{
-								StepIndex: step.Index,
-								Dialog:    r.dm.ActiveName(),
-								Result:    ar,
-							})
-							if !ar.Passed {
-								failed = true
-								result.Passed = false
-							}
-							continue
-						}
-						// Single-leg check: evaluate per participant; none fails.
-						if len(checkParticipants) == 0 {
-							ar := assertpkg.Result{
-								Rule:  types.AssertRule{Domain: types.AssertMedia, Subject: check, Operator: types.AssertPresent},
-								Error: "no controlled participant in scope: scope the media step with a Note or a @dialog",
-							}
-							result.Assertions = append(result.Assertions, AssertResult{StepIndex: step.Index, Dialog: r.dm.ActiveName(), Result: ar})
-							failed = true
-							result.Passed = false
-						}
-						for _, pName := range checkParticipants {
-							stats := r.getCollectorStats(pName)
-							ar := mediapkg.EvaluateCheck(check, stats)
-							result.Assertions = append(result.Assertions, AssertResult{
-								StepIndex: step.Index,
-								Dialog:    r.dm.ActiveName(),
-								Result:    ar,
-							})
-							if !ar.Passed {
-								failed = true
-								result.Passed = false
-							}
-						}
-					}
-				}
-			}
+			r.evaluateMediaAssertions(step, record)
+		}
+		if step.Type == types.StepTypeMedia {
+			result.RecordMedia(step, sr)
 		}
 	}
 
+	r.finish(&result, copiesChecks)
+	result.Duration = time.Since(start)
+	return result
+}
+
+// evaluateStepAssertions evaluates a step's @assert rules against its
+// message context and records each result. A copies rule is returned to be
+// counted after the last step: a copy a DUT forwards can land after the step
+// that received the original.
+func (r *Runner) evaluateStepAssertions(step, resolved types.Step, record func(assertpkg.Result)) []copiesCheck {
+	headers, body := r.getAssertionContext(step)
+	var pending []copiesCheck
+	for _, rule := range resolved.Assertions {
+		var ar assertpkg.Result
+		value, refErr := assertpkg.ResolveMessageRefs(rule.Value, headers)
+		if refErr == nil {
+			rule.Value = value
+		}
+		switch {
+		case refErr != nil:
+			ar = assertpkg.Result{Rule: rule, Error: refErr.Error()}
+		case rule.Domain == types.AssertHeader:
+			ar = assertpkg.EvaluateHeader(rule, headers)
+		case rule.Domain == types.AssertAllow:
+			allow := ""
+			if headers != nil {
+				allow = headerValue(headers, "Allow")
+			}
+			ar = assertpkg.EvaluateAllow(rule, allow)
+		case rule.Domain == types.AssertSDP:
+			ct := ""
+			if headers != nil {
+				ct = headerValue(headers, "Content-Type")
+			}
+			ar = assertpkg.EvaluateSDPIn(rule, ct, body)
+		case rule.Domain == types.AssertBody:
+			contentType := ""
+			if headers != nil {
+				contentType = headerValue(headers, "Content-Type")
+			}
+			ar = assertpkg.EvaluateBody(rule, contentType, string(body))
+		case rule.Domain == types.AssertTLS:
+			tc := r.getTransportContext(step)
+			ar = assertpkg.EvaluateTLS(rule, tc.TLS)
+		case rule.Domain == types.AssertIdentity:
+			ar = assertpkg.EvaluateIdentity(rule, r.getSTIRResult(step))
+		case rule.Domain == types.AssertRURI:
+			ar = r.evaluateRURI(step, rule)
+		case rule.Domain == types.AssertCopies:
+			if pc, err := r.pendingCopies(step, rule); err != nil {
+				ar = assertpkg.Result{Rule: rule, Error: err.Error()}
+			} else {
+				pc.dialog = r.dm.ActiveName()
+				pending = append(pending, pc)
+				continue
+			}
+		default:
+			ar = assertpkg.Result{
+				Rule:   rule,
+				Passed: false,
+				Error:  fmt.Sprintf("assertion domain %q is not yet implemented", rule.Domain),
+			}
+		}
+
+		record(ar)
+	}
+	return pending
+}
+
+// evaluateMediaAssertions evaluates a media step's @assert.media rules: the
+// properties (srtp, crypto, rtp, codec, ...) per participant, then the
+// checks against the collected RTP/RTCP stats, a cross-leg one over exactly
+// two participants.
+func (r *Runner) evaluateMediaAssertions(step types.Step, record func(assertpkg.Result)) {
+	for _, ma := range step.Media.Assertions {
+		for propKey, propVal := range ma.Properties {
+			record(r.evaluateMediaProperty(ma.Participant, propKey, propVal, step))
+		}
+		if len(ma.Checks) == 0 {
+			continue
+		}
+		// Expand "both" using the same fallback as property assertions.
+		checkParticipants := []string{ma.Participant}
+		if ma.Participant == "both" {
+			checkParticipants = r.bothTargets(step)
+		}
+		for _, check := range ma.Checks {
+			if mediapkg.IsCrossLegCheck(check) {
+				// Cross-leg (passthrough / terminated): exactly two
+				// participants in scope. A forking scenario with more
+				// collectors would need an explicit leg-pairing grammar.
+				var ar assertpkg.Result
+				switch len(checkParticipants) {
+				case 2:
+					statsA := r.getCollectorStats(checkParticipants[0])
+					statsB := r.getCollectorStats(checkParticipants[1])
+					ar = mediapkg.EvaluateCrossLegCheck(check, statsA, statsB)
+				default:
+					ar = assertpkg.Result{
+						Rule: types.AssertRule{
+							Domain:   types.AssertMedia,
+							Subject:  check,
+							Operator: types.AssertPresent,
+						},
+						Passed: false,
+						Error: fmt.Sprintf(
+							"cross-leg check %q requires exactly 2 participants in scope; got %d (%v) — use '@assert.media both %s' on a 2-endpoint scenario",
+							check, len(checkParticipants), checkParticipants, check,
+						),
+					}
+				}
+				record(ar)
+				continue
+			}
+			// Single-leg check: evaluate per participant; none fails.
+			if len(checkParticipants) == 0 {
+				record(assertpkg.Result{
+					Rule:  types.AssertRule{Domain: types.AssertMedia, Subject: check, Operator: types.AssertPresent},
+					Error: "no controlled participant in scope: scope the media step with a Note or a @dialog",
+				})
+			}
+			for _, pName := range checkParticipants {
+				record(mediapkg.EvaluateCheck(check, r.getCollectorStats(pName)))
+			}
+		}
+	}
+}
+
+// finish runs what follows the last step: outstanding @retransmit copies,
+// refresh answers still in flight, @assert.every, dialog cleanup, the
+// message audit and the copies counts.
+func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCheck) {
 	// @retransmit copies go out in the background; every one must be on
 	// the wire before copies are counted and the audit runs.
 	for name, ep := range r.endpoints {
-		if w, ok := ep.(endpoint.RetransmitWaiter); ok {
-			if err := w.AwaitRetransmits(); err != nil {
-				result.Passed = false
-				if result.Error == nil {
-					result.Error = fmt.Errorf("%s: %w", name, err)
-				}
+		if err := ep.AwaitRetransmits(); err != nil {
+			result.Passed = false
+			if result.Error == nil {
+				result.Error = fmt.Errorf("%s: %w", name, err)
 			}
 		}
 	}
@@ -452,12 +412,14 @@ func (r *Runner) Run(ctx context.Context) Result {
 
 	// Send BYE to clean up established dialogs regardless of test result.
 	// Without this, failed tests leave calls open in the SBC until timeout.
-	r.cleanupDialogs(ctx)
+	r.cleanupDialogs()
 
-	// Post-test audit: wait briefly for any late messages, then check each
-	// endpoint's message log. Every message must be accounted for by a step.
+	// Post-test audit, once no endpoint has logged a SIP message for
+	// auditQuiet: every message in each log must be accounted for by a step.
 	if result.Passed {
-		time.Sleep(100 * time.Millisecond) // allow late messages to arrive
+		quiet, cancelQuiet := context.WithTimeout(context.Background(), auditQuietCeiling)
+		r.awaitQuiet(quiet, auditQuiet)
+		cancelQuiet()
 		if auditErr := r.auditMessages(); auditErr != nil {
 			result.Passed = false
 			result.Error = auditErr
@@ -465,16 +427,19 @@ func (r *Runner) Run(ctx context.Context) Result {
 	}
 	for _, pc := range copiesChecks {
 		ar := pc.evaluate()
-		result.Assertions = append(result.Assertions, AssertResult{StepIndex: pc.stepIndex, Dialog: pc.dialog, Result: ar})
+		result.Assertions = append(result.Assertions, report.AssertionResult{StepIndex: pc.stepIndex, Dialog: pc.dialog, Result: ar})
 		if !ar.Passed {
 			result.Passed = false
 		}
 	}
 
 	result.Dialogs = r.dm.Names()
-	result.DialogTransitions = r.dm.Transitions()
-	result.Duration = time.Since(start)
-	return result
+	transitions := r.dm.Transitions()
+	for _, name := range result.Dialogs {
+		if trans, ok := transitions[name]; ok {
+			result.DialogTransitions = append(result.DialogTransitions, report.DialogTransition{Name: name, Transitions: trans})
+		}
+	}
 }
 
 // evaluateRURI checks the Request-URI a controlled sender wrote, else the one
@@ -487,11 +452,10 @@ func (r *Runner) evaluateRURI(step types.Step, rule types.AssertRule) assertpkg.
 	if ep == nil {
 		ep, sent = r.endpoints[step.To], false
 	}
-	rep, ok := ep.(endpoint.RequestURIReporter)
-	if !ok {
+	if ep == nil {
 		return assertpkg.Result{Rule: rule, Error: "endpoint cannot report a Request-URI"}
 	}
-	uri := rep.LastRequestURI(sent)
+	uri := ep.LastRequestURI(sent)
 	headers := map[string]string{}
 	if uri != "" {
 		headers["Request-URI"] = uri
@@ -505,7 +469,7 @@ type copiesCheck struct {
 	stepIndex int
 	dialog    string
 	rule      types.AssertRule
-	receiver  endpoint.CopyCounter
+	receiver  endpoint.Endpoint
 	key       endpoint.RequestCopy
 }
 
@@ -513,12 +477,12 @@ type copiesCheck struct {
 // received request when it expected the step, otherwise (both ends
 // controlled, nothing in between) from the sender's last sent one.
 func (r *Runner) pendingCopies(step types.Step, rule types.AssertRule) (copiesCheck, error) {
-	recv, ok := r.endpoints[step.To].(endpoint.CopyCounter)
+	recv, ok := r.endpoints[step.To]
 	if !ok {
 		return copiesCheck{}, fmt.Errorf("receiver %q cannot count request copies", step.To)
 	}
 	key := recv.LastRequestCopy(false)
-	if sender, ok := r.endpoints[step.From].(endpoint.CopyCounter); ok {
+	if sender, ok := r.endpoints[step.From]; ok {
 		key = sender.LastRequestCopy(true)
 	}
 	if key.Branch == "" || !strings.EqualFold(key.Method, step.Method) {
@@ -561,22 +525,22 @@ func (r *Runner) auditMessages() error {
 
 	var problems []string
 	for name, ep := range r.endpoints {
-		log := ep.MessageLog()
-		if log == nil {
+		msgs := ep.MessageLog()
+		if msgs == nil {
 			continue // mock endpoints don't track messages
 		}
 		// Retransmissions and auto-answered refreshes are not steps.
-		log = slices.DeleteFunc(log, func(m endpoint.LoggedMessage) bool { return m.Retransmit || m.Auto })
+		msgs = slices.DeleteFunc(msgs, func(m endpoint.LoggedMessage) bool { return m.Retransmit || m.Auto })
 		exp := expected[name]
-		if len(log) != exp {
+		if len(msgs) != exp {
 			var details []string
-			for i, msg := range log {
+			for i, msg := range msgs {
 				if i >= exp {
 					desc := msg.Direction + " "
 					if msg.Method != "" {
 						desc += msg.Method
 					} else {
-						desc += fmt.Sprintf("%d", msg.Status)
+						desc += strconv.Itoa(msg.Status)
 					}
 					if msg.CSeq != "" {
 						desc += " (CSeq " + msg.CSeq + ")"
@@ -586,7 +550,7 @@ func (r *Runner) auditMessages() error {
 			}
 			problems = append(problems,
 				fmt.Sprintf("%s: expected %d messages, got %d (unexpected: %v)",
-					name, exp, len(log), details))
+					name, exp, len(msgs), details))
 		}
 	}
 
@@ -597,7 +561,7 @@ func (r *Runner) auditMessages() error {
 }
 
 // executeStep dispatches a step to the appropriate executor based on its type.
-func (r *Runner) executeStep(ctx context.Context, step types.Step) StepResult {
+func (r *Runner) executeStep(ctx context.Context, step types.Step) report.StepResult {
 	start := time.Now()
 
 	switch step.Type {
@@ -608,13 +572,7 @@ func (r *Runner) executeStep(ctx context.Context, step types.Step) StepResult {
 	case types.StepTypeMedia:
 		return r.executeMedia(ctx, step, start)
 	default:
-		return StepResult{
-			Index:    step.Index,
-			Expected: stepLabel(step),
-			Passed:   false,
-			Duration: time.Since(start),
-			Error:    fmt.Errorf("unknown step type: %d", step.Type),
-		}
+		return stepFail(step, start, fmt.Errorf("unknown step type: %d", step.Type))
 	}
 }
 
@@ -622,7 +580,7 @@ func (r *Runner) executeStep(ctx context.Context, step types.Step) StepResult {
 // If the sender is not in the endpoint map (e.g. it is a DUT), it falls
 // through to executeExpect on the receiver instead. When neither endpoint is
 // controlled, the step belongs to a different role and is skipped.
-func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Time) StepResult {
+func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Time) report.StepResult {
 	label := stepLabel(step)
 
 	ep, ok := r.endpoints[step.From]
@@ -635,9 +593,9 @@ func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Ti
 		// falls through to executeExpect and surfaces as a failure (an omitted
 		// endpoint or scenario error) instead of silently passing.
 		if _, rok := r.endpoints[step.To]; !rok && r.skipForeignSteps {
-			return StepResult{
+			return report.StepResult{
 				Index:    step.Index,
-				Expected: label,
+				Label:    label,
 				Passed:   true,
 				Skipped:  true,
 				Duration: time.Since(start),
@@ -650,40 +608,21 @@ func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Ti
 	}
 
 	if err := ep.Send(ctx, step); err != nil {
-		return StepResult{
-			Index:    step.Index,
-			Expected: label,
-			Passed:   false,
-			Duration: time.Since(start),
-			Error:    fmt.Errorf("send failed: %w", err),
-		}
+		return stepFail(step, start, fmt.Errorf("send failed: %w", err))
 	}
-
-	return StepResult{
-		Index:    step.Index,
-		Expected: label,
-		Actual:   label,
-		Passed:   true,
-		Duration: time.Since(start),
-	}
+	return stepPass(step, start)
 }
 
 // executeResponse handles a SIP response step. If the sender is a controlled
 // endpoint, it sends the response first, then expects it at the receiver.
 // If the sender is a DUT, it just expects the response at the receiver.
-func (r *Runner) executeResponse(ctx context.Context, step types.Step, start time.Time) StepResult {
+func (r *Runner) executeResponse(ctx context.Context, step types.Step, start time.Time) report.StepResult {
 	label := stepLabel(step)
 
 	// If the sender is controlled, send the response from that endpoint.
 	if sender, ok := r.endpoints[step.From]; ok {
 		if err := sender.Send(ctx, step); err != nil {
-			return StepResult{
-				Index:    step.Index,
-				Expected: label,
-				Passed:   false,
-				Duration: time.Since(start),
-				Error:    fmt.Errorf("send response failed: %w", err),
-			}
+			return stepFail(step, start, fmt.Errorf("send response failed: %w", err))
 		}
 	}
 
@@ -698,21 +637,15 @@ func (r *Runner) executeResponse(ctx context.Context, step types.Step, start tim
 		// CANCEL, so the sender has nothing to assert on.
 		if senderControlled && step.StatusCode == 200 &&
 			strings.EqualFold(step.ExpectedCSeqMethod, "CANCEL") && len(step.Assertions) > 0 {
-			return StepResult{
-				Index:    step.Index,
-				Expected: label,
-				Passed:   false,
-				Duration: time.Since(start),
-				Error:    fmt.Errorf("%s: the 200 to a CANCEL is sent by the transaction layer; its assertions cannot be checked on the sender, assert where it is received", label),
-			}
+			return stepFail(step, start, fmt.Errorf("%s: the 200 to a CANCEL is sent by the transaction layer; its assertions cannot be checked on the sender, assert where it is received", label))
 		}
 		// Sender controlled → historical DUT-passthrough no-op (Skipped=false).
 		// Neither end controlled → foreign to this role: skip (suppress its
 		// assertions) only for a role-scoped benchmark runner; a full run keeps
 		// Skipped=false so any assertions evaluate and surface the gap.
-		return StepResult{
+		return report.StepResult{
 			Index:    step.Index,
-			Expected: label,
+			Label:    label,
 			Passed:   true,
 			Skipped:  !senderControlled && r.skipForeignSteps,
 			Duration: time.Since(start),
@@ -724,50 +657,22 @@ func (r *Runner) executeResponse(ctx context.Context, step types.Step, start tim
 
 // executeExpect waits for a response on the receiver endpoint and validates
 // that the status code matches the expected value.
-func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout time.Duration, start time.Time) StepResult {
-	label := stepLabel(step)
-
+func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout time.Duration, start time.Time) report.StepResult {
 	receiver, ok := r.endpoints[step.To]
 	if !ok {
-		return StepResult{
-			Index:    step.Index,
-			Expected: label,
-			Passed:   false,
-			Duration: time.Since(start),
-			Error:    fmt.Errorf("receiver endpoint %q not found", step.To),
-		}
+		return stepFail(step, start, fmt.Errorf("receiver endpoint %q not found", step.To))
 	}
 
 	got, err := receiver.Expect(ctx, step, timeout)
 	if err != nil {
-		return StepResult{
-			Index:    step.Index,
-			Expected: label,
-			Passed:   false,
-			Duration: time.Since(start),
-			Error:    err,
-		}
+		return stepFail(step, start, err)
 	}
 
 	// Validate status code for response steps.
 	if step.StatusCode != 0 && got.StatusCode != step.StatusCode {
-		return StepResult{
-			Index:    step.Index,
-			Expected: label,
-			Actual:   fmt.Sprintf("%d %s", got.StatusCode, got.Method),
-			Passed:   false,
-			Duration: time.Since(start),
-			Error:    fmt.Errorf("expected status %d, got %d", step.StatusCode, got.StatusCode),
-		}
+		return stepFail(step, start, fmt.Errorf("expected status %d, got %d", step.StatusCode, got.StatusCode))
 	}
-
-	return StepResult{
-		Index:    step.Index,
-		Expected: label,
-		Actual:   label,
-		Passed:   true,
-		Duration: time.Since(start),
-	}
+	return stepPass(step, start)
 }
 
 // echoRTP reads e's RTP until ctx ends, writing it back when echo is set.
@@ -827,399 +732,431 @@ func checkSentAndReceived(readStats *media.RTPReadStats, writeStats *media.RTPWr
 	return readStats.PacketsCount+allowedLoss >= writeStats.PacketsCount
 }
 
+// waitUasEchoResponse returns once e has read back as many packets as it
+// wrote, allowedLoss aside. The RTP counters have no signal, so it samples
+// them every echoPoll; a ctx that ends first reports the counts.
 func waitUasEchoResponse(ctx context.Context, e endpoint.Endpoint) error {
+	ticker := time.NewTicker(echoPoll)
+	defer ticker.Stop()
 	for {
 		readStats := e.RTPSession().ReadStats()
 		writeStats := e.RTPSession().WriteStats()
-
 		equals := checkSentAndReceived(&readStats, &writeStats)
-
 		if ctx.Err() != nil {
 			if !equals {
-				return fmt.Errorf(
-					"[echo-test] Packets mismatch. Sent: %d, received: %d",
-					writeStats.PacketsCount,
-					readStats.PacketsCount,
-				)
+				return fmt.Errorf("[echo-test] Packets mismatch. Sent: %d, received: %d", writeStats.PacketsCount, readStats.PacketsCount)
 			}
-
-			return fmt.Errorf("[echo-test]: parent context was canceled")
+			return errors.New("[echo-test]: parent context was canceled")
 		}
-
 		if equals {
-			println("[echo-test] UAC packets sent: ", writeStats.PacketsCount)
-			println("[echo-test] UAC packets received: ", readStats.PacketsCount)
-			break
+			return nil
 		}
-
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
 	}
+}
 
-	return nil
+// mediaOp is one media step in flight: its echo readers, its recorders and
+// the files they write.
+type mediaOp struct {
+	r    *Runner
+	step types.Step
+	mc   *types.MediaConfig
+	// echoReaders are the endpoints echo mode reads; a second reader would
+	// steal their packets.
+	echoReaders map[string]bool
+	echoModeEP  endpoint.Endpoint
+	recordings  []recordJob
+}
+
+// recordJob is one recorder of a media step.
+type recordJob struct {
+	ep        endpoint.Endpoint
+	name      string
+	file      string
+	isPrimary bool
+	// verify compares the recording; otherwise it only drives RTP reads.
+	verify bool
+}
+
+// playJob is one playback of a media step.
+type playJob struct {
+	ep   endpoint.Endpoint
+	file string
+	name string
+}
+
+// verifyJob compares a recording with the reference its peer played.
+type verifyJob struct {
+	name, recorded, reference string
 }
 
 // executeMedia triggers playback and/or recording on the appropriate
 // endpoints, then optionally compares the recorded audio against the
 // reference file using normalized cross-correlation.
-func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.Time) StepResult {
-	label := stepLabel(step)
-	sr := StepResult{Index: step.Index, Expected: label, IsMedia: true}
+func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.Time) report.StepResult {
+	sr := report.StepResult{Index: step.Index, Label: stepLabel(step), IsMedia: true}
 
 	if step.Media == nil {
 		sr.Passed = true
 		sr.Duration = time.Since(start)
 		return sr
 	}
+	m := &mediaOp{r: r, step: step, mc: step.Media, echoReaders: map[string]bool{}}
+	fail := func(err error) report.StepResult {
+		sr.Error = err
+		sr.Duration = time.Since(start)
+		return sr
+	}
 
-	mc := step.Media
+	if err := m.awaitMedia(ctx); err != nil {
+		return fail(err)
+	}
+	if m.mc.EchoMode {
+		// The readers end with the step.
+		defer m.startEcho(ctx)()
+	}
+	if err := m.planRecordings(); err != nil {
+		return fail(err)
+	}
+	// Every exit discards: a successful run has already stopped, scored and
+	// removed its recordings, so the discard is then a no-op.
+	defer m.discardRecordings()
+	if err := m.startRecordings(ctx); err != nil {
+		return fail(err)
+	}
+	if err := m.playAll(ctx); err != nil {
+		return fail(err)
+	}
 
-	// A WebRTC endpoint arms RTP after the ACK, once ICE and the DTLS-SRTP
-	// handshake settle. Wait on every controlled endpoint of this step
-	// before echo readers, players, recorders or the assertion snapshot
-	// touch it; a plain RTP endpoint returns at once. Bounded by the step
-	// timeout so a peer that never handshakes fails here with the reason.
-	// RTP-reading assertions may resolve to endpoints beyond From and To
-	// (an unscoped `both`); their recorders need them ready too.
-	awaited := []string{step.From, step.To}
-	for _, ma := range mc.Assertions {
+	// DTMF goes out after the audio, per participant, so the digits land on
+	// the same stream the far end is already receiving.
+	for name, digits := range m.mc.DTMF {
+		ep, ok := r.endpoints[name]
+		if !ok {
+			continue
+		}
+		if err := ep.SendDTMF(ctx, digits); err != nil {
+			return fail(fmt.Errorf("dtmf on %q: %w", name, err))
+		}
+	}
+	if len(m.mc.DTMF) > 0 {
+		r.awaitDTMF(ctx, step, m.mc, time.Until(start.Add(stepTimeout(step))))
+	}
+
+	m.drain()
+
+	score, err := m.stopAndVerify()
+	sr.AudioScore = score
+	if err != nil {
+		return fail(err)
+	}
+
+	sr.Passed = true
+	sr.Duration = time.Since(start)
+	return sr
+}
+
+// awaitMedia waits for media on every controlled endpoint of the step. A
+// WebRTC endpoint arms RTP after the ACK, once ICE and the DTLS-SRTP
+// handshake settle, and echo readers, players, recorders and the assertion
+// snapshot must not touch it before; a plain RTP endpoint returns at once.
+// Bounded by the step timeout so a peer that never handshakes fails here
+// with the reason. RTP-reading assertions may resolve to endpoints beyond
+// From and To (an unscoped `both`); their recorders need them ready too.
+func (m *mediaOp) awaitMedia(ctx context.Context) error {
+	awaited := []string{m.step.From, m.step.To}
+	for _, ma := range m.mc.Assertions {
 		if readsRTP(ma) {
-			for _, name := range r.assertionTargets(step, ma) {
+			for _, name := range m.r.assertionTargets(m.step, ma) {
 				if !slices.Contains(awaited, name) {
 					awaited = append(awaited, name)
 				}
 			}
 		}
 	}
-	waitCtx, cancelWait := context.WithTimeout(ctx, stepTimeout(step))
+	waitCtx, cancelWait := context.WithTimeout(ctx, stepTimeout(m.step))
+	defer cancelWait()
 	for _, name := range awaited {
-		ep, ok := r.endpoints[name]
+		ep, ok := m.r.endpoints[name]
 		if !ok {
 			continue
 		}
 		if err := ep.AwaitMedia(waitCtx); err != nil {
-			cancelWait()
-			sr.Error = fmt.Errorf("media on %q: %w", name, err)
-			sr.Duration = time.Since(start)
-			return sr
+			return fmt.Errorf("media on %q: %w", name, err)
 		}
 	}
-	cancelWait()
+	return nil
+}
 
-	// Determine endpoint for the legacy single-PlayFile play (step.From or
-	// fallback to any controlled endpoint). Recording endpoints are
-	// computed separately below into a `recordings` slice to support
-	// verify=both bidirectional recording.
-	var playEP endpoint.Endpoint
-	var echoModeEP endpoint.Endpoint
-	// Endpoints echo mode reads; a second reader would steal their packets.
-	echoReaders := map[string]bool{}
+// drain lets the far end's last packets land before a step's recorders and
+// collectors stop. A step that judges its media collects for mediaTail
+// more: RTCP, comfort noise and late RTP have no end signal. A step that
+// judges nothing stops at once.
+func (m *mediaOp) drain() {
+	if m.judges() {
+		time.Sleep(mediaTail)
+	}
+}
 
-	if mc.EchoMode {
-		// The readers end with the step.
-		echoCtx, cancelEcho := context.WithCancel(ctx)
-		var echoes sync.WaitGroup
-		defer func() {
-			cancelEcho()
-			stopEchoes(&echoes, r.endpoints, echoReaders)
-		}()
-		for name, echo := range map[string]bool{step.From: false, step.To: true} {
-			ep, ok := r.endpoints[name]
-			if !ok {
-				continue
-			}
-			if !echo {
-				echoModeEP = ep
-			}
-			echoReaders[name] = true
-			echoes.Go(func() { echoRTP(echoCtx, ep, echo) })
+// judges reports a step that judges its media: media assertions, or a
+// recording to verify.
+func (m *mediaOp) judges() bool {
+	return len(m.mc.Assertions) > 0 || slices.ContainsFunc(m.recordings, func(rj recordJob) bool { return rj.verify })
+}
+
+// startEcho starts the echo readers: step.To echoes what it receives and
+// step.From reads. The returned func ends them.
+func (m *mediaOp) startEcho(ctx context.Context) (stop func()) {
+	echoCtx, cancelEcho := context.WithCancel(ctx)
+	var echoes sync.WaitGroup
+	for name, echo := range map[string]bool{m.step.From: false, m.step.To: true} {
+		ep, ok := m.r.endpoints[name]
+		if !ok {
+			continue
+		}
+		if !echo {
+			m.echoModeEP = ep
+		}
+		m.echoReaders[name] = true
+		echoes.Go(func() { echoRTP(echoCtx, ep, echo) })
+	}
+	return func() {
+		cancelEcho()
+		stopEchoes(&echoes, m.r.endpoints, m.echoReaders)
+	}
+}
+
+// planRecordings validates the @media.play participants and builds the
+// recorders. For verify, the compared side(s): step.To is the primary,
+// compared with the legacy single PlayFile; verify=both records both sides
+// so each endpoint actively reads its RTP socket, as the observer only fires
+// through the read path. Then a discard recorder on every participant whose
+// assertions read RTP, or nothing reads it and the collector sees nothing.
+// Validation comes first so the error path starts no recorder.
+func (m *mediaOp) planRecordings() error {
+	for name := range m.mc.PlayFiles {
+		if _, ok := m.r.endpoints[name]; !ok {
+			return fmt.Errorf("playback: unknown participant %q in @media.play", name)
 		}
 	}
-
-	if mc.PlayFile != "" {
-		if ep, ok := r.endpoints[step.From]; ok {
-			playEP = ep
-		} else {
-			// Fall back to any controlled endpoint.
-			for _, ep := range r.endpoints {
-				playEP = ep
-				break
-			}
+	step, mc := m.step, m.mc
+	switch mc.Verify {
+	case types.MediaVerifyUAC:
+		if ep, ok := m.r.endpoints[step.From]; ok {
+			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.From, isPrimary: true, verify: true})
+		}
+	case types.MediaVerifyUAS:
+		if ep, ok := m.r.endpoints[step.To]; ok {
+			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.To, isPrimary: true, verify: true})
+		}
+	case types.MediaVerifyBoth:
+		if ep, ok := m.r.endpoints[step.To]; ok {
+			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.To, isPrimary: true, verify: true})
+		}
+		if ep, ok := m.r.endpoints[step.From]; ok {
+			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.From, isPrimary: false, verify: true})
 		}
 	}
-
-	// Validate all PlayFiles participants FIRST — before starting any
-	// recorders. If we started recorders and then bailed on an unknown
-	// participant, the started recorders would leak (no StopRecording
-	// call). Pre-validation makes the error path side-effect-free.
-	for name := range mc.PlayFiles {
-		if _, ok := r.endpoints[name]; !ok {
-			sr.Error = fmt.Errorf("playback: unknown participant %q in @media.play", name)
-			sr.Duration = time.Since(start)
-			return sr
-		}
-	}
-
-	// Build the set of recording endpoints. For verify=both we record on
-	// BOTH sides so each endpoint actively reads from its RTP socket —
-	// the observer (set up above for `@assert.media` evaluation) only
-	// fires through the read path, so without RecordAudio the receive
-	// counts stay at zero even when packets arrive. The "primary"
-	// recording (used for audio cross-correlation vs mc.PlayFile) is
-	// step.To, preserving legacy single-recording behavior.
-	type recordJob struct {
-		ep        endpoint.Endpoint
-		name      string
-		file      string
-		isPrimary bool
-		// verify compares the recording; otherwise it only drives RTP reads.
-		verify bool
-	}
-	var recordings []recordJob
-
-	if mc.Verify != types.MediaVerifyNone && mc.Verify != "" {
-		switch mc.Verify {
-		case types.MediaVerifyUAC:
-			if ep, ok := r.endpoints[step.From]; ok {
-				recordings = append(recordings, recordJob{ep: ep, name: step.From, isPrimary: true, verify: true})
-			}
-		case types.MediaVerifyUAS:
-			if ep, ok := r.endpoints[step.To]; ok {
-				recordings = append(recordings, recordJob{ep: ep, name: step.To, isPrimary: true, verify: true})
-			}
-		case types.MediaVerifyBoth:
-			if ep, ok := r.endpoints[step.To]; ok {
-				recordings = append(recordings, recordJob{ep: ep, name: step.To, isPrimary: true, verify: true})
-			}
-			if ep, ok := r.endpoints[step.From]; ok {
-				recordings = append(recordings, recordJob{ep: ep, name: step.From, isPrimary: false, verify: true})
-			}
-		}
-	}
-
-	// Start all recordings before playback so we capture every packet.
-	//
-	// An endpoint arms its RTP session when the ACK lands, which happens in
-	// its receive handler — concurrently with the runner moving on to this
-	// step. A media step placed directly after an ACK step therefore races
-	// that handler and used to fail outright on the first attempt, so retry
-	// briefly instead of demanding the endpoint already be armed.
-	// Record (and discard) on every participant whose assertions read RTP,
-	// or nothing reads it and the collector sees nothing.
 	for _, ma := range mc.Assertions {
 		if !readsRTP(ma) {
 			continue
 		}
-		for _, name := range r.assertionTargets(step, ma) {
-			ep, ok := r.endpoints[name]
-			if !ok || echoReaders[name] {
+		for _, name := range m.r.assertionTargets(step, ma) {
+			ep, ok := m.r.endpoints[name]
+			if !ok || m.echoReaders[name] {
 				continue
 			}
-			already := false
-			for _, rj := range recordings {
-				if rj.name == name {
-					already = true
-				}
-			}
-			if !already {
-				recordings = append(recordings, recordJob{ep: ep, name: name})
+			if !slices.ContainsFunc(m.recordings, func(rj recordJob) bool { return rj.name == name }) {
+				m.recordings = append(m.recordings, recordJob{ep: ep, name: name})
 			}
 		}
 	}
+	return nil
+}
 
-	// discardRecordings stops every recorder started for this step and
-	// removes its file. Every error return past this point goes through it,
-	// or a failed step leaves open WAVs behind in /tmp.
-	discardRecordings := func() {
-		for _, rj := range recordings {
-			if rj.file == "" {
-				continue
-			}
-			if recPath, err := rj.ep.StopRecording(); err == nil && recPath != "" {
-				_ = os.Remove(recPath)
-			}
-			_ = os.Remove(rj.file)
+// startRecordings starts every recorder before playback so each captures
+// every packet. An endpoint arms its RTP session when the ACK lands, in its
+// receive handler, concurrently with the runner moving on to this step, so a
+// media step right after an ACK step races that handler: the first attempt
+// retries briefly instead of demanding the endpoint already be armed.
+func (m *mediaOp) startRecordings(ctx context.Context) error {
+	for i := range m.recordings {
+		rj := &m.recordings[i]
+		f, err := os.CreateTemp("", fmt.Sprintf("sipmaid-recording-%d-%s-*.wav", m.step.Index, rj.name))
+		if err != nil {
+			return fmt.Errorf("start recording on %q: %w", rj.name, err)
 		}
-	}
-	// Every exit discards: a successful run has already stopped, scored and
-	// removed its recordings, so the discard is then a no-op.
-	defer discardRecordings()
-	for i := range recordings {
-		recordings[i].file = fmt.Sprintf("/tmp/sipmaid-recording-%d-%d-%s.wav",
-			time.Now().UnixNano(), step.Index, recordings[i].name)
-		err := recordings[i].ep.RecordAudio(ctx, recordings[i].file)
+		rj.file = f.Name()
+		_ = f.Close()
+		err = rj.ep.RecordAudio(ctx, rj.file)
 		if errors.Is(err, endpoint.ErrRTPNotInitialized) {
 			err = retryUntil(ctx, mediaArmTimeout, mediaArmPoll, isRTPNotReady, func() error {
-				return recordings[i].ep.RecordAudio(ctx, recordings[i].file)
+				return rj.ep.RecordAudio(ctx, rj.file)
 			})
 		}
 		if err != nil {
-			sr.Error = fmt.Errorf("start recording on %q: %w", recordings[i].name, err)
-			sr.Duration = time.Since(start)
-			return sr
+			return fmt.Errorf("start recording on %q: %w", rj.name, err)
 		}
 	}
+	return nil
+}
 
-	// Build the full set of plays for this step. PlayFile (single-arg form
-	// @media.play <file>) plays on playEP (step.From). PlayFiles (two-arg
-	// form @media.play <participant>=<file>) plays on each named endpoint.
-	// Both fire if both are set — the user can keep the legacy PlayFile and
-	// add per-participant overrides on top.
-	type playJob struct {
-		ep   endpoint.Endpoint
-		file string
-		name string
-	}
-	var plays []playJob
-	if playEP != nil && mc.PlayFile != "" {
-		plays = append(plays, playJob{ep: playEP, file: mc.PlayFile, name: step.From})
-	}
-	for participantName, file := range mc.PlayFiles {
-		// Participants were validated above; this lookup is safe.
-		ep := r.endpoints[participantName]
-		plays = append(plays, playJob{ep: ep, file: file, name: participantName})
-	}
-
-	if len(plays) > 0 {
-		mediaCtx := ctx
-		if mc.Duration > 0 {
-			var cancel context.CancelFunc
-			mediaCtx, cancel = context.WithTimeout(ctx, mediaWindow(mc.Duration))
-			defer cancel()
-		}
-		// Drive plays in parallel — each side's PlayAudio blocks for the
-		// file duration; running sequentially would serialize directions
-		// and break bidirectional semantics. On first error, cancel the
-		// fan-out so siblings stop promptly rather than waiting out their
-		// full file duration.
-		playCtx, cancelPlays := context.WithCancel(mediaCtx)
-		defer cancelPlays()
-		var wg sync.WaitGroup
-		errCh := make(chan error, len(plays))
-		for _, p := range plays {
-			wg.Add(1)
-			go func(p playJob) {
-				defer wg.Done()
-				repeat := uint64(1)
-
-				if mc.PlayCount != 0 {
-					repeat = mc.PlayCount
-				}
-
-			plays:
-				for i := range repeat {
-					err := p.ep.PlayAudio(playCtx, p.file)
-					// Same arming race as the recording start above: a
-					// playback endpoint arms its RTP session in its own
-					// receive handler when the ACK lands. A playback-only
-					// endpoint (e.g. @media.play UAS=... with
-					// @media.verify uac) is not in `recordings`, so it gets
-					// no readiness wait there — retry the first attempt
-					// here so a valid one-way media step does not fail on
-					// timing alone. Only the first iteration can race;
-					// later repeats follow a successful play.
-					//
-					// Readiness errors ONLY. Retrying a missing WAV or a
-					// bad path cannot help, and would burn the retry window
-					// before reporting the real cause.
-					if i == 0 && errors.Is(err, endpoint.ErrRTPNotInitialized) && playCtx.Err() == nil {
-						err = retryUntil(playCtx, mediaArmTimeout, mediaArmPoll, isRTPNotReady, func() error {
-							return p.ep.PlayAudio(playCtx, p.file)
-						})
-					}
-					// playCtx.Err() != nil normally means a sibling play
-					// failed and cancelPlays fired, so this goroutine's
-					// error is noise — as is the intentional mediaCtx
-					// deadline when a WAV outlasts the media window. A
-					// readiness error that never cleared is NOT noise: the
-					// window can expire inside the retry, and swallowing it
-					// there would report a step that played nothing as
-					// passed. Gate on the surviving error, not on whether a
-					// retry happened.
-					if err != nil && (playCtx.Err() == nil || errors.Is(err, endpoint.ErrRTPNotInitialized)) {
-						errCh <- fmt.Errorf("playback on %q: %w", p.name, err)
-						cancelPlays()
-						// One error per play job. errCh is sized
-						// len(plays) and is not drained until
-						// wg.Wait, so a job that reported once and
-						// looped (@media.playCount > 1) would block
-						// on its second send and wedge the run past
-						// the test timeout. Readiness errors make
-						// this reachable because they bypass the
-						// cancelled-context suppression above.
-						break
-					}
-
-					// echo mode check is disabled for repeated plays
-					if echoModeEP != nil && mc.EchoMode && repeat == 1 {
-						if err := waitUasEchoResponse(playCtx, echoModeEP); err != nil {
-							errCh <- fmt.Errorf("[echo-test] error %q: %w", p.name, err)
-						}
-					}
-
-					// No play starts once the window closes.
-					if i+1 < repeat {
-						select {
-						case <-playCtx.Done():
-							break plays
-						case <-time.After(playGap):
-						}
-					}
-				}
-
-			}(p)
-		}
-		wg.Wait()
-		close(errCh)
-		for err := range errCh {
-			if err != nil {
-				sr.Error = err
-				sr.Duration = time.Since(start)
-				return sr
-			}
-		}
-	} else if mc.Duration > 0 {
-		// No playback, just wait for duration (recording only).
-		select {
-		case <-time.After(mc.Duration):
-		case <-ctx.Done():
-		}
-	}
-
-	// DTMF goes out after the audio, per participant, so the digits land on
-	// the same stream the far end is already receiving.
-	for name, digits := range mc.DTMF {
-		ep, ok := r.endpoints[name]
-		if !ok {
+// discardRecordings stops every recorder started for this step and removes
+// its file, so a failed step leaves no open WAVs behind.
+func (m *mediaOp) discardRecordings() {
+	for _, rj := range m.recordings {
+		if rj.file == "" {
 			continue
 		}
-		if err := ep.SendDTMF(ctx, digits); err != nil {
-			sr.Error = fmt.Errorf("dtmf on %q: %w", name, err)
-			sr.Duration = time.Since(start)
-			return sr
+		if recPath, err := rj.ep.StopRecording(); err == nil && recPath != "" {
+			_ = os.Remove(recPath)
+		}
+		_ = os.Remove(rj.file)
+	}
+}
+
+// playAll plays the step's files in parallel: PlayFile (`@media.play
+// <file>`) from step.From, or any controlled endpoint without one, and
+// PlayFiles (`@media.play <participant>=<file>`) on each named endpoint;
+// both fire when both are set. Each PlayAudio blocks for its file's
+// duration, so running them sequentially would serialize directions; the
+// first error cancels the rest. With no play the step waits out its
+// duration (recording only).
+func (m *mediaOp) playAll(ctx context.Context) error {
+	step, mc := m.step, m.mc
+	var plays []playJob
+	if mc.PlayFile != "" {
+		playEP, ok := m.r.endpoints[step.From]
+		if !ok {
+			for _, ep := range m.r.endpoints {
+				playEP = ep
+				break
+			}
+		}
+		if playEP != nil {
+			plays = append(plays, playJob{ep: playEP, file: mc.PlayFile, name: step.From})
 		}
 	}
-	if len(mc.DTMF) > 0 {
-		r.awaitDTMF(ctx, step, mc, time.Until(start.Add(stepTimeout(step))))
+	for participantName, file := range mc.PlayFiles {
+		// Participants were validated by planRecordings; this lookup is safe.
+		plays = append(plays, playJob{ep: m.r.endpoints[participantName], file: file, name: participantName})
 	}
 
-	// Small delay for last RTP packets to arrive.
-	time.Sleep(200 * time.Millisecond)
-
-	// Stop all recordings and compare each with what the other side played:
-	// the peer's `@media.play <peer>=<file>` entry, else the legacy single
-	// PlayFile for the primary recording (step.To). A recording with no
-	// reference, or whose reference is Opus (not decoded here), only served
-	// to activate the observer-read path and is discarded.
-	type verifyJob struct {
-		name, recorded, reference string
+	if len(plays) == 0 {
+		if mc.Duration > 0 {
+			select {
+			case <-time.After(mc.Duration):
+			case <-ctx.Done():
+			}
+		}
+		return nil
 	}
+	mediaCtx := ctx
+	if mc.Duration > 0 {
+		var cancel context.CancelFunc
+		mediaCtx, cancel = context.WithTimeout(ctx, mediaWindow(mc.Duration))
+		defer cancel()
+	}
+	playCtx, cancelPlays := context.WithCancel(mediaCtx)
+	defer cancelPlays()
+	var wg sync.WaitGroup
+	errCh := make(chan error, len(plays))
+	for _, p := range plays {
+		wg.Go(func() { m.play(playCtx, p, cancelPlays, errCh) })
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// play runs one playback, @media.playCount times with playGap between; an
+// error goes to errCh and cancels the sibling plays.
+func (m *mediaOp) play(playCtx context.Context, p playJob, cancelPlays context.CancelFunc, errCh chan<- error) {
+	repeat := uint64(1)
+	if m.mc.PlayCount != 0 {
+		repeat = m.mc.PlayCount
+	}
+
+plays:
+	for i := range repeat {
+		err := p.ep.PlayAudio(playCtx, p.file)
+		// Same arming race as the recording start: a playback endpoint
+		// arms its RTP session in its own receive handler when the ACK
+		// lands. A playback-only endpoint (e.g. @media.play UAS=... with
+		// @media.verify uac) is not in the recordings, so it gets no
+		// readiness wait there — retry the first attempt here so a valid
+		// one-way media step does not fail on timing alone. Only the first
+		// iteration can race; later repeats follow a successful play.
+		//
+		// Readiness errors ONLY. Retrying a missing WAV or a bad path
+		// cannot help, and would burn the retry window before reporting
+		// the real cause.
+		if i == 0 && errors.Is(err, endpoint.ErrRTPNotInitialized) && playCtx.Err() == nil {
+			err = retryUntil(playCtx, mediaArmTimeout, mediaArmPoll, isRTPNotReady, func() error {
+				return p.ep.PlayAudio(playCtx, p.file)
+			})
+		}
+		// playCtx.Err() != nil normally means a sibling play failed and
+		// cancelPlays fired, so this goroutine's error is noise — as is
+		// the intentional mediaCtx deadline when a WAV outlasts the media
+		// window. A readiness error that never cleared is NOT noise: the
+		// window can expire inside the retry, and swallowing it there
+		// would report a step that played nothing as passed. Gate on the
+		// surviving error, not on whether a retry happened.
+		if err != nil && (playCtx.Err() == nil || errors.Is(err, endpoint.ErrRTPNotInitialized)) {
+			errCh <- fmt.Errorf("playback on %q: %w", p.name, err)
+			cancelPlays()
+			// One error per play job. errCh is sized to the plays and is
+			// not drained until wg.Wait, so a job that reported once and
+			// looped (@media.playCount > 1) would block on its second send
+			// and wedge the run past the test timeout. Readiness errors
+			// make this reachable because they bypass the
+			// cancelled-context suppression above.
+			break
+		}
+
+		// echo mode check is disabled for repeated plays
+		if m.echoModeEP != nil && m.mc.EchoMode && repeat == 1 {
+			if err := waitUasEchoResponse(playCtx, m.echoModeEP); err != nil {
+				errCh <- fmt.Errorf("[echo-test] error %q: %w", p.name, err)
+			}
+		}
+
+		// No play starts once the window closes.
+		if i+1 < repeat {
+			select {
+			case <-playCtx.Done():
+				break plays
+			case <-time.After(playGap):
+			}
+		}
+	}
+}
+
+// stopAndVerify stops the recorders and compares each verified recording
+// with what the other side played: the peer's `@media.play <peer>=<file>`,
+// else the legacy PlayFile for the primary recording (step.To). An Opus
+// reference compares through the WAV beside it (tone-1khz.opus →
+// tone-1khz.wav), as Opus is not decoded here; a recording with no reference,
+// or on a leg that negotiated Opus (the recorder decodes G.711 only), only
+// drove the observer-read path and is discarded. Every recording is scored
+// and every file removed before judging, so a failing first comparison
+// leaves nothing behind. It returns the lowest score.
+func (m *mediaOp) stopAndVerify() (float64, error) {
+	step, mc := m.step, m.mc
 	var verifies []verifyJob
-	for _, rj := range recordings {
+	for _, rj := range m.recordings {
 		recPath, err := rj.ep.StopRecording()
 		if err != nil {
-			sr.Error = fmt.Errorf("stop recording on %q: %w", rj.name, err)
-			sr.Duration = time.Since(start)
-			return sr
+			return 0, fmt.Errorf("stop recording on %q: %w", rj.name, err)
 		}
 		if recPath == "" {
 			continue
@@ -1236,8 +1173,6 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		if reference == "" && rj.isPrimary {
 			reference = mc.PlayFile
 		}
-		// An Opus reference compares through its WAV rendition beside it
-		// (tone-1khz.opus → tone-1khz.wav), since Opus is not decoded here.
 		if strings.HasSuffix(strings.ToLower(reference), ".opus") {
 			wav := reference[:len(reference)-len(".opus")] + ".wav"
 			if _, err := os.Stat(wav); err == nil {
@@ -1246,9 +1181,6 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 				reference = ""
 			}
 		}
-		// No reference, or a leg that negotiated Opus (the recorder decodes
-		// G.711 only): the recording served to activate the observer-read
-		// path and is discarded.
 		if reference == "" || !isG711(rj.ep.NegotiatedCodec()) {
 			_ = os.Remove(recPath)
 			continue
@@ -1256,43 +1188,30 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		verifies = append(verifies, verifyJob{name: rj.name, recorded: recPath, reference: reference})
 	}
 
-	threshold := mc.Threshold
-	if threshold == 0 {
-		threshold = 0.7
-	}
+	const threshold = 0.7 // the audio cross-correlation a verify must reach
 	playback := audio.Playback{Count: int(mc.PlayCount), Gap: playGap}
 	if mc.Duration > 0 {
 		playback.Window = mediaWindow(mc.Duration)
 	}
-	// Score every recording, then remove every file, then judge: a failing
-	// first comparison must not leave the later recordings behind.
+	var score float64
 	var verifyErr error
 	for _, vj := range verifies {
-		score, err := audio.CompareWAVFiles(vj.reference, vj.recorded, playback)
+		s, err := audio.CompareWAVFiles(vj.reference, vj.recorded, playback)
 		switch {
 		case verifyErr != nil:
 		case err != nil:
 			verifyErr = fmt.Errorf("audio comparison on %q: %w", vj.name, err)
-		case score < threshold:
-			verifyErr = fmt.Errorf("audio match on %q %.2f below threshold %.2f (reference %s)", vj.name, score, threshold, vj.reference)
+		case s < threshold:
+			verifyErr = fmt.Errorf("audio match on %q %.2f below threshold %.2f (reference %s)", vj.name, s, threshold, vj.reference)
 		}
-		if err == nil && (sr.AudioScore == 0 || score < sr.AudioScore) {
-			sr.AudioScore = score
+		if err == nil && (score == 0 || s < score) {
+			score = s
 		}
 	}
 	for _, vj := range verifies {
 		_ = os.Remove(vj.recorded)
 	}
-	if verifyErr != nil {
-		sr.Error = verifyErr
-		sr.Duration = time.Since(start)
-		return sr
-	}
-
-	sr.Passed = true
-	sr.Actual = label
-	sr.Duration = time.Since(start)
-	return sr
+	return score, verifyErr
 }
 
 // bothTargets resolves "both" on a media step into controlled endpoint
@@ -1310,7 +1229,7 @@ func (r *Runner) bothTargets(step types.Step) []string {
 			for name := range participants {
 				targets = append(targets, name)
 			}
-			sort.Strings(targets)
+			slices.Sort(targets)
 		}
 	}
 	var out []string
@@ -1335,7 +1254,7 @@ func (r *Runner) propertyTargets(step types.Step) []string {
 	for name := range r.endpoints {
 		out = append(out, name)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -1410,7 +1329,7 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 	// LastReceivedBody which may be an ACK with no body.
 	// Normalized to the SDP part up front: a multipart body would
 	// otherwise be line-scanned across MIME boundaries.
-	body := ep.NegotiatedSDP()
+	body := ep.RemoteNegotiatedSDP()
 	if body == nil {
 		body = sipmime.SDPFromBody(headerValue(ep.LastReceivedHeaders(), "Content-Type"), ep.LastReceivedBody())
 	}
@@ -1472,36 +1391,34 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 }
 
 // cleanupDialogs sends a best-effort BYE on dialogs in an
-// established, BYE-able phase (Answered/Held/Updating). See
-// cleanupEligible for the exact set and why Answering / Ending /
-// terminal / pre-establishment phases are excluded.
+// established, BYE-able phase (Answered/Held/Updating) and waits for
+// their finals, byeFinalCeiling at most. See cleanupEligible for the
+// exact set and why Answering / Ending / terminal / pre-establishment
+// phases are excluded.
 //
 // The BYE is built with step.From = sender endpoint name and
 // step.To = ds.PeerName (captured at the originating INVITE).
 // Endpoints without a captured peer (UAS-only legs) are skipped —
 // BYE from one side is sufficient to terminate the dialog.
-func (r *Runner) cleanupDialogs(ctx context.Context) {
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func (r *Runner) cleanupDialogs() {
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
 
-	attempted := false
+	var byes []sentBye
 	for name, ep := range r.endpoints {
 		dm := ep.DialogManager()
 		if dm == nil {
 			continue
 		}
-		// Cluster 3 M9: iterate ALL dialogs per endpoint (not just
-		// the active one) so consultative-transfer scenarios with
-		// multiple live dialogs are cleaned up correctly. Each
-		// dialog with an open refer-event subscription waits a
-		// bounded interval for termination before BYE so a
-		// well-behaved peer's NOTIFY-terminated lands first.
+		// Every dialog, not just the active one: a consultative
+		// transfer has several. One with an open refer subscription
+		// waits, bounded, for its NOTIFY-terminated before the BYE.
 		for _, ds := range dm.AllDialogs() {
 			if !cleanupEligible(ds) {
 				continue
 			}
 			if ds.HasOpenSubscription("refer") {
-				waitForSubscriptionTermination(cleanupCtx, ds, "refer", 500*time.Millisecond)
+				waitForSubscriptionTermination(cleanupCtx, ds, "refer", referNotifyWait)
 			}
 			peerName := ds.Identity().PeerName
 			if peerName == "" {
@@ -1517,36 +1434,34 @@ func (r *Runner) cleanupDialogs(ctx context.Context) {
 				To:     peerName,
 				Dialog: ds.Name,
 			}
-			_ = ep.Send(cleanupCtx, byeStep)
-			attempted = true
+			if ep.Send(cleanupCtx, byeStep) == nil {
+				byes = append(byes, sentBye{ep: ep, req: ep.LastRequestCopy(true)})
+			}
 		}
 	}
-	if attempted {
-		// Brief wait so any BYE responses can land before audit.
-		time.Sleep(500 * time.Millisecond)
+	// Each BYE's final response lands before the endpoints stop.
+	finals, cancelFinals := context.WithTimeout(cleanupCtx, byeFinalCeiling)
+	defer cancelFinals()
+	for _, b := range byes {
+		_ = b.ep.AwaitFinal(finals, b.req)
 	}
 }
 
-// waitForSubscriptionTermination polls the dialog for termination of
-// the named event-package subscription. Cluster 3 M9 (event-driven
-// gating, polled implementation): the global cleanup ctx (3s default)
-// caps the total wait; ceiling caps the per-dialog wait. Polls at a
-// 10ms interval — short enough that NOTIFY-terminated typically
-// observes within one tick, long enough not to thrash CPU.
+// sentBye is a cleanup BYE whose final response cleanup waits for.
+type sentBye struct {
+	ep  endpoint.Endpoint
+	req endpoint.RequestCopy
+}
+
+// waitForSubscriptionTermination waits for ds's subscription to the event
+// package to terminate, for at most ceiling within ctx.
 func waitForSubscriptionTermination(ctx context.Context, ds *dialog.State, event string, ceiling time.Duration) {
-	if ds == nil || !ds.HasOpenSubscription(event) {
+	if ds == nil {
 		return
 	}
-	deadline := time.Now().Add(ceiling)
-	for {
-		if !ds.HasOpenSubscription(event) {
-			return
-		}
-		if ctx.Err() != nil || time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	ctx, cancel := context.WithTimeout(ctx, ceiling)
+	defer cancel()
+	_ = ds.WaitForCondition(ctx, func() bool { return !ds.HasOpenSubscription(event) })
 }
 
 // cleanupEligible reports whether a dialog needs a cleanup BYE.
@@ -1599,9 +1514,6 @@ func (r *Runner) resolveStep(step types.Step) types.Step {
 			resolved.Headers[k] = r.resolveDialogRefs(v)
 		}
 	}
-	if step.Body != "" {
-		resolved.Body = r.resolveDialogRefs(step.Body)
-	}
 	if step.StructuredBody != nil && (step.StructuredBody.Content != "" || len(step.StructuredBody.Parts) > 0) {
 		sb := *step.StructuredBody
 		sb.Content = r.resolveDialogRefs(sb.Content)
@@ -1622,42 +1534,23 @@ func (r *Runner) resolveStep(step types.Step) types.Step {
 	return resolved
 }
 
-// resolveDialogRefs replaces {var} and {dialog.name.field} patterns in a string.
+// resolveDialogRefs replaces {var} and {dialog.name.field} patterns in a
+// string: the setup variables first, then the dialog fields. A reference
+// neither resolves is logged, except a {msg.…} one, which resolves per
+// message.
 func (r *Runner) resolveDialogRefs(s string) string {
-	// First resolve via variables (handles {pod_ip} etc)
 	if r.vars != nil {
 		s = r.vars.Resolve(s)
 	}
-	// Then resolve {dialog.name.field} patterns
-	for {
-		start := strings.Index(s, "{dialog.")
-		if start == -1 {
-			break
+	return variables.Substitute(s, func(name string) (string, bool) {
+		switch {
+		case strings.HasPrefix(name, "dialog."):
+			return r.dm.Resolve(name), true
+		case !strings.HasPrefix(name, "msg."):
+			log.Printf("warning: unresolved variable {%s}", name)
 		}
-		end := strings.Index(s[start:], "}")
-		if end == -1 {
-			break
-		}
-		ref := s[start+1 : start+end] // "dialog.name.field"
-		val := r.dm.Resolve(ref)
-		s = s[:start] + val + s[start+end+1:]
-	}
-	// Warn on any remaining unresolved {var} patterns
-	remaining := s
-	for {
-		idx := strings.Index(remaining, "{")
-		if idx == -1 {
-			break
-		}
-		endIdx := strings.Index(remaining[idx:], "}")
-		if endIdx == -1 {
-			break
-		}
-		ref := remaining[idx : idx+endIdx+1]
-		log.Printf("warning: unresolved variable %s", ref)
-		remaining = remaining[idx+endIdx+1:]
-	}
-	return s
+		return "", false
+	})
 }
 
 // isG711 reports a codec the WAV recorder can decode. Unknown ("") counts
@@ -1833,8 +1726,7 @@ type requestScope struct {
 // §8.1.1.5 — CSeq is mandatory on every SIP message and contains the
 // method of the request being responded to ("1 INVITE", "2 BYE"). A
 // response whose CSeq method is BYE/OPTIONS/etc. returns nil even if
-// the endpoint still holds a STIR result from the earlier INVITE
-// (Round 13 Finding #7).
+// the endpoint still holds a STIR result from the earlier INVITE.
 //
 // Non-INVITE request steps (BYE/OPTIONS/etc.) also return nil — no
 // STIR context is associated with them.
@@ -1859,7 +1751,7 @@ func (r *Runner) getSTIRResult(step types.Step) *types.STIRResult {
 		} else if sender, ok := r.endpoints[step.From]; ok {
 			cseqHeader = headerValue(sender.LastSentHeaders(), "CSeq")
 		}
-		if cseqMethod(cseqHeader) != "INVITE" {
+		if assertpkg.CSeqMethod(cseqHeader) != "INVITE" {
 			return nil
 		}
 		target = step.From
@@ -1873,21 +1765,6 @@ func (r *Runner) getSTIRResult(step types.Step) *types.STIRResult {
 		return ep.LastReceivedSTIR()
 	}
 	return nil
-}
-
-// cseqMethod extracts the method portion of a CSeq header value per
-// RFC 3261 §20.16: "CSeq: 1 INVITE" -> "INVITE". Returns "" on a
-// malformed or missing CSeq.
-func cseqMethod(cseq string) string {
-	cseq = strings.TrimSpace(cseq)
-	if cseq == "" {
-		return ""
-	}
-	parts := strings.Fields(cseq)
-	if len(parts) < 2 {
-		return ""
-	}
-	return strings.ToUpper(parts[len(parts)-1])
 }
 
 // stepTimeout returns the step's configured timeout, or the default of 5s.
@@ -1919,18 +1796,9 @@ func stepLabel(step types.Step) string {
 // the most recently created set of media collectors. If no collector exists for
 // the participant, an empty Stats with the participant name is returned.
 //
-// Cluster 5 #7 (scoped): the returned snapshot is enriched with SDP-
-// derived RTCP-mux indicators read from the endpoint's sticky
-// Local/RemoteNegotiatedSDP fields. The runner is the integration
-// point because the Collector is wire-layer only and doesn't see the
-// SDP exchange.
-//
-// Cluster-5 #7 followup (v0.1.24): the prior implementation read
-// LastSentBody()/LastReceivedBody() — those are overwritten by the
-// ACK that follows the INVITE/200/ACK cycle, causing the mux markers
-// to be lost by the time media-step assertions run. The sticky
-// accessors added in this fix are latched only when an SDP-bearing
-// message goes through, so the O/A body survives ACK.
+// The snapshot gains the RTCP-mux markers of the endpoint's sticky
+// Local/RemoteNegotiatedSDP, which the wire-level Collector never sees;
+// the sticky bodies survive the ACK that follows the O/A exchange.
 func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 	var stats mediapkg.Stats
 	if r.lastMediaCollectors != nil {
@@ -1943,14 +1811,10 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 	}
 	if ep, ok := r.endpoints[participant]; ok {
 		// The audio section's: a=rtcp-mux under video does not mux audio.
-		local, _, _ := sdp.AudioOnly(ep.LocalNegotiatedSDP())
-		remote, _, _ := sdp.AudioOnly(ep.RemoteNegotiatedSDP())
-		stats.LocalSDPRTCPMux = mediapkg.HasSDPRTCPMux(local)
-		stats.RemoteSDPRTCPMux = mediapkg.HasSDPRTCPMux(remote)
+		stats.LocalSDPRTCPMux = sdp.Has(ep.LocalNegotiatedSDP(), "a=rtcp-mux")
+		stats.RemoteSDPRTCPMux = sdp.Has(ep.RemoteNegotiatedSDP(), "a=rtcp-mux")
 		stats.OpaqueCodec = !isG711(ep.NegotiatedCodec())
-		if rep, ok := ep.(endpoint.RTCPMuxReporter); ok {
-			stats.RTCPOnRTPPort = rep.RTCPOnRTPPort()
-		}
+		stats.RTCPOnRTPPort = ep.RTCPOnRTPPort()
 	}
 	stats.SRTP = r.srtpWindow[participant]
 	stats.Continuity = r.contWindow[participant]
@@ -1960,12 +1824,8 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 
 // cnTypes are the payload types ep committed for CN.
 func cnTypes(ep endpoint.Endpoint) []uint8 {
-	rep, ok := ep.(endpoint.CommittedCodecReporter)
-	if !ok {
-		return nil
-	}
 	var pts []uint8
-	for _, c := range rep.CommittedCodecs() {
+	for _, c := range ep.CommittedCodecs() {
 		if strings.EqualFold(c.Name, "CN") {
 			pts = append(pts, c.PayloadType)
 		}
@@ -1982,8 +1842,8 @@ func (r *Runner) takeContinuity(step types.Step) {
 			r.contWindow = map[string]*mediapkg.ContinuityWindow{}
 		}
 		var w *mediapkg.ContinuityWindow
-		if rep, ok := r.endpoints[name].(endpoint.ContinuityReporter); ok {
-			if got, tracked := rep.TakeContinuity(); tracked {
+		if ep, ok := r.endpoints[name]; ok {
+			if got, tracked := ep.TakeContinuity(); tracked {
 				w = &got
 			}
 		}
@@ -1994,8 +1854,8 @@ func (r *Runner) takeContinuity(step types.Step) {
 			r.sources = map[string][]mediapkg.SSRCCount{}
 		}
 		var got []mediapkg.SSRCCount
-		if rep, ok := r.endpoints[name].(endpoint.SSRCReporter); ok {
-			if sources, tracked := rep.SSRCSources(); tracked {
+		if ep, ok := r.endpoints[name]; ok {
+			if sources, tracked := ep.SSRCSources(); tracked {
 				got = append([]mediapkg.SSRCCount{}, sources...)
 			}
 		}
@@ -2029,8 +1889,8 @@ func (r *Runner) trackedTargets(step types.Step, key string) []string {
 }
 
 func (r *Runner) srtpCounts(participant string) mediapkg.SRTPCounts {
-	if rep, ok := r.endpoints[participant].(endpoint.SRTPReporter); ok {
-		return rep.SRTPCounts()
+	if ep, ok := r.endpoints[participant]; ok {
+		return ep.SRTPCounts()
 	}
 	return mediapkg.SRTPCounts{}
 }
@@ -2100,11 +1960,11 @@ func (r *Runner) assertionTargets(step types.Step, ma types.MediaAssertRule) []s
 }
 
 // rtpCodecTables maps codec for rtp_codec, receive and send: from the
-// committed session where the endpoint reports one (diago uses the same
-// payload types both ways), else from its last SDP each way.
+// committed session where the endpoint has one (diago uses the same payload
+// types both ways), else from its last SDP each way.
 func rtpCodecTables(ep endpoint.Endpoint, codec string) (recv, sent mediapkg.PayloadTable) {
-	if rep, ok := ep.(endpoint.CommittedCodecReporter); ok {
-		t := mediapkg.TableFromCodecs(codec, rep.CommittedCodecs(), mediapkg.BundledFormats(ep.LocalNegotiatedSDP()))
+	if codecs := ep.CommittedCodecs(); codecs != nil {
+		t := mediapkg.TableFromCodecs(codec, codecs, mediapkg.BundledFormats(ep.LocalNegotiatedSDP()))
 		return t, t
 	}
 	return mediapkg.TableFromSDP(codec, ep.LocalNegotiatedSDP()), mediapkg.TableFromSDP(codec, ep.RemoteNegotiatedSDP())
@@ -2197,17 +2057,13 @@ func isRTPNotReady(err error) bool {
 
 // refreshes lists the session refreshes each participant answered without a
 // step, in time order.
-func (r *Runner) refreshes() []Refresh {
-	var out []Refresh
+func (r *Runner) refreshes() []report.Refresh {
+	var out []report.Refresh
 	for name, ep := range r.endpoints {
-		rep, ok := ep.(endpoint.RefreshReporter)
-		if !ok {
-			continue
-		}
-		for _, a := range rep.AutoAnswered() {
-			out = append(out, Refresh{Participant: name, Method: a.Method, CSeq: a.CSeq, At: a.At, Err: a.Err})
+		for _, a := range ep.AutoAnswered() {
+			out = append(out, report.Refresh{Participant: name, Method: a.Method, CSeq: a.CSeq, At: a.At, Err: a.Err})
 		}
 	}
-	slices.SortFunc(out, func(a, b Refresh) int { return a.At.Compare(b.At) })
+	slices.SortFunc(out, func(a, b report.Refresh) int { return a.At.Compare(b.At) })
 	return out
 }

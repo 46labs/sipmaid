@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,7 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/46labs/sipmaid/pkg/capture"
-	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // readPcap returns the UDP layers of every IPv4/UDP packet in the file.
@@ -64,59 +64,11 @@ func TestDiagoCapture_SIPMessages_RecordedToPcap(t *testing.T) {
 	uasW, err := capture.New(uasPath)
 	require.NoError(t, err)
 
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas := NewDiago("UAS")
-	uas.SetCapture(uasW)
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{
-		Name:      "UAS",
-		Bind:      uasAddr,
-		Transport: "udp",
+	newPair(t, ctx, established(), beforeStart(func(d *Diago) {
+		d.SetCapture(map[string]*capture.Writer{"UAC": uacW, "UAS": uasW}[d.name])
 	}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac := NewDiago("UAC")
-	uac.SetCapture(uacW)
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{
-		Name:      "UAC",
-		Bind:      uacAddr,
-		Transport: "udp",
-	}))
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	require.NoError(t, uac.Send(ctx, types.Step{
-		From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
-	}))
-	_, err = uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-
-	require.NoError(t, uas.Send(ctx, types.Step{
-		From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse,
-	}))
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-
-	require.NoError(t, uac.Send(ctx, types.Step{
-		From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend,
-	}))
-
-	// Give the ACK transport a beat, then close. SIP capture writes
-	// fire synchronously at append-to-msgLog time, so no other wait is
-	// required.
-	time.Sleep(200 * time.Millisecond)
+	// Capture writes fire at append-to-msgLog time, and the UAS has the ACK,
+	// so both files hold the whole exchange.
 	require.NoError(t, uacW.Close())
 	require.NoError(t, uasW.Close())
 
@@ -206,60 +158,28 @@ func TestDiagoCapture_RTP_RecordedToPcap(t *testing.T) {
 	uasW, err := capture.New(uasPath)
 	require.NoError(t, err)
 
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas := NewDiago("UAS")
-	uas.SetCapture(uasW)
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac := NewDiago("UAC")
-	uac.SetCapture(uacW)
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp"}))
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	// Standard INVITE/200/ACK to establish a media session on both sides.
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
-	_, err = uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}))
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-
-	// Give ACK a beat so RTP session initializes on both sides.
-	time.Sleep(100 * time.Millisecond)
+	p := newPair(t, ctx, rtpArmed(), beforeStart(func(d *Diago) {
+		d.SetCapture(map[string]*capture.Writer{"UAC": uacW, "UAS": uasW}[d.name])
+	}))
+	uac, uas := p.UAC, p.UAS
 
 	// UAS-side reader loop: pump UAC->UAS RTP packets through the
 	// observer chain so the UAS pcap records them as inbound RTP.
-	readerDone := make(chan struct{})
+	var read atomic.Int64
 	go func() {
-		defer close(readerDone)
 		for {
 			buf := make([]byte, media.RTPBufSize)
 			pkt := &rtp.Packet{}
 			if _, err := uas.RtpReader().Reader().ReadRTP(buf, pkt); err != nil {
 				return
 			}
+			read.Add(1)
 		}
 	}()
 
 	// UAC writes 5 RTP packets.
 	const nPackets = 5
-	for i := 0; i < nPackets; i++ {
+	for i := range nPackets {
 		pkt := &rtp.Packet{
 			Header: rtp.Header{
 				Version:        2,
@@ -271,11 +191,11 @@ func TestDiagoCapture_RTP_RecordedToPcap(t *testing.T) {
 			Payload: make([]byte, 160),
 		}
 		require.NoError(t, uac.RtpWriter().Writer().WriteRTP(pkt))
-		time.Sleep(5 * time.Millisecond)
 	}
 
-	// Allow inbound RTP to be observed by UAS before closing.
-	time.Sleep(200 * time.Millisecond)
+	// The capture tap runs inside ReadRTP, so a packet counted as read is in
+	// the UAS pcap.
+	require.Eventually(t, func() bool { return read.Load() >= nPackets }, 5*time.Second, 5*time.Millisecond)
 
 	require.NoError(t, uacW.Close())
 	require.NoError(t, uasW.Close())

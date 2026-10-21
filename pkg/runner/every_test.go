@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/report"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
 )
@@ -53,7 +54,7 @@ func TestEvaluateEvery(t *testing.T) {
 	uas := loggedMock{Mock: endpoint.NewMock("UAS"), log: []endpoint.LoggedMessage{
 		msg("INVITE", 0, "<sip:b@10.0.0.1>"), msg("BYE", 0, "<sip:b@sbc.example.com>"),
 	}}
-	run := func(rule types.EveryAssertion) AssertResult {
+	run := func(rule types.EveryAssertion) report.AssertionResult {
 		r := New(&types.TestDefinition{Every: []types.EveryAssertion{rule}}, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
 		out := r.evaluateEvery()
 		require.Len(t, out, 1)

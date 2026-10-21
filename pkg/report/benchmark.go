@@ -2,7 +2,7 @@ package report
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -22,10 +22,14 @@ func escapeCell(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "|", "\\|")
-	// Count runes, not bytes: a byte-slice cut can land mid-rune and emit a
-	// replacement char.
+	return truncate(s)
+}
+
+// truncate bounds s to maxDetailLen runes, marking the cut. Runes, not
+// bytes: a byte-slice cut can land mid-rune and emit a replacement char.
+func truncate(s string) string {
 	if r := []rune(s); len(r) > maxDetailLen {
-		s = string(r[:maxDetailLen]) + "…"
+		return string(r[:maxDetailLen]) + "…"
 	}
 	return s
 }
@@ -65,7 +69,7 @@ func RenderBenchmark(r BenchmarkResult) string {
 		for cat := range r.Failures {
 			cats = append(cats, string(cat))
 		}
-		sort.Strings(cats)
+		slices.Sort(cats)
 
 		for _, cat := range cats {
 			c := FailCategory(cat)

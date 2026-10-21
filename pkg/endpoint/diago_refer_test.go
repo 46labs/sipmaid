@@ -4,6 +4,7 @@ package endpoint
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,90 +13,11 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-// setupUACUASPair drives the standard INVITE → 200 → ACK establishment
-// and returns the two endpoints with their established dialogs.
-// Shared across cluster-3 REFER/NOTIFY tests.
-func setupUACUASPair(t *testing.T, ctx context.Context) (uac, uas *Diago) {
-	t.Helper()
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas = NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	if err := uas.Start(ctx, types.Participant{
-		Name:      "UAS",
-		Bind:      uasAddr,
-		Transport: "udp",
-	}); err != nil {
-		t.Fatalf("UAS start: %v", err)
-	}
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac = NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	if err := uac.Start(ctx, types.Participant{
-		Name:      "UAC",
-		Bind:      uacAddr,
-		Transport: "udp",
-	}); err != nil {
-		t.Fatalf("UAC start: %v", err)
-	}
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
-		t.Fatalf("UAC INVITE: %v", err)
-	}
-	if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second); err != nil {
-		t.Fatalf("UAS expect INVITE: %v", err)
-	}
-	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}); err != nil {
-		t.Fatalf("UAS 200: %v", err)
-	}
-	if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
-		t.Fatalf("UAC expect 200: %v", err)
-	}
-	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
-		t.Fatalf("UAC ACK: %v", err)
-	}
-	// Wait for both sides to reach PhaseAnswered via the FSM's
-	// phaseChanged channel (no polling). Established=true flips on UAS
-	// at 200 send (BEFORE ACK arrives), so an Established gate would
-	// return while the dialog is still in PhaseAnswering — and
-	// EventReInviteSent / EventReInviteReceived are only valid from
-	// PhaseAnswered/PhaseHeld. WaitForPhase wakes on every Transition,
-	// so the helper unblocks the instant EventAckReceived (UAS) /
-	// EventAckSent (UAC) fires.
-	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	if err := uas.DialogManager().Active().WaitForPhase(waitCtx, dialog.PhaseAnswered); err != nil {
-		t.Fatalf("UAS WaitForPhase(PhaseAnswered): %v", err)
-	}
-	if err := uac.DialogManager().Active().WaitForPhase(waitCtx, dialog.PhaseAnswered); err != nil {
-		t.Fatalf("UAC WaitForPhase(PhaseAnswered): %v", err)
-	}
-	return uac, uas
-}
-
 // eventHistoryContains reports whether a dialog's event log includes
 // the named event. Used in lieu of the @assert.events.contains
 // scenario annotation for direct Go-level tests.
 func eventHistoryContains(ds *dialog.State, want dialog.Event) bool {
-	for _, e := range ds.EventHistory() {
-		if e == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(ds.EventHistory(), want)
 }
 
 // TestReferBlindTransferHappyPath drives the canonical RFC 5589 blind
@@ -110,7 +32,8 @@ func TestReferBlindTransferHappyPath(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uac, uas := setupUACUASPair(t, ctx)
+	p := newPair(t, ctx, answered())
+	uac, uas := p.UAC, p.UAS
 
 	uacDialog := uac.DialogManager().Active()
 	uasDialog := uas.DialogManager().Active()
@@ -301,7 +224,8 @@ func TestReferBlindTransferFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uac, uas := setupUACUASPair(t, ctx)
+	p := newPair(t, ctx, answered())
+	uac, uas := p.UAC, p.UAS
 	uasDialog := uas.DialogManager().Active()
 
 	if err := uas.Send(ctx, types.Step{
@@ -390,7 +314,8 @@ func TestReferImmediateTerminatingNotify(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uac, uas := setupUACUASPair(t, ctx)
+	p := newPair(t, ctx, answered())
+	uac, uas := p.UAC, p.UAS
 	uasDialog := uas.DialogManager().Active()
 
 	if err := uas.Send(ctx, types.Step{
@@ -455,11 +380,12 @@ func TestReferMultipleSubscriptionsDisambiguatedByID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uac, uas := setupUACUASPair(t, ctx)
+	p := newPair(t, ctx, answered())
+	uac, uas := p.UAC, p.UAS
 	uasDialog := uas.DialogManager().Active()
 
 	// Two REFERs in the same dialog.
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if err := uas.Send(ctx, types.Step{
 			From: "UAS", To: "UAC", Method: "REFER", Type: types.StepTypeSend,
 			Headers: map[string]string{"Refer-To": "<sip:target" + string(rune('A'+i)) + "@example.com>"},
@@ -831,7 +757,8 @@ func TestReferTeamsDRLargeHeaderPreservation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uac, uas := setupUACUASPair(t, ctx)
+	p := newPair(t, ctx, answered())
+	uac, uas := p.UAC, p.UAS
 
 	// Microsoft Teams DR shape: transfer context is carried in
 	// Refer-To's "?Replaces=" query parameter (RFC 5589 §7 +
@@ -898,7 +825,8 @@ func TestReferMismatchedNotifyDoesNotMutate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uac, uas := setupUACUASPair(t, ctx)
+	p := newPair(t, ctx, answered())
+	uac, uas := p.UAC, p.UAS
 	uasDialog := uas.DialogManager().Active()
 
 	// Establish a refer subscription on the UAS side.

@@ -73,7 +73,7 @@ func DecodeIdentityHeader(raw string) (IdentityHeader, error) {
 		return h, errors.New("identity header has empty JWT token")
 	}
 
-	for _, p := range strings.Split(raw[semi+1:], ";") {
+	for p := range strings.SplitSeq(raw[semi+1:], ";") {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
@@ -110,8 +110,8 @@ func DecodeIdentityHeader(raw string) (IdentityHeader, error) {
 
 // HTTPFetchCert is the default Verify cert-fetcher: GETs the URL,
 // expects PEM-encoded X.509 in the body, returns the first cert.
-// Results are cached in-process per the same sync.Map+singleflight
-// pattern Round 7 uses for self-signed certs.
+// Results are cached in-process with the sync.Map and singleflight
+// pattern the self-signed certs use.
 var (
 	httpCertCache   sync.Map // url -> *x509.Certificate
 	httpCertGroup   singleflight.Group

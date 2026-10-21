@@ -313,7 +313,7 @@ func TestRejectedOfferKeepsVersionMonotonic(t *testing.T) {
 	d, c, _ := armedCall(t)
 	ds := dialog.NewState("d")
 	version := func(body []byte) string {
-		for _, l := range strings.Split(string(body), "\r\n") {
+		for l := range strings.SplitSeq(string(body), "\r\n") {
 			if f := strings.Fields(l); len(f) > 2 && strings.HasPrefix(l, "o=") {
 				return f[2]
 			}
@@ -355,6 +355,8 @@ func TestExchangeKeyedByDirection(t *testing.T) {
 // committed codecs though it is not common.
 func TestCommittedCodecsIncludePeerTelephoneEvent(t *testing.T) {
 	_, c, _ := armedCall(t)
-	c.media.do(func() { addPeerTelephoneEvent(c.media.load().sess, []byte("a=rtpmap:126 telephone-event/8000\r\n")) })
+	c.media.do(func() {
+		addPeerTelephoneEvent(c.media.load().sess, []byte("m=audio 4000 RTP/AVP 0 126\r\na=rtpmap:126 telephone-event/8000\r\n"))
+	})
 	require.Contains(t, c.committedCodecs(), mediapkg.CodecPT{Name: "telephone-event", PayloadType: 126})
 }

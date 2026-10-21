@@ -308,7 +308,8 @@ func TestUpdateReInviteGlare(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uac, uas := setupUACUASPair(t, ctx)
+	p := newPair(t, ctx, answered())
+	uac, uas := p.UAC, p.UAS
 
 	// UAS initiates a re-INVITE — flips its updatingDirection to UAS.
 	if err := uas.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
@@ -515,7 +516,8 @@ func TestUpdateRequestEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	uac, uas := setupUACUASPair(t, ctx)
+	p := newPair(t, ctx, answered())
+	uac, uas := p.UAC, p.UAS
 
 	// UAC sends UPDATE.
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "UPDATE", Type: types.StepTypeSend}); err != nil {
@@ -1041,61 +1043,4 @@ func TestInboundUpdateRejectedBeforeFirstProvisional(t *testing.T) {
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC ACK: %v", err)
 	}
-}
-
-// TestWebexProfileSuppresses100rel asserts the codex-noted Cisco Local
-// Gateway "rel1xx disable" semantic: webex profile forces
-// Reliable100rel=false even if the user set it true, AND the rendered
-// Supported header omits 100rel.
-func TestWebexProfileSuppresses100rel(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas := NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}); err != nil {
-		t.Fatalf("UAS start: %v", err)
-	}
-	defer func() { _ = uas.Stop() }()
-
-	uac := NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	// User attempts to enable Reliable100rel; webex profile MUST
-	// suppress it (matches Cisco Local Gateway trunk policy).
-	if err := uac.Start(ctx, types.Participant{
-		Name:           "UAC",
-		Bind:           uacAddr,
-		Transport:      "udp",
-		Reliable100rel: true,
-		CarrierProfile: "webex",
-	}); err != nil {
-		t.Fatalf("UAC start: %v", err)
-	}
-	defer func() { _ = uac.Stop() }()
-
-	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}); err != nil {
-		t.Fatalf("UAC INVITE: %v", err)
-	}
-	if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second); err != nil {
-		t.Fatalf("UAS expect INVITE: %v", err)
-	}
-	uasHeaders := uas.LastReceivedHeaders()
-	got := strings.ToLower(uasHeaders["Supported"])
-	if strings.Contains(got, "100rel") {
-		t.Errorf("webex profile must suppress Supported:100rel; got %q", got)
-	}
-	t.Logf("Webex-profile UAC sent Supported=%q (correctly omitted 100rel)", uasHeaders["Supported"])
 }

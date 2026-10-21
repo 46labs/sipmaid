@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"github.com/46labs/sipmaid/pkg/report"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,13 +14,13 @@ import (
 
 // evaluateEvery checks each @assert.every rule against every message a
 // controlled participant received that its filter matches.
-func (r *Runner) evaluateEvery() []AssertResult {
+func (r *Runner) evaluateEvery() []report.AssertionResult {
 	names := make([]string, 0, len(r.endpoints))
 	for name := range r.endpoints {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	var out []AssertResult
+	var out []report.AssertionResult
 	for _, every := range r.td.Every {
 		res := assertpkg.Result{Rule: every.Rule, Passed: true}
 		matched := 0
@@ -46,7 +47,7 @@ func (r *Runner) evaluateEvery() []AssertResult {
 				res.Passed, res.Error = false, "no received message matched "+strings.Join(every.Filter, ",")
 			}
 		}
-		out = append(out, AssertResult{StepIndex: -1, Result: res})
+		out = append(out, report.AssertionResult{StepIndex: -1, Result: res})
 	}
 	return out
 }

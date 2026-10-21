@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/46labs/sipmaid/pkg/sdp"
 )
 
 const keyA = "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:FsK/hA/9G8e8R5Rq/8wVpJivhsWoYZMCQKsdpmJ7"
@@ -49,7 +51,7 @@ func TestSDPDirection(t *testing.T) {
 		{desc("v=0", "a=recvonly", "m=audio 1 RTP/AVP 0"), dirRecvonly},
 		{desc("v=0", "a=recvonly", "m=audio 1 RTP/AVP 0", "a=sendonly"), dirSendonly},
 	} {
-		assert.Equal(t, tc.want, sdpDirection(tc.body), string(tc.body))
+		assert.Equal(t, tc.want, sdp.Direction(tc.body), string(tc.body))
 	}
 }
 
@@ -170,17 +172,17 @@ func TestKeptRender(t *testing.T) {
 	assert.Contains(t, held, "m=audio 40000 RTP/SAVP 0 101\r\n", "narrowed to what was negotiated")
 	assert.NotContains(t, held, "PCMA")
 	assert.Contains(t, held, "a=inactive")
-	assert.Equal(t, dirInactive, sdpDirection([]byte(held)))
+	assert.Equal(t, dirInactive, sdp.Direction([]byte(held)))
 
 	resumed := o.keptRender(dirSendrecv)
-	assert.Equal(t, dirSendrecv, sdpDirection(resumed))
+	assert.Equal(t, dirSendrecv, sdp.Direction(resumed))
 	assert.NotContains(t, string(resumed), "a=inactive")
 }
 
 func TestStampOrigin(t *testing.T) {
 	o := &mediaOwner{}
 	origin := func(b []byte) string {
-		for _, l := range strings.Split(string(b), "\r\n") {
+		for l := range strings.SplitSeq(string(b), "\r\n") {
 			if strings.HasPrefix(l, "o=") {
 				return l
 			}
@@ -216,11 +218,11 @@ func TestStampOriginAnswererOwnsItsID(t *testing.T) {
 	// diago took the offerer's session ID 7 from RemoteSDP before rendering.
 	o := &mediaOwner{committed: sdesAnswer("", "10.0.0.2", "50000", keyF)}
 	answer := []byte(strings.Replace(string(sdesOffer("")), "o=- 100 100", "o=- 7 8", 1))
-	id, ok := originID(o.stampOrigin(answer))
+	first, ok := sdp.ParseOrigin(o.stampOrigin(answer))
 	require.True(t, ok)
-	assert.NotEqual(t, uint64(7), id, "the answer's origin is not the offerer's")
-	next, _ := originID(o.stampOrigin(answer))
-	assert.Equal(t, id, next, "and stays the call's")
+	assert.NotEqual(t, uint64(7), first.ID, "the answer's origin is not the offerer's")
+	next, _ := sdp.ParseOrigin(o.stampOrigin(answer))
+	assert.Equal(t, first.ID, next.ID, "and stays the call's")
 }
 
 func TestNextROC(t *testing.T) {

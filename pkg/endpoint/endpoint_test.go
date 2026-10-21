@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -63,12 +62,12 @@ func TestMockEndpointExpectTimeout(t *testing.T) {
 
 func TestMockNegotiatedSDP(t *testing.T) {
 	ep := NewMock("UAC")
-	if ep.NegotiatedSDP() != nil {
+	if ep.RemoteNegotiatedSDP() != nil {
 		t.Fatal("expected nil negotiated SDP initially")
 	}
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/SAVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:key\r\n")
 	ep.SetNegotiatedSDP(sdp)
-	got := ep.NegotiatedSDP()
+	got := ep.RemoteNegotiatedSDP()
 	if string(got) != string(sdp) {
 		t.Errorf("expected negotiated SDP %q, got %q", sdp, got)
 	}
@@ -197,6 +196,12 @@ func TestApplySDPCodecFilterWithRtcpFb(t *testing.T) {
 	}
 }
 
+// payloadRequest applies step's payload to a fresh INVITE.
+func payloadRequest(step types.Step, generated []byte) (*sip.Request, error) {
+	req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "x", Host: "127.0.0.1"})
+	return req, applyStepPayload(step, generated, req)
+}
+
 func TestApplyStepPayloadDoesNotTouchBody(t *testing.T) {
 	// applyStepPayload no longer handles SDP overrides at all.
 	// Even with step.SDP set, it must not modify any existing body —
@@ -205,17 +210,12 @@ func TestApplyStepPayloadDoesNotTouchBody(t *testing.T) {
 		SDP: &types.SDPConfig{Direction: "inactive"},
 	}
 
-	var resultBody []byte
-	err := applyStepPayload(step, nil,
-		func(b []byte) { resultBody = b },
-		func(name, val string) {},
-		func(name, val string) {},
-	)
+	req, err := payloadRequest(step, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if resultBody != nil {
-		t.Errorf("expected no body modification, but setBody was called with: %s", resultBody)
+	if len(req.Body()) != 0 {
+		t.Errorf("expected no body modification, got: %s", req.Body())
 	}
 }
 
@@ -224,21 +224,16 @@ func TestApplyStepPayloadNonSDPBodyNotRewritten(t *testing.T) {
 	// produce the literal body content without SDP rewriting. This is now
 	// structurally guaranteed since applyStepPayload doesn't know about SDP.
 	step := types.Step{
-		Body: "SIP/2.0 200 OK\r\n",
-		SDP:  &types.SDPConfig{Direction: "inactive"},
+		StructuredBody: &types.BodyConfig{Content: "SIP/2.0 200 OK\r\n"},
+		SDP:            &types.SDPConfig{Direction: "inactive"},
 	}
 
-	var resultBody []byte
-	err := applyStepPayload(step, nil,
-		func(b []byte) { resultBody = b },
-		func(name, val string) {},
-		func(name, val string) {},
-	)
+	req, err := payloadRequest(step, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if string(resultBody) != "SIP/2.0 200 OK\r\n" {
-		t.Errorf("expected literal body 'SIP/2.0 200 OK\\r\\n', got: %q", resultBody)
+	if string(req.Body()) != "SIP/2.0 200 OK\r\n" {
+		t.Errorf("expected literal body 'SIP/2.0 200 OK\\r\\n', got: %q", req.Body())
 	}
 }
 
@@ -254,32 +249,16 @@ func TestApplyStepPayloadStructuredBody(t *testing.T) {
 		SDP: &types.SDPConfig{Direction: "sendonly"},
 	}
 
-	var resultBody []byte
-	var appended, replaced []string
-	err := applyStepPayload(step, nil,
-		func(b []byte) { resultBody = b },
-		func(name, val string) { appended = append(appended, name+": "+val) },
-		func(name, val string) { replaced = append(replaced, name+": "+val) },
-	)
-	if err != nil {
+	req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "x", Host: "127.0.0.1"})
+	req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp")) // the default diago attaches
+	if err := applyStepPayload(step, nil, req); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if string(resultBody) != "custom payload" {
-		t.Errorf("expected 'custom payload', got: %q", resultBody)
+	if string(req.Body()) != "custom payload" {
+		t.Errorf("expected 'custom payload', got: %q", req.Body())
 	}
-	foundReplaced := false
-	for _, h := range replaced {
-		if h == "Content-Type: text/plain" {
-			foundReplaced = true
-		}
-	}
-	if !foundReplaced {
-		t.Errorf("expected Content-Type: text/plain via replaceHeader, got appended=%v replaced=%v", appended, replaced)
-	}
-	for _, h := range appended {
-		if strings.HasPrefix(h, "Content-Type:") {
-			t.Errorf("Content-Type must not be appended (duplicate risk), got appended=%v", appended)
-		}
+	if cts := req.GetHeaders("Content-Type"); len(cts) != 1 || cts[0].Value() != "text/plain" {
+		t.Errorf("expected one Content-Type: text/plain, got %v", cts)
 	}
 }
 
@@ -305,7 +284,7 @@ func TestResolveBodyContent(t *testing.T) {
 	// File content.
 	dir := t.TempDir()
 	f := filepath.Join(dir, "body.txt")
-	if err := os.WriteFile(f, []byte("from file"), 0644); err != nil {
+	if err := os.WriteFile(f, []byte("from file"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	content, err = resolveBodyContent(&types.BodyConfig{File: f})
@@ -416,11 +395,11 @@ func TestMockNegotiatedSDPDefensiveCopy(t *testing.T) {
 	m := NewMock("ep")
 	m.SetNegotiatedSDP([]byte("v=0\r\nm=audio 30000 RTP/AVP 0"))
 
-	got := m.NegotiatedSDP()
+	got := m.RemoteNegotiatedSDP()
 	got[0] = 'X'
-	again := m.NegotiatedSDP()
+	again := m.RemoteNegotiatedSDP()
 	if again[0] != 'v' {
-		t.Fatalf("NegotiatedSDP is not a defensive copy: got first byte %q, want 'v'", again[0])
+		t.Fatalf("RemoteNegotiatedSDP is not a defensive copy: got first byte %q, want 'v'", again[0])
 	}
 }
 
@@ -666,18 +645,13 @@ func TestApplyStepPayloadBuildsMultipart(t *testing.T) {
 		},
 	}
 
-	var body []byte
-	headers := map[string]string{}
-	err := applyStepPayload(step, generated,
-		func(b []byte) { body = b },
-		func(name, val string) { headers[name] = val },
-		func(name, val string) { headers[name] = val },
-	)
+	req, err := payloadRequest(step, generated)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	body := req.Body()
 
-	ct := headers["Content-Type"]
+	ct := req.GetHeader("Content-Type").Value()
 	if !sipmime.IsMultipart(ct) {
 		t.Fatalf("Content-Type = %q, want multipart", ct)
 	}
@@ -711,10 +685,7 @@ func TestApplyStepPayloadGeneratedPartWithoutSDP(t *testing.T) {
 			Parts: []types.BodyPart{{ContentType: "application/sdp", Generated: true}},
 		},
 	}
-	err := applyStepPayload(step, nil,
-		func(b []byte) {}, func(name, val string) {}, func(name, val string) {},
-	)
-	if err == nil {
+	if _, err := payloadRequest(step, nil); err == nil {
 		t.Fatal("expected an error when no SDP was produced for a generated part")
 	}
 }
@@ -730,17 +701,11 @@ func TestMultipartWithoutSDPPartYieldsNoSDP(t *testing.T) {
 		},
 	}
 
-	var body []byte
-	var contentType string
-	err := applyStepPayload(step, []byte("v=0\r\n"),
-		func(b []byte) { body = b },
-		func(name, val string) {},
-		func(name, val string) { contentType = val },
-	)
+	req, err := payloadRequest(step, []byte("v=0\r\n"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := sipmime.SDPFromBody(contentType, body); got != nil {
+	if got := sipmime.SDPFromBody(req.GetHeader("Content-Type").Value(), req.Body()); got != nil {
 		t.Errorf("SDPFromBody returned %q, want nil for a body with no SDP part", got)
 	}
 }
@@ -757,17 +722,11 @@ func TestMultipartSDPFromFilePartIsDetected(t *testing.T) {
 		},
 	}
 
-	var body []byte
-	var contentType string
-	err := applyStepPayload(step, nil,
-		func(b []byte) { body = b },
-		func(name, val string) {},
-		func(name, val string) { contentType = val },
-	)
+	req, err := payloadRequest(step, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := sdpFromBody(contentType, body); len(got) == 0 {
+	if got := sdpFromBody(req.GetHeader("Content-Type").Value(), req.Body()); len(got) == 0 {
 		t.Error("a file-backed SDP part was not detected as SDP")
 	}
 }

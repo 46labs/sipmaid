@@ -1,0 +1,103 @@
+## UAC
+out INVITE sip:uas@{UAS} SIP/2.0
+  Allow: INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY, PRACK, UPDATE
+  Call-ID: <call-id#1>
+  Contact: <sip:uac@{UAC}>
+  Content-Type: application/sdp
+  CSeq: 1 INVITE
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>
+  Max-Forwards: 70
+  To: "UAS" <sip:uas@{UAS}>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#1>
+  --
+  v=0
+  o=- <sid#1> <ver#1> IN IP4 127.0.0.1
+  s=Sip Go Media
+  c=IN IP4 127.0.0.1
+  t=0 0
+  m=audio <port> RTP/AVP 0 8 101
+  a=rtpmap:0 PCMU/8000
+  a=rtpmap:8 PCMA/8000
+  a=rtpmap:101 telephone-event/8000
+  a=fmtp:101 0-16
+  a=ptime:20
+  a=maxptime:20
+  a=sendrecv
+out ACK sip:uas@{UAS} SIP/2.0
+  Call-ID: <call-id#1>
+  Contact: <sip:uac@{UAC}>
+  CSeq: 1 ACK
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>
+  Max-Forwards: 70
+  To: "UAS" <sip:uas@{UAS}>;tag=<tag#2>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#2>
+out OPTIONS sip:uas@{UAS} SIP/2.0
+  Call-ID: <call-id#1>
+  Contact: <sip:uac@{UAC}>
+  CSeq: 2 OPTIONS
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>
+  Max-Forwards: 70
+  To: "UAS" <sip:uas@{UAS}>;tag=<tag#2>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#3>
+out BYE sip:uas@{UAS} SIP/2.0
+  Call-ID: <call-id#1>
+  Contact: <sip:uac@{UAC}>
+  CSeq: 3 BYE
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>
+  Max-Forwards: 70
+  To: "UAS" <sip:uas@{UAS}>;tag=<tag#2>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#4>
+in (sorted)
+  SIP/2.0 100 Trying
+  SIP/2.0 200 OK
+  SIP/2.0 200 OK
+  SIP/2.0 200 OK
+## UAS
+out SIP/2.0 100 Trying
+  Call-ID: <call-id#1>
+  CSeq: 1 INVITE
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>
+  To: "UAS" <sip:uas@{UAS}>;tag=<tag#2>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#1>
+out SIP/2.0 200 OK
+  Allow: INVITE, ACK, BYE, CANCEL, OPTIONS, REFER, NOTIFY, PRACK, UPDATE
+  Call-ID: <call-id#1>
+  Contact: <sip:uas@{UAS}>
+  Content-Type: application/sdp
+  CSeq: 1 INVITE
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>
+  To: "UAS" <sip:uas@{UAS}>;tag=<tag#2>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#1>
+  --
+  v=0
+  o=- <sid#1> <ver#2> IN IP4 127.0.0.1
+  s=Sip Go Media
+  c=IN IP4 127.0.0.1
+  t=0 0
+  m=audio <port> RTP/AVP 0 8 101
+  a=rtpmap:0 PCMU/8000
+  a=rtpmap:8 PCMA/8000
+  a=rtpmap:101 telephone-event/8000
+  a=fmtp:101 0-16
+  a=ptime:20
+  a=maxptime:20
+  a=sendrecv
+out SIP/2.0 200 OK
+  Call-ID: <call-id#1>
+  Contact: <sip:uas@{UAS}>
+  CSeq: 2 OPTIONS
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>
+  To: "UAS" <sip:uas@{UAS}>;tag=<tag#2>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#3>
+out SIP/2.0 200 OK
+  Call-ID: <call-id#1>
+  Contact: <sip:uas@{UAS}>
+  CSeq: 3 BYE
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>
+  To: "UAS" <sip:uas@{UAS}>;tag=<tag#2>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#4>
+in (sorted)
+  ACK sip:uas@{UAS} SIP/2.0
+  BYE sip:uas@{UAS} SIP/2.0
+  INVITE sip:uas@{UAS} SIP/2.0
+  OPTIONS sip:uas@{UAS} SIP/2.0

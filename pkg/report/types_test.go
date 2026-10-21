@@ -42,15 +42,6 @@ func TestBenchmarkTypes_Compile(t *testing.T) {
 		t.Errorf("LatencyStats.P50 = %v, want 50ms", ls.P50)
 	}
 
-	// Verify RampPoint fields.
-	rp := RampPoint{
-		Elapsed: 1 * time.Second,
-		CPS:     10.5,
-	}
-	if rp.CPS != 10.5 {
-		t.Errorf("RampPoint.CPS = %v, want 10.5", rp.CPS)
-	}
-
 	// Verify BenchmarkResult fields.
 	br := BenchmarkResult{
 		Name:        "my-bench",
@@ -67,7 +58,6 @@ func TestBenchmarkTypes_Compile(t *testing.T) {
 		PeakConc:    7,
 		Latency:     ls,
 		Failures:    map[FailCategory]int{FailCategorySIP: 5, FailCategoryAssert: 5},
-		RampProfile: []RampPoint{rp},
 	}
 	if br.Name != "my-bench" {
 		t.Errorf("BenchmarkResult.Name = %q, want \"my-bench\"", br.Name)
@@ -77,9 +67,6 @@ func TestBenchmarkTypes_Compile(t *testing.T) {
 	}
 	if br.Failures[FailCategorySIP] != 5 {
 		t.Errorf("BenchmarkResult.Failures[SIP] = %d, want 5", br.Failures[FailCategorySIP])
-	}
-	if len(br.RampProfile) != 1 {
-		t.Errorf("BenchmarkResult.RampProfile len = %d, want 1", len(br.RampProfile))
 	}
 	_ = cr
 	_ = br

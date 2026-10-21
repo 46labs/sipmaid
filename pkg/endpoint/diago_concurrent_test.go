@@ -66,7 +66,7 @@ func TestConcurrentCalls_SharedEndpoints(t *testing.T) {
 	const N = 20
 	errs := make([]error, N)
 	var wg sync.WaitGroup
-	for i := 0; i < N; i++ {
+	for i := range N {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()

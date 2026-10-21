@@ -14,26 +14,6 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-// refreshFrom sends from uac an in-dialog method carrying body verbatim
-// (nil: no body), as a session timer refresh does, and returns the 200's
-// body; uas answers it without a step.
-func refreshFrom(t *testing.T, ctx context.Context, uac *Diago, method string, body []byte) []byte {
-	t.Helper()
-	step := types.Step{From: "UAC", To: "UAS", Method: method, Type: types.StepTypeSend, SDP: &types.SDPConfig{Mode: types.SDPModeNone}}
-	if body != nil {
-		step.Body = string(body)
-		step.Headers = map[string]string{"Content-Type": "application/sdp"}
-	}
-	require.NoError(t, uac.Send(ctx, step))
-	_, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err, "the refresh is answered without a step")
-	answer := uac.LastReceivedBody()
-	if method == "INVITE" {
-		require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-	}
-	return answer
-}
-
 // autoLog is d's logged messages marked Auto, as "dir method/status".
 func autoLog(d *Diago) []string {
 	var out []string
@@ -56,11 +36,12 @@ func autoLog(d *Diago) []string {
 func TestRefreshReInviteAnswered(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	uas.AnswerRefreshes(true)
 	offer := uas.RemoteNegotiatedSDP()
 
-	answer := refreshFrom(t, ctx, uac, "INVITE", offer)
+	answer := p.refresh("INVITE", offer)
 	require.Contains(t, string(answer), "m=audio ")
 	require.Eventually(t, func() bool { return len(autoLog(uas)) == 3 }, 5*time.Second, 5*time.Millisecond)
 	require.Equal(t, []string{"inbound INVITE", "outbound 200", "inbound ACK"}, autoLog(uas))
@@ -89,14 +70,15 @@ func TestRefreshReInviteAnswered(t *testing.T) {
 func TestRefreshUpdateAnswered(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	uas.AnswerRefreshes(true)
-	require.Empty(t, refreshFrom(t, ctx, uac, "UPDATE", nil))
+	require.Empty(t, p.refresh("UPDATE", nil))
 	require.Equal(t, []string{"inbound UPDATE", "outbound 200"}, autoLog(uas))
 
 	// An UPDATE whose body is not SDP is the scenario's.
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "UPDATE", Type: types.StepTypeSend,
-		Body: "<presence/>", Headers: map[string]string{"Content-Type": "application/pidf+xml"}}))
+		StructuredBody: &types.BodyConfig{Content: "<presence/>", ContentType: "application/pidf+xml"}}))
 	_, err := uas.Expect(ctx, types.Step{Method: "UPDATE", Type: types.StepTypeSend}, 5*time.Second)
 	require.NoError(t, err)
 }
@@ -106,7 +88,8 @@ func TestRefreshUpdateAnswered(t *testing.T) {
 func TestRefreshOffNotAnswered(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "UPDATE", Type: types.StepTypeSend}))
 	_, err := uas.Expect(ctx, types.Step{Method: "UPDATE", Type: types.StepTypeSend}, 5*time.Second)
 	require.NoError(t, err)
@@ -130,19 +113,20 @@ func offersOut(d *Diago) int {
 func TestRefreshDuringSDESHold(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPairWith(t, ctx, types.Participant{SRTP: "sdes"}, types.Participant{SRTP: "sdes"})
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Direction: "inactive"}}, 200)
+	p := newMediaPair(t, ctx, withUAC(types.Participant{SRTP: "sdes"}), withUAS(types.Participant{SRTP: "sdes"}))
+	uas := p.UAS
+	p.reInvite(types.Step{SDP: &types.SDPConfig{Direction: "inactive"}}, 200)
 	held := uas.LastSentBody()
 	uas.AnswerRefreshes(true)
 
-	answer := refreshFrom(t, ctx, uac, "INVITE", uas.RemoteNegotiatedSDP())
+	answer := p.refresh("INVITE", uas.RemoteNegotiatedSDP())
 	require.Contains(t, string(answer), "a=inactive")
 	require.Equal(t, cryptoLine(held), cryptoLine(answer), "the hold's key")
 	require.Eventually(t, func() bool { return len(uas.AutoAnswered()) == 1 }, 5*time.Second, 5*time.Millisecond)
 }
 
 func cryptoLine(body []byte) string {
-	for _, l := range strings.Split(string(body), "\r\n") {
+	for l := range strings.SplitSeq(string(body), "\r\n") {
 		if strings.HasPrefix(l, "a=crypto:") {
 			return l
 		}
@@ -156,7 +140,8 @@ func cryptoLine(body []byte) string {
 func TestRefreshTowardUAC(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	uac.AnswerRefreshes(true)
 	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "UPDATE", Type: types.StepTypeSend}))
 	_, err := uas.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)

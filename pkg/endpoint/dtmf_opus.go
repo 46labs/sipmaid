@@ -4,16 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/emiago/diago/media"
 
-	sipmedia "github.com/46labs/sipmaid/pkg/media"
-
 	"github.com/46labs/sipmaid/pkg/audio"
+	sipmedia "github.com/46labs/sipmaid/pkg/media"
+	"github.com/46labs/sipmaid/pkg/sdp"
 )
 
 // codecsFor maps the participant codec attribute to diago's codec list.
@@ -137,8 +135,6 @@ func playOpusToRTP(ctx context.Context, path string, w *media.RTPPacketWriter, p
 	return nil
 }
 
-var telephoneEventRTPMap = regexp.MustCompile(`(?mi)^a=rtpmap:(\d+) telephone-event/8000`)
-
 // addPeerTelephoneEvent adds the peer's telephone-event payload type to
 // sess's codecs, so diago's writer accepts DTMF with it. Owner goroutine,
 // before RTP arms: the codec list is read-only after.
@@ -157,12 +153,12 @@ func addPeerTelephoneEvent(sess *media.MediaSession, body []byte) {
 	sess.Codecs = append(sess.Codecs, te)
 }
 
-// telephoneEventPT is the payload type the peer announced for RFC 4733
-// events at 8 kHz, or 0 when it announced none.
+// telephoneEventPT is the dynamic payload type the peer's audio section
+// announces for RFC 4733 events at 8 kHz, or 0 when it announces none.
 func telephoneEventPT(remoteSDP []byte) uint8 {
-	if m := telephoneEventRTPMap.FindSubmatch(remoteSDP); m != nil {
-		if pt, err := strconv.Atoi(string(m[1])); err == nil && pt >= 96 && pt <= 127 {
-			return uint8(pt)
+	for _, f := range sdp.Formats(remoteSDP) {
+		if f.Is("telephone-event") && f.Clock == 8000 && f.PT >= 96 {
+			return f.PT
 		}
 	}
 	return 0
@@ -211,7 +207,7 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 	}
 	// Event timestamps advance in the stream's clock, not the 8 kHz
 	// event clock (an Opus stream runs at 48 kHz).
-	advance := uint32((dtmfUpdates*dtmfStepSamples + dtmfGapSamples) * audioRate / 8000)
+	advance := (dtmfUpdates*dtmfStepSamples + dtmfGapSamples) * audioRate / 8000
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
@@ -229,7 +225,7 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 			if i > dtmfUpdates {
 				flags |= 0x80 // E bit
 			}
-			payload := []byte{byte(code), flags, byte(dur >> 8), byte(dur)}
+			payload := []byte{code, flags, byte(dur >> 8), byte(dur)}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -244,9 +240,4 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 		w.DelayTimestamp(advance)
 	}
 	return nil
-}
-
-// SendDTMF implements Endpoint.
-func (d *Diago) SendDTMF(ctx context.Context, digits string) error {
-	return d.sendDTMF(ctx, d.currentCall, digits)
 }

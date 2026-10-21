@@ -1,6 +1,7 @@
 package types
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -38,7 +39,7 @@ func SplitAdvertiseSIP(v string, fallbackPort int) (string, int, error) {
 
 	host = strings.TrimSpace(strings.Trim(host, "[]"))
 	if host == "" {
-		return "", 0, fmt.Errorf("empty host")
+		return "", 0, errors.New("empty host")
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if ip.IsUnspecified() {
@@ -63,7 +64,7 @@ func ParseAdvertiseMedia(v string) (net.IP, error) {
 	}
 	ip := net.ParseIP(v)
 	if ip == nil {
-		return nil, fmt.Errorf("expected a bare IP address")
+		return nil, errors.New("expected a bare IP address")
 	}
 	if ip.IsUnspecified() {
 		return nil, fmt.Errorf("wildcard address %q names no host to advertise", v)

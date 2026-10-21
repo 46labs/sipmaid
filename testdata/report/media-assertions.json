@@ -1,0 +1,38 @@
+{
+  "phase": "complete",
+  "passed": false,
+  "duration_ms": 1234,
+  "totals": {
+    "selected": 1,
+    "ran": 1,
+    "passed": 0,
+    "failed": 1,
+    "skipped": 0
+  },
+  "scenarios": [
+    {
+      "name": "media",
+      "file": "tests/media-assertions.md",
+      "passed": false,
+      "duration_ms": 1500,
+      "reason": "assert media.ssrc_stable: expected true, got true",
+      "failed_step": {
+        "index": 1,
+        "dialog": "",
+        "label": "UAC / UAS: media",
+        "error": "assertion failed"
+      },
+      "failed_assertions": [
+        {
+          "step_index": 1,
+          "dialog": "",
+          "domain": "media",
+          "subject": "ssrc_stable",
+          "operator": "equals",
+          "expected": "true",
+          "actual": "true"
+        }
+      ]
+    }
+  ]
+}

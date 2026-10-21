@@ -15,11 +15,10 @@
 //
 // SIP-over-TCP/TLS is not captured by this package — Writer only
 // synthesizes UDP frames. SIP-over-UDP, RTP, and RTCP cover the cert
-// scenarios that drive cluster-5.
+// scenarios.
 //
-// IPv6 source/destination addresses are rejected. The cert scenarios
-// driving cluster-5 are IPv4-only; an IPv6 Writer can be added later
-// without breaking the v4 API.
+// IPv6 source/destination addresses are rejected. The cert scenarios are
+// IPv4-only; an IPv6 Writer can be added without breaking the v4 API.
 package capture
 
 import (

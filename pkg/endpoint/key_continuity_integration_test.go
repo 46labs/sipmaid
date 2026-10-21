@@ -15,26 +15,14 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-// sdesPair is two SDES endpoints on loopback with an answered call and RTP
-// armed on both.
-func sdesPair(t *testing.T, ctx context.Context, rekey bool) (uac, uas *Diago) {
-	return sdesPairRekey(t, ctx, rekey, rekey)
-}
-
-func sdesPairRekey(t *testing.T, ctx context.Context, uacRekey, uasRekey bool) (uac, uas *Diago) {
-	t.Helper()
-	uacAddr, uasAddr := freeUDPPort(t), freeUDPPort(t)
-	uas = NewDiago("UAS")
-	uas.SetTargetResolver(func(string) string { return uacAddr })
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", SRTP: "sdes", SRTPRekey: uasRekey}))
-	t.Cleanup(func() { _ = uas.Stop() })
-	uac = NewDiago("UAC")
-	uac.SetTargetResolver(func(string) string { return uasAddr })
-	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp", SRTP: "sdes", SRTPRekey: uacRekey}))
-	t.Cleanup(func() { _ = uac.Stop() })
-	inviteAnswerAck(t, ctx, uac, uas)
-	require.Eventually(t, func() bool { return uac.RTPReady() && uas.RTPReady() }, 5*time.Second, 5*time.Millisecond)
-	return uac, uas
+// sdesSides makes both sides SDES endpoints, re-keying as given, with an
+// answered call and RTP armed.
+func sdesSides(uacRekey, uasRekey bool) []pairOpt {
+	return []pairOpt{
+		withUAC(types.Participant{SRTP: "sdes", SRTPRekey: uacRekey}),
+		withUAS(types.Participant{SRTP: "sdes", SRTPRekey: uasRekey}),
+		rtpArmed(),
+	}
 }
 
 var inlineKey = regexp.MustCompile(`inline:([A-Za-z0-9+/=]+)`)
@@ -65,7 +53,8 @@ func TestReInviteHoldSDESKey(t *testing.T) {
 		t.Run(fmt.Sprintf("rekey=%v", rekey), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			uac, uas := sdesPair(t, ctx, rekey)
+			p := newPair(t, ctx, sdesSides(rekey, rekey)...)
+			uac, uas := p.UAC, p.UAS
 			uacKey, _, _ := keys(t, uac)
 			uasKey, _, _ := keys(t, uas)
 
@@ -73,7 +62,7 @@ func TestReInviteHoldSDESKey(t *testing.T) {
 				dir   string
 				muted bool
 			}{{dirInactive, true}, {dirSendrecv, false}} {
-				reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Direction: step.dir}}, 200)
+				p.reInvite(types.Step{SDP: &types.SDPConfig{Direction: step.dir}}, 200)
 				require.Eventually(t, func() bool {
 					_, peer, _ := keys(t, uas)
 					return rekey == (peer != uacKey)
@@ -109,7 +98,8 @@ func TestKeptKeyFollowsPeerKey(t *testing.T) {
 		t.Run(rekeyer+" re-keys", func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			uac, uas := sdesPairRekey(t, ctx, rekeyer == "UAC", rekeyer == "UAS")
+			p := newPair(t, ctx, sdesSides(rekeyer == "UAC", rekeyer == "UAS")...)
+			uac, uas := p.UAC, p.UAS
 			keeper, peerSide := uac, uas
 			if rekeyer == "UAC" {
 				keeper, peerSide = uas, uac
@@ -123,7 +113,7 @@ func TestKeptKeyFollowsPeerKey(t *testing.T) {
 				dir   string
 				muted bool
 			}{{dirInactive, true}, {dirSendrecv, false}} {
-				reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Direction: step.dir}}, 200)
+				p.reInvite(types.Step{SDP: &types.SDPConfig{Direction: step.dir}}, 200)
 				require.Eventually(t, func() bool { _, p, _ := keys(t, keeper); return p != peerKey }, 5*time.Second, 5*time.Millisecond,
 					"the keeper committed the peer's new key on %s", step.dir)
 				now, peer, muted := keys(t, keeper)
@@ -163,19 +153,20 @@ func TestKeptKeyFollowsPeerKey(t *testing.T) {
 func TestForkedHoldStaysMuted(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := sdesPair(t, ctx, false)
+	p := newPair(t, ctx, sdesSides(false, false)...)
+	uac := p.UAC
 	uacKey, _, _ := keys(t, uac)
 
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Direction: dirInactive}}, 200)
+	p.reInvite(types.Step{SDP: &types.SDPConfig{Direction: dirInactive}}, 200)
 	_, _, muted := keys(t, uac)
 	require.True(t, muted)
 
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Direction: dirInactive, Codecs: []string{"PCMU"}}}, 200)
+	p.reInvite(types.Step{SDP: &types.SDPConfig{Direction: dirInactive, Codecs: []string{"PCMU"}}}, 200)
 	require.Eventually(t, func() bool { k, _, _ := keys(t, uac); return k != uacKey }, 5*time.Second, 5*time.Millisecond, "the codec change re-keyed through a fork")
 	now, _, muted := keys(t, uac)
 	require.True(t, muted, "still held after the fork")
 
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Direction: dirSendrecv}}, 200)
+	p.reInvite(types.Step{SDP: &types.SDPConfig{Direction: dirSendrecv}}, 200)
 	require.Eventually(t, func() bool { k, _, m := keys(t, uac); return k != now && !m }, 5*time.Second, 5*time.Millisecond, "the resume forks and unmutes")
 }
 
@@ -239,21 +230,6 @@ func TestKeptKeyAfterNarrowedAnswer(t *testing.T) {
 	}
 }
 
-// reInviteFrom runs a re-INVITE from one side of a pair, answered 200 and
-// ACKed.
-func reInviteFrom(t *testing.T, ctx context.Context, from, to *Diago, sdpCfg *types.SDPConfig) {
-	t.Helper()
-	require.NoError(t, from.Send(ctx, types.Step{From: from.name, To: to.name, Method: "INVITE", Type: types.StepTypeSend, SDP: sdpCfg}))
-	_, err := to.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, to.Send(ctx, types.Step{From: to.name, To: from.name, StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE"}))
-	_, err = from.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, from.Send(ctx, types.Step{From: from.name, To: to.name, Method: "ACK", Type: types.StepTypeSend}))
-	_, err = to.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-}
-
 // TestKeptHoldDefaults: a re-INVITE without @sdp.direction keeps the
 // direction this side last asked for, and an answer is no wider than it; a
 // side the peer held follows the peer's resume.
@@ -261,29 +237,30 @@ func TestKeptHoldDefaults(t *testing.T) {
 	hold := &types.SDPConfig{Direction: dirInactive}
 	for _, tc := range []struct {
 		name               string
-		steps              func(t *testing.T, ctx context.Context, uac, uas *Diago)
+		steps              func(p *pair)
 		uacMuted, uasMuted bool
 	}{
-		{"own refresh while holding", func(t *testing.T, ctx context.Context, uac, uas *Diago) {
-			reInviteFrom(t, ctx, uac, uas, hold)
-			reInviteFrom(t, ctx, uac, uas, nil)
+		{"own refresh while holding", func(p *pair) {
+			p.reInviteFrom(p.UAC, p.UAS, hold)
+			p.reInviteFrom(p.UAC, p.UAS, nil)
 		}, true, true},
-		{"peer re-offers while held", func(t *testing.T, ctx context.Context, uac, uas *Diago) {
-			reInviteFrom(t, ctx, uac, uas, hold)
-			reInviteFrom(t, ctx, uas, uac, nil)
-			require.Equal(t, dialog.PhaseHeld, uac.DialogManager().Active().CurrentPhase(), "the answer it sent was a hold")
+		{"peer re-offers while held", func(p *pair) {
+			p.reInviteFrom(p.UAC, p.UAS, hold)
+			p.reInviteFrom(p.UAS, p.UAC, nil)
+			require.Equal(t, dialog.PhaseHeld, p.UAC.DialogManager().Active().CurrentPhase(), "the answer it sent was a hold")
 		}, true, true},
-		{"peer holds then resumes", func(t *testing.T, ctx context.Context, uac, uas *Diago) {
-			reInviteFrom(t, ctx, uas, uac, hold)
-			reInviteFrom(t, ctx, uas, uac, &types.SDPConfig{Direction: dirSendrecv})
+		{"peer holds then resumes", func(p *pair) {
+			p.reInviteFrom(p.UAS, p.UAC, hold)
+			p.reInviteFrom(p.UAS, p.UAC, &types.SDPConfig{Direction: dirSendrecv})
 		}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			uac, uas := sdesPair(t, ctx, false)
+			p := newPair(t, ctx, sdesSides(false, false)...)
+			uac, uas := p.UAC, p.UAS
 			uacKey, _, _ := keys(t, uac)
-			tc.steps(t, ctx, uac, uas)
+			tc.steps(p)
 			require.Eventually(t, func() bool {
 				_, _, um := keys(t, uac)
 				_, _, sm := keys(t, uas)
@@ -306,7 +283,8 @@ func TestKeptHoldDefaults(t *testing.T) {
 func TestKeptAnswerWideningForks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := sdesPair(t, ctx, false)
+	p := newPair(t, ctx, sdesSides(false, false)...)
+	uac, uas := p.UAC, p.UAS
 	require.True(t, uas.currentCall.media.do(func() {
 		m := uas.currentCall.media
 		m.diagoDir, m.wish = dirRecvonly, dirRecvonly
@@ -342,11 +320,12 @@ func TestKeptAnswerWideningForks(t *testing.T) {
 func TestWishFollowsTheWire(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := sdesPair(t, ctx, false)
+	p := newPair(t, ctx, sdesSides(false, false)...)
+	uac, uas := p.UAC, p.UAS
 	var body []byte
 	require.True(t, uac.currentCall.media.do(func() { body = uac.currentCall.media.keptRender(dirSendrecv) }))
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
-		SDP: &types.SDPConfig{Direction: dirInactive}, Body: string(body), BodyType: "application/sdp"}))
+		SDP: &types.SDPConfig{Direction: dirInactive}, StructuredBody: &types.BodyConfig{Content: string(body), ContentType: "application/sdp"}}))
 	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
 	require.NoError(t, err)
 	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE"}))
@@ -359,7 +338,7 @@ func TestWishFollowsTheWire(t *testing.T) {
 	require.True(t, uac.currentCall.media.do(func() { wish = uac.currentCall.media.wish }))
 	require.Empty(t, wish, "the author's body went out, not the generated inactive one")
 
-	reInviteFrom(t, ctx, uac, uas, hold())
+	p.reInviteFrom(uac, uas, hold())
 	require.True(t, uac.currentCall.media.do(func() { wish = uac.currentCall.media.wish }))
 	require.Equal(t, dirInactive, wish, "a generated hold on the wire is the wish")
 }

@@ -1,6 +1,8 @@
 package variables
 
 import (
+	"maps"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -32,36 +34,45 @@ func (v *Variables) Get(key string) string {
 	return v.data[key]
 }
 
+// ref matches a {name} the run substitutes. A regex quantifier such as {10}
+// starts with a digit and is left alone.
+var ref = regexp.MustCompile(`\{([A-Za-z_][^{}]*)\}`)
+
+// Substitute replaces each {name} in s with the value lookup finds for name;
+// a reference lookup does not resolve stays as written.
+func Substitute(s string, lookup func(name string) (string, bool)) string {
+	return ref.ReplaceAllStringFunc(s, func(m string) string {
+		if val, ok := lookup(m[1 : len(m)-1]); ok {
+			return val
+		}
+		return m
+	})
+}
+
 // Resolve replaces {key} patterns in the input string with their values.
 // Unknown keys and the msg. namespace (resolved per message) are left as-is.
 func (v *Variables) Resolve(input string) string {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-
-	result := input
-	for key, val := range v.data {
-		if !strings.HasPrefix(key, "msg.") {
-			result = strings.ReplaceAll(result, "{"+key+"}", val)
+	return Substitute(input, func(name string) (string, bool) {
+		if strings.HasPrefix(name, "msg.") {
+			return "", false
 		}
-	}
-	return result
+		val, ok := v.data[name]
+		return val, ok
+	})
 }
 
 // Merge copies all key-value pairs from other into v. Existing keys in v are
 // overwritten when they also exist in other.
 func (v *Variables) Merge(other *Variables) {
 	other.mu.RLock()
-	snapshot := make(map[string]string, len(other.data))
-	for k, val := range other.data {
-		snapshot[k] = val
-	}
+	snapshot := maps.Clone(other.data)
 	other.mu.RUnlock()
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for k, val := range snapshot {
-		v.data[k] = val
-	}
+	maps.Copy(v.data, snapshot)
 }
 
 // All returns a copy of all stored key-value pairs.
@@ -69,9 +80,5 @@ func (v *Variables) All() map[string]string {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 
-	cp := make(map[string]string, len(v.data))
-	for k, val := range v.data {
-		cp[k] = val
-	}
-	return cp
+	return maps.Clone(v.data)
 }

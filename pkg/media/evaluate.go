@@ -2,225 +2,165 @@ package media
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-// EvaluateCheck evaluates a single named media check against the collected stats
-// and returns an assert.Result. The Rule field is always populated so callers
-// can correlate the result back to the original check name.
-//
-// Hard failures (cross-leg or unknown checks) set Error and leave Passed false.
-func EvaluateCheck(check string, stats Stats) assert.Result {
-	rule := types.AssertRule{
-		Domain:   types.AssertMedia,
-		Subject:  check,
-		Operator: types.AssertPresent,
-	}
+// check is one @assert.media check name: how it is judged against a
+// collector's Stats, whether it reads the RTP this side received (a recorder
+// must then drive the reads) and whether it compares two legs
+// (EvaluateCrossLegCheck).
+type check struct {
+	eval     func(rule types.AssertRule, stats Stats) assert.Result
+	readsRTP bool
+	crossLeg bool
+}
 
-	switch check {
-	case "ssrc_stable":
-		return assert.Result{
-			Rule:   rule,
-			Passed: len(stats.SSRCRecv) == 1,
-			Actual: fmt.Sprintf("ssrc_count=%d", len(stats.SSRCRecv)),
-		}
+// present is a check judged by one predicate over Stats, reported with actual.
+func present(readsRTP bool, judge func(Stats) (passed bool, actual string)) check {
+	return check{readsRTP: readsRTP, eval: func(rule types.AssertRule, s Stats) assert.Result {
+		passed, actual := judge(s)
+		return assert.Result{Rule: rule, Passed: passed, Actual: actual}
+	}}
+}
 
-	case "ssrc_nonzero":
-		allNonZero := true
-		for _, s := range stats.SSRCRecv {
-			if s == 0 {
-				allNonZero = false
-				break
-			}
-		}
-		for _, s := range stats.SSRCSent {
-			if s == 0 {
-				allNonZero = false
-				break
-			}
-		}
-		return assert.Result{
-			Rule:   rule,
-			Passed: allNonZero,
-			Actual: fmt.Sprintf("recv_ssrcs=%v sent_ssrcs=%v", stats.SSRCRecv, stats.SSRCSent),
-		}
-
-	case "bidirectional":
-		// Sound in a direction is G.711 energy, or on a leg that negotiated a
-		// codec the collector cannot decode, packets too large to be silence
-		// (Stats.VoicedRecv, gated by Stats.OpaqueCodec).
-		passed := stats.PacketsRecv > 0 &&
-			(stats.EnergyRecv >= 10.0 || (stats.OpaqueCodec && stats.VoicedRecv > 0)) &&
-			stats.PacketsSent > 0 &&
-			(stats.EnergySent >= 10.0 || (stats.OpaqueCodec && stats.VoicedSent > 0))
-		return assert.Result{
-			Rule:   rule,
-			Passed: passed,
-			Actual: fmt.Sprintf("recv_pkts=%d recv_energy=%.2f recv_voiced=%d sent_pkts=%d sent_energy=%.2f sent_voiced=%d",
-				stats.PacketsRecv, stats.EnergyRecv, stats.VoicedRecv, stats.PacketsSent, stats.EnergySent, stats.VoicedSent),
-		}
-
-	case "no_clipping":
-		return assert.Result{
-			Rule:   rule,
-			Passed: !stats.Clipping,
-			Actual: fmt.Sprintf("clipping=%v", stats.Clipping),
-		}
-
-	case "rtcp_present":
-		return assert.Result{
-			Rule:   rule,
-			Passed: stats.RTCPRecv.Total() > 0,
-			Actual: fmt.Sprintf("rtcp_recv=%d", stats.RTCPRecv.Total()),
-		}
-
-	case "rtcp_generated":
-		return assert.Result{
-			Rule:   rule,
-			Passed: stats.RTCPSent.Total() > 0,
-			Actual: fmt.Sprintf("rtcp_sent=%d", stats.RTCPSent.Total()),
-		}
-
-	case "rtcp_sr_present":
-		return assert.Result{
-			Rule:   rule,
-			Passed: stats.RTCPRecv.SR > 0,
-			Actual: fmt.Sprintf("sr_recv=%d", stats.RTCPRecv.SR),
-		}
-
-	case "rtcp_rr_present":
-		return assert.Result{
-			Rule:   rule,
-			Passed: stats.RTCPRecv.RR > 0,
-			Actual: fmt.Sprintf("rr_recv=%d", stats.RTCPRecv.RR),
-		}
-
-	case "rtcp_pli_present":
-		return assert.Result{
-			Rule:   rule,
-			Passed: stats.RTCPRecv.PLI > 0,
-			Actual: fmt.Sprintf("pli_recv=%d", stats.RTCPRecv.PLI),
-		}
-
-	case "rtcp_fir_present":
-		return assert.Result{
-			Rule:   rule,
-			Passed: stats.RTCPRecv.FIR > 0,
-			Actual: fmt.Sprintf("fir_recv=%d", stats.RTCPRecv.FIR),
-		}
-
-	case "rtcp_nack_present":
-		return assert.Result{
-			Rule:   rule,
-			Passed: stats.RTCPRecv.NACK > 0,
-			Actual: fmt.Sprintf("nack_recv=%d", stats.RTCPRecv.NACK),
-		}
-
-	case "rtcp_absent":
-		// Cert §11.3.6.4/.6: trunk omits RTCP. Asserts the receiving
-		// leg observed zero RTCP packets across all types — useful as
-		// a negative companion to rtcp_present when modeling trunks
-		// that don't emit RTCP at all.
-		total := stats.RTCPRecv.Total()
-		return assert.Result{
-			Rule:   rule,
-			Passed: total == 0,
-			Actual: fmt.Sprintf("rtcp_recv_total=%d", total),
-		}
-
-	case "cn_present":
-		return assert.Result{
-			Rule:   rule,
-			Passed: stats.CNDetected,
-			Actual: fmt.Sprintf("cn_detected=%v", stats.CNDetected),
-		}
-
-	case "cn_generated":
-		// Cluster 5 #5: passes when this endpoint emitted at least one
-		// CN (PT 13) packet on the wire, independent of peer reception.
-		return assert.Result{
-			Rule:   rule,
-			Passed: stats.CNSent,
-			Actual: fmt.Sprintf("cn_sent=%v", stats.CNSent),
-		}
-
-	case "rtcp_mux_negotiated":
-		// SDP only: the local and remote descriptions both carry
-		// a=rtcp-mux. rtcp_mux adds the wire proof.
-		rtcpCount := stats.RTCPRecv.Total()
-		passed := stats.LocalSDPRTCPMux && stats.RemoteSDPRTCPMux
-		return assert.Result{
-			Rule:   rule,
-			Passed: passed,
-			Actual: fmt.Sprintf("local_offered=%v remote_answered=%v rtcp_recv=%d",
-				stats.LocalSDPRTCPMux, stats.RemoteSDPRTCPMux, rtcpCount),
-		}
-
-	case "rtcp_mux":
-		// Wire proof: both descriptions carry a=rtcp-mux and the peer's RTCP
-		// arrived on this side's RTP port.
-		return assert.Result{
-			Rule:   rule,
-			Passed: stats.LocalSDPRTCPMux && stats.RemoteSDPRTCPMux && stats.RTCPOnRTPPort > 0,
-			Actual: fmt.Sprintf("local_sdp=%v remote_sdp=%v rtcp_on_rtp_port=%d",
-				stats.LocalSDPRTCPMux, stats.RemoteSDPRTCPMux, stats.RTCPOnRTPPort),
-		}
-
-	case "rtp_continuous":
-		return EvaluateContinuity(DefaultContinuityBound, stats.Continuity)
-
-	case "ssrc_constant":
-		return evaluateSSRCConstant(rule, stats.Sources)
-
-	case "srtp_secure":
-		// Every inbound datagram authenticated under the negotiated key.
-		s := stats.SRTP
-		res := assert.Result{Rule: rule, Passed: true, Actual: s.String()}
+var checks = map[string]check{
+	"ssrc_stable": present(true, func(s Stats) (bool, string) {
+		return len(s.SSRCRecv) == 1, fmt.Sprintf("ssrc_count=%d", len(s.SSRCRecv))
+	}),
+	"ssrc_nonzero": present(true, func(s Stats) (bool, string) {
+		return !slices.Contains(s.SSRCRecv, 0) && !slices.Contains(s.SSRCSent, 0),
+			fmt.Sprintf("recv_ssrcs=%v sent_ssrcs=%v", s.SSRCRecv, s.SSRCSent)
+	}),
+	// Sound in a direction is G.711 energy, or on a leg that negotiated a
+	// codec the collector cannot decode, packets too large to be silence
+	// (Stats.VoicedRecv, gated by Stats.OpaqueCodec).
+	"bidirectional": present(true, func(s Stats) (bool, string) {
+		passed := s.PacketsRecv > 0 &&
+			(s.EnergyRecv >= 10.0 || (s.OpaqueCodec && s.VoicedRecv > 0)) &&
+			s.PacketsSent > 0 &&
+			(s.EnergySent >= 10.0 || (s.OpaqueCodec && s.VoicedSent > 0))
+		return passed, fmt.Sprintf("recv_pkts=%d recv_energy=%.2f recv_voiced=%d sent_pkts=%d sent_energy=%.2f sent_voiced=%d",
+			s.PacketsRecv, s.EnergyRecv, s.VoicedRecv, s.PacketsSent, s.EnergySent, s.VoicedSent)
+	}),
+	"no_clipping": present(true, func(s Stats) (bool, string) {
+		return !s.Clipping, fmt.Sprintf("clipping=%v", s.Clipping)
+	}),
+	"rtcp_present": present(false, func(s Stats) (bool, string) {
+		return s.RTCPRecv.Total() > 0, fmt.Sprintf("rtcp_recv=%d", s.RTCPRecv.Total())
+	}),
+	"rtcp_generated": present(false, func(s Stats) (bool, string) {
+		return s.RTCPSent.Total() > 0, fmt.Sprintf("rtcp_sent=%d", s.RTCPSent.Total())
+	}),
+	"rtcp_sr_present": present(false, func(s Stats) (bool, string) {
+		return s.RTCPRecv.SR > 0, fmt.Sprintf("sr_recv=%d", s.RTCPRecv.SR)
+	}),
+	"rtcp_rr_present": present(false, func(s Stats) (bool, string) {
+		return s.RTCPRecv.RR > 0, fmt.Sprintf("rr_recv=%d", s.RTCPRecv.RR)
+	}),
+	"rtcp_pli_present": present(false, func(s Stats) (bool, string) {
+		return s.RTCPRecv.PLI > 0, fmt.Sprintf("pli_recv=%d", s.RTCPRecv.PLI)
+	}),
+	"rtcp_fir_present": present(false, func(s Stats) (bool, string) {
+		return s.RTCPRecv.FIR > 0, fmt.Sprintf("fir_recv=%d", s.RTCPRecv.FIR)
+	}),
+	"rtcp_nack_present": present(false, func(s Stats) (bool, string) {
+		return s.RTCPRecv.NACK > 0, fmt.Sprintf("nack_recv=%d", s.RTCPRecv.NACK)
+	}),
+	// A trunk that omits RTCP (cert §11.3.6.4/.6): the receiving leg saw no
+	// RTCP of any type, the negative companion to rtcp_present.
+	"rtcp_absent": present(false, func(s Stats) (bool, string) {
+		return s.RTCPRecv.Total() == 0, fmt.Sprintf("rtcp_recv_total=%d", s.RTCPRecv.Total())
+	}),
+	"cn_present": present(true, func(s Stats) (bool, string) {
+		return s.CNDetected, fmt.Sprintf("cn_detected=%v", s.CNDetected)
+	}),
+	// This endpoint emitted at least one CN (PT 13) packet, whatever the
+	// peer received.
+	"cn_generated": present(false, func(s Stats) (bool, string) {
+		return s.CNSent, fmt.Sprintf("cn_sent=%v", s.CNSent)
+	}),
+	// SDP only: the local and remote descriptions both carry a=rtcp-mux.
+	// rtcp_mux adds the wire proof.
+	"rtcp_mux_negotiated": present(false, func(s Stats) (bool, string) {
+		return s.LocalSDPRTCPMux && s.RemoteSDPRTCPMux,
+			fmt.Sprintf("local_offered=%v remote_answered=%v rtcp_recv=%d", s.LocalSDPRTCPMux, s.RemoteSDPRTCPMux, s.RTCPRecv.Total())
+	}),
+	// Wire proof: both descriptions carry a=rtcp-mux and the peer's RTCP
+	// arrived on this side's RTP port.
+	"rtcp_mux": present(false, func(s Stats) (bool, string) {
+		return s.LocalSDPRTCPMux && s.RemoteSDPRTCPMux && s.RTCPOnRTPPort > 0,
+			fmt.Sprintf("local_sdp=%v remote_sdp=%v rtcp_on_rtp_port=%d", s.LocalSDPRTCPMux, s.RemoteSDPRTCPMux, s.RTCPOnRTPPort)
+	}),
+	"rtp_continuous": {eval: func(_ types.AssertRule, s Stats) assert.Result {
+		return EvaluateContinuity(DefaultContinuityBound, s.Continuity)
+	}},
+	"ssrc_constant": {eval: func(rule types.AssertRule, s Stats) assert.Result {
+		return evaluateSSRCConstant(rule, s.Sources)
+	}},
+	// Every inbound datagram authenticated under the negotiated key.
+	"srtp_secure": {eval: func(rule types.AssertRule, s Stats) assert.Result {
+		res := assert.Result{Rule: rule, Passed: true, Actual: s.SRTP.String()}
 		switch {
-		case s.RTPBad+s.RTCPBad > 0:
-			res.Passed, res.Error = false, fmt.Sprintf("%d datagram(s) failed SRTP authentication under the negotiated key", s.RTPBad+s.RTCPBad)
-		case s.RTPOK == 0:
+		case s.SRTP.RTPBad+s.SRTP.RTCPBad > 0:
+			res.Passed, res.Error = false, fmt.Sprintf("%d datagram(s) failed SRTP authentication under the negotiated key", s.SRTP.RTPBad+s.SRTP.RTCPBad)
+		case s.SRTP.RTPOK == 0:
 			res.Passed, res.Error = false, "no SRTP authenticated under the negotiated key"
 		}
 		return res
-
-	case "srtcp_present":
-		res := assert.Result{Rule: rule, Passed: stats.SRTP.RTCPOK > 0, Actual: stats.SRTP.String()}
+	}},
+	"srtcp_present": {eval: func(rule types.AssertRule, s Stats) assert.Result {
+		res := assert.Result{Rule: rule, Passed: s.SRTP.RTCPOK > 0, Actual: s.SRTP.String()}
 		if !res.Passed {
 			res.Error = "no SRTCP authenticated under the negotiated key"
 		}
 		return res
-
-	case "dtmf_telephone_event":
-		// Cluster 5 #4: passes when at least one RFC 4733 telephone-
-		// event was observed on the receive side. The Collector's
-		// heuristic detection (dynamic PT 96-127 + 4-byte payload
-		// shape) already enforces the "PT range" half of the check
-		// upstream, so this evaluator only needs to verify presence.
-		return assert.Result{
-			Rule:   rule,
-			Passed: len(stats.DTMFEvents) > 0,
-			Actual: fmt.Sprintf("dtmf_event_count=%d", len(stats.DTMFEvents)),
-		}
-
-	case "rtcp_passthrough", "rtcp_terminated":
-		return assert.Result{
-			Rule:   rule,
-			Passed: false,
-			Error:  fmt.Sprintf("%s requires cross-leg comparison; call EvaluateCrossLegCheck", check),
-		}
-
-	default:
-		return assert.Result{
-			Rule:   rule,
-			Passed: false,
-			Error:  fmt.Sprintf("unknown media check: %q", check),
-		}
-	}
+	}},
+	// At least one RFC 4733 telephone-event on the receive side; the
+	// Collector's detection (dynamic PT 96-127, 4-byte payload) already
+	// enforces the shape.
+	"dtmf_telephone_event": present(true, func(s Stats) (bool, string) {
+		return len(s.DTMFEvents) > 0, fmt.Sprintf("dtmf_event_count=%d", len(s.DTMFEvents))
+	}),
+	"rtcp_passthrough": {crossLeg: true},
+	"rtcp_terminated":  {crossLeg: true},
 }
+
+// EvaluateCheck evaluates one named media check against the collected stats.
+// The Rule field is always populated so callers can correlate the result
+// back to the check name. A cross-leg or unknown check sets Error and leaves
+// Passed false.
+func EvaluateCheck(name string, stats Stats) assert.Result {
+	rule := types.AssertRule{Domain: types.AssertMedia, Subject: name, Operator: types.AssertPresent}
+	c, ok := checks[name]
+	switch {
+	case !ok:
+		return assert.Result{Rule: rule, Error: fmt.Sprintf("unknown media check: %q", name)}
+	case c.crossLeg:
+		return assert.Result{Rule: rule, Error: name + " requires cross-leg comparison; call EvaluateCrossLegCheck"}
+	}
+	return c.eval(rule, stats)
+}
+
+// Checks is every media check name, sorted: what validate accepts.
+func Checks() []string { return slices.Sorted(maps.Keys(checks)) }
+
+// KnownCheck reports a media check name.
+func KnownCheck(name string) bool {
+	_, ok := checks[name]
+	return ok
+}
+
+// ReadsRTP reports a check judged from the RTP this side received.
+func ReadsRTP(name string) bool { return checks[name].readsRTP }
+
+// IsCrossLegCheck reports a check that compares two legs and so cannot be
+// evaluated by a single Collector.
+func IsCrossLegCheck(name string) bool { return checks[name].crossLeg }
 
 // rtcpPerTypeTolerance returns the allowed per-type absolute count
 // drift between an A-side sent and B-side received counter. Only the
@@ -237,21 +177,13 @@ var rtcpPerTypeTolerance = map[string]int{
 // rtcpPassthroughMatchTypes lists the per-type counters that
 // rtcp_passthrough compares between A.RTCPSent and B.RTCPRecv.
 //
-// CONSTRAINT: diago v0.28.0 only invokes the outbound RTCP write hook
-// for SR/RR — see
-// /home/jarrod/go/pkg/mod/github.com/emiago/diago@v0.28.0/media/rtp_session.go:527-569,
-// which only constructs *rtcp.SenderReport or *rtcp.ReceiverReport in
-// writeRTCP(). So SDES/BYE/PLI/FIR/NACK/Other can never appear in
-// Stats.RTCPSent (rtcpSourceSSRCsSent likewise stays empty for those
-// types). Matching them against B.RTCPRecv would always false-fail
-// any cert §11.3.6 transcoding-off run where the SBC forwards
-// feedback RTCP (codex completeness review HIGH, 2026-06-04).
-//
-// rtcp_passthrough therefore proves passthrough on the SR/RR cadence
-// + SSRC continuity. Verifying feedback-RTCP passthrough (PLI/FIR/
-// NACK) requires either an alternative endpoint with a wire-level
-// hook beneath diago, or external packet injection — both out of
-// cluster-5 scope.
+// diago invokes the outbound RTCP write hook only for the SR or RR that
+// writeRTCP builds (media/rtp_session.go), so SDES, BYE, PLI, FIR, NACK and
+// Other never appear in Stats.RTCPSent. Matching them against B.RTCPRecv
+// would always fail a transcoding-off run (cert §11.3.6) where the SBC
+// forwards feedback RTCP. rtcp_passthrough proves passthrough on the SR/RR
+// cadence and SSRC continuity; feedback passthrough needs a hook beneath
+// diago or packet injection.
 var rtcpPassthroughMatchTypes = []string{"SR", "RR"}
 
 // EvaluateCrossLegCheck evaluates a check that requires comparing two
@@ -443,26 +375,6 @@ func ssrcOverlap(a, b map[uint32]int) bool {
 		}
 	}
 	return false
-}
-
-// ReadsRTP reports a check judged from the RTP this side received.
-func ReadsRTP(check string) bool {
-	switch check {
-	case "ssrc_stable", "ssrc_nonzero", "bidirectional", "no_clipping", "cn_present", "dtmf_telephone_event":
-		return true
-	}
-	return false
-}
-
-// IsCrossLegCheck reports whether the named check requires comparing two legs
-// and therefore cannot be evaluated by a single Collector.
-func IsCrossLegCheck(check string) bool {
-	switch check {
-	case "rtcp_passthrough", "rtcp_terminated":
-		return true
-	default:
-		return false
-	}
 }
 
 // evaluateSSRCConstant passes when everything the call received, from its

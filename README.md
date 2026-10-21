@@ -158,12 +158,12 @@ state machine tracks transferee progress via `message/sipfrag`, covering
 the transferor role:
 
 ```
-UAS->>UAC: REFER
 %% @header Refer-To: <sip:c@target?Replaces=cid;to-tag=x;from-tag=y>
+UAS->>UAC: REFER
 UAC->>UAS: 202 Accepted
-UAC->>UAS: NOTIFY
 %% @header Subscription-State: active
-%% @body message/sipfrag SIP/2.0 100 Trying
+%% @body.sipfrag 100 Trying
+UAC->>UAS: NOTIFY
 ```
 
 ### Multipart bodies (NG911 location, RFC 5621 / RFC 6442)
@@ -196,14 +196,14 @@ over TCP or TLS (RFC 3261 §18.1.1).
 
 ### Reliable provisionals + UPDATE (PRACK / 100rel / RFC 3311)
 
-Carrier profiles (Teams DR, Webex Calling, Zoom Phone) drive 100rel
-advertisement and PRACK confirmation. UPDATE for in-dialog SDP
-renegotiation without a full re-INVITE. SDP O/A state machine per
-RFC 3264:
+`reliable100rel=true` on a participant advertises 100rel and lets it send
+reliable 1xx, which PRACK confirms. UPDATE renegotiates SDP in a dialog
+without a full re-INVITE. SDP O/A state machine per RFC 3264. `@reliable`
+applies to the step above it:
 
 ```
-%% @reliable
 UAS->>UAC: 183 Session Progress
+%% @reliable
 UAC->>UAS: PRACK
 UAS->>UAC: 200 PRACK
 UAC->>UAS: UPDATE
@@ -415,11 +415,22 @@ UAS->>UAC: 200 OK
 ### STIR/SHAKEN
 
 Sign and verify the `Identity` header (RFC 8224) with ATIS-1000074
-attestation:
+attestation. A participant with `stir_key`, `stir_cert` and
+`stir_cert_url` signs the INVITEs it sends at `stir_attest` (A, B or C);
+one with `stir_trust_anchors` verifies the INVITEs it receives, and
+`@assert.identity.*` judges the result (`verified`, `attestation`,
+`origid`). Signed identities must be E.164 numbers:
 
 ```
-%% @stir.sign A +15551234567
-UAC->>DUT: INVITE
+%% @participant.UAC bind=127.0.0.1:15060 stir_key=certs/sp.key stir_cert=certs/sp.pem stir_cert_url=https://certs.example.com/sp.pem stir_attest=A
+%% @participant.UAS bind=127.0.0.1:15062 stir_trust_anchors=certs/ca.pem
+participant UAC
+participant UAS
+%% @header From-User: +15551234567
+%% @header To-User: +18005551234
+UAC->>UAS: INVITE
+%% @assert.identity.verified equals true
+%% @assert.identity.attestation equals A
 ```
 
 ### From identity and anonymous calls
@@ -548,7 +559,6 @@ High-throughput parallel load testing with CPS rate control:
 %% @cps 500
 %% @concurrency 200
 %% @duration 5m
-%% @ramp 10-500 over 30s
 %% @from random +1NXXNXXXXXX
 %% @to file numbers/destinations.csv
 %% @pass.threshold 95%

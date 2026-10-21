@@ -138,13 +138,13 @@ func TestWriteUDP_ConcurrentWriters_NoCorruption(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(goroutines)
-	for g := 0; g < goroutines; g++ {
+	for g := range goroutines {
 		go func(g int) {
 			defer wg.Done()
 			src := net.IPv4(10, 0, 0, byte(g+1))
 			dst := net.IPv4(10, 0, 0, 100)
 			ts := time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)
-			for i := 0; i < perGoroutine; i++ {
+			for i := range perGoroutine {
 				err := w.WriteUDP(src, dst, uint16(5060+g), 5061, []byte{byte(i)}, ts)
 				assert.NoError(t, err)
 			}
