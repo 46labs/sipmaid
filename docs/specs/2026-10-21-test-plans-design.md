@@ -136,7 +136,7 @@ Entries, in order:
 | Entry | Meaning |
 |---|---|
 | `%% @run <path>` | A scenario file, relative to the plan file. Functional or benchmark. |
-| `%% @check <name> [json] [after=<s>[,<s>]] [tags=<t>[,<t>]]` | A registered check (section 3). |
+| `%% @check <name> [json] [after=<s>[,<s>]] [tags=<t>[,<t>]]` | A registered check (section 3). `json` is an object, as inline setup params are. |
 | `%% @include <path>` | A plan file, relative to this one. Its entries run here, in its order. |
 
 An include splices the included plan's entries in place of the `@include`
@@ -163,8 +163,9 @@ start with `^[A-Za-z][A-Za-z0-9_]*(\[|\(|\{|>|@\{)`, and the captured id is
 the entry's node; an edge may follow the shape (`A["x"] --> B`). This is the
 one restriction on the drawing: a node that owns an entry is declared with a
 shape at the start of a line, not bare (`A`) and not only on the right of an
-edge. Node ids are case-sensitive, and lowercase `end` is
-rejected because Mermaid reserves it. The report colors the node with the
+edge. Node ids are case-sensitive, and an entry on lowercase `end` is
+rejected because Mermaid reserves it; sipmaid reads no other node, so other
+drawing errors are Mermaid's to report when it renders. The report colors the node with the
 entry's status (section 5).
 
 Nodes with no entry are decoration, except the reserved ids `setup` and
@@ -195,9 +196,9 @@ is skipped by `on_failure stop` is reported `skipped` with that reason.
 Parse errors (`ParsePlan`, the plan file alone): a plan key after the first
 entry, an unknown key, a second `mermaid` block, `after=` with `tags=`, an
 entry with no node on the line above, an entry on `setup` or `teardown`, two
-entries on one node id, a node id `end`, a named params block that is missing,
-repeated or not valid JSON, a `classDef sipmaid_*` (reserved for the report,
-section 5), a plan `@name` that does not match
+entries on one node id, an entry on node `end`, a named params block that is
+missing, repeated or not valid JSON, a `classDef sipmaid_*` in any
+`;`-separated statement outside quotes (reserved for the report, section 5), a plan `@name` that does not match
 `^[A-Za-z0-9._-]+$`.
 
 Validation errors (`ValidatePlan`, across files, after includes are
