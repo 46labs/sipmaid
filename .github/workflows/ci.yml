@@ -22,7 +22,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.2'
+          go-version: '1.27.3'
           cache-dependency-path: go.sum
 
       - name: go vet
@@ -46,7 +46,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.2'
+          go-version: '1.27.3'
           cache-dependency-path: go.sum
 
       - name: Unit tests with race detector
