@@ -270,15 +270,6 @@ func NewDiago(name string) *Diago {
 	return d
 }
 
-// setCurrentCall makes c the call the runner drives. Tests reuse an
-// endpoint across scenarios with it.
-func (d *Diago) setCurrentCall(c *call) {
-	d.callsMu.Lock()
-	defer d.callsMu.Unlock()
-	d.currentCall = c
-	d.Session = &Session{d: d, c: c}
-}
-
 // registerCall indexes c under callID so inbound messages carrying that
 // Call-ID resolve to it. No-op for an empty Call-ID; idempotent.
 func (d *Diago) registerCall(callID string, c *call) {
