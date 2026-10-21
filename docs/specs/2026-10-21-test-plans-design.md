@@ -1,6 +1,6 @@
 # Test plans: provision once, run scenarios in order
 
-Status: Draft v5, 2026-10-21. v1-v5 reviewed by Codex (13, 6, 3, 2 and 1 findings, all accepted; v5's constraint wording fixed in place).
+Status: Draft v6, 2026-10-21. v1-v5 reviewed by Codex (13, 6, 3, 2 and 1 findings, all accepted; v5's constraint wording fixed in place). v6 replaces the `sipmaid-plan` block with a Mermaid flowchart and adds named params blocks; its Codex review (5 rounds: 8, 6, 4, 3 and 1 findings; one round-4 item queued to the simplification spec's G list) is applied.
 
 ## Goal
 
@@ -48,25 +48,68 @@ file lists.
 
 ### 1. Plan file
 
-A plan is a `.md` file with exactly one fenced block whose info string is
-`sipmaid-plan`. Prose around it is documentation and is ignored. Inside the
-block, lines use the scenario annotation syntax (`%% @key value`, parsed by the
-same `parseAttribute`):
+A plan is a `.md` file whose Mermaid block is a `flowchart`; a scenario's is a
+`sequenceDiagram`. `parser.IsPlan` and `parser.ParsePlan` take the whole
+document and read it with a line-based fence scanner that follows CommonMark
+fences: a fence opens on a line starting, after at most three spaces, with
+three or more backticks or tildes, and closes on a line of the same character, at least as long, with
+nothing else after trimming. Nothing inside an open fence is scanned, so a
+plan quoted in a four-backtick block in a plan's prose is text, not a block.
+The info string's first word names the block (`mermaid`, `json`); the
+comparison is exact and case-sensitive. A block's body is the lines between
+its fences, each with up to the opening fence's indentation removed (as
+CommonMark does), joined with `\n`. A file is a plan when its first `mermaid`
+block's first line that is neither blank nor `%%`, trimmed, starts with
+`flowchart` or `graph` (Mermaid's alias). Scenarios keep `extractMermaidBlock`
+(`parser.go:46`) unchanged, including raw unfenced `sequenceDiagram` input; a
+plan must be fenced.
+No scenario in `tests/`, `e2e/tests/` or PEE's `e2e/sip/tests` opens with
+anything but `sequenceDiagram`, so no existing file becomes a plan.
+Prose around the block is documentation. Mermaid reads every `%%` line as a
+comment, so the plan lives in `%% @key value` lines (parsed by the same
+`parseAttribute`) and the nodes draw it; the file renders on GitHub as a chart
+of the run:
 
 ````markdown
-# PEE SIP regression
+# Microsoft Teams Direct Routing certification
 
-```sipmaid-plan
-%% @name pee-sip
-%% @setup.run pee.provision
-%% @setup.params {"location": "dallas"}
-%% @on_failure continue
+```mermaid
+flowchart LR
+  %% @name microsoft
+  %% @setup.run pee.provision
+  %% @setup.params teams-trunks
+  %% @teardown.timeout 10m
 
-%% @run ../tests/basic-call.md
-%% @run ../tests/rated-domestic-call.md
-%% @check pee.assert {"mode": "assert-rated-report"} after=rated-domestic-call
-%% @check pee.assert {"mode": "assert-notification-contacts"} tags=emergency
-%% @run ../tests/reinvite-media-count.md
+  setup(["Provision<br/>PSTN UDP + Teams TLS"])
+
+  subgraph sig [Signaling]
+    direction TB
+    opt["11112 OPTIONS"]
+    %% @run ../tests/cert-11112-options-responder.md
+    xms["11121 X-MS-SBC"]
+    %% @run ../tests/cert-11121-x-ms-sbc.md
+  end
+
+  subgraph rate [Rating]
+    direction TB
+    dom["Domestic call"]
+    %% @run ../tests/rated-domestic-call.md
+    rated{{"Rated report"}}
+    %% @check pee.assert {"mode": "assert-rated-report"} after=rated-domestic-call
+  end
+
+  teardown(["Teardown"])
+
+  setup --> sig --> rate --> teardown
+```
+
+```json teams-trunks
+{
+  "trunk_groups": [
+    {"name": "pstn-udp",  "transport": "udp"},
+    {"name": "teams-tls", "transport": "tls", "profile": "teams", "srtp": "sdes"}
+  ]
+}
 ```
 ````
 
@@ -80,12 +123,45 @@ Plan-level keys, before the first entry:
 | `@teardown.timeout` | Bound on plan teardown (Go duration). Default `5m`. |
 | `@on_failure` | `continue` (default) or `stop`: after a failed entry, skip the rest. Teardown runs either way. |
 
+`@setup.params` and `@teardown.params` take inline JSON (a value starting with
+`{`) or the name of a fenced block in the same file whose info string is
+`json <name>`. The block's body is the params, so a trunk definition is not
+one line. A name with no such block, a name with two, and a body that is not
+valid JSON are parse errors. Named blocks are for plan params only; a
+scenario's `@setup.params` is unchanged.
+
 Entries, in order:
 
 | Entry | Meaning |
 |---|---|
 | `%% @run <path>` | A scenario file, relative to the plan file. Functional or benchmark. |
 | `%% @check <name> [json] [after=<s>[,<s>]] [tags=<t>[,<t>]]` | A registered check (section 3). |
+
+Entries run in the order of their `%% @` lines. The edges, subgraphs and node
+shapes are the author's picture and do not affect execution; sipmaid reads no
+flowchart grammar beyond a node's id. Each entry attaches to the node defined
+on the line above it, as a scenario's `@assert` lines attach to the step above
+them: the nearest preceding line that is not blank and not `%%`, trimmed, must
+start with `^[A-Za-z][A-Za-z0-9_]*(\[|\(|\{|>|@\{)`, and the captured id is
+the entry's node; an edge may follow the shape (`A["x"] --> B`). This is the
+one restriction on the drawing: a node that owns an entry is declared with a
+shape at the start of a line, not bare (`A`) and not only on the right of an
+edge. Node ids are case-sensitive, and lowercase `end` is
+rejected because Mermaid reserves it. The report colors the node with the
+entry's status (section 5).
+
+Nodes with no entry are decoration, except the reserved ids `setup` and
+`teardown`, which take the plan's own status when defined:
+
+| Node | Pass | Fail | Skip |
+|---|---|---|---|
+| `setup` | setup returned, async job clean | setup error, async error | preflight failed |
+| `teardown` | teardown returned nil | error or timeout | setup never succeeded |
+
+"Setup never succeeded" covers a failed setup hook and a failed preflight. A
+plan with no `@setup.run` leaves `setup` uncolored; a plan with no teardown
+hook (no `@teardown.run`, no setup hook) leaves `teardown` uncolored. An entry
+may not attach to `setup` or `teardown`.
 
 `after=` names scenarios by `@name`; each must be an earlier `@run` entry. A
 check whose `after=` scenario failed or did not run is reported `skipped` with
@@ -95,14 +171,23 @@ Tags (`--tags`), decided in preflight: a scenario entry is selected by its
 own `@tags`. A check with `after=` is selected when all its `after=` scenarios
 are selected. A check without `after=` is selected by its `tags=`; with no
 `tags=` it is selected only when no `--tags` filter is given. `after=` and
-`tags=` on one check is a validation error. An unselected entry is reported
+`tags=` on one check is a parse error. An unselected entry is reported
 `skipped` (filtered). A selected check whose `after=` scenario then fails or
 is skipped by `on_failure stop` is reported `skipped` with that reason.
 
-Validation errors: a plan key after the first entry, an unknown key, a second
-`sipmaid-plan` block, a `@run` of a plan file, a duplicate scenario `@name`
-within the plan, an `after=` target that is not an earlier `@run` entry,
-`after=` with `tags=`.
+Parse errors (`ParsePlan`, the plan file alone): a plan key after the first
+entry, an unknown key, a second `mermaid` block, `after=` with `tags=`, an
+entry with no node on the line above, an entry on `setup` or `teardown`, two
+entries on one node id, a node id `end`, a named params block that is missing,
+repeated or not valid JSON, a `classDef sipmaid_*` (reserved for the report,
+section 5), a plan `@name` that does not match
+`^[A-Za-z0-9._-]+$`.
+
+Validation errors (`ValidatePlan`, across files): a `@run` path that is
+missing or is a plan, a `@run` scenario that fails `validate.Validate`, a
+duplicate scenario `@name` within the plan, an `after=` target that is not an
+earlier `@run` entry, a plan `@name` already used by an earlier plan in the
+run.
 
 ### 2. Variables
 
@@ -149,7 +234,7 @@ scenario setup mode.
 ### 4. Execution
 
 `Run` receives paths as today. `collectFiles` reads each named file; a file
-with a `sipmaid-plan` block is a plan. In order:
+whose Mermaid block is a `flowchart` is a plan (`parser.IsPlan`). In order:
 
 1. **Preflight**: parse the plan and every `@run` file, apply the benchmark
    overrides (`applyBenchmarkOverrides`, as `run.go:208` does before
@@ -204,6 +289,35 @@ The console prints a plan header, each entry's line as now (checks get the same
 `✓`/`✗`/`—` form), and a plan summary line. The markdown report per scenario
 is unchanged.
 
+Each plan also writes `results/plans/<name>.md`. Scenario names are free text
+and write `results/<name>.md` and a capture directory `results/<name>/`
+(`run.go:522`, `run.go:582`), so no plan path is safe from every scenario
+name. The collision is caught when the report is written: a path this run
+already wrote, or one held by a directory, is not overwritten, and a run error
+names it. It costs no provision, so preflight does not check it. When the
+scenario comes second, its capture directory fails as any capture directory
+failure does today, without failing the scenario (`run.go:587`); that predates
+plans and is queued in the simplification spec's G list. The file holds
+the plan's flowchart as written, with status lines appended rather than any
+node rewritten:
+
+```text
+  classDef sipmaid_pass fill:#1f6f43,stroke:#2ea043,color:#fff
+  classDef sipmaid_fail fill:#8b1e1e,stroke:#f85149,color:#fff
+  classDef sipmaid_skip fill:#3d3d3d,stroke:#8b949e,color:#ccc,stroke-dasharray:4 3
+  class setup,opt,dom sipmaid_pass
+  class xms sipmaid_fail
+  class rated sipmaid_skip
+```
+
+and below it a table (node, ref, status, duration, reason) with a `setup` row,
+one row per entry and a `teardown` row, the statuses of section 1. The
+author's `%% @` lines stay in the block; Mermaid ignores them. Nodes without a
+status get no class. The table is the authoritative status: the chart is
+appended to, not rewritten, so an author's own `style`, `class` or `:::` on a
+status node can override its color, and sipmaid does not parse the drawing to
+prevent it. The JSON report carries the same statuses (`PlanReport`).
+
 `RunReport` (`pkg/report/run.go`) gains:
 
 ```go
@@ -222,15 +336,23 @@ type PlanReport struct {
 }
 
 type PlanEntry struct {
-    Kind   string `json:"kind"`   // scenario | check
-    Ref    string `json:"ref"`    // scenario path, or check name
-    Status string `json:"status"` // passed | failed | skipped
-    Reason string `json:"reason,omitempty"`
+    Kind       string `json:"kind"`   // scenario | check
+    Ref        string `json:"ref"`    // scenario path, or check name
+    Node       string `json:"node"`   // flowchart node id
+    Status     string `json:"status"` // passed | failed | skipped
+    Reason     string `json:"reason,omitempty"`
+    DurationMS int64  `json:"duration_ms"` // entry wall time; 0 when skipped
 }
 ```
 
 and `RunTotals` gains `Checks` (`ran`, `passed`, `failed`, `skipped`), so a
-failed check shows in the totals. A scenario entry that ran also appears in
+failed check shows in the totals. An entry's `DurationMS` is its wall time in
+the plan: from the moment sipmaid starts the entry to the moment it finishes
+it, whatever ran in between (a scenario's setup when it has one, the runner,
+its teardown when it has one, or a setup failure that ended it), and for a
+check the `Check` call. A `ScenarioReport`'s own `DurationMS`
+keeps its meaning (the runner's result, `report/run.go:226`); a ramp benchmark
+entry is one `PlanEntry` and one `ScenarioReport` per tier (`run.go:397`). A scenario entry that ran also appears in
 `Scenarios` with a new `Plan` field (plan name), and scenario totals count it
 as today; a selected scenario entry that `on_failure stop` skipped counts in
 `selected` only, which is the existing "cut short" signature. Skipped entries
@@ -276,10 +398,14 @@ nothing still fails.
 
 ## Testing
 
-- `pkg/parser`: table tests for `ParsePlan`: keys, entry order, `after=` and
-  `tags=` forms, JSON params with spaces, each validation error in section 1.
-- `pkg/validate`: plan validation, relative path resolution, nested plan,
-  duplicate scenario names, forward `after=`.
+- `pkg/parser`: table tests for the fence scanner (info string match, closing
+  fence, `mermaid-extra` not a `mermaid` block), `IsPlan` (`flowchart`,
+  `graph`, `sequenceDiagram`, leading `%%` lines) and `ParsePlan`: keys, entry
+  order, node attachment in diagrams that also hold `subgraph`, `direction`,
+  `end` and edge lines, the node id pattern, inline and named JSON params, and
+  each parse error in section 1. A scenario file still parses as before.
+- `pkg/validate`: each validation error in section 1, relative path
+  resolution.
 - Root package, mock registry, loopback scenarios from `tests/`:
   setup once and teardown once across N entries; entry order; plan variables
   reach participants with no scenario hook; scenario variables win the merge
@@ -293,22 +419,26 @@ nothing still fails.
   in preflight; directory skip; a check-only selection passes; skipped entries
   stay out of `Scenarios`; cancellation while a scenario waits on its async
   job; benchmark async and teardown errors, and teardown
-  on its start and generator failures.
+  on its start and generator failures; the named params block reaches the
+  hook as its body.
 - `TestPlans`: runs `tests/plans/*.md` (`TestScenarios` globs `tests/*.md`
   only, `scenarios_test.go:27`); `testdata/report` golden with a `plans`
-  section and check totals.
+  section and check totals; a golden of `results/plans/<name>.md` with every
+  status on entry, `setup` and `teardown` nodes.
 
 ## Phases
 
 1. Types and parser: `types.Plan`, `types.PlanEntry`, `parser.ParsePlan`,
-   `parser.IsPlan`.
-2. Validation and preflight: `validate.ValidatePlan`, path resolution,
+   `parser.IsPlan`, fence scanner, node attachment, named params blocks,
+   parse errors.
+2. Validation and preflight: `validate.ValidatePlan` and its errors, path resolution,
    benchmark overrides, tag selection, registry resolution.
 3. Execution: plan executor in the root package, `setup.Check`,
    `RegisterCheck`, per-entry variables, `after=`, `on_failure`, teardown
    bound; context-aware async reads; `runBenchmark` deferred cleanup, async
    and teardown errors.
-4. Report: `PlanReport`, check totals, `Finalize`, console, JSON golden.
+4. Report: `PlanReport`, check totals, `Finalize`, console, JSON golden,
+   `results/plans/<name>.md` with the status-colored flowchart.
 5. CLI and docs: `run` and `validate` with plans, directory skip, `TestPlans`,
    README section, AGENTS.md.
 
@@ -317,7 +447,10 @@ nothing still fails.
 <<<<<<< plan-format
 ||| claude [recommend] A fenced `sipmaid-plan` block with `%% @` lines: one attribute parser for scenarios and plans, an explicit entry order, and checks expressed on one line. The alternative, a markdown ordered list of links (`1. [Basic call](tests/basic-call.md)`), reads better on GitHub but needs a second syntax for checks and plan config, and a prose list is easy to break by editing.
 =======
-Fenced `sipmaid-plan` block with `%% @` lines.
+||| user [edit] v6: the plan is a Mermaid flowchart, so it renders as a chart of the run; the run report colors the same chart by status.
+||| claude [accept] Still one attribute parser: `%% @` lines are Mermaid comments, entries attach to the node on the line above, and order comes from the annotations, so sipmaid parses no edges. `flowchart` versus `sequenceDiagram` tells a plan from a scenario with no new fence.
+=======
+Mermaid `flowchart` block with `%% @` lines; entries attach to the node above; the report appends status classes.
 >>>>>>> plan-format
 
 <<<<<<< plan-vars-to-hooks
@@ -376,3 +509,28 @@ Applied in v5.
 =======
 Directory arguments skip plans.
 >>>>>>> directory-plans
+
+<<<<<<< named-params
+||| claude [recommend] Trunk definitions (PEE's Teams profile, TLS and SRTP per trunk group) do not fit one `@setup.params` line. A fenced `json <name>` block in the plan file, named by the key, renders as JSON on GitHub and is passed to the hook unchanged. Plans only: a scenario's `@setup.params` keeps its meaning.
+=======
+`@setup.params <name>` reads a `json <name>` fenced block in the plan file.
+>>>>>>> named-params
+
+<<<<<<< v6-review
+||| codex [gap] v6: `results/plan-<name>.md` collides with a scenario named `plan-<name>` and with a second plan of one name (`run.go:521`); node id `end` passes the attachment pattern but breaks Mermaid; the node syntax that owns an entry is unspecified (bare `A`, `A@{ shape }`); an entry on `setup`/`teardown` gets two statuses and their colors are undefined on preflight or setup failure; `extractMermaidBlock` matches substrings and returns one body (`parser.go:47`, `parser.go:69`), so it cannot count blocks or find named JSON blocks; `DurationMS` has two readings and a ramp yields several scenario reports (`report/run.go:221`, `run.go:397`); author styling can override status classes; Testing says attachment "through" lines the format skips, and errors are split ambiguously between parser and validate.
+||| claude [accept] All verified. v6: `results/plans/<name>.md`, safe `@name`, duplicate plan names rejected; node id pattern with `@{`, `end` rejected; reserved `setup`/`teardown` with a status table; a line-based fence scanner for plans, scenarios unchanged; `DurationMS` is entry wall time; `sipmaid_*` classDefs and author styling on status nodes rejected; errors split into parse and validation lists.
+=======
+||| codex [gap] v6 round 2: the scanner did not skip fences nested in a longer fence; the node pattern read as forbidding an edge after the shape; teardown coloring without `@setup.run`; named-params and `after=`/`tags=` errors still called validation errors; a scenario `@name plans/foo` writes a plan's report path (`run.go:521`); `DurationMS` bounds when setup or teardown is absent.
+||| claude [accept] All verified. CommonMark fence nesting; edges after the shape allowed; teardown colored by hook presence; errors reclassified; plan/scenario report path collisions rejected; `DurationMS` is entry start to finish.
+=======
+||| codex [gap] v6 round 3: a scenario named `plans/foo.md` takes the plan report path as its capture directory (`run.go:582`); a run-wide collision check cannot run in a plan's preflight; `:::` after an edge belongs to the right-hand node; CommonMark allows three leading spaces before a fence.
+||| claude [accept] Verified. The report collision is detected at write time and is a run error, not a preflight check; `:::` is rejected anywhere on an owner's declaring line; fences may be indented up to three spaces.
+=======
+||| codex [gap] v6 round 4: a scenario capture directory created after the plan report fails silently (`run.go:587`); the `:::` rule misses `X --> entry:::c` and rejects `entry --> deco:::c`; indented fence bodies keep their indentation, so `flowchart` detection fails.
+||| claude [accept-partial] Fence bodies are de-indented and detection trims. Styling: sipmaid stops policing author styling; the entries table is authoritative and only `classDef sipmaid_*` is reserved, so no drawing parse is needed. The silent capture-directory failure predates plans; queued to spec G, not fixed here.
+=======
+||| codex [gap] v6 round 5: `setup` and `teardown` have statuses but no row in the authoritative table.
+||| claude [accept] The table gains `setup` and `teardown` rows.
+=======
+Applied in v6.
+>>>>>>> v6-review

@@ -327,6 +327,12 @@ arm: `State.WaitForPhase`/`WaitForCondition`, `require.Eventually` on
   arrivals where each check reads them (the transport when tracked, the
   recording after its write), maps each reader to the participants that
   send to it, and counts every packet put on the wire.
+- Found by Codex in the test-plans spec review (2026-10-21), kept as it is:
+  a capture directory that cannot be created (`run.go:587`, a path held by a
+  file such as another scenario's or a plan's report) disables capture for
+  that scenario without failing it, so a scenario that asserts on its PCAP
+  sees a missing capture, not the collision. Report and capture paths come
+  from free-text `@name`s, so two scenarios can also collide with each other.
 
 ## Phases
 
