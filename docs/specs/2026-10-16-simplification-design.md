@@ -333,6 +333,11 @@ arm: `State.WaitForPhase`/`WaitForCondition`, `require.Eventually` on
   that scenario without failing it, so a scenario that asserts on its PCAP
   sees a missing capture, not the collision. Report and capture paths come
   from free-text `@name`s, so two scenarios can also collide with each other.
+- Found by Codex in test-plans phase 3 (2026-10-21), kept as it is: a
+  cancelled run still calls the next scenario's `@setup.run` (the run loop in
+  `run.go` checks no context between files), so a hook that does not honour
+  its context provisions after the run stopped. Plans guard their setup on
+  the context; plain scenarios keep today's behaviour until decided.
 
 ## Phases
 

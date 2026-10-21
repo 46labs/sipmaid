@@ -483,10 +483,10 @@ nothing still fails.
    them).
 3. Execution: plan executor in the root package, `sipmaid.RegisterCheck`, per-entry variables, `after=`, `on_failure`, teardown
    bound; context-aware async reads; `runBenchmark` deferred cleanup, async
-   and teardown errors.
+   and teardown errors; directory skip (it lives in the same `Run` routing).
 4. Report: `PlanReport`, check totals, `Finalize`, console, JSON golden,
    `results/plans/<name>.md` with the status-colored flowchart.
-5. CLI and docs: `run` and `validate` with plans, directory skip, `TestPlans`,
+5. CLI and docs: `run` and `validate` with plans, `TestPlans`,
    README section, AGENTS.md.
 
 ## Decisions
