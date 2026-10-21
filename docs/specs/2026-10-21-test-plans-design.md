@@ -1,6 +1,6 @@
 # Test plans: provision once, run scenarios in order
 
-Status: Draft v6, 2026-10-21. v1-v5 reviewed by Codex (13, 6, 3, 2 and 1 findings, all accepted; v5's constraint wording fixed in place). v6 replaces the `sipmaid-plan` block with a Mermaid flowchart and adds named params blocks; its Codex review (5 rounds: 8, 6, 4, 3 and 1 findings; one round-4 item queued to the simplification spec's G list) is applied.
+Status: Draft v7, 2026-10-21. v7's `@include` reviewed by Codex in 4 rounds (9, 2, 2, 1 findings, all accepted). v1-v5 reviewed by Codex (13, 6, 3, 2 and 1 findings, all accepted; v5's constraint wording fixed in place). v7 adds `@include`. v6 replaces the `sipmaid-plan` block with a Mermaid flowchart and adds named params blocks; its Codex review (5 rounds: 8, 6, 4, 3 and 1 findings; one round-4 item queued to the simplification spec's G list) is applied.
 
 ## Goal
 
@@ -39,7 +39,8 @@ file lists.
   setup can authenticate against it; PEE's justfile owns bring-up.
 - Parallel entries. A plan is sequential; the benchmark path is the concurrent
   one.
-- Nested plans.
+- A plan inside a plan with its own provision. `@include` splices a plan's
+  entries into the outer plan's provision (section 1); it never provisions.
 - Hooks around a scenario (before its call, after its call). A check runs
   between entries and sees what earlier entries left behind; an assertion on a
   scenario's own call stays in that scenario's setup.
@@ -136,6 +137,22 @@ Entries, in order:
 |---|---|
 | `%% @run <path>` | A scenario file, relative to the plan file. Functional or benchmark. |
 | `%% @check <name> [json] [after=<s>[,<s>]] [tags=<t>[,<t>]]` | A registered check (section 3). |
+| `%% @include <path>` | A plan file, relative to this one. Its entries run here, in its order. |
+
+An include splices the included plan's entries in place of the `@include`
+line, recursively, as the first step of preflight (section 4): `after=`, tags,
+the duplicate-name check and execution all see the flat list. The plan named
+on the command line is the top-level plan; it alone provisions. An included
+plan, at any depth, contributes entries only. Each of its `@setup.run`,
+`@setup.params`, `@teardown.run` and `@teardown.params` must be absent or
+equal to the top-level plan's: hook names as strings, params as their bytes
+after `json.Compact` (whitespace aside, exact; reordered keys differ), a named
+block resolved in the file that holds it. So an included plan cannot run on a
+fixture it did not ask for. Its `@name`, `@on_failure` and
+`@teardown.timeout` apply only when it runs alone; the top-level plan's
+govern. An include attaches to the node above it like any entry; every entry
+it splices, at any depth, reports under the top-level plan's `@include` node
+(section 5).
 
 Entries run in the order of their `%% @` lines. The edges, subgraphs and node
 shapes are the author's picture and do not affect execution; sipmaid reads no
@@ -183,9 +200,16 @@ repeated or not valid JSON, a `classDef sipmaid_*` (reserved for the report,
 section 5), a plan `@name` that does not match
 `^[A-Za-z0-9._-]+$`.
 
-Validation errors (`ValidatePlan`, across files): a `@run` path that is
-missing or is a plan, a `@run` scenario that fails `validate.Validate`, a
-duplicate scenario `@name` within the plan, an `after=` target that is not an
+Validation errors (`ValidatePlan`, across files, after includes are
+spliced): a `@run` path that is missing or is a plan, an `@include` path that
+is missing or is not a plan, an include cycle (a plan that includes itself
+through any chain), one plan file included twice anywhere in the include
+tree, an included plan with a `@setup.run`, `@setup.params`,
+`@teardown.run` or `@teardown.params` that is set and differs from the
+top-level plan's (`@teardown.timeout` is not compared), an include that splices no entries, a
+parse error in an included plan, a `@run` scenario that
+fails `validate.Validate`, a duplicate scenario `@name` within the plan (two
+includes that run one scenario included), an `after=` target that is not an
 earlier `@run` entry, a plan `@name` already used by an earlier plan in the
 run.
 
@@ -236,7 +260,9 @@ scenario setup mode.
 `Run` receives paths as today. `collectFiles` reads each named file; a file
 whose Mermaid block is a `flowchart` is a plan (`parser.IsPlan`). In order:
 
-1. **Preflight**: parse the plan and every `@run` file, apply the benchmark
+1. **Preflight**: parse the plan, then each `@include`d plan recursively,
+   checking cycles and setup and teardown keys, and splice their entries;
+   then parse every `@run` file of the flat list, apply the benchmark
    overrides (`applyBenchmarkOverrides`, as `run.go:208` does before
    validation), validate (`validate.Validate`), apply tag selection, and
    resolve every hook and check name in the registry. Any error fails the plan
@@ -310,7 +336,8 @@ node rewritten:
   class rated sipmaid_skip
 ```
 
-and below it a table (node, ref, status, duration, reason) with a `setup` row,
+and below it a table (node, include, source node, ref, status, duration,
+reason) with a `setup` row,
 one row per entry and a `teardown` row, the statuses of section 1. The
 author's `%% @` lines stay in the block; Mermaid ignores them. Nodes without a
 status get no class. The table is the authoritative status: the chart is
@@ -338,7 +365,9 @@ type PlanReport struct {
 type PlanEntry struct {
     Kind       string `json:"kind"`   // scenario | check
     Ref        string `json:"ref"`    // scenario path, or check name
-    Node       string `json:"node"`   // flowchart node id
+    Node       string `json:"node"`   // flowchart node id in this plan's chart
+    Include    string `json:"include,omitempty"`     // innermost included plan, when spliced
+    SourceNode string `json:"source_node,omitempty"` // the entry's node in Include's chart
     Status     string `json:"status"` // passed | failed | skipped
     Reason     string `json:"reason,omitempty"`
     DurationMS int64  `json:"duration_ms"` // entry wall time; 0 when skipped
@@ -346,7 +375,16 @@ type PlanEntry struct {
 ```
 
 and `RunTotals` gains `Checks` (`ran`, `passed`, `failed`, `skipped`), so a
-failed check shows in the totals. An entry's `DurationMS` is its wall time in
+failed check shows in the totals. A spliced entry's `Node` is the top-level
+plan's `@include` node and its `Include` the plan file it was written in (the
+innermost, for a nested include), and `SourceNode` its node in that file's
+chart. A plan file is included at most once per tree (section 1), so `Node`,
+`Include` and `SourceNode` identify every spliced entry. `Include`, and `Ref` for a scenario, are
+paths relative to the top-level plan's directory, cleaned, with `/`
+separators. The chart colors an include node failed when any of its entries
+failed, skipped when all were skipped, and passed otherwise; the table lists
+each spliced entry. A plan that fails preflight colors no entry or include
+node. An entry's `DurationMS` is its wall time in
 the plan: from the moment sipmaid starts the entry to the moment it finishes
 it, whatever ran in between (a scenario's setup when it has one, the runner,
 its teardown when it has one, or a setup failure that ended it), and for a
@@ -405,7 +443,10 @@ nothing still fails.
   `end` and edge lines, the node id pattern, inline and named JSON params, and
   each parse error in section 1. A scenario file still parses as before.
 - `pkg/validate`: each validation error in section 1, relative path
-  resolution.
+  resolution, splicing order across nested includes, `after=` into an
+  included plan's scenarios, setup and teardown matching against the
+  top-level plan through an include that declares none, params equal after
+  `json.Compact` and reordered keys rejected, an empty include.
 - Root package, mock registry, loopback scenarios from `tests/`:
   setup once and teardown once across N entries; entry order; plan variables
   reach participants with no scenario hook; scenario variables win the merge
@@ -420,18 +461,22 @@ nothing still fails.
   stay out of `Scenarios`; cancellation while a scenario waits on its async
   job; benchmark async and teardown errors, and teardown
   on its start and generator failures; the named params block reaches the
-  hook as its body.
+  hook as its body; with includes: one setup and one teardown, `--tags`
+  across spliced entries, the top-level `on_failure` governing spliced
+  entries, an include preflight failure calling no hook.
 - `TestPlans`: runs `tests/plans/*.md` (`TestScenarios` globs `tests/*.md`
   only, `scenarios_test.go:27`); `testdata/report` golden with a `plans`
   section and check totals; a golden of `results/plans/<name>.md` with every
-  status on entry, `setup` and `teardown` nodes.
+  status on entry, include, `setup` and `teardown` nodes, and a nested
+  include's `Node`, `Include` and `SourceNode` in the JSON and the table.
 
 ## Phases
 
 1. Types and parser: `types.Plan`, `types.PlanEntry`, `parser.ParsePlan`,
    `parser.IsPlan`, fence scanner, node attachment, named params blocks,
    parse errors.
-2. Validation and preflight: `validate.ValidatePlan` and its errors, path resolution,
+2. Validation and preflight: `validate.ValidatePlan` and its errors, `@include`
+   splicing, path resolution,
    benchmark overrides, tag selection, registry resolution.
 3. Execution: plan executor in the root package, `setup.Check`,
    `RegisterCheck`, per-entry variables, `after=`, `on_failure`, teardown
@@ -509,6 +554,21 @@ Applied in v5.
 =======
 Directory arguments skip plans.
 >>>>>>> directory-plans
+
+<<<<<<< include
+||| claude [recommend] `@include` builds a full regression (`sip.md`) from topic plans (`rating.md`, `refer.md`) on one provision without copying their entries. Running both plans in one command provisions twice; copying entries drifts.
+||| user [accept] "lets just add include".
+||| claude [edit] An included plan contributes entries only; its setup and teardown keys must be absent or equal to the outer plan's, so a fixture mismatch fails preflight instead of running scenarios against the wrong fixture.
+=======
+||| codex [gap] v7: nested setup matching ambiguous (immediate includer or top level); the validation list dropped "absent"; JSON equality undefined; section 4's preflight did not splice; a nested entry's node and `Include` path undefined; failed or empty includes had no report meaning; the summary implied `@teardown.timeout` must match; Testing missed tags, `on_failure`, no-hook preflight, nesting and coloring.
+||| claude [accept] All verified. Matching against the top-level plan; "set and differs"; equality after `json.Compact`; preflight step 1 splices; the top-level `@include` node and the innermost file, paths relative to the top-level plan; an empty include is an error and a preflight failure colors nothing; summary names the four keys; tests added.
+||| codex [gap] v7 round 2: the validation list's "setup or teardown key" took in `@teardown.timeout`; spliced entries lost their own node, so two runs of one check with different params read alike.
+||| claude [accept] The list names the four keys; `PlanEntry.SourceNode` keeps the entry's node in its own file.
+||| codex [gap] v7 round 3: the markdown table lacked `Include` and `SourceNode`; one child included twice under one include gives identical provenance.
+||| claude [accept] The table gains both columns; a plan file is included at most once per tree.
+=======
+`@include` splices a plan's entries; its `@setup.run`, `@setup.params`, `@teardown.run` and `@teardown.params` are absent or equal to the top-level plan's.
+>>>>>>> include
 
 <<<<<<< named-params
 ||| claude [recommend] Trunk definitions (PEE's Teams profile, TLS and SRTP per trunk group) do not fit one `@setup.params` line. A fenced `json <name>` block in the plan file, named by the key, renders as JSON on GitHub and is passed to the hook unchanged. Plans only: a scenario's `@setup.params` keeps its meaning.
