@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -166,15 +167,15 @@ func TestRTPTransportFollowsPeerKey(t *testing.T) {
 		require.NoError(t, err)
 	}
 	keyB := append([]byte("ffffffffffffffff"), testKey[16:]...)
-	sdesLine := func(key []byte) string {
-		return "a=crypto:2 AES_CM_128_HMAC_SHA1_80 inline:" + base64.StdEncoding.EncodeToString(key)
+	sdesLine := func(key []byte) sdp.Crypto {
+		return sdp.Crypto{Tag: "2", Suite: "AES_CM_128_HMAC_SHA1_80", Key: base64.StdEncoding.EncodeToString(key)}
 	}
-	context := func(key []byte) *srtp.Context {
+	ctxFor := func(key []byte) *srtp.Context {
 		ctx, err := srtp.CreateContext(key[:16], key[16:30], p80)
 		require.NoError(t, err)
 		return ctx
 	}
-	sendA, sendB, diagoA := context(testKey), context(keyB), context(testKey)
+	sendA, sendB, diagoA := ctxFor(testKey), ctxFor(keyB), ctxFor(testKey)
 	rtpUnder := func(ctx *srtp.Context, seq uint16) []byte {
 		raw, err := (&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: seq, SSRC: 1}, Payload: []byte{byte(seq)}}).Marshal()
 		require.NoError(t, err)
@@ -250,7 +251,9 @@ func TestRTPTransportFollowsPeerKey(t *testing.T) {
 	}
 	before := verifier()
 	m.negotiate(sdesLine(keyB))
-	m.negotiate(sdesLine(keyB) + "|2^31")
+	withLifetime := sdesLine(keyB)
+	withLifetime.Lifetime = "2^31"
+	m.negotiate(withLifetime)
 	require.Same(t, before, verifier(), "the checker keeps its context and its rollover counter")
 	send(rtpUnder(sendB, 3), port)
 	diagoReads(3)
@@ -262,7 +265,7 @@ func TestRTPTransportFollowsPeerKey(t *testing.T) {
 	// counter is dropped and leaves the checker as it was.
 	m.negotiate(sdesLine(testKey))
 	require.True(t, reencrypts())
-	forger := context(append([]byte("eeeeeeeeeeeeeeee"), testKey[16:]...))
+	forger := ctxFor(append([]byte("eeeeeeeeeeeeeeee"), testKey[16:]...))
 	send(rtpUnder(forger, 40000), port)
 	send(rtpUnder(sendA, 4), port)
 	diagoReads(4)

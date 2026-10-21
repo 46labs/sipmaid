@@ -25,265 +25,90 @@ func makeStats(participant string) media.Stats {
 	}
 }
 
-// --- ssrc_stable ---
+// TestEvaluateCheck covers the single-leg checks: each case edits a passing
+// Stats and names the verdict. noErr also requires an empty Error, actual
+// a substring of Actual.
+func TestEvaluateCheck(t *testing.T) {
+	type edit = func(*media.Stats)
+	rtcpRecv := func(c media.RTCPTypeCounts) edit { return func(s *media.Stats) { s.RTCPRecv = c } }
+	rtcpSent := func(c media.RTCPTypeCounts) edit { return func(s *media.Stats) { s.RTCPSent = c } }
+	for _, tc := range []struct {
+		name   string
+		check  string
+		edit   edit
+		pass   bool
+		noErr  bool
+		actual string
+	}{
+		{"ssrc_stable pass", "ssrc_stable", func(s *media.Stats) { s.SSRCRecv = []uint32{0x1111} }, true, true, ""},
+		{"ssrc_stable fails on multiple", "ssrc_stable", func(s *media.Stats) { s.SSRCRecv = []uint32{0x1111, 0x2222} }, false, true, ""},
+		{"ssrc_stable fails on none", "ssrc_stable", func(s *media.Stats) { s.SSRCRecv = nil }, false, false, ""},
 
-func TestEvaluate_SSRCStable_Pass(t *testing.T) {
-	stats := makeStats("alice")
-	stats.SSRCRecv = []uint32{0x1111}
-	r := media.EvaluateCheck("ssrc_stable", stats)
-	assert.True(t, r.Passed)
-	assert.Empty(t, r.Error)
-}
+		{"ssrc_nonzero pass", "ssrc_nonzero", func(s *media.Stats) { s.SSRCRecv, s.SSRCSent = []uint32{0x1234}, []uint32{0x5678} }, true, false, ""},
+		{"ssrc_nonzero fails on a zero recv", "ssrc_nonzero", func(s *media.Stats) { s.SSRCRecv = []uint32{0} }, false, false, ""},
+		{"ssrc_nonzero fails on a zero sent", "ssrc_nonzero", func(s *media.Stats) { s.SSRCSent = []uint32{0} }, false, false, ""},
+		// No SSRCs at all: vacuously all non-zero (pass).
+		{"ssrc_nonzero passes with none", "ssrc_nonzero", func(s *media.Stats) { s.SSRCRecv, s.SSRCSent = nil, nil }, true, false, ""},
 
-func TestEvaluate_SSRCStable_Fail_Multiple(t *testing.T) {
-	stats := makeStats("alice")
-	stats.SSRCRecv = []uint32{0x1111, 0x2222}
-	r := media.EvaluateCheck("ssrc_stable", stats)
-	assert.False(t, r.Passed)
-	assert.Empty(t, r.Error)
-}
+		{"bidirectional pass", "bidirectional", func(*media.Stats) {}, true, false, ""},
+		{"bidirectional fails without recv", "bidirectional", func(s *media.Stats) { s.PacketsRecv, s.EnergyRecv = 0, 0 }, false, false, ""},
+		{"bidirectional fails without sent", "bidirectional", func(s *media.Stats) { s.PacketsSent, s.EnergySent = 0, 0 }, false, false, ""},
+		// Below the energy threshold of 10.0.
+		{"bidirectional fails on low recv energy", "bidirectional", func(s *media.Stats) { s.EnergyRecv = 5.0 }, false, false, ""},
+		{"bidirectional fails on low sent energy", "bidirectional", func(s *media.Stats) { s.EnergySent = 5.0 }, false, false, ""},
 
-func TestEvaluate_SSRCStable_Fail_None(t *testing.T) {
-	stats := makeStats("alice")
-	stats.SSRCRecv = nil
-	r := media.EvaluateCheck("ssrc_stable", stats)
-	assert.False(t, r.Passed)
-}
+		{"no_clipping pass", "no_clipping", func(s *media.Stats) { s.Clipping = false }, true, false, ""},
+		{"no_clipping fails", "no_clipping", func(s *media.Stats) { s.Clipping = true }, false, false, ""},
 
-// --- ssrc_nonzero ---
+		{"rtcp_present pass", "rtcp_present", rtcpRecv(media.RTCPTypeCounts{SR: 2, RR: 1}), true, false, ""},
+		{"rtcp_present fails", "rtcp_present", rtcpRecv(media.RTCPTypeCounts{}), false, false, ""},
+		{"rtcp_generated pass", "rtcp_generated", rtcpSent(media.RTCPTypeCounts{SR: 2}), true, false, ""},
+		{"rtcp_generated fails", "rtcp_generated", rtcpSent(media.RTCPTypeCounts{}), false, false, ""},
 
-func TestEvaluate_SSRCNonzero_Pass(t *testing.T) {
-	stats := makeStats("alice")
-	stats.SSRCRecv = []uint32{0x1234}
-	stats.SSRCSent = []uint32{0x5678}
-	r := media.EvaluateCheck("ssrc_nonzero", stats)
-	assert.True(t, r.Passed)
-}
+		// Per-type RTCP checks (cluster 5 #1).
+		{"rtcp_sr_present pass", "rtcp_sr_present", rtcpRecv(media.RTCPTypeCounts{SR: 1}), true, false, ""},
+		{"rtcp_sr_present fails on RR", "rtcp_sr_present", rtcpRecv(media.RTCPTypeCounts{RR: 1}), false, false, ""},
+		{"rtcp_rr_present pass", "rtcp_rr_present", rtcpRecv(media.RTCPTypeCounts{RR: 1}), true, false, ""},
+		{"rtcp_rr_present fails on SR", "rtcp_rr_present", rtcpRecv(media.RTCPTypeCounts{SR: 1}), false, false, ""},
+		{"rtcp_pli_present pass", "rtcp_pli_present", rtcpRecv(media.RTCPTypeCounts{PLI: 1}), true, false, ""},
+		{"rtcp_pli_present fails", "rtcp_pli_present", rtcpRecv(media.RTCPTypeCounts{}), false, false, ""},
+		{"rtcp_fir_present pass", "rtcp_fir_present", rtcpRecv(media.RTCPTypeCounts{FIR: 1}), true, false, ""},
+		{"rtcp_fir_present fails", "rtcp_fir_present", rtcpRecv(media.RTCPTypeCounts{}), false, false, ""},
+		{"rtcp_nack_present pass", "rtcp_nack_present", rtcpRecv(media.RTCPTypeCounts{NACK: 1}), true, false, ""},
+		{"rtcp_nack_present fails", "rtcp_nack_present", rtcpRecv(media.RTCPTypeCounts{}), false, false, ""},
 
-func TestEvaluate_SSRCNonzero_Fail_RecvZero(t *testing.T) {
-	stats := makeStats("alice")
-	stats.SSRCRecv = []uint32{0}
-	r := media.EvaluateCheck("ssrc_nonzero", stats)
-	assert.False(t, r.Passed)
-}
+		{"cn_present pass", "cn_present", func(s *media.Stats) { s.CNDetected = true }, true, false, ""},
+		{"cn_present fails", "cn_present", func(s *media.Stats) { s.CNDetected = false }, false, false, ""},
+		{"cn_generated pass", "cn_generated", func(s *media.Stats) { s.CNSent = true }, true, false, "cn_sent=true"},
+		{"cn_generated fails", "cn_generated", func(s *media.Stats) { s.CNSent = false }, false, false, "cn_sent=false"},
 
-func TestEvaluate_SSRCNonzero_Fail_SentZero(t *testing.T) {
-	stats := makeStats("alice")
-	stats.SSRCSent = []uint32{0}
-	r := media.EvaluateCheck("ssrc_nonzero", stats)
-	assert.False(t, r.Passed)
-}
-
-func TestEvaluate_SSRCNonzero_Pass_Empty(t *testing.T) {
-	// No SSRCs at all: vacuously all non-zero (pass).
-	stats := makeStats("alice")
-	stats.SSRCRecv = nil
-	stats.SSRCSent = nil
-	r := media.EvaluateCheck("ssrc_nonzero", stats)
-	assert.True(t, r.Passed)
-}
-
-// --- bidirectional ---
-
-func TestEvaluate_Bidirectional_Pass(t *testing.T) {
-	stats := makeStats("alice")
-	r := media.EvaluateCheck("bidirectional", stats)
-	assert.True(t, r.Passed)
-}
-
-func TestEvaluate_Bidirectional_Fail_NoRecv(t *testing.T) {
-	stats := makeStats("alice")
-	stats.PacketsRecv = 0
-	stats.EnergyRecv = 0
-	r := media.EvaluateCheck("bidirectional", stats)
-	assert.False(t, r.Passed)
-}
-
-func TestEvaluate_Bidirectional_Fail_NoSent(t *testing.T) {
-	stats := makeStats("alice")
-	stats.PacketsSent = 0
-	stats.EnergySent = 0
-	r := media.EvaluateCheck("bidirectional", stats)
-	assert.False(t, r.Passed)
-}
-
-func TestEvaluate_Bidirectional_Fail_LowEnergyRecv(t *testing.T) {
-	stats := makeStats("alice")
-	stats.EnergyRecv = 5.0 // below threshold of 10.0
-	r := media.EvaluateCheck("bidirectional", stats)
-	assert.False(t, r.Passed)
-}
-
-func TestEvaluate_Bidirectional_Fail_LowEnergySent(t *testing.T) {
-	stats := makeStats("alice")
-	stats.EnergySent = 5.0 // below threshold of 10.0
-	r := media.EvaluateCheck("bidirectional", stats)
-	assert.False(t, r.Passed)
-}
-
-// --- no_clipping ---
-
-func TestEvaluate_NoClipping_Pass(t *testing.T) {
-	stats := makeStats("alice")
-	stats.Clipping = false
-	r := media.EvaluateCheck("no_clipping", stats)
-	assert.True(t, r.Passed)
-}
-
-func TestEvaluate_NoClipping_Fail(t *testing.T) {
-	stats := makeStats("alice")
-	stats.Clipping = true
-	r := media.EvaluateCheck("no_clipping", stats)
-	assert.False(t, r.Passed)
-}
-
-// --- rtcp_present ---
-
-func TestEvaluate_RTCPPresent_Pass(t *testing.T) {
-	stats := makeStats("alice")
-	stats.RTCPRecv = media.RTCPTypeCounts{SR: 2, RR: 1}
-	r := media.EvaluateCheck("rtcp_present", stats)
-	assert.True(t, r.Passed)
-}
-
-func TestEvaluate_RTCPPresent_Fail(t *testing.T) {
-	stats := makeStats("alice")
-	stats.RTCPRecv = media.RTCPTypeCounts{}
-	r := media.EvaluateCheck("rtcp_present", stats)
-	assert.False(t, r.Passed)
-}
-
-// --- rtcp_generated ---
-
-func TestEvaluate_RTCPGenerated_Pass(t *testing.T) {
-	stats := makeStats("alice")
-	stats.RTCPSent = media.RTCPTypeCounts{SR: 2}
-	r := media.EvaluateCheck("rtcp_generated", stats)
-	assert.True(t, r.Passed)
-}
-
-func TestEvaluate_RTCPGenerated_Fail(t *testing.T) {
-	stats := makeStats("alice")
-	stats.RTCPSent = media.RTCPTypeCounts{}
-	r := media.EvaluateCheck("rtcp_generated", stats)
-	assert.False(t, r.Passed)
-}
-
-// --- per-type RTCP checks (cluster 5 #1) ---
-
-func TestEvaluate_RTCPSRPresent(t *testing.T) {
-	stats := makeStats("alice")
-	stats.RTCPRecv = media.RTCPTypeCounts{SR: 1}
-	assert.True(t, media.EvaluateCheck("rtcp_sr_present", stats).Passed)
-	stats.RTCPRecv = media.RTCPTypeCounts{RR: 1}
-	assert.False(t, media.EvaluateCheck("rtcp_sr_present", stats).Passed)
-}
-
-func TestEvaluate_RTCPRRPresent(t *testing.T) {
-	stats := makeStats("alice")
-	stats.RTCPRecv = media.RTCPTypeCounts{RR: 1}
-	assert.True(t, media.EvaluateCheck("rtcp_rr_present", stats).Passed)
-	stats.RTCPRecv = media.RTCPTypeCounts{SR: 1}
-	assert.False(t, media.EvaluateCheck("rtcp_rr_present", stats).Passed)
-}
-
-func TestEvaluate_RTCPPLIPresent(t *testing.T) {
-	stats := makeStats("alice")
-	stats.RTCPRecv = media.RTCPTypeCounts{PLI: 1}
-	assert.True(t, media.EvaluateCheck("rtcp_pli_present", stats).Passed)
-	stats.RTCPRecv = media.RTCPTypeCounts{}
-	assert.False(t, media.EvaluateCheck("rtcp_pli_present", stats).Passed)
-}
-
-func TestEvaluate_RTCPFIRPresent(t *testing.T) {
-	stats := makeStats("alice")
-	stats.RTCPRecv = media.RTCPTypeCounts{FIR: 1}
-	assert.True(t, media.EvaluateCheck("rtcp_fir_present", stats).Passed)
-	stats.RTCPRecv = media.RTCPTypeCounts{}
-	assert.False(t, media.EvaluateCheck("rtcp_fir_present", stats).Passed)
-}
-
-func TestEvaluate_RTCPNACKPresent(t *testing.T) {
-	stats := makeStats("alice")
-	stats.RTCPRecv = media.RTCPTypeCounts{NACK: 1}
-	assert.True(t, media.EvaluateCheck("rtcp_nack_present", stats).Passed)
-	stats.RTCPRecv = media.RTCPTypeCounts{}
-	assert.False(t, media.EvaluateCheck("rtcp_nack_present", stats).Passed)
-}
-
-// --- cn_present ---
-
-func TestEvaluate_CNPresent_Pass(t *testing.T) {
-	stats := makeStats("alice")
-	stats.CNDetected = true
-	r := media.EvaluateCheck("cn_present", stats)
-	assert.True(t, r.Passed)
-}
-
-func TestEvaluate_CNPresent_Fail(t *testing.T) {
-	stats := makeStats("alice")
-	stats.CNDetected = false
-	r := media.EvaluateCheck("cn_present", stats)
-	assert.False(t, r.Passed)
-}
-
-// --- cn_generated ---
-
-func TestEvaluate_CNGenerated_Pass(t *testing.T) {
-	stats := makeStats("alice")
-	stats.CNSent = true
-	r := media.EvaluateCheck("cn_generated", stats)
-	assert.True(t, r.Passed)
-	assert.Contains(t, r.Actual, "cn_sent=true")
-}
-
-func TestEvaluate_CNGenerated_Fail(t *testing.T) {
-	stats := makeStats("alice")
-	stats.CNSent = false
-	r := media.EvaluateCheck("cn_generated", stats)
-	assert.False(t, r.Passed)
-	assert.Contains(t, r.Actual, "cn_sent=false")
-}
-
-// --- dtmf_telephone_event ---
-
-func TestEvaluate_DTMF_Pass(t *testing.T) {
-	stats := makeStats("alice")
-	stats.DTMFEvents = []media.DTMFEvent{{Event: 5, Duration: 160, EndOfEvent: true}}
-	r := media.EvaluateCheck("dtmf_telephone_event", stats)
-	assert.True(t, r.Passed)
-	assert.Contains(t, r.Actual, "dtmf_event_count=1")
-}
-
-func TestEvaluate_DTMF_Fail_NoEvents(t *testing.T) {
-	stats := makeStats("alice")
-	stats.DTMFEvents = nil
-	r := media.EvaluateCheck("dtmf_telephone_event", stats)
-	assert.False(t, r.Passed)
-	assert.Contains(t, r.Actual, "dtmf_event_count=0")
-}
-
-func TestEvaluate_DTMF_Fail_EmptySlice(t *testing.T) {
-	// Empty slice and nil slice must produce identical failures.
-	// Pins the contract that the check is "len() > 0", not "!= nil".
-	// Codex round 6 F7.
-	stats := makeStats("alice")
-	stats.DTMFEvents = []media.DTMFEvent{}
-	r := media.EvaluateCheck("dtmf_telephone_event", stats)
-	assert.False(t, r.Passed)
-	assert.Contains(t, r.Actual, "dtmf_event_count=0")
-}
-
-func TestEvaluate_DTMF_Pass_MultipleEvents(t *testing.T) {
-	stats := makeStats("alice")
-	stats.DTMFEvents = []media.DTMFEvent{
-		{Event: 1, Duration: 160, EndOfEvent: true},
-		{Event: 2, Duration: 160, EndOfEvent: true},
-		{Event: 3, Duration: 160, EndOfEvent: true},
+		{"dtmf pass", "dtmf_telephone_event", func(s *media.Stats) {
+			s.DTMFEvents = []media.DTMFEvent{{Event: 5, Duration: 160, EndOfEvent: true}}
+		}, true, false, "dtmf_event_count=1"},
+		{"dtmf fails without events", "dtmf_telephone_event", func(s *media.Stats) { s.DTMFEvents = nil }, false, false, "dtmf_event_count=0"},
+		// An empty slice and a nil one fail alike: the check is len() > 0, not != nil.
+		{"dtmf fails on an empty slice", "dtmf_telephone_event", func(s *media.Stats) { s.DTMFEvents = []media.DTMFEvent{} }, false, false, "dtmf_event_count=0"},
+		{"dtmf pass with several events", "dtmf_telephone_event", func(s *media.Stats) {
+			s.DTMFEvents = []media.DTMFEvent{
+				{Event: 1, Duration: 160, EndOfEvent: true},
+				{Event: 2, Duration: 160, EndOfEvent: true},
+				{Event: 3, Duration: 160, EndOfEvent: true},
+			}
+		}, true, false, "dtmf_event_count=3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stats := makeStats("alice")
+			tc.edit(&stats)
+			r := media.EvaluateCheck(tc.check, stats)
+			assert.Equal(t, tc.pass, r.Passed)
+			if tc.noErr {
+				assert.Empty(t, r.Error)
+			}
+			if tc.actual != "" {
+				assert.Contains(t, r.Actual, tc.actual)
+			}
+		})
 	}
-	r := media.EvaluateCheck("dtmf_telephone_event", stats)
-	assert.True(t, r.Passed)
-	assert.Contains(t, r.Actual, "dtmf_event_count=3")
 }
 
 // --- rtcp_passthrough (cross-leg) ---

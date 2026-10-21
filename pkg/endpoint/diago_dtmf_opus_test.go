@@ -4,6 +4,7 @@ package endpoint
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,43 +20,21 @@ import (
 // and establishes a call; the UAS observes RTP through a collector.
 func codecPair(t *testing.T, ctx context.Context, codec string) (uac, uas *Diago, collector *mediapkg.Collector) {
 	t.Helper()
-	uacAddr := freeUDPPort(t)
-	uasAddr := freeUDPPort(t)
-
-	uas = NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", Codec: codec}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac = NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp", Codec: codec}))
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	collector = mediapkg.New("UAS")
-	collector.Start()
-	t.Cleanup(func() { collector.Stop() })
-	uas.SetRTPObserver(collector)
-
-	inviteAnswerAck(t, ctx, uac, uas)
-	require.Eventually(t, uas.RTPReady, 2*time.Second, 10*time.Millisecond)
+	both := types.Participant{Codec: codec}
+	p := newPair(t, ctx, withUAC(both), withUAS(both), established(), beforeCall(func(p *pair) {
+		collector = mediapkg.New("UAS")
+		collector.Start()
+		t.Cleanup(func() { collector.Stop() })
+		p.UAS.SetRTPObserver(collector)
+	}))
+	require.Eventually(t, p.UAS.RTPReady, 2*time.Second, 10*time.Millisecond)
 	// The recorder is the read path the runner uses; its reused packet
 	// buffer is what once hid short telephone-event payloads behind the
 	// length of the preceding G.711 packet. One reader only: a second
 	// reader on the same session races diago's ReadRTPFromAddr.
-	require.NoError(t, uas.RecordAudio(ctx, "/tmp/sipmaid-test-codec-rec.wav"))
-	t.Cleanup(func() { _, _ = uas.StopRecording() })
-	return uac, uas, collector
+	require.NoError(t, p.UAS.RecordAudio(ctx, filepath.Join(t.TempDir(), "rec.wav")))
+	t.Cleanup(func() { _, _ = p.UAS.StopRecording() })
+	return p.UAC, p.UAS, collector
 }
 
 // TestDiagoSendDTMF: digits sent as RFC 4733 events arrive as one event per

@@ -11,6 +11,14 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
+// awaitPhase waits up to two seconds for ds to reach want. The caller checks
+// the phase it got, so a timeout is reported there with the actual phase.
+func awaitPhase(ctx context.Context, ds *dialog.State, want dialog.Phase) {
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_ = ds.WaitForPhase(waitCtx, want)
+}
+
 // TestDiagoUACRoleSetOnInviteSend confirms the new Role field gets
 // stamped at first Transition out of Init (cluster 1 FSM expansion).
 func TestDiagoUACRoleSetOnInviteSend(t *testing.T) {
@@ -121,7 +129,7 @@ func TestDiagoTryingRingingEarly(t *testing.T) {
 	if _, err := uac.Expect(ctx, types.Step{StatusCode: 100, Type: types.StepTypeResponse}, 2*time.Second); err != nil {
 		t.Fatalf("UAC expect 100: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	awaitPhase(ctx, uac.DialogManager().Active(), dialog.PhaseTrying)
 	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseTrying {
 		t.Errorf("UAC post-100 phase: got %q, want %q", got, dialog.PhaseTrying)
 	}
@@ -135,7 +143,7 @@ func TestDiagoTryingRingingEarly(t *testing.T) {
 	if _, err := uac.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 2*time.Second); err != nil {
 		t.Fatalf("UAC expect 180: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	awaitPhase(ctx, uac.DialogManager().Active(), dialog.PhaseRinging)
 	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseRinging {
 		t.Errorf("UAC post-180 phase: got %q, want %q", got, dialog.PhaseRinging)
 	}
@@ -152,7 +160,7 @@ func TestDiagoTryingRingingEarly(t *testing.T) {
 	if _, err := uac.Expect(ctx, types.Step{StatusCode: 183, Type: types.StepTypeResponse}, 2*time.Second); err != nil {
 		t.Fatalf("UAC expect 183: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	awaitPhase(ctx, uac.DialogManager().Active(), dialog.PhaseEarly)
 	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseEarly {
 		t.Errorf("UAC post-183 phase: got %q, want %q", got, dialog.PhaseEarly)
 	}
@@ -242,7 +250,7 @@ func TestDiagoUASReinviteReceived(t *testing.T) {
 	if err := uac.Send(ctx, types.Step{From: "UAC-reinv", To: "UAS-reinv", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("ACK: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	awaitPhase(ctx, uas.DialogManager().Active(), dialog.PhaseAnswered)
 	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswered {
 		t.Fatalf("UAS post-ACK phase: got %q, want %q", got, dialog.PhaseAnswered)
 	}

@@ -2,7 +2,7 @@ package dialog
 
 import (
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -41,7 +41,7 @@ type Manager struct {
 	// per parent. Bound on first author reference, resolved thereafter.
 	labelToTag map[string]map[string]string
 	// branchOrder records branch keys (parent#tag) in creation order so
-	// Branches() is deterministic.
+	// branches() is deterministic.
 	branchOrder map[string][]string
 	// forkRootState pins the original parent State (live pointer) at the
 	// moment its first tag was bound (primaryTag set). EnsureBranch
@@ -84,11 +84,9 @@ type forkRootSeed struct {
 	remoteURI   string
 	routeSet    []string
 	established bool
-	// Cluster 2 codex v3 HIGH 1: forked branches inherit the parent's
-	// SDP offer state at branch-bind time. Without inheritance, a
-	// sibling response carrying SDP would land in OfferNone on the
-	// new branch even though the parent INVITE established OfferLocal
-	// — corrupting role decisions on the answer path.
+	// A forked branch inherits the parent's offer state: otherwise a
+	// sibling's answer lands in OfferNone though the INVITE made it
+	// OfferLocal.
 	offer             OfferState
 	inviteOACompleted bool
 	// Same inheritance argument for the delayed-offer latch: a sibling
@@ -222,10 +220,8 @@ func (m *Manager) ByMessage(callID, localTag, remoteTag string) (*State, bool) {
 }
 
 // AllDialogs returns the visible dialog States, excluding forked
-// branch States (ForkParent != ""). Used by cluster 3 M9 per-dialog
-// cleanup iteration: a consultative-transfer scenario can own two
-// or more independent dialogs on a single endpoint, and cleanup
-// must gate each one separately.
+// branch States (ForkParent != ""). Cleanup gates each one: a
+// consultative transfer can own several dialogs on one endpoint.
 func (m *Manager) AllDialogs() []*State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -237,7 +233,7 @@ func (m *Manager) AllDialogs() []*State {
 		out = append(out, state)
 	}
 	// Stable order by Name for deterministic iteration in tests.
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b *State) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -254,7 +250,7 @@ func (m *Manager) Names() []string {
 		}
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -277,6 +273,30 @@ func (m *Manager) Transitions() map[string]string {
 		result[name] = strings.Join(phases, " -> ")
 	}
 	return result
+}
+
+// seedFrom snapshots p for the branches forked off it. Identity() takes
+// p.identityMu (read); the lock order is Manager.mu, then State.identityMu.
+func seedFrom(p *State) forkRootSeed {
+	idp := p.Identity()
+	return forkRootSeed{
+		callID:            idp.CallID,
+		cseq:              idp.CSeq,
+		lastInviteCSeq:    idp.LastInviteCSeq,
+		phase:             p.CurrentPhase(),
+		phaseHistory:      p.History(),
+		role:              p.CurrentRole(),
+		peerName:          idp.PeerName,
+		localFrom:         idp.LocalFrom,
+		remoteParty:       idp.RemoteParty,
+		remoteTag:         idp.RemoteTag,
+		remoteURI:         idp.RemoteURI,
+		routeSet:          idp.RouteSet,
+		established:       idp.Established,
+		offer:             p.OfferState(),
+		inviteOACompleted: p.InviteOACompleted(),
+		delayedOfferOut:   p.DelayedOfferOut(),
+	}
 }
 
 // EnsureBranch returns the dialog State that owns the given SIP tag
@@ -314,26 +334,8 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 		// Identity() takes p.identityMu (read) — race-safe against a
 		// concurrent CaptureFromResponse on the same parent. Lock
 		// order is Manager.mu (held) → State.identityMu.
-		idp := p.Identity()
 		m.forkRootState[parent] = p
-		m.forkRootSeed[parent] = forkRootSeed{
-			callID:            idp.CallID,
-			cseq:              idp.CSeq,
-			lastInviteCSeq:    idp.LastInviteCSeq,
-			phase:             p.CurrentPhase(),
-			phaseHistory:      p.History(),
-			role:              p.CurrentRole(),
-			peerName:          idp.PeerName,
-			localFrom:         idp.LocalFrom,
-			remoteParty:       idp.RemoteParty,
-			remoteTag:         idp.RemoteTag,
-			remoteURI:         idp.RemoteURI,
-			routeSet:          idp.RouteSet,
-			established:       idp.Established,
-			offer:             p.OfferState(),
-			inviteOACompleted: p.InviteOACompleted(),
-			delayedOfferOut:   p.DelayedOfferOut(),
-		}
+		m.forkRootSeed[parent] = seedFrom(p)
 		return p
 	}
 	if tag == m.primaryTag[parent] {
@@ -357,68 +359,49 @@ func (m *Manager) ensureBranchLocked(parent, tag string) *State {
 	// binding always sets it, but defensive).
 	seed, ok := m.forkRootSeed[parent]
 	if !ok {
-		idp := p.Identity()
-		seed = forkRootSeed{
-			callID:            idp.CallID,
-			cseq:              idp.CSeq,
-			lastInviteCSeq:    idp.LastInviteCSeq,
-			phase:             p.CurrentPhase(),
-			phaseHistory:      p.History(),
-			role:              p.CurrentRole(),
-			peerName:          idp.PeerName,
-			localFrom:         idp.LocalFrom,
-			remoteParty:       idp.RemoteParty,
-			remoteTag:         idp.RemoteTag,
-			remoteURI:         idp.RemoteURI,
-			routeSet:          idp.RouteSet,
-			established:       idp.Established,
-			offer:             p.OfferState(),
-			inviteOACompleted: p.InviteOACompleted(),
-			delayedOfferOut:   p.DelayedOfferOut(),
-		}
+		seed = seedFrom(p)
 	}
 	b := NewState(key)
 	b.ForkParent = parent
 	b.BranchTag = tag
-	b.CallID = seed.callID
-	b.CSeq = seed.cseq
+	b.callID = seed.callID
+	b.cseq = seed.cseq
 	// LastInviteCSeq is what ACK construction reuses to mirror the
 	// INVITE's CSeq number — must inherit so a forked ACK keys
 	// correctly against the published ack-routing entry.
-	b.LastInviteCSeq = seed.lastInviteCSeq
+	b.lastInviteCSeq = seed.lastInviteCSeq
 	// Seed the branch from the FORK ROOT'S early-dialog phase (frozen
 	// at first-tag binding), NOT from a live State. Without this, a
 	// freshly-created sibling could start in Answering/Answered if
 	// branch-zero itself answered, and its own FSM events would be
 	// swallowed (e.g. EventAnswerSent is invalid from Answered).
-	b.Phase = seed.phase
+	b.phase = seed.phase
 	// Deep-copy the seed's phase history so multiple late siblings
 	// (and the seed itself) do not share an underlying array. With
 	// History() returning a len==cap slice the first append on any
 	// holder would naturally reallocate, but copying defensively keeps
 	// the invariant explicit and robust against future History()
 	// implementation changes.
-	b.PhaseHistory = append([]Phase(nil), seed.phaseHistory...)
-	b.Role = seed.role
+	b.phaseHistory = append([]Phase(nil), seed.phaseHistory...)
+	b.role = seed.role
 	// Carry forward parent identity that downstream code (e.g. runner
 	// cleanup BYE) reads off the active dialog after a Promote.
-	b.PeerName = seed.peerName
-	b.LocalFrom = seed.localFrom
-	b.RemoteParty = seed.remoteParty
+	b.peerName = seed.peerName
+	b.localFrom = seed.localFrom
+	b.remoteParty = seed.remoteParty
 	// Carry forward request-derived identity captured by the parent at
 	// inbound INVITE receipt (UAS side); empty on UAC-side forking
 	// where each branch gets its own identity from its 2xx. A UAS BYE/
 	// REFER originated from a promoted branch needs these to build the
 	// in-dialog request correctly.
-	b.RemoteTag = seed.remoteTag
-	b.RemoteURI = seed.remoteURI
+	b.remoteTag = seed.remoteTag
+	b.remoteURI = seed.remoteURI
 	if len(seed.routeSet) > 0 {
-		b.RouteSet = append([]string(nil), seed.routeSet...)
+		b.routeSet = append([]string(nil), seed.routeSet...)
 	}
-	b.Established = seed.established
-	// Codex v3 HIGH 1: inherit the parent's SDP offer/answer state so
-	// a forked response on this branch sees the correct OfferState
-	// (e.g. OfferLocal when the parent's INVITE carried an offer).
+	b.established = seed.established
+	// The parent's offer state, so a forked response on this branch sees
+	// OfferLocal when the INVITE carried an offer.
 	b.SetOfferState(seed.offer)
 	b.SetInviteOACompleted(seed.inviteOACompleted)
 	b.SetDelayedOfferOut(seed.delayedOfferOut)
@@ -460,7 +443,7 @@ func (m *Manager) branchTagForLabelLocked(parent, label string) (tag string, ok 
 	return tag, ok
 }
 
-// Branches returns the forked branch States under parent in creation
+// branches returns the forked branch States under parent in creation
 // order. The parent-adopted branch-zero is NOT included (it is the
 // parent State itself). Empty for non-forked or unknown parents.
 // Returned *State pointers reference live objects shared with other
@@ -469,7 +452,7 @@ func (m *Manager) branchTagForLabelLocked(parent, label string) (tag string, ok 
 // CurrentRole(), CaptureFromResponse, NextCSeq, Set* — and NEVER read
 // or write identity / phase fields directly. See State doc for the
 // lock-discipline contract.
-func (m *Manager) Branches(parent string) []*State {
+func (m *Manager) branches(parent string) []*State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	keys := m.branchOrder[parent]
@@ -560,19 +543,19 @@ func (m *Manager) Track(callID, localTag, remoteTag, remoteURI string, routeSet 
 	// fields against the response goroutine racing with the runner.
 	s.identityMu.Lock()
 	if callID != "" {
-		s.CallID = callID
+		s.callID = callID
 	}
 	if localTag != "" {
-		s.LocalTag = localTag
+		s.localTag = localTag
 	}
 	if remoteTag != "" {
-		s.RemoteTag = remoteTag
+		s.remoteTag = remoteTag
 	}
 	if remoteURI != "" {
-		s.RemoteURI = remoteURI
+		s.remoteURI = remoteURI
 	}
 	if len(routeSet) > 0 {
-		s.RouteSet = routeSet
+		s.routeSet = routeSet
 	}
 	s.identityMu.Unlock()
 }
@@ -614,19 +597,15 @@ func (m *Manager) Resolve(ref string) string {
 		}
 		return "false"
 	case "replaces":
-		// Cluster 3 M5: pre-formatted RFC 3891 §3 tuple for the
-		// Replaces header on a consultative-transfer INVITE. Empty
-		// when the dialog is not yet established (any of the
-		// referenced fields missing).
+		// The RFC 3891 §3 tuple for a consultative-transfer INVITE's
+		// Replaces header; empty until the dialog has a Call-ID and both tags.
 		if id.CallID == "" || id.LocalTag == "" || id.RemoteTag == "" {
 			return ""
 		}
 		return id.CallID + ";to-tag=" + id.RemoteTag + ";from-tag=" + id.LocalTag
 	case "replaces_uri_escaped":
-		// Cluster 3 M5: URI-encoded form for the Refer-To URI's
-		// embedded ?Replaces= parameter (RFC 5589 §7). Encodes ;
-		// and = per RFC 3986 §2.4 so the parameter survives
-		// embedding in a URI.
+		// URI-encoded for the Refer-To URI's embedded ?Replaces= (RFC
+		// 5589 §7): ; and = escaped per RFC 3986 §2.4.
 		if id.CallID == "" || id.LocalTag == "" || id.RemoteTag == "" {
 			return ""
 		}

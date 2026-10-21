@@ -21,7 +21,7 @@ func answeredDialog(t *testing.T) *dialog.State {
 func TestRefreshCandidate(t *testing.T) {
 	committed := cnBody("m=audio 4000 RTP/AVP 0", "a=rtpmap:0 PCMU/8000")
 	bumped := []byte(strings.Replace(string(committed), "o=- 1 1 ", "o=- 1 2 ", 1))
-	idle := refreshCandidate{idle: true, origin: originLine(committed)}
+	idle := refreshCandidate{idle: true, origin: originKey(committed)}
 	readdressed := []byte(strings.Replace(string(committed), "o=- 1 1 IN IP4 127.0.0.1", "o=sbc 1 1 IN IP4 192.0.2.7", 1))
 	tests := []struct {
 		name     string
@@ -41,7 +41,7 @@ func TestRefreshCandidate(t *testing.T) {
 		{"bodyless re-INVITE", idle, "INVITE", SDPRoleNone, true, nil, false},
 		{"SDP that is not an offer", idle, "INVITE", SDPRoleAnswer, false, committed, false},
 		{"nothing committed", refreshCandidate{idle: true}, "INVITE", SDPRoleOffer, false, committed, false},
-		{"dialog not idle", refreshCandidate{origin: originLine(committed)}, "UPDATE", SDPRoleNone, true, nil, false},
+		{"dialog not idle", refreshCandidate{origin: originKey(committed)}, "UPDATE", SDPRoleNone, true, nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

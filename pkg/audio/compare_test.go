@@ -14,7 +14,7 @@ import (
 func generateSine(freq float64, sampleRate int, duration float64) []int16 {
 	n := int(float64(sampleRate) * duration)
 	samples := make([]int16, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		t := float64(i) / float64(sampleRate)
 		samples[i] = int16(math.Sin(2*math.Pi*freq*t) * 32000)
 	}

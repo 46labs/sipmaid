@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -43,8 +44,6 @@ func playWAVFollowing(ctx context.Context, wavPath string, current func() (*medi
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 
-	bytes := 0
-	packets := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -53,7 +52,6 @@ func playWAVFollowing(ctx context.Context, wavPath string, current func() (*medi
 		}
 
 		n, readErr := wavReader.Read(buf)
-		bytes += n
 		if w, pt := current(); w != writer || pt != payloadType {
 			if pt != media.CodecAudioUlaw.PayloadType && pt != media.CodecAudioAlaw.PayloadType {
 				return fmt.Errorf("codec changed mid-playback to payload type %d, which is not G.711", pt)
@@ -67,10 +65,8 @@ func playWAVFollowing(ctx context.Context, wavPath string, current func() (*medi
 			if _, err := encoder.Write(buf[:n]); err != nil {
 				return fmt.Errorf("encode/write RTP: %w", err)
 			}
-			packets++
 		}
-		if readErr == io.EOF {
-			fmt.Printf("RTP WAV file (bytes: %d, packets: %d) has been sent\n", bytes, packets)
+		if errors.Is(readErr, io.EOF) {
 			return nil
 		}
 		if readErr != nil {
@@ -102,11 +98,8 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter,
 	recCtx, recCancel := context.WithCancel(ctx)
 
 	var wg sync.WaitGroup
-	wg.Add(1)
 
-	go func() {
-		defer wg.Done()
-
+	wg.Go(func() {
 		// Buffer for raw RTP packet data (header + payload).
 		rawBuf := make([]byte, 1500)
 		// PCM16 is 2x the size of ulaw data.
@@ -136,7 +129,8 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter,
 			}
 			if readErr != nil {
 				// Timeout errors are expected; just loop and retry.
-				if nerr, ok := readErr.(net.Error); ok && nerr.Timeout() {
+				var nerr net.Error
+				if errors.As(readErr, &nerr) && nerr.Timeout() {
 					continue
 				}
 				// Other errors (e.g. closed connection) mean we should stop.
@@ -184,7 +178,7 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter,
 				}
 			}
 		}
-	}()
+	})
 
 	cancelFn := func() {
 		// Immediately unblock any pending read.

@@ -64,9 +64,9 @@ func parseUDPErrors(header, values string) (inErrors, rcvbufErrors int) {
 	for i, name := range h {
 		switch name {
 		case "InErrors":
-			inErrors = atoiSafe(v[i])
+			inErrors, _ = strconv.Atoi(v[i])
 		case "RcvbufErrors":
-			rcvbufErrors = atoiSafe(v[i])
+			rcvbufErrors, _ = strconv.Atoi(v[i])
 		}
 	}
 	return inErrors, rcvbufErrors
@@ -77,10 +77,6 @@ func readIntFile(path string) int {
 	if err != nil {
 		return 0
 	}
-	return atoiSafe(strings.TrimSpace(string(b)))
-}
-
-func atoiSafe(s string) int {
-	n, _ := strconv.Atoi(s)
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 	return n
 }

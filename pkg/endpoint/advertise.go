@@ -1,11 +1,11 @@
 package endpoint
 
 import (
-	"bytes"
 	"fmt"
 	"net"
 	"strings"
 
+	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -98,29 +98,9 @@ func (d *Diago) advertiseSDPOrigin(body []byte) []byte {
 	if len(body) == 0 || d.advMediaIP == nil || d.advMediaIP.Equal(d.mediaIP) {
 		return body
 	}
-	adv := d.advMediaIP.String()
-
-	lines := bytes.Split(body, []byte("\n"))
-	for i, ln := range lines {
-		if !bytes.HasPrefix(ln, []byte("o=")) {
-			continue
-		}
-		// o=<username> <sess-id> <sess-version> <nettype> <addrtype> <addr>
-		cr := bytes.HasSuffix(ln, []byte("\r"))
-		fields := bytes.Fields(ln)
-		if len(fields) != 6 {
-			continue
-		}
-		fields[4] = []byte(sdpAddrType(d.advMediaIP))
-		fields[5] = []byte(adv)
-		rebuilt := bytes.Join(fields, []byte(" "))
-		if cr {
-			rebuilt = append(rebuilt, '\r')
-		}
-		lines[i] = rebuilt
-		break
-	}
-	return bytes.Join(lines, []byte("\n"))
+	return sdp.EditOrigin(body, func(o *sdp.Origin) {
+		o.AddrType, o.Address = sdpAddrType(d.advMediaIP), d.advMediaIP.String()
+	})
 }
 
 // sdpAddrType returns the SDP addrtype token for ip, matching how diago

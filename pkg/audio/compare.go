@@ -33,10 +33,7 @@ func ComparePCM(reference, recorded []byte, sampleRate int) (float64, error) {
 	recSamples := pcm16ToFloat64(recorded)
 
 	// Use the shorter length for comparison.
-	n := len(refSamples)
-	if len(recSamples) < n {
-		n = len(recSamples)
-	}
+	n := min(len(recSamples), len(refSamples))
 	if n == 0 {
 		return 0, errors.New("no samples to compare")
 	}
@@ -45,10 +42,7 @@ func ComparePCM(reference, recorded []byte, sampleRate int) (float64, error) {
 	// either way. A recording starts whenever the first packet lands and
 	// loses packets along the way, so a pure tone compared at zero lag
 	// alone would score by its phase offset, not by its content.
-	maxLag := sampleRate / 2
-	if maxLag > n/2 {
-		maxLag = n / 2
-	}
+	maxLag := min(sampleRate/2, n/2)
 	score, silentRef, silentRec := bestCorrelation(refSamples[:n], recSamples[:n], maxLag)
 	if silentRef && silentRec {
 		// Both signals are silent — they match perfectly.
@@ -197,7 +191,7 @@ func ReadWAVPCM(path string) ([]byte, int, error) {
 		monoSamples = make([]int, len(intSamples)/numChannels)
 		for i := range monoSamples {
 			sum := 0
-			for ch := 0; ch < numChannels; ch++ {
+			for ch := range numChannels {
 				sum += intSamples[i*numChannels+ch]
 			}
 			monoSamples[i] = sum / numChannels
@@ -215,12 +209,12 @@ func ReadWAVPCM(path string) ([]byte, int, error) {
 		var v int16
 		switch bitDepth {
 		case 16:
-			v = int16(clampInt(s, -32768, 32767))
+			v = int16(min(max(s, -32768), 32767))
 		case 24:
 			// 24-bit samples are in [-8388608, 8388607]; scale to 16-bit.
-			v = int16(clampInt(s>>8, -32768, 32767))
+			v = int16(min(max(s>>8, -32768), 32767))
 		case 32:
-			v = int16(clampInt(s>>16, -32768, 32767))
+			v = int16(min(max(s>>16, -32768), 32767))
 		case 8:
 			// 8-bit unsigned [0, 255] -> signed 16-bit.
 			v = int16((s - 128) << 8)
@@ -238,20 +232,9 @@ func ReadWAVPCM(path string) ([]byte, int, error) {
 func pcm16ToFloat64(data []byte) []float64 {
 	n := len(data) / 2
 	samples := make([]float64, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		s := int16(binary.LittleEndian.Uint16(data[i*2:]))
 		samples[i] = float64(s) / 32768.0
 	}
 	return samples
-}
-
-// clampInt clamps v to [lo, hi].
-func clampInt(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
 }

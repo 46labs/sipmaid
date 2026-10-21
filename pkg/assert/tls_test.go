@@ -17,129 +17,48 @@ func tlsState(version uint16, cipher uint16, sni string) *tls.ConnectionState {
 	}
 }
 
-// --- nil state ---
+func TestEvaluateTLS(t *testing.T) {
+	tls13 := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "")
+	tls12 := tlsState(tls.VersionTLS12, tls.TLS_RSA_WITH_AES_128_CBC_SHA, "")
+	sni := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "sip.example.com")
+	for _, tc := range []struct {
+		name    string
+		state   *tls.ConnectionState
+		subject string
+		op      types.AssertOp
+		value   string
+		pass    bool
+		errHas  string // for a failing case, a substring of the error
+	}{
+		{"nil state", nil, "version", types.AssertEquals, "1.3", false, "no TLS connection state"},
 
-func TestTLSNilState(t *testing.T) {
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertEquals, Value: "1.3"}
-	r := EvaluateTLS(rule, nil)
-	assert.False(t, r.Passed)
-	assert.Contains(t, r.Error, "no TLS connection state")
-}
+		{"version equals 1.3", tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "example.com"), "version", types.AssertEquals, "1.3", true, ""},
+		{"version equals 1.2", tlsState(tls.VersionTLS12, tls.TLS_RSA_WITH_AES_128_CBC_SHA, "example.com"), "version", types.AssertEquals, "1.2", true, ""},
+		{"version equals fails", tlsState(tls.VersionTLS12, tls.TLS_RSA_WITH_AES_128_CBC_SHA, "example.com"), "version", types.AssertEquals, "1.3", false, ""},
+		{"version range >=1.2", tls13, "version", types.AssertRange, ">=1.2", true, ""},
+		{"version range >=1.3 fails", tls12, "version", types.AssertRange, ">=1.3", false, ""},
+		{"version range bad format", tls13, "version", types.AssertRange, "1.3", false, "unsupported range"},
+		{"version unsupported operator", tls13, "version", types.AssertContains, "1.3", false, "unsupported operator"},
 
-// --- version subject ---
+		{"cipher equals", tls13, "cipher", types.AssertEquals, tls.CipherSuiteName(tls.TLS_AES_128_GCM_SHA256), true, ""},
+		{"cipher contains", tls13, "cipher", types.AssertContains, "AES_128", true, ""},
+		{"cipher unsupported operator", tls13, "cipher", types.AssertRange, ">=foo", false, "unsupported operator"},
 
-func TestTLSVersionEquals13(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "example.com")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertEquals, Value: "1.3"}
-	r := EvaluateTLS(rule, state)
-	assert.True(t, r.Passed, "error: %s", r.Error)
-}
+		{"sni equals", sni, "sni", types.AssertEquals, "sip.example.com", true, ""},
+		{"sni contains", sni, "sni", types.AssertContains, "example", true, ""},
+		{"sni matches", sni, "sni", types.AssertMatches, `sip\..*\.com`, true, ""},
+		{"sni matches fails", sni, "sni", types.AssertMatches, `^other\.com$`, false, ""},
 
-func TestTLSVersionEquals12(t *testing.T) {
-	state := tlsState(tls.VersionTLS12, tls.TLS_RSA_WITH_AES_128_CBC_SHA, "example.com")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertEquals, Value: "1.2"}
-	r := EvaluateTLS(rule, state)
-	assert.True(t, r.Passed, "error: %s", r.Error)
-}
-
-func TestTLSVersionEqualsFails(t *testing.T) {
-	state := tlsState(tls.VersionTLS12, tls.TLS_RSA_WITH_AES_128_CBC_SHA, "example.com")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertEquals, Value: "1.3"}
-	r := EvaluateTLS(rule, state)
-	assert.False(t, r.Passed)
-}
-
-func TestTLSVersionRangeGTE12(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertRange, Value: ">=1.2"}
-	r := EvaluateTLS(rule, state)
-	assert.True(t, r.Passed, "error: %s", r.Error)
-}
-
-func TestTLSVersionRangeGTE13Fails(t *testing.T) {
-	state := tlsState(tls.VersionTLS12, tls.TLS_RSA_WITH_AES_128_CBC_SHA, "")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertRange, Value: ">=1.3"}
-	r := EvaluateTLS(rule, state)
-	assert.False(t, r.Passed)
-}
-
-func TestTLSVersionRangeBadFormat(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertRange, Value: "1.3"}
-	r := EvaluateTLS(rule, state)
-	assert.False(t, r.Passed)
-	assert.Contains(t, r.Error, "unsupported range")
-}
-
-func TestTLSVersionUnsupportedOperator(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "version", Operator: types.AssertContains, Value: "1.3"}
-	r := EvaluateTLS(rule, state)
-	assert.False(t, r.Passed)
-	assert.Contains(t, r.Error, "unsupported operator")
-}
-
-// --- cipher subject ---
-
-func TestTLSCipherEquals(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "")
-	name := tls.CipherSuiteName(tls.TLS_AES_128_GCM_SHA256)
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "cipher", Operator: types.AssertEquals, Value: name}
-	r := EvaluateTLS(rule, state)
-	assert.True(t, r.Passed, "error: %s", r.Error)
-}
-
-func TestTLSCipherContains(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "cipher", Operator: types.AssertContains, Value: "AES_128"}
-	r := EvaluateTLS(rule, state)
-	assert.True(t, r.Passed, "error: %s", r.Error)
-}
-
-func TestTLSCipherUnsupportedOperator(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "cipher", Operator: types.AssertRange, Value: ">=foo"}
-	r := EvaluateTLS(rule, state)
-	assert.False(t, r.Passed)
-	assert.Contains(t, r.Error, "unsupported operator")
-}
-
-// --- sni subject ---
-
-func TestTLSSNIEquals(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "sip.example.com")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "sni", Operator: types.AssertEquals, Value: "sip.example.com"}
-	r := EvaluateTLS(rule, state)
-	assert.True(t, r.Passed, "error: %s", r.Error)
-}
-
-func TestTLSSNIContains(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "sip.example.com")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "sni", Operator: types.AssertContains, Value: "example"}
-	r := EvaluateTLS(rule, state)
-	assert.True(t, r.Passed, "error: %s", r.Error)
-}
-
-func TestTLSSNIMatches(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "sip.example.com")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "sni", Operator: types.AssertMatches, Value: `sip\..*\.com`}
-	r := EvaluateTLS(rule, state)
-	assert.True(t, r.Passed, "error: %s", r.Error)
-}
-
-func TestTLSSNIMatchesFails(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "sip.example.com")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "sni", Operator: types.AssertMatches, Value: `^other\.com$`}
-	r := EvaluateTLS(rule, state)
-	assert.False(t, r.Passed)
-}
-
-// --- unknown subject ---
-
-func TestTLSUnknownSubject(t *testing.T) {
-	state := tlsState(tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "")
-	rule := types.AssertRule{Domain: types.AssertTLS, Subject: "foobar", Operator: types.AssertEquals, Value: "x"}
-	r := EvaluateTLS(rule, state)
-	assert.False(t, r.Passed)
-	assert.Contains(t, r.Error, "unknown TLS subject")
+		{"unknown subject", tls13, "foobar", types.AssertEquals, "x", false, "unknown TLS subject"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := EvaluateTLS(types.AssertRule{Domain: types.AssertTLS, Subject: tc.subject, Operator: tc.op, Value: tc.value}, tc.state)
+			if tc.pass {
+				assert.True(t, r.Passed, "error: %s", r.Error)
+				return
+			}
+			assert.False(t, r.Passed)
+			assert.Contains(t, r.Error, tc.errHas)
+		})
+	}
 }

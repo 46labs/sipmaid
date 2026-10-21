@@ -25,61 +25,9 @@ type TransportContext struct {
 	TLS *tls.ConnectionState
 }
 
-// RetransmitWaiter is implemented by endpoints that write @retransmit copies
-// in the background. The runner waits on it before judging the scenario.
-type RetransmitWaiter interface {
-	AwaitRetransmits() error
-}
-
-// CopyCounter is implemented by endpoints that count request arrivals at the
-// transport (`@assert.copies`). Optional: the runner fails the assertion on
-// an endpoint without it.
-type CopyCounter interface {
-	CountCopies()
-	RequestCopies(key RequestCopy) int
-	LastRequestCopy(sent bool) RequestCopy
-}
-
-// RequestURIReporter is implemented by endpoints that record the
-// Request-URI of the last request they sent and received (`@assert.ruri`).
-type RequestURIReporter interface {
-	LastRequestURI(sent bool) string
-}
-
-// CommittedCodecReporter is implemented by endpoints that report the codecs
-// their committed media session negotiated (`rtp_codec`).
-type CommittedCodecReporter interface {
-	CommittedCodecs() []mediapkg.CodecPT
-}
-
-// SRTPReporter is implemented by endpoints that count inbound datagrams by
-// whether they authenticated under the committed remote SDES key.
-type SRTPReporter interface {
-	SRTPCounts() mediapkg.SRTPCounts
-}
-
-// ContinuityReporter is implemented by endpoints that track the RTP they
-// receive for rtp_continuous: TakeContinuity returns the window since the
-// last take, false when the call is not tracked.
-type ContinuityReporter interface {
-	TakeContinuity() (mediapkg.ContinuityWindow, bool)
-}
-
-// SSRCReporter is implemented by endpoints that track the RTP they receive:
-// SSRCSources is every SSRC the call received from its start, false when
-// the call is not tracked (ssrc_constant).
-type SSRCReporter interface {
-	SSRCSources() ([]mediapkg.SSRCCount, bool)
-}
-
-// RTCPMuxReporter is implemented by endpoints that count the RTCP packets
-// that arrived on the call's RTP port (`rtcp_mux=true`, RFC 5761).
-type RTCPMuxReporter interface {
-	RTCPOnRTPPort() int64
-}
-
 // Endpoint abstracts a SIP endpoint that can send and receive messages.
-// Implementations include Mock (for testing) and Diago (for real SIP).
+// Session is the real implementation, one per call on a Diago; Mock is the
+// test double, reporting zero values where it keeps no state.
 type Endpoint interface {
 	Name() string
 	Start(ctx context.Context, cfg types.Participant) error
@@ -113,24 +61,13 @@ type Endpoint interface {
 	// LastSentBody returns the body from the last sent SIP message.
 	LastSentBody() []byte
 
-	// NegotiatedSDP returns the SDP body from the most recent SDP exchange
-	// (INVITE offer or 200 OK answer). Unlike LastReceivedBody, this is not
-	// overwritten by subsequent messages (e.g. ACK) that carry no SDP.
-	//
-	// Semantically returns the REMOTE side of the exchange (the peer's
-	// SDP body observed on the receive path). Kept for back-compat with
-	// pre-cluster-5 callers; new code should prefer LocalNegotiatedSDP()
-	// or RemoteNegotiatedSDP() for explicit direction.
-	NegotiatedSDP() []byte
-
 	// LocalNegotiatedSDP returns the SDP body carried on the most recent
 	// SDP-bearing message THIS endpoint sent (offer in a sent INVITE,
 	// answer in a sent 2xx). Sticky: not overwritten by subsequent
 	// SDP-less messages (ACK, in-dialog PRACK without body, etc.).
 	//
-	// Cluster-5 #7 followup: required so rtcp_mux_negotiated and similar
-	// SDP-inspection checks can look at the actual O/A body regardless
-	// of what non-SDP message was sent last.
+	// SDP checks such as rtcp_mux_negotiated read it, whatever was sent
+	// last.
 	LocalNegotiatedSDP() []byte
 
 	// RemoteNegotiatedSDP returns the SDP body carried on the most recent
@@ -191,12 +128,50 @@ type Endpoint interface {
 	// settled on ("PCMU", "PCMA", "opus"), empty before negotiation or
 	// without media.
 	NegotiatedCodec() string
+
+	// AwaitRetransmits waits for the @retransmit copies written in the
+	// background; the runner waits on it before judging the scenario.
+	AwaitRetransmits() error
+	// CountCopies turns on counting request arrivals at the transport
+	// (`@assert.copies`); RequestCopies is the count for key and
+	// LastRequestCopy the identity of the last request sent or received.
+	CountCopies()
+	RequestCopies(key RequestCopy) int
+	LastRequestCopy(sent bool) RequestCopy
+	// LastRequestURI is the Request-URI of the last request sent or received
+	// (`@assert.ruri`).
+	LastRequestURI(sent bool) string
+	// CommittedCodecs are the codecs the committed media session negotiated
+	// (`rtp_codec`); nil without one.
+	CommittedCodecs() []mediapkg.CodecPT
+	// SRTPCounts counts inbound datagrams by whether they authenticated
+	// under the committed remote SDES key.
+	SRTPCounts() mediapkg.SRTPCounts
+	// TakeContinuity returns the rtp_continuous window since the last take,
+	// false when the call's RTP is not tracked.
+	TakeContinuity() (mediapkg.ContinuityWindow, bool)
+	// SSRCSources is every SSRC the call received from its start, false when
+	// the call's RTP is not tracked (ssrc_constant).
+	SSRCSources() ([]mediapkg.SSRCCount, bool)
+	// RTCPOnRTPPort counts the RTCP packets that arrived on the call's RTP
+	// port (`rtcp_mux=true`, RFC 5761).
+	RTCPOnRTPPort() int64
+	// AutoAnswered lists the session refreshes answered without a step
+	// (@session.refresh answer).
+	AutoAnswered() []AutoAnswer
+	// LastMessage is when the call last logged a SIP message, sent or
+	// received; zero before any. The audit waits out a quiet window from it.
+	LastMessage() time.Time
+	// AwaitFinal blocks until a final response arrived for the request req
+	// identifies (LastRequestCopy), or ctx ends; cleanup waits on its BYEs.
+	AwaitFinal(ctx context.Context, req RequestCopy) error
 }
 
 // Compile-time interface satisfaction checks.
 var (
 	_ Endpoint = (*Mock)(nil)
 	_ Endpoint = (*Diago)(nil)
+	_ Endpoint = (*Session)(nil)
 )
 
 // Mock is a test double for Endpoint. It records sent messages and plays back
@@ -210,7 +185,7 @@ type Mock struct {
 	lastSentHeaders  map[string]string
 	lastSentBody     []byte
 	negotiatedSDP    []byte // sticky REMOTE-side SDP (see RemoteNegotiatedSDP)
-	localNegSDP      []byte // sticky LOCAL-side SDP (cluster-5 #7 followup)
+	localNegSDP      []byte // sticky LOCAL-side SDP
 	lastReceivedSTIR *types.STIRResult
 	lastURI          map[bool]string // Request-URI by sent
 	mu               sync.Mutex
@@ -281,9 +256,6 @@ func (m *Mock) RtpReader() *media.RTPPacketReader {
 func (m *Mock) RtpWriter() *media.RTPPacketWriter {
 	return nil
 }
-func (m *Mock) RtpSession() *media.RTPSession {
-	return nil
-}
 
 // MessageLog returns an empty log for the mock endpoint.
 func (m *Mock) MessageLog() []LoggedMessage { return nil }
@@ -344,14 +316,6 @@ func (m *Mock) SetLastSent(headers map[string]string, body []byte) {
 	m.lastSentBody = body
 }
 
-// NegotiatedSDP returns a defensive copy of the stored REMOTE-side
-// negotiated SDP body. Alias of RemoteNegotiatedSDP for back-compat.
-func (m *Mock) NegotiatedSDP() []byte {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return bytes.Clone(m.negotiatedSDP)
-}
-
 // LocalNegotiatedSDP returns the sticky LOCAL-side SDP body.
 func (m *Mock) LocalNegotiatedSDP() []byte {
 	m.mu.Lock()
@@ -375,7 +339,7 @@ func (m *Mock) SetNegotiatedSDP(sdp []byte) {
 }
 
 // SetLocalNegotiatedSDP primes the mock's LOCAL sticky SDP body for
-// assertion testing (cluster-5 #7 followup).
+// assertion testing.
 func (m *Mock) SetLocalNegotiatedSDP(sdp []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -442,6 +406,22 @@ func (m *Mock) LastRequestURI(sent bool) string {
 	defer m.mu.Unlock()
 	return m.lastURI[sent]
 }
+
+// The mock writes no copies, counts nothing and tracks no media.
+func (m *Mock) AwaitRetransmits() error             { return nil }
+func (m *Mock) CountCopies()                        {}
+func (m *Mock) RequestCopies(RequestCopy) int       { return 0 }
+func (m *Mock) LastRequestCopy(bool) RequestCopy    { return RequestCopy{} }
+func (m *Mock) CommittedCodecs() []mediapkg.CodecPT { return nil }
+func (m *Mock) SRTPCounts() mediapkg.SRTPCounts     { return mediapkg.SRTPCounts{} }
+func (m *Mock) TakeContinuity() (mediapkg.ContinuityWindow, bool) {
+	return mediapkg.ContinuityWindow{}, false
+}
+func (m *Mock) SSRCSources() ([]mediapkg.SSRCCount, bool)     { return nil, false }
+func (m *Mock) RTCPOnRTPPort() int64                          { return 0 }
+func (m *Mock) AutoAnswered() []AutoAnswer                    { return nil }
+func (m *Mock) LastMessage() time.Time                        { return time.Time{} }
+func (m *Mock) AwaitFinal(context.Context, RequestCopy) error { return nil }
 
 // SetLastReceivedSTIR injects a STIR verification result on the mock
 // endpoint for use in runner tests.

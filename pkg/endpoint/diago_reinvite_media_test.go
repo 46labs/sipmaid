@@ -43,40 +43,23 @@ func (p *ptCounter) OnRTPWrite(pkt *rtp.Packet, _ time.Time) {
 	p.mu.Unlock()
 }
 
+// totals is the packets read and written across all payload types.
+func (p *ptCounter) totals() (read, wrote int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, n := range p.read {
+		read += n
+	}
+	for _, n := range p.wrote {
+		wrote += n
+	}
+	return read, wrote
+}
+
 func (p *ptCounter) counts(pt uint8) (read, wrote int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.read[pt], p.wrote[pt]
-}
-
-// mediaPair is two media endpoints on loopback with an answered call and RTP
-// armed on both.
-func mediaPair(t *testing.T, ctx context.Context, uasCfg types.Participant) (uac, uas *Diago) {
-	t.Helper()
-	return mediaPairWith(t, ctx, types.Participant{}, uasCfg)
-}
-
-// mediaPairWith is mediaPair with the UAC's participant settings too.
-func mediaPairWith(t *testing.T, ctx context.Context, uacCfg, uasCfg types.Participant) (uac, uas *Diago) {
-	t.Helper()
-	uacAddr, uasAddr := freeUDPPort(t), freeUDPPort(t)
-
-	uas = NewDiago("UAS")
-	uas.SetTargetResolver(func(string) string { return uacAddr })
-	uasCfg.Name, uasCfg.Bind, uasCfg.Transport = "UAS", uasAddr, "udp"
-	require.NoError(t, uas.Start(ctx, uasCfg))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac = NewDiago("UAC")
-	uac.SetTargetResolver(func(string) string { return uasAddr })
-	uacCfg.Name, uacCfg.Bind, uacCfg.Transport = "UAC", uacAddr, "udp"
-	require.NoError(t, uac.Start(ctx, uacCfg))
-	t.Cleanup(func() { _ = uac.Stop() })
-
-	inviteAnswerAck(t, ctx, uac, uas)
-	require.Eventually(t, func() bool { return uac.RTPReady() && uas.RTPReady() }, 5*time.Second, 5*time.Millisecond)
-	require.Equal(t, "PCMU", uac.NegotiatedCodec())
-	return uac, uas
 }
 
 // localSDP renders d's running session on its media owner goroutine, which
@@ -88,30 +71,14 @@ func localSDP(t *testing.T, d *Diago) string {
 	return body
 }
 
-// reInvite runs a re-INVITE from the UAC answered with status.
-func reInvite(t *testing.T, ctx context.Context, uac, uas *Diago, step types.Step, status int) {
-	t.Helper()
-	step.From, step.To, step.Method, step.Type = "UAC", "UAS", "INVITE", types.StepTypeSend
-	require.NoError(t, uac.Send(ctx, step))
-	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: status, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE"}))
-	_, err = uac.Expect(ctx, types.Step{StatusCode: status, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	if status < 300 {
-		require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-		_, err = uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
-		require.NoError(t, err)
-	}
-}
-
 // TestReInviteCodecChangeDuringPlayback: a re-INVITE narrowing to PCMA while
 // both sides play. Each switches at its commit point and the running
 // playback moves to PCMA mid-file, both directions.
 func TestReInviteCodecChangeDuringPlayback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	uacPT, uasPT := newPTCounter(), newPTCounter()
 	uac.SetRTPObserver(uacPT)
 	uas.SetRTPObserver(uasPT)
@@ -131,7 +98,7 @@ func TestReInviteCodecChangeDuringPlayback(t *testing.T) {
 		return a > 0 && b > 0
 	}, 5*time.Second, 5*time.Millisecond, "PCMU flowing before the re-INVITE")
 
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, 200)
+	p.reInvite(types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, 200)
 	require.Equal(t, "PCMA", uac.NegotiatedCodec())
 	require.Equal(t, "PCMA", uas.NegotiatedCodec())
 
@@ -151,7 +118,8 @@ func TestReInviteCodecChangeDuringPlayback(t *testing.T) {
 func TestReInviteMovesRemoteAddress(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	uacPT := newPTCounter()
 	uac.SetRTPObserver(uacPT)
 
@@ -176,7 +144,7 @@ func TestReInviteMovesRemoteAddress(t *testing.T) {
 
 	// An explicit body: the UAC sends it as signaling only, the UAS applies it.
 	offer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(localSDP(t, uac), "m=audio "+strconv.Itoa(relayPort))
-	reInvite(t, ctx, uac, uas, types.Step{StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: offer}}, 200)
+	p.reInvite(types.Step{StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: offer}}, 200)
 	require.Equal(t, relayPort, uas.currentCall.mediaSession().Raddr.Port)
 
 	require.NoError(t, uac.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
@@ -193,11 +161,12 @@ func TestReInviteMovesRemoteAddress(t *testing.T) {
 func TestReInviteRejectedKeepsMedia(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	uacBefore, uasBefore := uac.currentCall.media.load(), uas.currentCall.media.load()
 	localBefore, remoteBefore := uac.LocalNegotiatedSDP(), uas.RemoteNegotiatedSDP()
 
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, 488)
+	p.reInvite(types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, 488)
 	require.Equal(t, string(localBefore), string(uac.LocalNegotiatedSDP()), "the rejected offer is not the negotiated SDP")
 	require.Equal(t, string(remoteBefore), string(uas.RemoteNegotiatedSDP()), "nor at the side that rejected it")
 	require.Same(t, uacBefore, uac.currentCall.media.load())
@@ -213,12 +182,13 @@ func TestReInviteRejectedKeepsMedia(t *testing.T) {
 func TestComfortNoiseAcrossCommit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPairWith(t, ctx, types.Participant{CN: true}, types.Participant{SendCN: true, CN: true})
+	p := newMediaPair(t, ctx, withUAC(types.Participant{CN: true}), withUAS(types.Participant{SendCN: true, CN: true}))
+	uas := p.UAS
 	uasPT := newPTCounter()
 	uas.SetRTPObserver(uasPT)
 	require.Eventually(t, func() bool { _, w := uasPT.counts(cnPayloadType); return w > 0 }, 5*time.Second, 5*time.Millisecond)
 
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA", "CN"}}}, 200)
+	p.reInvite(types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA", "CN"}}}, 200)
 	_, atCommit := uasPT.counts(cnPayloadType)
 	require.Eventually(t, func() bool { _, w := uasPT.counts(cnPayloadType); return w > atCommit }, 5*time.Second, 5*time.Millisecond,
 		"CN continues on the new session")
@@ -262,7 +232,8 @@ func TestReInviteRightAfterACK(t *testing.T) {
 func TestReInviteExplicitAnswerKeepsMedia(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	before := uas.currentCall.media.load()
 	answer := localSDP(t, uas)
 
@@ -283,13 +254,14 @@ func TestReInviteExplicitAnswerKeepsMedia(t *testing.T) {
 func TestReInviteAbortedBeforeSend(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 
 	err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 		SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}, StructuredBody: &types.BodyConfig{File: "does-not-exist.sdp"}})
 	require.Error(t, err)
 
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, 200)
+	p.reInvite(types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, 200)
 	require.Equal(t, "PCMA", uac.NegotiatedCodec())
 	require.Equal(t, "PCMA", uas.NegotiatedCodec())
 }
@@ -299,7 +271,8 @@ func TestReInviteAbortedBeforeSend(t *testing.T) {
 func TestReInviteAnswerPicksCodec(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
 	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
@@ -312,25 +285,6 @@ func TestReInviteAnswerPicksCodec(t *testing.T) {
 	require.Equal(t, "PCMA", uac.NegotiatedCodec())
 }
 
-// bodylessReInvite runs a bodyless re-INVITE from `from` to `to`: the 2xx
-// carries to's offer (edited by answer), the ACK from's answer (edited by
-// ack).
-func bodylessReInvite(t *testing.T, ctx context.Context, from, to *Diago, answer, ack types.Step) {
-	t.Helper()
-	require.NoError(t, from.Send(ctx, types.Step{From: from.name, To: to.name, Method: "INVITE", Type: types.StepTypeSend,
-		SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}))
-	_, err := to.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	answer.From, answer.To, answer.StatusCode, answer.Type, answer.ExpectedCSeqMethod = to.name, from.name, 200, types.StepTypeResponse, "INVITE"
-	require.NoError(t, to.Send(ctx, answer))
-	_, err = from.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	ack.From, ack.To, ack.Method, ack.Type = from.name, to.name, "ACK", types.StepTypeSend
-	require.NoError(t, from.Send(ctx, ack))
-	_, err = to.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-}
-
 // TestBodylessReInviteChangesCodec: a bodyless re-INVITE whose 2xx offers
 // PCMA only. The receiver commits when the ACK's answer arrives, the sender
 // once it writes the ACK; PCMA then flows both ways. Either side may send.
@@ -339,7 +293,8 @@ func TestBodylessReInviteChangesCodec(t *testing.T) {
 		t.Run(sender, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			uac, uas := mediaPair(t, ctx, types.Participant{})
+			p := newMediaPair(t, ctx)
+			uac, uas := p.UAC, p.UAS
 			from, to := uac, uas
 			if sender == "UAS" {
 				from, to = uas, uac
@@ -348,7 +303,7 @@ func TestBodylessReInviteChangesCodec(t *testing.T) {
 			from.SetRTPObserver(fromPT)
 			to.SetRTPObserver(toPT)
 
-			bodylessReInvite(t, ctx, from, to, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, types.Step{})
+			p.bodylessReInvite(from, to, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, types.Step{})
 			require.Equal(t, "PCMA", from.NegotiatedCodec())
 			require.Equal(t, "PCMA", to.NegotiatedCodec())
 			require.Nil(t, pending(from.currentCall))
@@ -376,10 +331,11 @@ func TestBodylessReInviteChangesCodec(t *testing.T) {
 func TestBodylessReInviteUnansweredKeepsMedia(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	uacBefore, uasBefore := uac.currentCall.media.load(), uas.currentCall.media.load()
 
-	bodylessReInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}},
+	p.bodylessReInvite(uac, uas, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}},
 		types.Step{SDP: &types.SDPConfig{Mode: types.SDPModeNone}})
 	require.Same(t, uacBefore, uac.currentCall.media.load())
 	require.Same(t, uasBefore, uas.currentCall.media.load())
@@ -387,7 +343,7 @@ func TestBodylessReInviteUnansweredKeepsMedia(t *testing.T) {
 	require.Nil(t, pending(uas.currentCall))
 
 	// The next re-INVITE still reaches media.
-	reInvite(t, ctx, uac, uas, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, 200)
+	p.reInvite(types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}}, 200)
 	require.Equal(t, "PCMA", uac.NegotiatedCodec())
 	require.Equal(t, "PCMA", uas.NegotiatedCodec())
 }
@@ -398,7 +354,8 @@ func TestBodylessReInviteUnansweredKeepsMedia(t *testing.T) {
 func TestBodylessReInviteMovesRemoteAddress(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	uasPT := newPTCounter()
 	uas.SetRTPObserver(uasPT)
 
@@ -422,7 +379,7 @@ func TestBodylessReInviteMovesRemoteAddress(t *testing.T) {
 	relayPort := relay.LocalAddr().(*net.UDPAddr).Port
 
 	offer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(localSDP(t, uas), "m=audio "+strconv.Itoa(relayPort))
-	bodylessReInvite(t, ctx, uac, uas, types.Step{StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: offer}}, types.Step{})
+	p.bodylessReInvite(uac, uas, types.Step{StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: offer}}, types.Step{})
 	require.Equal(t, relayPort, uac.currentCall.mediaSession().Raddr.Port)
 
 	require.NoError(t, uas.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
@@ -440,7 +397,8 @@ func TestBodylessReInviteMovesRemoteAddress(t *testing.T) {
 func TestBodylessReInviteHold(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 		SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}))
@@ -464,7 +422,8 @@ func TestBodylessReInviteHold(t *testing.T) {
 func TestBodylessReInviteRetransmitted2xx(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 		SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}))
@@ -506,9 +465,10 @@ func TestBodylessReInviteRetransmitted2xx(t *testing.T) {
 func TestBodylessReInviteACKPicksCodec(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 
-	bodylessReInvite(t, ctx, uac, uas, types.Step{}, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}})
+	p.bodylessReInvite(uac, uas, types.Step{}, types.Step{SDP: &types.SDPConfig{Codecs: []string{"PCMA"}}})
 	require.Equal(t, "PCMA", uac.NegotiatedCodec())
 	require.Equal(t, "PCMA", uas.NegotiatedCodec())
 	require.Nil(t, pending(uac.currentCall))
@@ -521,7 +481,8 @@ func TestBodylessReInviteACKPicksCodec(t *testing.T) {
 func TestBodylessReInviteGlare(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 		SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}))
@@ -554,7 +515,8 @@ func TestReInviteACKLeavesUpdateOffer(t *testing.T) {
 		t.Run(map[bool]string{false: "bodyless ACK", true: "ACK with SDP"}[ackBody], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			uac, uas := mediaPair(t, ctx, types.Participant{})
+			p := newMediaPair(t, ctx)
+			uac, uas := p.UAC, p.UAS
 
 			require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
 			_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
@@ -589,7 +551,8 @@ func TestDelayedReInviteACKLeavesUpdateOffer(t *testing.T) {
 		t.Run(map[bool]string{false: "generated", true: "explicit SDP"}[ackBody], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			uac, uas := mediaPair(t, ctx, types.Participant{})
+			p := newMediaPair(t, ctx)
+			uac, uas := p.UAC, p.UAS
 
 			require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 				SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}))
@@ -634,7 +597,8 @@ func TestUnreliable183IsPreview(t *testing.T) {
 		t.Run(map[bool]string{true: "delayed offer", false: "early offer"}[delayed], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			uac, uas := mediaPair(t, ctx, types.Participant{})
+			p := newMediaPair(t, ctx)
+			uac, uas := p.UAC, p.UAS
 
 			invite := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}
 			answer := types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE"}
@@ -647,9 +611,9 @@ func TestUnreliable183IsPreview(t *testing.T) {
 			require.NoError(t, uac.Send(ctx, invite))
 			_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
 			require.NoError(t, err)
-			p := preview(uas)
-			p.To = "UAC"
-			require.NoError(t, uas.Send(ctx, p))
+			prov := preview(uas)
+			prov.To = "UAC"
+			require.NoError(t, uas.Send(ctx, prov))
 			_, err = uac.Expect(ctx, types.Step{StatusCode: 183, Type: types.StepTypeResponse}, 5*time.Second)
 			require.NoError(t, err)
 			require.NoError(t, uas.Send(ctx, answer))
@@ -672,7 +636,8 @@ func TestUnreliable183IsPreview(t *testing.T) {
 func TestReInviteUnansweredOfferNotNegotiated(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := mediaPair(t, ctx, types.Participant{})
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
 	before := uac.LocalNegotiatedSDP()
 
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,

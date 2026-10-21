@@ -7,11 +7,13 @@ import (
 	"crypto/tls"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/emiago/sipgo/sip"
+	"github.com/stretchr/testify/require"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -123,8 +125,10 @@ func TestDiagoUACInviteUAS(t *testing.T) {
 		t.Fatalf("UAC send ACK: %v", err)
 	}
 
-	// Give a moment for the ACK to arrive.
-	time.Sleep(100 * time.Millisecond)
+	// Wait for the ACK to arrive.
+	if _, err := uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAS expect ACK: %v", err)
+	}
 
 	// 8. UAC sends BYE
 	t.Log("UAC sending BYE")
@@ -309,8 +313,8 @@ func TestDiagoSDPExchange(t *testing.T) {
 		t.Fatalf("UAC send ACK: %v", err)
 	}
 
-	// Give a moment for UAS to receive ACK and initialize RTP.
-	time.Sleep(200 * time.Millisecond)
+	// Wait for UAS to receive the ACK and initialize RTP.
+	awaitRTPReady(t, uac, uas)
 
 	// Verify both endpoints have RTP writer initialized after ACK.
 	if !uac.RTPReady() {
@@ -378,7 +382,7 @@ func TestDiagoMediaPlayback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	recFile := "/tmp/sipmaid-test-rec.wav"
+	recFile := filepath.Join(t.TempDir(), "rec.wav")
 
 	uacAddr := freeUDPPort(t)
 	uasAddr := freeUDPPort(t)
@@ -454,8 +458,8 @@ func TestDiagoMediaPlayback(t *testing.T) {
 		t.Fatalf("UAC send ACK: %v", err)
 	}
 
-	// Wait for ACK to arrive and RTP to initialize on both sides.
-	time.Sleep(200 * time.Millisecond)
+	// Wait for the ACK to arrive and RTP to initialize on both sides.
+	awaitRTPReady(t, uac, uas)
 
 	if !uac.RTPReady() {
 		t.Fatal("UAC RTP not ready after ACK")
@@ -463,6 +467,11 @@ func TestDiagoMediaPlayback(t *testing.T) {
 	if !uas.RTPReady() {
 		t.Fatal("UAS RTP not ready after ACK")
 	}
+
+	// Count what the UAC writes and what the UAS recorder reads.
+	uacPT, uasPT := newPTCounter(), newPTCounter()
+	uac.SetRTPObserver(uacPT)
+	uas.SetRTPObserver(uasPT)
 
 	// 4. Start recording on UAS
 	t.Log("UAS starting recording")
@@ -478,8 +487,12 @@ func TestDiagoMediaPlayback(t *testing.T) {
 		t.Fatalf("UAC PlayAudio: %v", err)
 	}
 
-	// 6. Wait for last packets to arrive, then stop recording
-	time.Sleep(200 * time.Millisecond)
+	// 6. Wait for the last packets to arrive, then stop recording
+	require.Eventually(t, func() bool {
+		_, wrote := uacPT.totals()
+		read, _ := uasPT.totals()
+		return read >= wrote
+	}, 5*time.Second, 5*time.Millisecond, "the UAS read every packet the UAC wrote")
 
 	t.Log("UAS stopping recording")
 	outFile, err := uas.StopRecording()
@@ -597,8 +610,7 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 3*time.Second); err != nil {
 		t.Fatalf("UAC expect 200: %v", err)
 	}
-	// Tiny settle for the response goroutine to fire the FSM event.
-	time.Sleep(50 * time.Millisecond)
+	awaitPhase(ctx, uac.DialogManager().Active(), dialog.PhaseAnswering)
 	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswering {
 		t.Fatalf("post-200 phase: got %q, want %q (cluster 1 FSM expansion: 2xx receipt lands in Answering until ACK is sent)", got, dialog.PhaseAnswering)
 	}
@@ -633,7 +645,7 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 	if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 3*time.Second); err != nil {
 		t.Fatalf("UAC expect 200 to BYE: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	awaitPhase(ctx, uac.DialogManager().Active(), dialog.PhaseTerminated)
 	if got := uac.DialogManager().Active().CurrentPhase(); got != dialog.PhaseTerminated {
 		t.Fatalf("post-200-to-BYE phase: got %q, want %q", got, dialog.PhaseTerminated)
 	}
@@ -728,8 +740,8 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UAC send ACK: %v", err)
 	}
-	// Settle for the ACK to land at UAS and fire EventAckReceived.
-	time.Sleep(100 * time.Millisecond)
+	// Wait for the ACK to land at UAS and fire EventAckReceived.
+	awaitPhase(ctx, uas.DialogManager().Active(), dialog.PhaseAnswered)
 	if got := uas.DialogManager().Active().CurrentPhase(); got != dialog.PhaseAnswered {
 		t.Fatalf("UAS post-ACK phase: got %q, want %q (ACK receipt completes Answering → Answered)", got, dialog.PhaseAnswered)
 	}
@@ -923,7 +935,6 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	if _, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 3*time.Second); err != nil {
 		t.Fatalf("UAC expect 200: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
 
 	// The originating "default" dialog must have advanced to Answered AND
 	// captured the 2xx-derived dialog metadata (RemoteTag, RemoteURI,
@@ -933,6 +944,7 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 	if defaultDS == nil {
 		t.Fatalf("default dialog missing")
 	}
+	awaitPhase(ctx, defaultDS, dialog.PhaseAnswering)
 	// Cluster 1 FSM expansion: 2xx received goes to Answering until
 	// ACK is sent. This test exercises the response-side routing
 	// (UAC observes the 200 OK), not the ACK round-trip.
@@ -940,24 +952,24 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 		t.Fatalf("originating dialog phase: got %q, want %q (event routed to wrong dialog?)",
 			got, dialog.PhaseAnswering)
 	}
-	if !defaultDS.Established {
+	if !defaultDS.Identity().Established {
 		t.Fatalf("originating dialog Established: got false, want true (captureDialogState misrouted?)")
 	}
-	if defaultDS.RemoteTag == "" {
+	if defaultDS.Identity().RemoteTag == "" {
 		t.Fatalf("originating dialog RemoteTag: got empty, want non-empty (captureDialogState misrouted?)")
 	}
-	if defaultDS.RemoteURI == "" {
+	if defaultDS.Identity().RemoteURI == "" {
 		t.Fatalf("originating dialog RemoteURI: got empty, want non-empty (captureDialogState misrouted?)")
 	}
-	if defaultDS.LocalTag == "" {
+	if defaultDS.Identity().LocalTag == "" {
 		t.Fatalf("originating dialog LocalTag: got empty, want non-empty (captureDialogState misrouted?)")
 	}
 	// RouteSet may legitimately be empty if no Record-Route headers were
 	// present in the 200 OK (no intermediate proxy). For this loopback
 	// test the UAS does not record-route, so RouteSet stays empty. The
 	// assertion below pins that no spurious route entries leak in.
-	if len(defaultDS.RouteSet) != 0 {
-		t.Fatalf("originating dialog RouteSet: got %v, want empty for direct UAC-UAS flow", defaultDS.RouteSet)
+	if len(defaultDS.Identity().RouteSet) != 0 {
+		t.Fatalf("originating dialog RouteSet: got %v, want empty for direct UAC-UAS flow", defaultDS.Identity().RouteSet)
 	}
 
 	// The newly-active "consult" dialog must remain pristine — neither the
@@ -970,20 +982,20 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 		t.Fatalf("active-but-uninvolved dialog phase: got %q, want %q (event misrouted)",
 			got, dialog.PhaseInit)
 	}
-	if consultDS.Established {
+	if consultDS.Identity().Established {
 		t.Fatalf("active-but-uninvolved dialog Established: got true, want false (captureDialogState misrouted)")
 	}
-	if consultDS.RemoteTag != "" {
-		t.Fatalf("active-but-uninvolved dialog RemoteTag: got %q, want empty (captureDialogState misrouted)", consultDS.RemoteTag)
+	if consultDS.Identity().RemoteTag != "" {
+		t.Fatalf("active-but-uninvolved dialog RemoteTag: got %q, want empty (captureDialogState misrouted)", consultDS.Identity().RemoteTag)
 	}
-	if consultDS.RemoteURI != "" {
-		t.Fatalf("active-but-uninvolved dialog RemoteURI: got %q, want empty (captureDialogState misrouted)", consultDS.RemoteURI)
+	if consultDS.Identity().RemoteURI != "" {
+		t.Fatalf("active-but-uninvolved dialog RemoteURI: got %q, want empty (captureDialogState misrouted)", consultDS.Identity().RemoteURI)
 	}
-	if consultDS.LocalTag != "" {
-		t.Fatalf("active-but-uninvolved dialog LocalTag: got %q, want empty (captureDialogState misrouted)", consultDS.LocalTag)
+	if consultDS.Identity().LocalTag != "" {
+		t.Fatalf("active-but-uninvolved dialog LocalTag: got %q, want empty (captureDialogState misrouted)", consultDS.Identity().LocalTag)
 	}
-	if len(consultDS.RouteSet) != 0 {
-		t.Fatalf("active-but-uninvolved dialog RouteSet: got %v, want empty (captureDialogState misrouted)", consultDS.RouteSet)
+	if len(consultDS.Identity().RouteSet) != 0 {
+		t.Fatalf("active-but-uninvolved dialog RouteSet: got %v, want empty (captureDialogState misrouted)", consultDS.Identity().RouteSet)
 	}
 }
 
@@ -1183,4 +1195,17 @@ func TestDiagoNamedDialogCallIDAndCSeq(t *testing.T) {
 	if got := rxHeaders["CSeq"]; got != "1 INVITE" {
 		t.Fatalf("CSeq on UAS-received INVITE: got %q, want %q", got, "1 INVITE")
 	}
+}
+
+// awaitRTPReady waits until RTP is armed on every endpoint, or fails.
+func awaitRTPReady(t *testing.T, ds ...*Diago) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		for _, d := range ds {
+			if !d.RTPReady() {
+				return false
+			}
+		}
+		return true
+	}, 5*time.Second, 5*time.Millisecond, "RTP armed on every endpoint after the ACK")
 }

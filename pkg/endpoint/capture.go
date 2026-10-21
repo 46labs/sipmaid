@@ -1,53 +1,17 @@
-// Capture wiring for the Diago endpoint. Three observation surfaces are
-// taps that feed a single per-endpoint capture.Writer:
+// Capture wiring: SIP messages (captureSIPMessage, at each message-log
+// append) and RTP/RTCP (captureRTPObserver, rtcpDispatcher) feed one
+// per-endpoint capture.Writer as synthesized IPv4+UDP frames.
 //
-//   - SIP: captureSIPMessage is invoked at every msgLog append site
-//     (10 in diago.go) immediately after the message is logged. Each
-//     captured frame is synthesized IPv4+UDP. SIP-over-TCP/TLS is NOT
-//     captured — when d.cfg.Transport is not udp/empty, the SIP tap
-//     short-circuits to avoid writing fake-UDP frames that misrepresent
-//     the actual wire transport. (Codex round 4, BLOCKER 1.)
-//
-//   - RTP/RTCP: a captureRTPObserver is composed into the diago RTP
-//     reader/writer chain via buildRTPObserverLocked, and a single
-//     rtcpDispatcher owns the rtpSess.OnReadRTCP / OnWriteRTCP slot.
-//     When d.cfg.SRTP != "" the RTP/RTCP taps short-circuit: the
-//     packets handed to the observer are already DECRYPTED by the
-//     SRTP context, so recording them as plaintext would make the
-//     pcap misrepresent an encrypted session. (Codex round 4,
-//     BLOCKER 2.) cluster-5 #8 (SRTP-encryption verification) is the
-//     gate at which encrypted-on-wire capture will be revisited via a
-//     hook beneath the SRTP decrypt layer.
-//
-// Known limitations (documented for cluster-5 codex round 4):
-//
-//   - When d.cfg.Bind is a wildcard (e.g. "0.0.0.0:5060"), the
-//     synthesized SIP frame records source IP as 0.0.0.0 — consistent
-//     with the Via stamped on the wire, but not useful for source-side
-//     filtering in Wireshark. A real fix needs the actual bound socket
-//     addr from sipgo's transport pool; deferred. (Codex round 4, HIGH 1.)
-//
-//   - RTCP port is recorded as RTP+1, matching diago v0.28.0's default
-//     non-mux layout. For rtcp-mux scenarios this is off-by-one;
-//     Wireshark still dissects via payload heuristics. Revisited by
-//     cluster-5 sub-cycle #7 (rtcp-mux validation), which will plumb
-//     the real RTCP port through the collector. (Codex round 4, MEDIUM 1.)
-//
-//   - SIP capture happens BEFORE transport send, matching the
-//     msgLog pattern. Failed sends leave ghost packets in both the
-//     log and the pcap. Symmetry with msgLog is the intentional choice
-//     — asymmetric audit semantics between log and pcap would be more
-//     confusing than the documented optimism. (Codex round 4, LOW 2/3.)
-//
-//   - sipgo's transaction layer auto-200s matched-INVITE CANCEL
-//     without calling a sipmaid handler; the outbound 200 OK to such
-//     CANCELs is therefore missing from both msgLog and the pcap.
-//     Same gap on both surfaces; not fixable from sipmaid. (Codex
-//     round 4, MEDIUM 4.)
+// Not captured: SIP over TCP or TLS, which fake-UDP frames would
+// misrepresent; the media of an SDES-SRTP call (`srtp=`), which the
+// observers see decrypted (DTLS-SRTP media is recorded as they see it); the
+// 200 sipgo sends on its own to a matched CANCEL (the
+// message log gets a stand-in entry). A wildcard bind records source
+// 0.0.0.0, RTCP is recorded one port above RTP even with rtcp-mux, and a
+// send that fails still leaves its frame, as in the message log.
 package endpoint
 
 import (
-	"strings"
 	"time"
 
 	"github.com/emiago/sipgo/sip"
@@ -55,6 +19,7 @@ import (
 	"github.com/pion/rtp"
 
 	"github.com/46labs/sipmaid/pkg/capture"
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // Capture direction labels — kept independent of any external SIP
@@ -75,7 +40,7 @@ const (
 //
 // captureWriter access on the hot path (per-packet) is via
 // atomic.Pointer — no lock contention, no race even on late-stage
-// SetCapture calls. (Codex round 4, MEDIUM 2.)
+// SetCapture calls.
 //
 // The Writer is NOT closed by Stop — the caller (runner) owns the
 // lifecycle. This keeps capture scope at the test boundary, not the
@@ -94,9 +59,8 @@ func (d *Diago) SetCapture(w *capture.Writer) {
 // is nil, the endpoint transport is not UDP, or addresses can't be
 // resolved.
 //
-// Transport gate (codex round 4 BLOCKER 1): SIP-over-TCP/TLS is NOT
-// captured. Recording TLS-wrapped SIP as fake-UDP would misrepresent
-// the wire transport in Wireshark.
+// SIP over TCP or TLS is not captured: a fake-UDP frame would
+// misrepresent the wire transport in Wireshark.
 //
 // Address resolution: sipgo populates msg.Source / msg.Destination on
 // inbound paths and on outbound requests built via the client
@@ -117,7 +81,7 @@ func (d *Diago) captureSIPMessage(direction string, msg sip.Message) {
 	if w == nil {
 		return
 	}
-	if !isUDPTransport(d.cfg.Transport) {
+	if d.transport() != types.TransportUDP {
 		return
 	}
 	srcStr := msg.Source()
@@ -143,66 +107,34 @@ func (d *Diago) captureSIPMessage(direction string, msg sip.Message) {
 	_ = w.WriteUDP(srcIP, dstIP, srcPort, dstPort, []byte(msg.String()), time.Now())
 }
 
-// isUDPTransport returns true when the transport is empty (default UDP)
-// or explicitly "udp" (case-insensitive). Anything else — "tcp", "tls",
-// "ws", "wss" — is rejected for SIP capture.
-func isUDPTransport(transport string) bool {
-	return transport == "" || strings.EqualFold(transport, "udp")
-}
-
-// captureRTP serializes pkt and writes it as an IPv4+UDP frame.
-//
-// SRTP gate (codex round 4 BLOCKER 2): when d.cfg.SRTP is set, the
-// packet handed to the observer is already DECRYPTED by the SRTP
-// context. Recording it would falsely suggest plaintext on the wire.
-// Capture is skipped entirely for SRTP sessions; cluster-5 sub-cycle
-// #8 will revisit this with a hook beneath the SRTP decrypt layer.
-//
-// The IP/port tuple is read from the live media session — when no
-// media session is yet established (pre-SDP-exchange), the call is
-// dropped since there is no meaningful src/dst to record.
+// captureRTP serializes pkt and writes it as an IPv4+UDP frame on the
+// media session's ports.
 func (d *Diago) captureRTP(direction string, pkt *rtp.Packet, ts time.Time) {
-	if d == nil || pkt == nil {
-		return
+	if pkt != nil {
+		d.captureMedia(direction, pkt, 0, ts)
 	}
-	w := d.captureWriter.Load()
-	if w == nil {
-		return
-	}
-	if d.cfg.SRTP != "" {
-		return
-	}
-	mSess := d.currentCall.mediaSession()
-	if mSess == nil || mSess.Laddr.IP == nil || mSess.Raddr.IP == nil {
-		return
-	}
-	data, err := pkt.Marshal()
-	if err != nil {
-		return
-	}
-	srcIP, dstIP, srcPort, dstPort := orientUDP(direction, mSess.Laddr.IP, mSess.Raddr.IP, uint16(mSess.Laddr.Port), uint16(mSess.Raddr.Port))
-	_ = w.WriteUDP(srcIP, dstIP, srcPort, dstPort, data, ts)
 }
 
-// captureRTCP serializes pkt and writes it as an IPv4+UDP frame.
-//
-// SRTP gate (codex round 4 BLOCKER 2): symmetric with captureRTP —
-// skip recording when SRTP is active so the pcap does not show
-// plaintext RTCP for an encrypted session.
-//
-// The RTCP port is derived as RTP port + 1 (matching diago's default
-// non-rtcp-mux layout in v0.28.0). For rtcp-mux scenarios this is
-// off-by-one; Wireshark dissects RTCP from the payload regardless of
-// port. See package doc for the cluster-5 sub-cycle #7 follow-up.
+// captureRTCP serializes pkt and writes it as an IPv4+UDP frame on the
+// RTCP ports, RTP port + 1 (diago's layout; for rtcp-mux this is off by
+// one, and Wireshark dissects RTCP from the payload regardless).
 func (d *Diago) captureRTCP(direction string, pkt rtcp.Packet, ts time.Time) {
-	if d == nil || pkt == nil {
+	if pkt != nil {
+		d.captureMedia(direction, pkt, 1, ts)
+	}
+}
+
+// captureMedia writes one media datagram between the live media session's
+// addresses, portOffset above the RTP ports. Nothing is written for an SRTP
+// session: the packet handed to the observers is the decrypted one, and a
+// pcap of it would suggest plaintext on the wire. Before an SDP exchange
+// there is no address pair to record.
+func (d *Diago) captureMedia(direction string, pkt interface{ Marshal() ([]byte, error) }, portOffset uint16, ts time.Time) {
+	if d == nil {
 		return
 	}
 	w := d.captureWriter.Load()
-	if w == nil {
-		return
-	}
-	if d.cfg.SRTP != "" {
+	if w == nil || d.cfg.SRTP != "" {
 		return
 	}
 	mSess := d.currentCall.mediaSession()
@@ -213,7 +145,7 @@ func (d *Diago) captureRTCP(direction string, pkt rtcp.Packet, ts time.Time) {
 	if err != nil {
 		return
 	}
-	srcIP, dstIP, srcPort, dstPort := orientUDP(direction, mSess.Laddr.IP, mSess.Raddr.IP, uint16(mSess.Laddr.Port)+1, uint16(mSess.Raddr.Port)+1)
+	srcIP, dstIP, srcPort, dstPort := orientUDP(direction, mSess.Laddr.IP, mSess.Raddr.IP, uint16(mSess.Laddr.Port)+portOffset, uint16(mSess.Raddr.Port)+portOffset)
 	_ = w.WriteUDP(srcIP, dstIP, srcPort, dstPort, data, ts)
 }
 
@@ -277,24 +209,25 @@ type rtcpDispatcher struct {
 }
 
 func (r *rtcpDispatcher) onRead(pkt rtcp.Packet) {
-	r.d.captureRTCP(captureDirectionInbound, pkt, time.Now())
-	r.d.mu.Lock()
-	fn := r.d.currentCall.externalRTCPRead
-	r.d.mu.Unlock()
-	if fn != nil {
-		fn(pkt)
-	}
+	r.dispatch(captureDirectionInbound, pkt)
 }
 
 // onWrite reports a sent RTCP packet; one rtcp=off drops never reaches the
 // wire, so it is not reported.
 func (r *rtcpDispatcher) onWrite(pkt rtcp.Packet) {
-	if !r.c.wire.sendsRTCP() {
-		return
+	if r.c.wire.sendsRTCP() {
+		r.dispatch(captureDirectionOutbound, pkt)
 	}
-	r.d.captureRTCP(captureDirectionOutbound, pkt, time.Now())
+}
+
+// dispatch captures pkt and hands it to the external hook for direction.
+func (r *rtcpDispatcher) dispatch(direction string, pkt rtcp.Packet) {
+	r.d.captureRTCP(direction, pkt, time.Now())
 	r.d.mu.Lock()
-	fn := r.d.currentCall.externalRTCPWrite
+	fn := r.d.currentCall.externalRTCPRead
+	if direction == captureDirectionOutbound {
+		fn = r.d.currentCall.externalRTCPWrite
+	}
 	r.d.mu.Unlock()
 	if fn != nil {
 		fn(pkt)

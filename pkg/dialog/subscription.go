@@ -5,13 +5,10 @@ package dialog
 type SubscriptionState int
 
 const (
-	// SubscriptionAwaitingFirstNotify is a LOCAL marker: REFER was
-	// sent (or received and 2xx-accepted), but no NOTIFY has arrived
-	// yet. This is NOT the RFC "pending" state — RFC 6665 §4.1.3
-	// derives subscription state from the Subscription-State header
-	// in the first NOTIFY. v1 of cluster 3 incorrectly activated the
-	// subscription on 2xx-to-REFER (codex v1 BLOCKER); v4 defers RFC
-	// state transitions to the first NOTIFY.
+	// SubscriptionAwaitingFirstNotify is a local marker: the REFER was
+	// sent, or received and accepted, and no NOTIFY has arrived. It is not
+	// RFC "pending": the first NOTIFY's Subscription-State sets the state
+	// (RFC 6665 §4.1.3), not the 2xx to REFER.
 	SubscriptionAwaitingFirstNotify SubscriptionState = iota
 	// SubscriptionPending corresponds to RFC 6665 "pending":
 	// subscription accepted, not yet processing.
@@ -42,9 +39,8 @@ func (s SubscriptionState) String() string {
 	}
 }
 
-// Subscription tracks a SIP subscription on a dialog. Cluster 3 only
-// creates refer-event subscriptions (RFC 3515 §2); future event
-// packages would extend the type rather than duplicating it.
+// Subscription tracks a SIP subscription on a dialog: refer-event ones
+// today (RFC 3515 §2).
 type Subscription struct {
 	// Event is the event package, e.g. "refer".
 	Event string

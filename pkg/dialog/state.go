@@ -54,17 +54,10 @@ const (
 	// in audit reports.
 	PhaseCancelled Phase = "cancelled"
 
-	// PhaseEnding is the renamed PhaseTerminating: BYE in flight,
-	// awaiting 2xx. Renamed for clarity — the previous name
-	// conflicted semantically with PhaseTerminated.
+	// PhaseEnding: BYE in flight, awaiting 2xx.
 	PhaseEnding Phase = "ending"
 
 	PhaseTerminated Phase = "terminated"
-
-	// PhaseTerminating is retained as a deprecated alias for
-	// PhaseEnding so external callers that referenced the old name
-	// keep compiling. New code should use PhaseEnding.
-	PhaseTerminating = PhaseEnding
 )
 
 type Event string
@@ -112,15 +105,12 @@ const (
 	EventCancelReceived  Event = "cancel_received"  // UAS got CANCEL
 	EventCancelConfirmed Event = "cancel_confirmed" // 487 observed
 
-	// REFER / NOTIFY lifecycle events (cluster 3). REFER creates an
-	// implicit refer-event subscription per RFC 3515 §2. None of
-	// these events drive phase transitions — they live in the
-	// dialog event log alongside Subscription state changes.
+	// REFER and NOTIFY events. A REFER creates an implicit refer-event
+	// subscription (RFC 3515 §2). None moves the phase; they are logged.
 	EventReferSent              Event = "refer_sent"
 	EventReferReceived          Event = "refer_received"
 	EventReferAccepted          Event = "refer_accepted" // 2xx to REFER (observability — does NOT change subscription state per RFC 6665 §4.1.3)
 	EventReferRejected          Event = "refer_rejected" // 4xx/5xx/6xx to REFER
-	EventReferTimeout           Event = "refer_timeout"  // transaction timeout
 	EventNotifySent             Event = "notify_sent"
 	EventNotifyReceived         Event = "notify_received"
 	EventNotifyFailed           Event = "notify_failed"   // 4xx/5xx/6xx response to a sent NOTIFY
@@ -129,10 +119,8 @@ const (
 	EventReferFailed            Event = "refer_failed"    // sipfrag 3xx-6xx
 	EventSubscriptionTerminated Event = "subscription_terminated"
 
-	// PRACK + UPDATE lifecycle events (cluster 2). None drive phase
-	// transitions — they live in the dialog event log alongside
-	// SDP-role events. PRACK observability per RFC 3262, UPDATE
-	// per RFC 3311.
+	// PRACK (RFC 3262) and UPDATE (RFC 3311) events. None moves the
+	// phase; they are logged.
 	EventReliableProvisional Event = "reliable_provisional" // UAC observed reliable 1xx with RSeq
 	EventPrackSent           Event = "prack_sent"           // UAC sent PRACK
 	EventPrackReceived       Event = "prack_received"       // UAS got PRACK
@@ -176,48 +164,41 @@ type State struct {
 	// UpdatingDirection() — direct field reads are NOT safe under
 	// concurrent transitions.
 	phaseMu        sync.RWMutex
-	Phase          Phase
-	PhaseHistory   []Phase // append-only log of phases this dialog has been in
+	phase          Phase
+	phaseHistory   []Phase // append-only log of phases this dialog has been in
 	preUpdatePhase Phase
-	// eventHistory records every dialog event — both phase transitions
-	// (via Transition) and non-phase observability events (via LogEvent
-	// — REFER/NOTIFY/subscription lifecycle for cluster 3, PRACK/UPDATE
-	// in cluster 2). Append-only with drop-oldest at EventLogCap.
-	// Guarded by phaseMu. Read via EventHistory().
+	// eventHistory records every dialog event: phase transitions
+	// (Transition) and logged events (LogEvent: REFER, NOTIFY,
+	// subscriptions, PRACK, UPDATE). Append-only, dropping the oldest past
+	// EventLogCap. Guarded by phaseMu; read via EventHistory().
 	eventHistory []Event
 
-	// subscriptions tracks open SIP subscriptions on this dialog.
-	// Cluster 3 creates refer-event subscriptions; future event
-	// packages append here too. Lookup is by (Event, ReferCSeq) to
-	// disambiguate multiple REFERs in the same dialog. Guarded by
-	// phaseMu.
+	// subscriptions are the dialog's SIP subscriptions, refer-event ones
+	// today, looked up by (Event, ReferCSeq) to tell several REFERs on one
+	// dialog apart. Guarded by phaseMu.
 	subscriptions []*Subscription
 
 	// earlyDialog is true once early-dialog identifiers have been
 	// captured from a tagged provisional response (1xx with To-tag,
 	// RFC 3261 §12.2). Distinct from Established which only flips on
-	// 2xx + ACK. Cluster 2 F1: PRACK/UPDATE in early-dialog use the
+	// the 2xx. PRACK and UPDATE in an early dialog use the
 	// captured To-tag / RouteSet / RemoteURI before the dialog is
 	// fully established. Guarded by identityMu (set alongside
 	// RemoteTag/RemoteURI/RouteSet captures).
 	earlyDialog bool
 
 	// firstProvisional is set true when the FSM observes/sends the
-	// first 1xx response on this dialog. Cluster 2 F2: used to gate
+	// first 1xx response on this dialog. It gates
 	// RFC 3311 §5.1 (UPDATE legal only AFTER first 1xx, or in
 	// established dialog). Guarded by phaseMu (set inside Transition
 	// on first provisional event).
 	firstProvisional bool
 
-	// offer tracks the outstanding SDP offer/answer state on this
-	// dialog per RFC 3264. Cluster 2 F3: read by SDPRoleFor in
-	// pkg/endpoint to decide whether a message in flight should
-	// carry an offer, an answer, or no SDP body. Mutated atomically
-	// under identityMu by sendRequest/sendResponse/matchMsg as
-	// offer/answer cycles complete.
-	offer OfferState
+	// oa is the offer/answer state and the latches of the current INVITE
+	// transaction (offer.go). Guarded by identityMu.
+	oa offerAnswer
 
-	// RSeq counters for 100rel (RFC 3262 §7.1). Cluster 2 M1.
+	// RSeq counters for 100rel (RFC 3262 §7.1).
 	// outboundRSeq: per-dialog monotonic 31-bit value the UAS stamps
 	//   on each reliable 1xx it sends. Initialized to a random
 	//   31-bit number on first reliable send.
@@ -233,54 +214,17 @@ type State struct {
 	lastReceivedRSeqCSeq   uint32
 	lastReceivedRSeqMethod string
 
-	// Cluster 2 BLOCKER 3 (codex v2): transactional OfferState snapshot.
-	// Set by SnapshotOfferForTransaction at outbound-send time (just
-	// BEFORE SetOfferState rolls the state forward); cleared/restored by
-	// RollbackOfferIfPending when a 4xx-6xx final response on
-	// pendingOfferCSeq tells us the offer/answer cycle never completed.
-	// Only one offer/answer cycle is in flight at a time per RFC 3264;
-	// no need for a map.
-	offerSnapshotValid bool
-
 	// challenges holds the peer's unanswered 401/407 per request method;
 	// answeredNonces lists every nonce credentials were computed for.
 	// Both guarded by identityMu.
-	challenges         map[string]Challenge
-	answeredNonces     map[string]bool
-	offerSnapshot      OfferState
-	pendingOfferCSeq   uint32
-	pendingOfferMethod string
+	challenges     map[string]Challenge
+	answeredNonces map[string]bool
 
-	// Cluster 2 codex v3 BLOCKER: tracks whether the current INVITE
-	// transaction's offer has ALREADY been answered in early dialog
-	// (via a reliable 18x answer, a PRACK 2xx answer, or an UPDATE
-	// 2xx answer). RFC 3261 §13.2.1 forbid the UAS from
-	// generating another offer in the final 200 OK to the same
-	// INVITE once the early O/A cycle has closed; the SDPRoleFor
-	// table uses this flag to switch INVITE 2xx / Reliable 18x with
-	// offer=None from "delayed offer" (SDPRoleOffer, auto-attach SDP)
-	// to "completed" (SDPRoleNone, no body).
-	//
-	// Reset to false at the START of every new INVITE transaction
-	// (out-of-dialog or in-dialog re-INVITE).
-	inviteOACompleted bool
-
-	// delayedOfferOut records that the outbound INVITE of the current
-	// INVITE transaction deliberately carried no session description
-	// (`@sdp.mode delayed`), so the peer's offer arrives in a response
-	// and the answer rides the ACK (RFC 3261 §13.2.1, RFC 6337 §2.1
-	// pattern 2). Reset alongside inviteOACompleted.
-	delayedOfferOut bool
-
-	// offerIn2xx is the CSeq of the INVITE whose 2xx carried an offer
-	// that its ACK has yet to answer, in either direction; zero when none.
-	offerIn2xx uint32
-
-	// Role is the dialog-lifetime identity (UAC = this endpoint
+	// role is the dialog-lifetime identity (UAC = this endpoint
 	// initiated, UAS = this endpoint accepted). Set on first
 	// Transition out of Init. Exported for backwards-compatible
-	// access through Role(); direct writes bypass phaseMu and race.
-	Role Role
+	// access through role(); direct writes bypass phaseMu and race.
+	role Role
 	// updatingDirection tracks who initiated the CURRENT re-INVITE
 	// (cleared when leaving PhaseUpdating). Unexported to enforce
 	// write-through-Transition discipline so RFC 3261 §14.2 glare
@@ -315,25 +259,25 @@ type State struct {
 	// (Identity, Capture, NextCSeq, EnsureLocalTag, etc.) so the
 	// lock discipline is enforced where it matters.
 	identityMu     sync.RWMutex
-	CallID         string
-	LocalTag       string
-	RemoteTag      string
-	CSeq           uint32
-	RouteSet       []string // Record-Route URIs as strings
-	RemoteURI      string   // Remote Contact URI as string
-	Established    bool     // true after 2xx + ACK
-	LastInviteCSeq uint32   // CSeq of the last INVITE (for ACK reuse)
-	// PeerName is the participant name of the dialog peer (resolved
+	callID         string
+	localTag       string
+	remoteTag      string
+	cseq           uint32
+	routeSet       []string // Record-Route URIs as strings
+	remoteURI      string   // Remote Contact URI as string
+	established    bool     // true once the 2xx is captured
+	lastInviteCSeq uint32   // CSeq of the last INVITE (for ACK reuse)
+	// peerName is the participant name of the dialog peer (resolved
 	// through the endpoint's target resolver). Captured at INVITE
 	// send time on the UAC side. Used by runner cleanup to construct
 	// a syntactically valid BYE that resolveTarget can actually route.
-	PeerName string
-	// LocalFrom is the From the local side sent on the request that
+	peerName string
+	// localFrom is the From the local side sent on the request that
 	// created the dialog. In-dialog requests reuse it (RFC 3261 §12.2.1.1).
-	LocalFrom FromIdentity
-	// RemoteParty is the remote URI and display name: the To the UAC
+	localFrom FromIdentity
+	// remoteParty is the remote URI and display name: the To the UAC
 	// sent, the From the UAS received. In-dialog requests carry it as To.
-	RemoteParty FromIdentity
+	remoteParty FromIdentity
 
 	// ForkParent is the parent dialog name when this State is a forked
 	// branch within an INVITE fork group; empty for the parent State and
@@ -346,40 +290,49 @@ type State struct {
 	BranchTag string
 }
 
-// CurrentPhase returns the dialog's current FSM phase. Safe for
-// concurrent use against goroutines running Transition.
-func (s *State) CurrentPhase() Phase {
-	s.phaseMu.RLock()
-	defer s.phaseMu.RUnlock()
-	return s.Phase
+// read returns get() under mu's read lock; update runs set under its write
+// lock and modify returns fn() under it. State's accessors are these around
+// a field, so no caller reads a field that Transition or a capture may be
+// writing.
+func read[T any](mu *sync.RWMutex, get func() T) T {
+	mu.RLock()
+	defer mu.RUnlock()
+	return get()
 }
 
-// CurrentRole returns the dialog's role (UAC/UAS/None). Safe for
-// concurrent use against goroutines running Transition.
-func (s *State) CurrentRole() Role {
-	s.phaseMu.RLock()
-	defer s.phaseMu.RUnlock()
-	return s.Role
+func update(mu *sync.RWMutex, set func()) {
+	mu.Lock()
+	defer mu.Unlock()
+	set()
 }
 
-// UpdatingDirection returns the role of whoever initiated the
-// current re-INVITE transaction (RoleUAC if this endpoint sent the
-// re-INVITE, RoleUAS if it received one). Returns RoleNone when the
-// dialog is not currently in PhaseUpdating. Safe for concurrent use.
+func modify[T any](mu *sync.RWMutex, fn func() T) T {
+	mu.Lock()
+	defer mu.Unlock()
+	return fn()
+}
+
+// CurrentPhase returns the dialog's current FSM phase. Safe for concurrent
+// use against goroutines running Transition.
+func (s *State) CurrentPhase() Phase { return read(&s.phaseMu, func() Phase { return s.phase }) }
+
+// CurrentRole returns the dialog's role (UAC, UAS or none).
+func (s *State) CurrentRole() Role { return read(&s.phaseMu, func() Role { return s.role }) }
+
+// UpdatingDirection returns the role of whoever initiated the current
+// re-INVITE (RoleUAC if this endpoint sent it, RoleUAS if it received one),
+// RoleNone outside PhaseUpdating.
 func (s *State) UpdatingDirection() Role {
-	s.phaseMu.RLock()
-	defer s.phaseMu.RUnlock()
-	return s.updatingDirection
+	return read(&s.phaseMu, func() Role { return s.updatingDirection })
 }
 
-// History returns a snapshot of the phase history. Safe for concurrent
-// use; the returned slice is a copy.
+// History returns a copy of the phase history.
 func (s *State) History() []Phase {
-	s.phaseMu.RLock()
-	defer s.phaseMu.RUnlock()
-	out := make([]Phase, len(s.PhaseHistory))
-	copy(out, s.PhaseHistory)
-	return out
+	return read(&s.phaseMu, func() []Phase {
+		out := make([]Phase, len(s.phaseHistory))
+		copy(out, s.phaseHistory)
+		return out
+	})
 }
 
 // EventLogCap bounds the dialog event log. When exceeded, the oldest
@@ -387,16 +340,14 @@ func (s *State) History() []Phase {
 // headroom for noisy multi-NOTIFY transfer flows.
 const EventLogCap = 256
 
-// LogEvent appends a non-phase observability event to the dialog's
-// event log. Used for events that do not drive phase transitions —
-// PRACK/UPDATE lifecycle (cluster 2) and REFER/NOTIFY/subscription
-// lifecycle (cluster 3). Phase transitions are appended automatically
-// by Transition() and do not need an extra LogEvent call.
+// LogEvent appends a non-phase observability event (PRACK, UPDATE, REFER,
+// NOTIFY and subscription lifecycle) to the dialog's event log. Transition
+// appends phase changes itself.
 func (s *State) LogEvent(event Event) {
-	s.phaseMu.Lock()
-	s.appendEventLocked(event)
-	s.signalPhaseChange()
-	s.phaseMu.Unlock()
+	update(&s.phaseMu, func() {
+		s.appendEventLocked(event)
+		s.signalPhaseChange()
+	})
 }
 
 // appendEventLocked appends to eventHistory with drop-oldest at cap.
@@ -410,23 +361,21 @@ func (s *State) appendEventLocked(event Event) {
 	s.eventHistory = append(s.eventHistory, event)
 }
 
-// EventHistory returns a snapshot of the event log. Safe for concurrent
-// use; the returned slice is a copy.
+// EventHistory returns a copy of the event log.
 func (s *State) EventHistory() []Event {
-	s.phaseMu.RLock()
-	defer s.phaseMu.RUnlock()
-	out := make([]Event, len(s.eventHistory))
-	copy(out, s.eventHistory)
-	return out
+	return read(&s.phaseMu, func() []Event {
+		out := make([]Event, len(s.eventHistory))
+		copy(out, s.eventHistory)
+		return out
+	})
 }
 
-// --- Subscription management (cluster 3) ---
+// --- Subscription management ---
 
-// CreateSubscription registers a new Subscription on the dialog with
-// state SubscriptionAwaitingFirstNotify (NOT Pending — see cluster-3
-// plan v4 BLOCKER on NOTIFY-driven state transitions). Returns the
-// created Subscription. If a subscription with the same (event,
-// referCSeq) already exists, returns that one instead.
+// CreateSubscription registers a new Subscription on the dialog in
+// SubscriptionAwaitingFirstNotify, not Pending: the first NOTIFY sets the
+// RFC state (RFC 6665 §4.1.3). An existing subscription with the same
+// (event, referCSeq) is returned instead.
 func (s *State) CreateSubscription(event string, referCSeq uint32) *Subscription {
 	s.phaseMu.Lock()
 	defer s.phaseMu.Unlock()
@@ -499,7 +448,7 @@ func (s *State) SetSubscriptionState(event string, referCSeq uint32, next Subscr
 // SetSubscriptionLastNotifyStatus records the sipfrag status from the
 // most recent NOTIFY body on this subscription. Updated only from the
 // NOTIFY request body's status-line, never from the 2xx-to-NOTIFY
-// transport response (codex v3 HIGH).
+// transport response.
 func (s *State) SetSubscriptionLastNotifyStatus(event string, referCSeq uint32, status int) *Subscription {
 	s.phaseMu.Lock()
 	defer s.phaseMu.Unlock()
@@ -555,353 +504,236 @@ type IdentitySnapshot struct {
 	RemoteParty    FromIdentity
 }
 
-// Identity returns an atomic snapshot of the dialog's identity fields.
-// Use this when reading multiple identity fields together; the snapshot
-// guarantees the fields all reflect the same instant of State.
+// Identity returns an atomic snapshot of the dialog's identity fields, all
+// from the same instant.
 func (s *State) Identity() IdentitySnapshot {
-	s.identityMu.RLock()
-	defer s.identityMu.RUnlock()
-	var rs []string
-	if len(s.RouteSet) > 0 {
-		rs = append(rs, s.RouteSet...)
-	}
-	return IdentitySnapshot{
-		CallID:         s.CallID,
-		LocalTag:       s.LocalTag,
-		RemoteTag:      s.RemoteTag,
-		CSeq:           s.CSeq,
-		RouteSet:       rs,
-		RemoteURI:      s.RemoteURI,
-		Established:    s.Established,
-		LastInviteCSeq: s.LastInviteCSeq,
-		PeerName:       s.PeerName,
-		LocalFrom:      s.LocalFrom,
-		RemoteParty:    s.RemoteParty,
-	}
+	return read(&s.identityMu, func() IdentitySnapshot {
+		var rs []string
+		if len(s.routeSet) > 0 {
+			rs = append(rs, s.routeSet...)
+		}
+		return IdentitySnapshot{
+			CallID:         s.callID,
+			LocalTag:       s.localTag,
+			RemoteTag:      s.remoteTag,
+			CSeq:           s.cseq,
+			RouteSet:       rs,
+			RemoteURI:      s.remoteURI,
+			Established:    s.established,
+			LastInviteCSeq: s.lastInviteCSeq,
+			PeerName:       s.peerName,
+			LocalFrom:      s.localFrom,
+			RemoteParty:    s.remoteParty,
+		}
+	})
 }
 
-// CaptureFromResponse atomically updates the dialog's identity fields
-// from a 2xx response. Empty/zero values are skipped (existing CallID
-// or other prior values survive); Established is unconditionally set
-// to true since this is called only on a 2xx-to-INVITE.
+// CaptureFromResponse updates the dialog's identity from a 2xx to INVITE:
+// empty values are skipped, and the dialog is established.
 func (s *State) CaptureFromResponse(localTag, remoteTag, remoteURI string, routeSet []string) {
-	s.identityMu.Lock()
-	defer s.identityMu.Unlock()
-	if localTag != "" {
-		s.LocalTag = localTag
-	}
-	if remoteTag != "" {
-		s.RemoteTag = remoteTag
-	}
-	if remoteURI != "" {
-		s.RemoteURI = remoteURI
-	}
-	if len(routeSet) > 0 {
-		s.RouteSet = routeSet
-	}
-	s.Established = true
+	update(&s.identityMu, func() {
+		if localTag != "" {
+			s.localTag = localTag
+		}
+		if remoteTag != "" {
+			s.remoteTag = remoteTag
+		}
+		if remoteURI != "" {
+			s.remoteURI = remoteURI
+		}
+		if len(routeSet) > 0 {
+			s.routeSet = routeSet
+		}
+		s.established = true
+	})
 }
 
-// CaptureFromRequest atomically updates the dialog's request-derived
-// identity fields on the UAS side at inbound INVITE receipt. Mirrors
-// CaptureFromResponse but does NOT set Established — that flips only
-// on successful 2xx send (see SetEstablished). Empty/nil values are
-// skipped so a later capture cannot regress a prior write.
+// CaptureFromRequest updates the request-derived identity on the UAS side
+// at INVITE receipt. Empty values are skipped so a later capture cannot
+// regress an earlier one; the dialog is established only on the 2xx send
+// (SetEstablished).
 func (s *State) CaptureFromRequest(callID, remoteTag, remoteURI string, routeSet []string) {
-	s.identityMu.Lock()
-	defer s.identityMu.Unlock()
-	if callID != "" {
-		s.CallID = callID
-	}
-	if remoteTag != "" {
-		s.RemoteTag = remoteTag
-	}
-	if remoteURI != "" {
-		s.RemoteURI = remoteURI
-	}
-	if len(routeSet) > 0 {
-		s.RouteSet = routeSet
-	}
+	update(&s.identityMu, func() {
+		if callID != "" {
+			s.callID = callID
+		}
+		if remoteTag != "" {
+			s.remoteTag = remoteTag
+		}
+		if remoteURI != "" {
+			s.remoteURI = remoteURI
+		}
+		if len(routeSet) > 0 {
+			s.routeSet = routeSet
+		}
+	})
 }
 
-// SetEstablished atomically sets the dialog's Established flag.
+// SetEstablished sets the dialog's Established flag.
 func (s *State) SetEstablished(established bool) {
-	s.identityMu.Lock()
-	s.Established = established
-	s.identityMu.Unlock()
+	update(&s.identityMu, func() { s.established = established })
 }
 
-// SetEarlyDialog atomically sets the earlyDialog marker. Cluster 2 F1.
-func (s *State) SetEarlyDialog(early bool) {
-	s.identityMu.Lock()
-	s.earlyDialog = early
-	s.identityMu.Unlock()
-}
+// SetEarlyDialog marks early-dialog identifiers captured from a tagged
+// provisional (RFC 3261 §12.2); IsEarlyDialog reads the marker.
+func (s *State) SetEarlyDialog(early bool) { update(&s.identityMu, func() { s.earlyDialog = early }) }
 
-// IsEarlyDialog reports whether early-dialog identifiers have been
-// captured from a tagged provisional. Cluster 2 F1.
+// IsEarlyDialog reports whether early-dialog identifiers have been captured.
 func (s *State) IsEarlyDialog() bool {
-	s.identityMu.RLock()
-	defer s.identityMu.RUnlock()
-	return s.earlyDialog
+	return read(&s.identityMu, func() bool { return s.earlyDialog })
 }
 
-// SetFirstProvisional atomically marks that the first 1xx has been
-// observed/sent on this dialog. Cluster 2 F2 — gates RFC 3311 §5.1
-// UPDATE legality.
+// SetFirstProvisional marks the first 1xx seen or sent on this dialog, which
+// gates UPDATE (RFC 3311 §5.1); HasFirstProvisional reads the marker.
 func (s *State) SetFirstProvisional(seen bool) {
-	s.phaseMu.Lock()
-	s.firstProvisional = seen
-	s.signalPhaseChange()
-	s.phaseMu.Unlock()
+	update(&s.phaseMu, func() {
+		s.firstProvisional = seen
+		s.signalPhaseChange()
+	})
 }
 
-// HasFirstProvisional reports whether a first 1xx has been
-// observed/sent. Cluster 2 F2.
+// HasFirstProvisional reports whether a first 1xx has been seen or sent.
 func (s *State) HasFirstProvisional() bool {
-	s.phaseMu.RLock()
-	defer s.phaseMu.RUnlock()
-	return s.firstProvisional
+	return read(&s.phaseMu, func() bool { return s.firstProvisional })
 }
 
-// OfferState returns the dialog's current SDP offer state per
-// RFC 3264. Cluster 2 F3.
+// OfferState returns the dialog's outstanding SDP offer (RFC 3264).
 func (s *State) OfferState() OfferState {
-	s.identityMu.RLock()
-	defer s.identityMu.RUnlock()
-	return s.offer
+	return read(&s.identityMu, func() OfferState { return s.oa.state })
 }
 
-// SetOfferState atomically updates the SDP offer state. Cluster 2 F3.
-// Called by sendRequest / sendResponse / matchMsg as offer/answer
-// cycles open and close (typically: outbound Offer → OfferLocal,
-// inbound Offer → OfferRemote, either Answer → OfferNone).
-func (s *State) SetOfferState(next OfferState) {
-	s.identityMu.Lock()
-	s.offer = next
-	s.identityMu.Unlock()
-}
+// SetOfferState records the offer state as offer/answer cycles open and
+// close: an outbound offer gives OfferLocal, an inbound one OfferRemote, an
+// answer either way OfferNone.
+func (s *State) SetOfferState(next OfferState) { update(&s.identityMu, func() { s.oa.state = next }) }
 
-// SnapshotOfferForTransaction records the current OfferState as the
-// pre-transaction snapshot for the request identified by (cseq,
-// method). Pair with RollbackOfferIfPending on 4xx-6xx final to undo
-// the offer/answer roll-forward when the transaction failed (codex v2
-// BLOCKER 3 — RFC 3264 §5.6 "On-hold by 488" semantics).
-//
-// Idempotent overwrite: if a snapshot already exists for a different
-// cseq, the previous snapshot is discarded — that earlier transaction
-// has already completed (offer/answer cycles never overlap per RFC
-// 3264 §6) so its snapshot is no longer load-bearing.
+// SnapshotOfferForTransaction records the offer state as the pre-transaction
+// snapshot of the request (cseq, method), just before SetOfferState rolls it
+// forward, so RollbackOfferIfPending can restore it when the transaction
+// fails (RFC 3264 §5.6).
 func (s *State) SnapshotOfferForTransaction(cseq uint32, method string) {
-	s.identityMu.Lock()
-	s.offerSnapshot = s.offer
-	s.offerSnapshotValid = true
-	s.pendingOfferCSeq = cseq
-	s.pendingOfferMethod = method
-	s.identityMu.Unlock()
+	update(&s.identityMu, func() { s.oa.snapshotFor(cseq, method) })
 }
 
-// RollbackOfferIfPending restores OfferState to the snapshot value
-// when (cseq, method) matches the pending offer transaction. Returns
-// true when rollback fired (i.e., transaction matched + snapshot
-// applied). Callers invoke this on receipt of 4xx-6xx final.
-//
-// On success the snapshot is cleared. Subsequent successful 2xx for a
-// later transaction will produce its own snapshot.
+// RollbackOfferIfPending restores the snapshot when (cseq, method) is the
+// pending transaction, on its 4xx-6xx final, and reports whether it did.
+// The snapshot is then spent.
 func (s *State) RollbackOfferIfPending(cseq uint32, method string) bool {
-	s.identityMu.Lock()
-	defer s.identityMu.Unlock()
-	if !s.offerSnapshotValid {
-		return false
-	}
-	if s.pendingOfferCSeq != cseq || s.pendingOfferMethod != method {
-		return false
-	}
-	s.offer = s.offerSnapshot
-	s.offerSnapshotValid = false
-	s.pendingOfferCSeq = 0
-	s.pendingOfferMethod = ""
-	return true
+	return modify(&s.identityMu, func() bool { return s.oa.settle(cseq, method, true) })
 }
 
-// ClearOfferSnapshot discards the pending offer snapshot ONLY when
-// (cseq, method) match. Called on successful 2xx receipt — the
-// offer/answer cycle has closed normally and the snapshot is no
-// longer needed. Codex v3 HIGH 2: keyed-clear so a 2xx for an
-// unrelated transaction cannot erase the rollback snapshot held by a
-// concurrently-in-flight UPDATE/PRACK/re-INVITE.
-//
-// Returns true when the snapshot was cleared (i.e. tx matched);
-// false when there was no snapshot or it belongs to a different tx.
+// ClearOfferSnapshot discards the snapshot when (cseq, method) is the
+// pending transaction, on its 2xx: the cycle closed. Keyed so a 2xx for an
+// unrelated transaction cannot erase the snapshot of an in-flight one.
 func (s *State) ClearOfferSnapshot(cseq uint32, method string) bool {
-	s.identityMu.Lock()
-	defer s.identityMu.Unlock()
-	if !s.offerSnapshotValid {
-		return false
-	}
-	if s.pendingOfferCSeq != cseq || s.pendingOfferMethod != method {
-		return false
-	}
-	s.offerSnapshotValid = false
-	s.pendingOfferCSeq = 0
-	s.pendingOfferMethod = ""
-	return true
+	return modify(&s.identityMu, func() bool { return s.oa.settle(cseq, method, false) })
 }
 
-// SetInviteOACompleted marks (or clears) the "early O/A completed for
-// the current INVITE transaction" flag. Codex v3 BLOCKER: prevents
-// the final 200 OK to the original INVITE from auto-attaching SDP
-// after an early reliable-18x answer / PRACK answer / UPDATE answer
-// has already closed the cycle (RFC 3261 §13.2.1). Reset
-// at the START of each new INVITE transaction.
+// SetInviteOACompleted marks (or clears) that the current INVITE
+// transaction's offer was answered in early dialog, so the final 2xx carries
+// no new offer (RFC 3261 §13.2.1). Reset at the start of each INVITE.
 func (s *State) SetInviteOACompleted(v bool) {
-	s.identityMu.Lock()
-	s.inviteOACompleted = v
-	s.identityMu.Unlock()
+	update(&s.identityMu, func() { s.oa.inviteOACompleted = v })
 }
 
-// InviteOACompleted reports whether the current INVITE transaction's
-// offer has ALREADY been answered in early dialog. Read by SDPRoleFor
-// at the call site (auto-attach decision for INVITE 2xx / Reliable
-// 18x with OfferNone).
+// InviteOACompleted reports whether the current INVITE transaction's offer
+// was answered in early dialog.
 func (s *State) InviteOACompleted() bool {
-	s.identityMu.RLock()
-	defer s.identityMu.RUnlock()
-	return s.inviteOACompleted
+	return read(&s.identityMu, func() bool { return s.oa.inviteOACompleted })
 }
 
-// SetDelayedOfferOut records that this dialog's outbound INVITE
-// deliberately carried no session description (`@sdp.mode delayed`), so
-// the peer's offer arrives in a response and the answer rides the ACK.
-// Reset at the START of each INVITE transaction.
-//
-// The outbound-ACK answer gates on this latch rather than on OfferState
-// alone: OfferState reaches OfferRemote without any delayed offer when an
-// INVITE carries a body whose SDP part count is not exactly one
-// (sipmime.SDPFromBody yields nothing there), and those calls must keep
-// the bodyless ACK they send today.
+// SetDelayedOfferOut records that the outbound INVITE deliberately carried
+// no description (`@sdp.mode delayed`), so the peer's offer arrives in a
+// response and the answer rides the ACK. Reset at the start of each INVITE.
+// The ACK answer gates on this rather than on OfferState alone: OfferState
+// reaches OfferRemote without a delayed offer when an INVITE body holds
+// other than exactly one SDP part, and those calls keep a bodyless ACK.
 func (s *State) SetDelayedOfferOut(v bool) {
-	s.identityMu.Lock()
-	s.delayedOfferOut = v
-	s.identityMu.Unlock()
+	update(&s.identityMu, func() { s.oa.delayedOfferOut = v })
 }
 
-// DelayedOfferOut reports whether this dialog sent a delayed-offer
-// INVITE in the current INVITE transaction.
+// DelayedOfferOut reports whether the current INVITE withheld its offer.
 func (s *State) DelayedOfferOut() bool {
-	s.identityMu.RLock()
-	defer s.identityMu.RUnlock()
-	return s.delayedOfferOut
+	return read(&s.identityMu, func() bool { return s.oa.delayedOfferOut })
 }
 
-// SetOfferIn2xx records that the 2xx to INVITE cseq carried an offer, so
-// its ACK owes the answer. TakeOfferIn2xx clears it.
-func (s *State) SetOfferIn2xx(cseq uint32) {
-	s.identityMu.Lock()
-	s.offerIn2xx = cseq
-	s.identityMu.Unlock()
-}
+// SetOfferIn2xx records that the 2xx to INVITE cseq carried an offer its ACK
+// owes the answer to; TakeOfferIn2xx clears it.
+func (s *State) SetOfferIn2xx(cseq uint32) { update(&s.identityMu, func() { s.oa.offerIn2xx = cseq }) }
 
 // OfferIn2xx reports whether the open offer is the one the 2xx to INVITE
 // cseq carried, without clearing the record.
 func (s *State) OfferIn2xx(cseq uint32) bool {
-	s.identityMu.RLock()
-	defer s.identityMu.RUnlock()
-	return cseq != 0 && s.offerIn2xx == cseq
+	return read(&s.identityMu, func() bool { return cseq != 0 && s.oa.offerIn2xx == cseq })
 }
 
-// TakeOfferIn2xx reports whether the open offer is the one the 2xx to
-// INVITE cseq carried, and clears the record: the ACK for cseq settles it.
+// TakeOfferIn2xx reports whether the open offer is the one the 2xx to INVITE
+// cseq carried, and clears the record: the ACK for cseq settles it.
 func (s *State) TakeOfferIn2xx(cseq uint32) bool {
-	s.identityMu.Lock()
-	defer s.identityMu.Unlock()
-	if cseq == 0 || s.offerIn2xx != cseq {
-		return false
-	}
-	s.offerIn2xx = 0
-	return true
+	return modify(&s.identityMu, func() bool { return s.oa.takeOfferIn2xx(cseq) })
 }
 
-// NextOutboundRSeq returns the next RSeq value for an outbound
-// reliable 1xx on this dialog per RFC 3262 §7.1. On first call the
-// counter is seeded from a fresh 31-bit random number passed via
-// seed; subsequent calls increment by 1. Atomic; safe for concurrent
-// reliable 1xx generation on the same dialog (rare but legal —
-// 180/183/199).
+// NextOutboundRSeq returns the next RSeq for an outbound reliable 1xx (RFC
+// 3262 §7.1): seed() on the first call, then one more each time.
 func (s *State) NextOutboundRSeq(seed func() uint32) uint32 {
-	s.identityMu.Lock()
-	defer s.identityMu.Unlock()
-	if s.outboundRSeq == 0 {
-		s.outboundRSeq = seed()
-	} else {
-		s.outboundRSeq++
-	}
-	return s.outboundRSeq
+	return modify(&s.identityMu, func() uint32 {
+		if s.outboundRSeq == 0 {
+			s.outboundRSeq = seed()
+		} else {
+			s.outboundRSeq++
+		}
+		return s.outboundRSeq
+	})
 }
 
-// LastSentRSeq returns the most recent outbound RSeq (0 if none).
-// Used by inbound PRACK validation to check the RAck value.
+// LastSentRSeq returns the most recent outbound RSeq, 0 if none.
 func (s *State) LastSentRSeq() uint32 {
-	s.identityMu.RLock()
-	defer s.identityMu.RUnlock()
-	return s.outboundRSeq
+	return read(&s.identityMu, func() uint32 { return s.outboundRSeq })
 }
 
-// RecordSentReliableProvisional captures the RSeq + the CSeq and method
-// of the request the reliable 1xx is responding to. The UAS stores
-// this triplet on every reliable 1xx send so an inbound PRACK can be
-// validated against the FULL triplet per RFC 3262 §7.2 (codex v2 HIGH
-// 4): RAck rseq MUST match the outstanding RSeq, RAck cseq MUST match
-// the responded-to request's CSeq, RAck method MUST match the
-// responded-to request's method.
+// RecordSentReliableProvisional captures the RSeq and the CSeq and method of
+// the request a reliable 1xx answered, so an inbound PRACK is validated
+// against the full RAck triplet (RFC 3262 §7.2).
 func (s *State) RecordSentReliableProvisional(rseq, cseq uint32, method string) {
-	s.identityMu.Lock()
-	s.outboundRSeq = rseq
-	s.lastSentRSeqCSeq = cseq
-	s.lastSentRSeqMethod = method
-	s.identityMu.Unlock()
+	update(&s.identityMu, func() {
+		s.outboundRSeq, s.lastSentRSeqCSeq, s.lastSentRSeqMethod = rseq, cseq, method
+	})
 }
 
-// LastSentReliableProvisional returns the triplet recorded by the most
-// recent RecordSentReliableProvisional. Zero rseq → no reliable 1xx
-// has been sent yet on this dialog.
+// LastSentReliableProvisional returns the triplet of the most recent
+// reliable 1xx sent; a zero rseq means none.
 func (s *State) LastSentReliableProvisional() (rseq, cseq uint32, method string) {
 	s.identityMu.RLock()
 	defer s.identityMu.RUnlock()
 	return s.outboundRSeq, s.lastSentRSeqCSeq, s.lastSentRSeqMethod
 }
 
-// SetLastReceivedRSeq captures the RSeq, request CSeq, and request
-// method observed on an inbound reliable 1xx (UAC side). Used by the
-// PRACK builder per RFC 3262 §7.2 (RAck: <rseq> <cseq> <method>).
+// SetLastReceivedRSeq captures the RSeq, request CSeq and method of an
+// inbound reliable 1xx, for the PRACK's RAck (RFC 3262 §7.2).
 func (s *State) SetLastReceivedRSeq(rseq, cseq uint32, method string) {
-	s.identityMu.Lock()
-	s.lastReceivedRSeq = rseq
-	s.lastReceivedRSeqCSeq = cseq
-	s.lastReceivedRSeqMethod = method
-	s.identityMu.Unlock()
+	update(&s.identityMu, func() {
+		s.lastReceivedRSeq, s.lastReceivedRSeqCSeq, s.lastReceivedRSeqMethod = rseq, cseq, method
+	})
 }
 
-// LastReceivedRSeq returns the captured RSeq, request CSeq, and
-// request method from the most recent inbound reliable 1xx. Zero
-// values indicate no reliable 1xx has been observed.
+// LastReceivedRSeq returns the triplet of the most recent inbound reliable
+// 1xx; zero values mean none.
 func (s *State) LastReceivedRSeq() (rseq, cseq uint32, method string) {
 	s.identityMu.RLock()
 	defer s.identityMu.RUnlock()
 	return s.lastReceivedRSeq, s.lastReceivedRSeqCSeq, s.lastReceivedRSeqMethod
 }
 
-// EnsureLocalTag returns the dialog's LocalTag, minting a fresh value
-// via gen() if it is currently empty. Atomic against concurrent calls.
-// Used by the UAS response builder so all responses to one INVITE
-// share a single To-tag (RFC 3261 §8.2.6.2).
+// EnsureLocalTag returns the dialog's local tag, minting one with gen when
+// it is empty, so every response to one INVITE shares a To-tag (RFC 3261
+// §8.2.6.2).
 func (s *State) EnsureLocalTag(gen func() string) string {
-	s.identityMu.Lock()
-	defer s.identityMu.Unlock()
-	if s.LocalTag == "" {
-		s.LocalTag = gen()
-	}
-	return s.LocalTag
+	return modify(&s.identityMu, func() string {
+		if s.localTag == "" {
+			s.localTag = gen()
+		}
+		return s.localTag
+	})
 }
 
 // Challenge is a 401 or 407 the peer sent for a request on this dialog,
@@ -914,12 +746,12 @@ type Challenge struct {
 // SetChallenge records the peer's latest challenge for method, replacing
 // any earlier one for the same method.
 func (s *State) SetChallenge(method string, proxy bool, value string) {
-	s.identityMu.Lock()
-	defer s.identityMu.Unlock()
-	if s.challenges == nil {
-		s.challenges = make(map[string]Challenge)
-	}
-	s.challenges[method] = Challenge{Proxy: proxy, Value: value}
+	update(&s.identityMu, func() {
+		if s.challenges == nil {
+			s.challenges = make(map[string]Challenge)
+		}
+		s.challenges[method] = Challenge{Proxy: proxy, Value: value}
+	})
 }
 
 // TakeChallenge returns and clears the pending challenge for method.
@@ -939,15 +771,13 @@ func (s *State) TakeChallenge(method string) (Challenge, bool) {
 // credentialed retry would build as an in-dialog request. Phase is handled
 // by EventChallenged; Call-ID, local tag and CSeq stay.
 func (s *State) ResetChallenged() {
-	s.identityMu.Lock()
-	s.earlyDialog = false
-	s.RemoteTag = ""
-	s.RemoteURI = ""
-	s.RouteSet = nil
-	s.identityMu.Unlock()
-	s.phaseMu.Lock()
-	s.firstProvisional = false
-	s.phaseMu.Unlock()
+	update(&s.identityMu, func() {
+		s.earlyDialog = false
+		s.remoteTag = ""
+		s.remoteURI = ""
+		s.routeSet = nil
+	})
+	update(&s.phaseMu, func() { s.firstProvisional = false })
 }
 
 // AnswerNonce records that credentials were computed for nonce and reports
@@ -955,85 +785,58 @@ func (s *State) ResetChallenged() {
 // per method: the same nonce on a REGISTER and an INVITE challenge is two
 // challenges.
 func (s *State) AnswerNonce(nonce string) bool {
-	s.identityMu.Lock()
-	defer s.identityMu.Unlock()
-	if s.answeredNonces == nil {
-		s.answeredNonces = make(map[string]bool)
-	}
-	if s.answeredNonces[nonce] {
-		return false
-	}
-	s.answeredNonces[nonce] = true
-	return true
+	return modify(&s.identityMu, func() bool {
+		if s.answeredNonces == nil {
+			s.answeredNonces = make(map[string]bool)
+		}
+		if s.answeredNonces[nonce] {
+			return false
+		}
+		s.answeredNonces[nonce] = true
+		return true
+	})
 }
 
-// SetLocalTag atomically overrides LocalTag (used by the fork emit path
-// to stamp the per-branch tag minted via ResolveOrCreateBranch).
-func (s *State) SetLocalTag(tag string) {
-	s.identityMu.Lock()
-	s.LocalTag = tag
-	s.identityMu.Unlock()
-}
+// SetLocalTag overrides the local tag (the fork emit path stamps the
+// per-branch tag).
+func (s *State) SetLocalTag(tag string) { update(&s.identityMu, func() { s.localTag = tag }) }
 
-// SetPeerName atomically records the dialog peer's participant name.
-// No-op if currently set (callers preserve the first observation,
-// matching the existing INVITE-time capture).
+// SetPeerName records the dialog peer's participant name; the first
+// observation stays.
 func (s *State) SetPeerName(name string) {
-	s.identityMu.Lock()
-	if s.PeerName == "" {
-		s.PeerName = name
-	}
-	s.identityMu.Unlock()
+	update(&s.identityMu, func() {
+		if s.peerName == "" {
+			s.peerName = name
+		}
+	})
 }
 
-// SetLocalFrom atomically records the From sent on the dialog-creating
-// request, replacing any earlier one (a redial on the same dialog name).
-func (s *State) SetLocalFrom(f FromIdentity) {
-	s.identityMu.Lock()
-	s.LocalFrom = f
-	s.identityMu.Unlock()
-}
+// SetLocalFrom records the From sent on the dialog-creating request,
+// replacing any earlier one (a redial on the same dialog name).
+func (s *State) SetLocalFrom(f FromIdentity) { update(&s.identityMu, func() { s.localFrom = f }) }
 
-// SetRemoteParty atomically records the dialog's remote URI.
-func (s *State) SetRemoteParty(f FromIdentity) {
-	s.identityMu.Lock()
-	s.RemoteParty = f
-	s.identityMu.Unlock()
-}
+// SetRemoteParty records the dialog's remote URI.
+func (s *State) SetRemoteParty(f FromIdentity) { update(&s.identityMu, func() { s.remoteParty = f }) }
 
-// NextCSeq returns the current CSeq value and atomically increments
-// the counter. Replaces the d.mu-guarded read-modify-write so the
-// CSeq field is consistently protected by identityMu.
+// NextCSeq returns the current CSeq and increments the counter.
 func (s *State) NextCSeq() uint32 {
-	s.identityMu.Lock()
-	defer s.identityMu.Unlock()
-	v := s.CSeq
-	s.CSeq++
-	return v
+	return modify(&s.identityMu, func() uint32 {
+		v := s.cseq
+		s.cseq++
+		return v
+	})
 }
 
-// SetLastInviteCSeq atomically stores the CSeq number of the most
-// recent INVITE so a later ACK can mirror it.
-func (s *State) SetLastInviteCSeq(v uint32) {
-	s.identityMu.Lock()
-	s.LastInviteCSeq = v
-	s.identityMu.Unlock()
-}
+// SetLastInviteCSeq stores the CSeq of the most recent INVITE so a later ACK
+// can mirror it.
+func (s *State) SetLastInviteCSeq(v uint32) { update(&s.identityMu, func() { s.lastInviteCSeq = v }) }
 
-// SetCallID atomically sets the dialog's Call-ID. Used by the runner
-// when binding a Call-ID overlay; existing CallID is overwritten.
-func (s *State) SetCallID(callID string) {
-	s.identityMu.Lock()
-	s.CallID = callID
-	s.identityMu.Unlock()
-}
+// setCallID sets the dialog's Call-ID, overwriting an existing one. Test
+// seam for Manager.ByMessage.
+func (s *State) setCallID(callID string) { update(&s.identityMu, func() { s.callID = callID }) }
 
-// SetRemoteTag atomically sets the dialog's RemoteTag.
-func (s *State) SetRemoteTag(tag string) {
-	s.identityMu.Lock()
-	s.RemoteTag = tag
-	s.identityMu.Unlock()
-}
+// setRemoteTag sets the dialog's remote tag.
+func (s *State) setRemoteTag(tag string) { update(&s.identityMu, func() { s.remoteTag = tag }) }
 
 // NewState returns a State initialized for a fresh SIP dialog. Every new
 // dialog — whether the implicit "default" created at endpoint Start or one
@@ -1045,10 +848,10 @@ func (s *State) SetRemoteTag(tag string) {
 func NewState(name string) *State {
 	return &State{
 		Name:         name,
-		Phase:        PhaseInit,
-		PhaseHistory: []Phase{PhaseInit},
-		CallID:       uuid.New().String(),
-		CSeq:         1,
+		phase:        PhaseInit,
+		phaseHistory: []Phase{PhaseInit},
+		callID:       uuid.New().String(),
+		cseq:         1,
 		phaseChanged: make(chan struct{}),
 	}
 }
@@ -1065,7 +868,7 @@ func NewState(name string) *State {
 func (s *State) WaitForPhase(ctx context.Context, want Phase) error {
 	for {
 		s.phaseMu.RLock()
-		if s.Phase == want {
+		if s.phase == want {
 			s.phaseMu.RUnlock()
 			return nil
 		}
@@ -1224,7 +1027,7 @@ func (s *State) OwnsUpdate(dir Role, cseq uint32) bool {
 	}
 	s.phaseMu.RLock()
 	defer s.phaseMu.RUnlock()
-	return s.Phase == PhaseUpdating && s.updatingDirection == dir &&
+	return s.phase == PhaseUpdating && s.updatingDirection == dir &&
 		(s.updatingCSeq == 0 || s.updatingCSeq == cseq)
 }
 
@@ -1233,7 +1036,7 @@ func (s *State) OwnsUpdate(dir Role, cseq uint32) bool {
 func (s *State) UpdateOwner() (Role, uint32) {
 	s.phaseMu.RLock()
 	defer s.phaseMu.RUnlock()
-	if s.Phase != PhaseUpdating {
+	if s.phase != PhaseUpdating {
 		return RoleNone, 0
 	}
 	return s.updatingDirection, s.updatingCSeq
@@ -1245,20 +1048,20 @@ func (s *State) transition(event Event, cseq uint32) error {
 
 	// An earlier re-INVITE arriving after a later one opened the update
 	// takes ownership, under the same lock as the opening transition.
-	if cseq != 0 && s.Phase == PhaseUpdating && s.updatingCSeq != 0 && cseq < s.updatingCSeq &&
+	if cseq != 0 && s.phase == PhaseUpdating && s.updatingCSeq != 0 && cseq < s.updatingCSeq &&
 		((event == EventReInviteReceived && s.updatingDirection == RoleUAS) ||
 			(event == EventReInviteSent && s.updatingDirection == RoleUAC)) {
 		s.updatingCSeq = cseq
 		return nil
 	}
 
-	phaseMap, ok := transitions[s.Phase]
+	phaseMap, ok := transitions[s.phase]
 	if !ok {
-		return fmt.Errorf("dialog %q: invalid transition from %s on %s", s.Name, s.Phase, event)
+		return fmt.Errorf("dialog %q: invalid transition from %s on %s", s.Name, s.phase, event)
 	}
 	next, ok := phaseMap[event]
 	if !ok {
-		return fmt.Errorf("dialog %q: invalid transition from %s on %s", s.Name, s.Phase, event)
+		return fmt.Errorf("dialog %q: invalid transition from %s on %s", s.Name, s.phase, event)
 	}
 
 	// Record the event in the dialog event log alongside the phase
@@ -1266,12 +1069,10 @@ func (s *State) transition(event Event, cseq uint32) error {
 	// @assert.events.contains reads against.
 	s.appendEventLocked(event)
 
-	// Cluster 2 F2: first-1xx marker. Any provisional-received event
-	// flips firstProvisional. UAC-side events (TryingReceived,
-	// RingingReceived, EarlyMedia, and the coarse Provisional
-	// fallback) all qualify. UAS-side first 1xx is marked from
-	// sendResponse (no FSM event today); callers can also invoke
-	// SetFirstProvisional directly.
+	// Any provisional-received event marks the first 1xx
+	// (TryingReceived, RingingReceived, EarlyMedia, the coarse
+	// Provisional). The UAS side marks it on sending one
+	// (SetFirstProvisional).
 	switch event {
 	case EventTryingReceived, EventRingingReceived, EventEarlyMedia, EventProvisional:
 		s.firstProvisional = true
@@ -1282,21 +1083,21 @@ func (s *State) transition(event Event, cseq uint32) error {
 	// Updating" from "rejecting a crossing inbound while my own
 	// outbound is in flight" (RFC 3261 §14.2 glare).
 	if event == EventReInviteSent {
-		s.preUpdatePhase = s.Phase
+		s.preUpdatePhase = s.phase
 		s.updatingDirection = RoleUAC
 		s.updatingCSeq = cseq
 	}
 	if event == EventReInviteReceived {
-		s.preUpdatePhase = s.Phase
+		s.preUpdatePhase = s.phase
 		s.updatingDirection = RoleUAS
 		s.updatingCSeq = cseq
 	}
 
 	if event == EventReInviteRejected && s.preUpdatePhase != "" {
-		s.Phase = s.preUpdatePhase
-		s.PhaseHistory = append(s.PhaseHistory, s.preUpdatePhase)
+		s.phase = s.preUpdatePhase
+		s.phaseHistory = append(s.phaseHistory, s.preUpdatePhase)
 		s.preUpdatePhase = ""
-		// Clear on the early-return path too (codex v6 note).
+		// Cleared on the early-return path too.
 		s.updatingDirection = RoleNone
 		s.updatingCSeq = 0
 		s.signalPhaseChange()
@@ -1305,21 +1106,21 @@ func (s *State) transition(event Event, cseq uint32) error {
 
 	// Role is dialog-lifetime identity. Set on first transition
 	// out of Init; never overwritten thereafter.
-	if s.Phase == PhaseInit && s.Role == RoleNone {
+	if s.phase == PhaseInit && s.role == RoleNone {
 		switch event {
 		case EventInviteSent:
-			s.Role = RoleUAC
+			s.role = RoleUAC
 		case EventInviteReceived:
-			s.Role = RoleUAS
+			s.role = RoleUAS
 		}
 	}
 
-	s.Phase = next
-	s.PhaseHistory = append(s.PhaseHistory, next)
+	s.phase = next
+	s.phaseHistory = append(s.phaseHistory, next)
 
 	// Clear updatingDirection whenever we leave Updating (any path
 	// other than the rejected early-return above).
-	if s.Phase != PhaseUpdating {
+	if s.phase != PhaseUpdating {
 		s.updatingDirection = RoleNone
 		s.updatingCSeq = 0
 	}

@@ -165,7 +165,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 	}
 	if len(files) == 0 {
 		rep.AddError("no test files found")
-		return fmt.Errorf("no test files found")
+		return errors.New("no test files found")
 	}
 
 	hasFailure := false
@@ -231,406 +231,352 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 		rep.Totals.Selected++
 
 		// Before the benchmark branch, so both paths re-key as asked.
-		inheritSRTPRekey(td)
+		inheritDefaults(td)
 
 		if td.Benchmark != nil {
-			// Run setup (same as functional path).
-			var benchVars *variables.Variables
-			var benchSetupFn setup.Func
-			if td.Setup != nil && td.Setup.Run != "" {
-				fn, ok := cfg.registry.Get(td.Setup.Run)
-				if !ok {
-					_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
-					rep.AddSetupError(fmt.Errorf("setup function %q not registered", td.Setup.Run))
-					hasFailure = true
-					continue
-				}
-				benchSetupFn = fn
-				params := marshalParams(td.Setup.Params)
-				res, err := fn.Setup(ctx, params)
-				if err != nil {
-					_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
-					rep.AddSetupError(fmt.Errorf("setup %q failed: %w", td.Setup.Run, err))
-					hasFailure = true
-					continue
-				}
-				benchVars = res.Vars
-			}
-			if benchVars != nil {
-				resolveParticipants(td, benchVars)
-			}
-			if rejectResolved(ctx, cfg, &rep, path, td, benchSetupFn) {
+			if !runBenchmark(ctx, cfg, &rep, path, td) {
 				hasFailure = true
-				continue
-			}
-
-			// Build address map for target resolution.
-			benchAddrMap := make(map[string]string)
-			for _, p := range td.Participants {
-				if p.Bind != "" {
-					benchAddrMap[p.Name] = p.Bind
-				}
-				if p.Target != "" {
-					benchAddrMap[p.Name] = p.Target
-				}
-			}
-
-			// Build host overrides from setup vars.
-			var benchHostOverrides map[string]string
-			if benchVars != nil {
-				benchHostOverrides = make(map[string]string)
-				for k, v := range benchVars.All() {
-					if after, ok := strings.CutPrefix(k, "host_override:"); ok {
-						benchHostOverrides[after] = v
-					}
-				}
-			}
-
-			// Concurrent-dialog benchmark model: create ONE shared endpoint per
-			// controlled participant, started once on its fixed port. The client
-			// (the participant that sends the initial INVITE) is driven per call
-			// via a Session; every other controlled participant is an autonomous
-			// UAS responder — each inbound INVITE server-creates a Session on
-			// which the participant's side of the test is run. This is what lets
-			// many calls share one socket without rebinding the port per call.
-			clientName := firstInviteSender(td)
-			sharedEps := make(map[string]*endpoint.Diago)
-			startErr := false
-			for _, p := range td.Participants {
-				if p.Type == types.ParticipantTypeDUT {
-					continue
-				}
-				ep := endpoint.NewDiago(p.Name)
-				pCfg := p
-				if pCfg.Bind == "" {
-					pCfg.Bind = "0.0.0.0:0"
-				}
-				if err := ep.Start(ctx, pCfg); err != nil {
-					_, _ = fmt.Fprintf(cfg.output, "✗ %s: start %s: %v\n", td.Name, p.Name, err)
-					rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
-						path, td.Name, fmt.Sprintf("start %s: %v", p.Name, err)))
-					startErr = true
-					break
-				}
-				ep.SetTargetResolver(func(name string) string { return benchAddrMap[name] })
-				if len(benchHostOverrides) > 0 {
-					ep.SetHostOverrides(benchHostOverrides)
-				}
-				sharedEps[p.Name] = ep
-			}
-			if startErr {
-				for _, ep := range sharedEps {
-					_ = ep.Stop()
-				}
-				hasFailure = true
-				continue
-			}
-
-			// Server participants: autonomous responder running their side of
-			// the test on each server-created call.
-			for name, ep := range sharedEps {
-				if name == clientName {
-					continue
-				}
-				serverName, serverEp := name, ep
-				serverEp.OnNewCall(func(s *endpoint.Session) {
-					// Stop the server-created call when its side completes so it
-					// is deregistered and its RTP port is released — otherwise
-					// server calls accumulate for the endpoint's lifetime and a
-					// long run exhausts ports. The shared socket stays up.
-					defer func() { _ = s.Stop() }()
-					// {from}/{to} come from the INVITE this call was created by, not
-					// from the UAC that placed it: the benchmark tracks no UAC<->UAS
-					// correlation, and a DUT may rewrite the numbers in between. A URI
-					// with no user part is left unset, so it still warns rather than
-					// resolving to "" as if the value were known.
-					vars := variables.New()
-					from, to := s.InitialInviteUsers()
-					if from != "" {
-						vars.Set("from", from)
-					}
-					if to != "" {
-						vars.Set("to", to)
-					}
-					runner.New(td, map[string]endpoint.Endpoint{serverName: s}, vars).SkipForeignSteps().Run(ctx)
-				})
-			}
-
-			callFactory := func(from, to string, withMedia bool) (map[string]endpoint.Endpoint, error) {
-				clientEp := sharedEps[clientName]
-				if clientEp == nil {
-					return nil, fmt.Errorf("benchmark: no client endpoint %q", clientName)
-				}
-				return map[string]endpoint.Endpoint{clientName: clientEp.OpenCall("default", withMedia)}, nil
-			}
-
-			var gen runner.NumberGenerator
-			if td.From != nil || td.To != nil {
-				g, err := generate.NewGenerator(td.From, td.To)
-				if err != nil {
-					_, _ = fmt.Fprintf(cfg.output, "✗ %s: number generator: %v\n", td.Name, err)
-					rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
-						path, td.Name, fmt.Sprintf("number generator: %v", err)))
-					hasFailure = true
-					continue
-				}
-				gen = g
-			}
-
-			if len(td.Benchmark.Tiers) > 0 {
-				// Ramp mode: run each tier in sequence over the shared
-				// endpoints, stopping at the first that fails.
-				results := runner.RunRamp(ctx, td, callFactory, gen, td.Benchmark.Tiers, cfg.benchDuration)
-				_, _ = fmt.Fprint(cfg.output, report.RenderRamp(results, len(td.Benchmark.Tiers), ctx.Err() != nil))
-				// An incomplete ramp is a failure: it either hit a wall (a
-				// failing tier stops the loop) or was aborted. ctx.Err() also
-				// catches a cancel INSIDE the final tier, where the result count
-				// still equals the tier count but the last tier was cut short.
-				if len(results) != len(td.Benchmark.Tiers) || ctx.Err() != nil {
-					hasFailure = true
-				}
-				for _, r := range results {
-					if !r.Passed {
-						hasFailure = true
-					}
-					rep.Scenarios = append(rep.Scenarios, report.SummarizeBenchmark(path, r))
-				}
-				// A ramp that stopped early ran fewer tiers than it has, and
-				// every tier it DID run passed — so without this the report
-				// would show all-green for a run that hit a wall.
-				if len(results) != len(td.Benchmark.Tiers) {
-					rep.AddError("%s: ramp stopped after %d of %d tiers",
-						path, len(results), len(td.Benchmark.Tiers))
-				}
-			} else {
-				br := runner.NewBenchmarkRunner(td, callFactory, gen)
-				benchResult := br.Run(ctx)
-
-				md := report.RenderBenchmark(benchResult)
-				_, _ = fmt.Fprint(cfg.output, md)
-
-				rep.Scenarios = append(rep.Scenarios, report.SummarizeBenchmark(path, benchResult))
-				if !benchResult.Passed {
-					hasFailure = true
-				}
-			}
-
-			// Tear down the shared endpoints (closes the sockets).
-			for _, ep := range sharedEps {
-				_ = ep.Stop()
-			}
-
-			// Run teardown.
-			if benchSetupFn != nil {
-				if err := callTeardown(ctx, benchSetupFn, td, cfg.registry); err != nil {
-					_, _ = fmt.Fprintf(cfg.output, "  teardown error: %v\n", err)
-				}
 			}
 			continue
 		}
-
-		// Run setup if configured.
-		var setupFn setup.Func
-		var setupResult *setup.SetupResult
-		if td.Setup != nil && td.Setup.Run != "" {
-			fn, ok := cfg.registry.Get(td.Setup.Run)
-			if !ok {
-				_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
-				rep.AddSetupError(fmt.Errorf("setup function %q not registered", td.Setup.Run))
-				hasFailure = true
-				continue
-			}
-			setupFn = fn
-
-			params := marshalParams(td.Setup.Params)
-			setupResult, err = fn.Setup(ctx, params)
-			if err != nil {
-				_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
-				rep.AddSetupError(fmt.Errorf("setup %q failed: %w", td.Setup.Run, err))
-				hasFailure = true
-				continue
-			}
+		passed, asyncErr := runFunctional(ctx, cfg, &rep, path, td)
+		if asyncErr != nil {
+			asyncSetupErr = asyncErr
 		}
-
-		// Resolve variables into participant configs. setupResult is nil
-		// when the scenario has no @setup.run — guard before dereferencing.
-		if setupResult != nil && setupResult.Vars != nil {
-			resolveParticipants(td, setupResult.Vars)
-		}
-		if rejectResolved(ctx, cfg, &rep, path, td, setupFn) {
-			hasFailure = true
-			continue
-		}
-
-		// Inherit MediaDefaults.SendCN onto controlled participants
-		// that haven't opted in/out individually (cluster 5 #5).
-		// SendCN=false is the zero value, so "scenario-wide on,
-		// per-participant unset" behaves correctly.
-		if td.MediaDefaults != nil && td.MediaDefaults.SendCN {
-			for i := range td.Participants {
-				if td.Participants[i].IsControlled() {
-					td.Participants[i].SendCN = true
-				}
-			}
-		}
-
-		// Create diago endpoints for controlled participants.
-		endpoints := make(map[string]endpoint.Endpoint)
-		for _, p := range td.Participants {
-			if p.IsControlled() {
-				ep := endpoint.NewDiago(p.Name)
-				// Before Start: a message can arrive as soon as it listens.
-				ep.LogHeaders(len(td.Every) > 0)
-				ep.TrackRTP(td.AssertsMedia("rtp_continuous") || td.AssertsMedia("ssrc_constant"))
-				ep.AnswerRefreshes(td.SessionRefresh == "answer")
-				endpoints[p.Name] = ep
-			}
-		}
-
-		// Open per-endpoint capture writers BEFORE Start (so the first
-		// outbound packet is recorded). On any open error we degrade to
-		// "no capture for this scenario" rather than failing the test —
-		// pcap export is a debug accelerator, not a correctness gate.
-		captureWriters := openCaptureWriters(td, endpoints, cfg.output)
-		// captureClosed guards against double-close in the explicit
-		// teardown path below; the deferred close is the safety net
-		// for panics or early-return paths.
-		captureClosed := false
-		closeCaptureWriters := func() {
-			if captureClosed {
-				return
-			}
-			captureClosed = true
-			for _, w := range captureWriters {
-				_ = w.Close()
-			}
-		}
-		defer closeCaptureWriters()
-
-		// Build address map from participant configs.
-		addrMap := make(map[string]string)
-		for _, p := range td.Participants {
-			if p.Bind != "" {
-				addrMap[p.Name] = p.Bind
-			}
-			if p.Target != "" {
-				addrMap[p.Name] = p.Target
-			}
-		}
-
-		// Start endpoints and set up target resolution.
-		startFailed := false
-		for _, p := range td.Participants {
-			ep, ok := endpoints[p.Name]
-			if !ok {
-				continue
-			}
-			if err := ep.Start(ctx, p); err != nil {
-				_, _ = fmt.Fprintf(cfg.output, "✗ %s: failed to start %s: %s\n", path, p.Name, err)
-				// Only the first: this loop keeps going after a failure, so a
-				// scenario whose two endpoints both fail to bind would otherwise
-				// appear twice and inflate the run's scenario count.
-				if !startFailed {
-					rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
-						path, td.Name, fmt.Sprintf("failed to start %s: %s", p.Name, err)))
-				}
-				hasFailure = true
-				startFailed = true
-				continue
-			}
-			if dep, ok := ep.(*endpoint.Diago); ok {
-				dep.SetTargetResolver(func(name string) string {
-					return addrMap[name]
-				})
-				if setupResult != nil && setupResult.Vars != nil {
-					overrides := make(map[string]string)
-					for k, v := range setupResult.Vars.All() {
-						if after, ok := strings.CutPrefix(k, "host_override:"); ok {
-							overrides[after] = v
-						}
-					}
-					if len(overrides) > 0 {
-						dep.SetHostOverrides(overrides)
-					}
-				}
-			}
-		}
-		stopEndpoints := func() {
-			for _, ep := range endpoints {
-				_ = ep.Stop()
-			}
-		}
-
-		if startFailed {
-			stopEndpoints()
-			closeCaptureWriters()
-			if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
-				_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
-			}
-			continue
-		}
-
-		// Run the test.
-		var setupVars *variables.Variables
-		if setupResult != nil {
-			setupVars = setupResult.Vars
-		}
-		r := runner.New(td, endpoints, setupVars)
-		result := r.Run(ctx)
-
-		runner.Console(cfg.output, result)
-
-		if result.Error != nil {
-			_, _ = fmt.Fprintf(cfg.output, "  ERROR: %s\n", result.Error)
-		}
-
-		fr := convertResult(result, td)
-		md := report.RenderFunctional(fr)
-		_, _ = fmt.Fprint(cfg.output, md)
-
-		if err := os.MkdirAll("results", 0755); err == nil {
-			_ = os.WriteFile(filepath.Join("results", td.Name+".md"), []byte(md), 0644)
-		}
-
-		// scenarioAsyncErr is scoped to this iteration. asyncSetupErr outlives the
-		// loop and is only assigned when a scenario actually has an async job, so
-		// reading it here would attribute one scenario's async failure to every
-		// later scenario that has no async job of its own.
-		var scenarioAsyncErr error
-		if setupResult != nil && setupResult.AsyncJobResult != nil {
-			scenarioAsyncErr = <-setupResult.AsyncJobResult
-			asyncSetupErr = scenarioAsyncErr
-		}
-
-		// Built after the async wait so a scenario failed by its async setup job
-		// is reported as failed, not as a pass with an unrelated run-level error.
-		sr := report.SummarizeFunctional(path, fr)
-		if scenarioAsyncErr != nil {
-			sr.Passed = false
-			if sr.Reason == "" {
-				sr.Reason = report.OneLine(fmt.Sprintf("async setup job failed: %s", scenarioAsyncErr))
-			}
-			rep.AddSetupError(scenarioAsyncErr)
-		}
-		rep.Scenarios = append(rep.Scenarios, sr)
-
-		if !result.Passed || asyncSetupErr != nil {
-			hasFailure = true
-		}
-
-		stopEndpoints()
-		closeCaptureWriters()
-		if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
-			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
-			rep.AddError("%s: teardown: %s", path, err)
+		if !passed || asyncSetupErr != nil {
 			hasFailure = true
 		}
 	}
 
 	if hasFailure {
-		return errors.Join(fmt.Errorf("one or more tests failed"), asyncSetupErr)
+		return errors.Join(errors.New("one or more tests failed"), asyncSetupErr)
 	}
 	return nil
+}
+
+// runSetup runs the scenario's @setup.run hook, resolves its variables into
+// the participants and re-validates them. On a failure it reports it, tears
+// down what setup provisioned and returns ok false.
+func runSetup(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition) (fn setup.Func, res *setup.SetupResult, ok bool) {
+	if td.Setup != nil && td.Setup.Run != "" {
+		f, ok := cfg.registry.Get(td.Setup.Run)
+		if !ok {
+			_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
+			rep.AddSetupError(fmt.Errorf("setup function %q not registered", td.Setup.Run))
+			return nil, nil, false
+		}
+		fn = f
+		var err error
+		res, err = fn.Setup(ctx, marshalParams(td.Setup.Params))
+		if err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
+			rep.AddSetupError(fmt.Errorf("setup %q failed: %w", td.Setup.Run, err))
+			return nil, nil, false
+		}
+	}
+	// Resolve variables into participant configs; res is nil without a
+	// @setup.run.
+	if res != nil && res.Vars != nil {
+		resolveParticipants(td, res.Vars)
+	}
+	if rejectResolved(ctx, cfg, rep, path, td, fn) {
+		return nil, nil, false
+	}
+	return fn, res, true
+}
+
+// runBenchmark runs a benchmark scenario on shared endpoints: one per
+// controlled participant, started once on its fixed port. The participant
+// that sends the initial INVITE is driven per call via a Session; every
+// other controlled participant is an autonomous UAS responder, running its
+// side of the test on each server-created Session. This is what lets many
+// calls share one socket without rebinding the port per call. It returns
+// whether the benchmark passed.
+func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition) bool {
+	setupFn, setupResult, ok := runSetup(ctx, cfg, rep, path, td)
+	if !ok {
+		return false
+	}
+	var vars *variables.Variables
+	if setupResult != nil {
+		vars = setupResult.Vars
+	}
+	addrMap := addressMap(td)
+	overrides := hostOverrides(vars)
+
+	clientName := firstInviteSender(td)
+	sharedEps := make(map[string]*endpoint.Diago)
+	stopShared := func() {
+		for _, ep := range sharedEps {
+			_ = ep.Stop()
+		}
+	}
+	for _, p := range td.Participants {
+		if p.Type == types.ParticipantTypeDUT {
+			continue
+		}
+		ep := endpoint.NewDiago(p.Name)
+		// Before Start: a message can arrive as soon as it listens.
+		ep.SetTargetResolver(func(name string) string { return addrMap[name] })
+		if len(overrides) > 0 {
+			ep.SetHostOverrides(overrides)
+		}
+		if p.Name != clientName {
+			// A server participant: an autonomous responder running its side
+			// of the test on each server-created call.
+			serverName := p.Name
+			ep.OnNewCall(func(s *endpoint.Session) {
+				// Stop the server-created call when its side completes so it
+				// is deregistered and its RTP port is released — otherwise
+				// server calls accumulate for the endpoint's lifetime and a
+				// long run exhausts ports. The shared socket stays up.
+				defer func() { _ = s.Stop() }()
+				// {from}/{to} come from the INVITE this call was created by, not
+				// from the UAC that placed it: the benchmark tracks no UAC<->UAS
+				// correlation, and a DUT may rewrite the numbers in between. A URI
+				// with no user part is left unset, so it still warns rather than
+				// resolving to "" as if the value were known.
+				vars := variables.New()
+				from, to := s.InitialInviteUsers()
+				if from != "" {
+					vars.Set("from", from)
+				}
+				if to != "" {
+					vars.Set("to", to)
+				}
+				runner.New(td, map[string]endpoint.Endpoint{serverName: s}, vars).SkipForeignSteps().Run(ctx)
+			})
+		}
+		pCfg := p
+		if pCfg.Bind == "" {
+			pCfg.Bind = "0.0.0.0:0"
+		}
+		if err := ep.Start(ctx, pCfg); err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "✗ %s: start %s: %v\n", td.Name, p.Name, err)
+			rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
+				path, td.Name, fmt.Sprintf("start %s: %v", p.Name, err)))
+			stopShared()
+			return false
+		}
+		sharedEps[p.Name] = ep
+	}
+
+	callFactory := func(from, to string, withMedia bool) (map[string]endpoint.Endpoint, error) {
+		clientEp := sharedEps[clientName]
+		if clientEp == nil {
+			return nil, fmt.Errorf("benchmark: no client endpoint %q", clientName)
+		}
+		return map[string]endpoint.Endpoint{clientName: clientEp.OpenCall("default", withMedia)}, nil
+	}
+
+	var gen runner.NumberGenerator
+	if td.From != nil || td.To != nil {
+		g, err := generate.NewGenerator(td.From, td.To)
+		if err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "✗ %s: number generator: %v\n", td.Name, err)
+			rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
+				path, td.Name, fmt.Sprintf("number generator: %v", err)))
+			return false
+		}
+		gen = g
+	}
+
+	passed := true
+	if len(td.Benchmark.Tiers) > 0 {
+		// Ramp mode: run each tier in sequence over the shared
+		// endpoints, stopping at the first that fails.
+		results := runner.RunRamp(ctx, td, callFactory, gen, td.Benchmark.Tiers, cfg.benchDuration)
+		_, _ = fmt.Fprint(cfg.output, report.RenderRamp(results, len(td.Benchmark.Tiers), ctx.Err() != nil))
+		// An incomplete ramp is a failure: it either hit a wall (a
+		// failing tier stops the loop) or was aborted. ctx.Err() also
+		// catches a cancel INSIDE the final tier, where the result count
+		// still equals the tier count but the last tier was cut short.
+		if len(results) != len(td.Benchmark.Tiers) || ctx.Err() != nil {
+			passed = false
+		}
+		for _, r := range results {
+			if !r.Passed {
+				passed = false
+			}
+			rep.Scenarios = append(rep.Scenarios, report.SummarizeBenchmark(path, r))
+		}
+		// A ramp that stopped early ran fewer tiers than it has, and
+		// every tier it DID run passed — so without this the report
+		// would show all-green for a run that hit a wall.
+		if len(results) != len(td.Benchmark.Tiers) {
+			rep.AddError("%s: ramp stopped after %d of %d tiers",
+				path, len(results), len(td.Benchmark.Tiers))
+		}
+	} else {
+		br := runner.NewBenchmarkRunner(td, callFactory, gen)
+		benchResult := br.Run(ctx)
+
+		md := report.RenderBenchmark(benchResult)
+		_, _ = fmt.Fprint(cfg.output, md)
+
+		rep.Scenarios = append(rep.Scenarios, report.SummarizeBenchmark(path, benchResult))
+		if !benchResult.Passed {
+			passed = false
+		}
+	}
+
+	// Tear down the shared endpoints (closes the sockets).
+	stopShared()
+
+	if setupFn != nil {
+		if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %v\n", err)
+		}
+	}
+	return passed
+}
+
+// runFunctional runs one functional scenario: setup, one endpoint per
+// controlled participant, the Runner, its reports, then teardown. It returns
+// whether the scenario passed and its async setup job's error, if any.
+func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition) (passed bool, asyncErr error) {
+	setupFn, setupResult, ok := runSetup(ctx, cfg, rep, path, td)
+	if !ok {
+		return false, nil
+	}
+	var setupVars *variables.Variables
+	if setupResult != nil {
+		setupVars = setupResult.Vars
+	}
+	addrMap := addressMap(td)
+	overrides := hostOverrides(setupVars)
+
+	// Create diago endpoints for controlled participants.
+	endpoints := make(map[string]endpoint.Endpoint)
+	for _, p := range td.Participants {
+		if p.IsControlled() {
+			ep := endpoint.NewDiago(p.Name)
+			// Before Start: a message can arrive as soon as it listens.
+			ep.LogHeaders(len(td.Every) > 0)
+			ep.TrackRTP(td.AssertsMedia("rtp_continuous") || td.AssertsMedia("ssrc_constant"))
+			ep.AnswerRefreshes(td.SessionRefresh == "answer")
+			ep.SetTargetResolver(func(name string) string { return addrMap[name] })
+			if len(overrides) > 0 {
+				ep.SetHostOverrides(overrides)
+			}
+			endpoints[p.Name] = ep
+		}
+	}
+
+	// Open per-endpoint capture writers BEFORE Start (so the first
+	// outbound packet is recorded). On any open error we degrade to
+	// "no capture for this scenario" rather than failing the test —
+	// pcap export is a debug accelerator, not a correctness gate.
+	captureWriters := openCaptureWriters(td, endpoints, cfg.output)
+	defer func() {
+		for _, w := range captureWriters {
+			_ = w.Close()
+		}
+	}()
+	stopEndpoints := func() {
+		for _, ep := range endpoints {
+			_ = ep.Stop()
+		}
+	}
+
+	startFailed := false
+	for _, p := range td.Participants {
+		ep, ok := endpoints[p.Name]
+		if !ok {
+			continue
+		}
+		if err := ep.Start(ctx, p); err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "✗ %s: failed to start %s: %s\n", path, p.Name, err)
+			// Only the first: this loop keeps going after a failure, so a
+			// scenario whose two endpoints both fail to bind would otherwise
+			// appear twice and inflate the run's scenario count.
+			if !startFailed {
+				rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
+					path, td.Name, fmt.Sprintf("failed to start %s: %s", p.Name, err)))
+			}
+			startFailed = true
+		}
+	}
+	if startFailed {
+		stopEndpoints()
+		if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
+		}
+		return false, nil
+	}
+
+	// Run the test.
+	r := runner.New(td, endpoints, setupVars)
+	result := r.Run(ctx)
+
+	report.Console(cfg.output, result)
+
+	if result.Error != nil {
+		_, _ = fmt.Fprintf(cfg.output, "  ERROR: %s\n", result.Error)
+	}
+
+	md := report.RenderFunctional(result)
+	_, _ = fmt.Fprint(cfg.output, md)
+
+	if err := os.MkdirAll("results", 0o755); err == nil {
+		_ = os.WriteFile(filepath.Join("results", td.Name+".md"), []byte(md), 0o644)
+	}
+
+	if setupResult != nil && setupResult.AsyncJobResult != nil {
+		asyncErr = <-setupResult.AsyncJobResult
+	}
+
+	// Built after the async wait so a scenario failed by its async setup job
+	// is reported as failed, not as a pass with an unrelated run-level error.
+	sr := report.SummarizeFunctional(path, result)
+	if asyncErr != nil {
+		sr.Passed = false
+		if sr.Reason == "" {
+			sr.Reason = report.OneLine(fmt.Sprintf("async setup job failed: %s", asyncErr))
+		}
+		rep.AddSetupError(asyncErr)
+	}
+	rep.Scenarios = append(rep.Scenarios, sr)
+	passed = result.Passed
+
+	stopEndpoints()
+	if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+		_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
+		rep.AddError("%s: teardown: %s", path, err)
+		passed = false
+	}
+	return passed, asyncErr
+}
+
+// addressMap is each participant's wire address for target resolution: its
+// target, else its bind.
+func addressMap(td *types.TestDefinition) map[string]string {
+	m := make(map[string]string)
+	for _, p := range td.Participants {
+		if p.Bind != "" {
+			m[p.Name] = p.Bind
+		}
+		if p.Target != "" {
+			m[p.Name] = p.Target
+		}
+	}
+	return m
+}
+
+// hostOverrides are the `host_override:<host>` setup variables: hostnames
+// that will not resolve locally (a DUT's Contact or Record-Route in local
+// dev) mapped to the address to use. Nil without variables.
+func hostOverrides(vars *variables.Variables) map[string]string {
+	if vars == nil {
+		return nil
+	}
+	overrides := make(map[string]string)
+	for k, v := range vars.All() {
+		if after, ok := strings.CutPrefix(k, "host_override:"); ok {
+			overrides[after] = v
+		}
+	}
+	return overrides
 }
 
 // openCaptureWriters creates a per-endpoint pcap writer under
@@ -671,96 +617,6 @@ func openCaptureWriters(td *types.TestDefinition, endpoints map[string]endpoint.
 		writers = append(writers, w)
 	}
 	return writers
-}
-
-// convertResult maps a runner.Result to a report.FunctionalResult for markdown rendering.
-func convertResult(r runner.Result, td *types.TestDefinition) report.FunctionalResult {
-	fr := report.FunctionalResult{
-		Name:     r.Name,
-		Passed:   r.Passed,
-		Duration: r.Duration,
-		Dialogs:  r.Dialogs,
-		Error:    r.Error,
-	}
-	for _, s := range r.Steps {
-		fr.Steps = append(fr.Steps, report.StepResult{
-			Index:    s.Index,
-			Dialog:   s.Dialog,
-			Label:    s.Expected,
-			Duration: s.Duration,
-			Passed:   s.Passed,
-			Error:    errorString(s.Error),
-		})
-	}
-	for _, a := range r.Assertions {
-		fr.Assertions = append(fr.Assertions, report.AssertionResult{
-			StepIndex: a.StepIndex,
-			Dialog:    a.Dialog,
-			Result:    a.Result,
-		})
-	}
-	for _, rf := range r.Refreshes {
-		fr.Refreshes = append(fr.Refreshes, report.Refresh{Participant: rf.Participant, Method: rf.Method, CSeq: rf.CSeq, At: rf.At})
-	}
-	for _, name := range r.Dialogs {
-		if trans, ok := r.DialogTransitions[name]; ok {
-			fr.DialogTransitions = append(fr.DialogTransitions, report.DialogTransition{
-				Name:        name,
-				Transitions: trans,
-			})
-		}
-	}
-	// Populate media results from media steps in the test definition.
-	for i, s := range r.Steps {
-		if i < len(td.Steps) && td.Steps[i].Type == types.StepTypeMedia {
-			mr := report.MediaResult{
-				Dialog:     s.Dialog,
-				Duration:   s.Duration,
-				AudioScore: s.AudioScore,
-			}
-			if td.Steps[i].Media != nil {
-				mr.Participants = td.Steps[i].From + " / " + td.Steps[i].To
-			}
-			// Populate SRTP, Codec, Bidirectional, SSRCStable from assertion results.
-			for _, a := range r.Assertions {
-				if a.StepIndex != td.Steps[i].Index || a.Result.Rule.Domain != types.AssertMedia {
-					continue
-				}
-				switch a.Result.Rule.Subject {
-				case "srtp":
-					if a.Result.Passed {
-						mr.SRTP = a.Result.Rule.Value
-					}
-				case "crypto":
-					if a.Result.Passed {
-						if mr.SRTP != "" {
-							mr.SRTP += " " + a.Result.Rule.Value
-						} else {
-							mr.SRTP = a.Result.Rule.Value
-						}
-					}
-				case "codec":
-					if a.Result.Passed {
-						mr.Codec = a.Result.Rule.Value
-					}
-				case "bidirectional":
-					mr.Bidirectional = a.Result.Passed
-				case "ssrc_stable":
-					mr.SSRCStable = a.Result.Passed
-				}
-			}
-			fr.Media = append(fr.Media, mr)
-		}
-	}
-	return fr
-}
-
-// errorString converts an error to a string, returning empty string for nil.
-func errorString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 // marshalParams converts SetupConfig.Params to json.RawMessage. If a "_raw"
@@ -929,29 +785,28 @@ func matchesTags(testTags, filter []string) bool {
 
 // ParseTags splits a comma-separated tag string into a slice of trimmed tags.
 func ParseTags(s string) []string {
-	if s == "" {
-		return nil
-	}
-	parts := strings.Split(s, ",")
-	var tags []string
-	for _, p := range parts {
-		t := strings.TrimSpace(p)
-		if t != "" {
-			tags = append(tags, t)
-		}
-	}
-	return tags
+	return parser.ParseTags(s)
 }
 
-// inheritSRTPRekey copies a test's @srtp.rekey onto its controlled
-// participants.
-func inheritSRTPRekey(td *types.TestDefinition) {
-	if td.MediaDefaults == nil || !td.MediaDefaults.SRTPRekey {
+// inheritDefaults copies the scenario-wide media defaults onto the
+// controlled participants: @srtp.rekey for every run, @media.send_cn for a
+// functional one only, as a benchmark endpoint's CN generator would read the
+// current call.
+func inheritDefaults(td *types.TestDefinition) {
+	md := td.MediaDefaults
+	if md == nil {
 		return
 	}
 	for i := range td.Participants {
-		if td.Participants[i].IsControlled() {
-			td.Participants[i].SRTPRekey = true
+		p := &td.Participants[i]
+		if !p.IsControlled() {
+			continue
+		}
+		if md.SRTPRekey {
+			p.SRTPRekey = true
+		}
+		if md.SendCN && td.Benchmark == nil {
+			p.SendCN = true
 		}
 	}
 }

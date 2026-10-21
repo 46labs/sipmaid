@@ -21,12 +21,7 @@ func EvaluateBodyPart(rule types.AssertRule, contentType string, body []byte) Re
 	}
 	isHeader := strings.HasPrefix(rule.Subject, headerSubjectPrefix)
 	if !sipmime.IsMultipart(contentType) {
-		return Result{
-			Rule:   rule,
-			Passed: false,
-			Actual: contentType,
-			Error:  fmt.Sprintf("body is not multipart (Content-Type %q)", contentType),
-		}
+		return fail(rule, contentType, fmt.Sprintf("body is not multipart (Content-Type %q)", contentType))
 	}
 
 	parts, parseErr := sipmime.Parse(contentType, body)
@@ -45,17 +40,14 @@ func EvaluateBodyPart(rule types.AssertRule, contentType string, body []byte) Re
 		switch rule.Operator {
 		case types.AssertPresent:
 			if len(matches) > 0 {
-				return Result{Rule: rule, Passed: true, Actual: strconv.Itoa(len(matches))}
+				return pass(rule, strconv.Itoa(len(matches)))
 			}
-			return Result{Rule: rule, Passed: false, Actual: "0", Error: partMissing(rule.Selector, parts, parseErr)}
+			return fail(rule, "0", partMissing(rule.Selector, parts, parseErr))
 		case types.AssertAbsent:
 			if len(matches) == 0 {
-				return Result{Rule: rule, Passed: true, Actual: "0"}
+				return pass(rule, "0")
 			}
-			return Result{
-				Rule: rule, Passed: false, Actual: strconv.Itoa(len(matches)),
-				Error: fmt.Sprintf("expected no %s part, found %d", rule.Selector, len(matches)),
-			}
+			return fail(rule, strconv.Itoa(len(matches)), fmt.Sprintf("expected no %s part, found %d", rule.Selector, len(matches)))
 		}
 	}
 
@@ -64,17 +56,14 @@ func EvaluateBodyPart(rule types.AssertRule, contentType string, body []byte) Re
 	// duplicate part visible to a scenario that never counted.
 	switch {
 	case len(matches) == 0:
-		return Result{Rule: rule, Passed: false, Error: partMissing(rule.Selector, parts, parseErr)}
+		return fail(rule, "", partMissing(rule.Selector, parts, parseErr))
 	case len(matches) > 1:
-		return Result{
-			Rule: rule, Passed: false, Actual: strconv.Itoa(len(matches)),
-			Error: fmt.Sprintf("%d parts match %s; assertion is ambiguous (use count to assert the duplicate)", len(matches), rule.Selector),
-		}
+		return fail(rule, strconv.Itoa(len(matches)), fmt.Sprintf("%d parts match %s; assertion is ambiguous (use count to assert the duplicate)", len(matches), rule.Selector))
 	}
 
 	part := matches[0]
 	if !isHeader {
-		return compareString(rule, string(part.Content), fmt.Sprintf("%s part content", rule.Selector))
+		return compareString(rule, string(part.Content), rule.Selector+" part content")
 	}
 
 	name := strings.TrimPrefix(rule.Subject, headerSubjectPrefix)
@@ -84,17 +73,17 @@ func EvaluateBodyPart(rule types.AssertRule, contentType string, body []byte) Re
 	switch rule.Operator {
 	case types.AssertPresent:
 		if ok {
-			return Result{Rule: rule, Passed: true, Actual: value}
+			return pass(rule, value)
 		}
-		return Result{Rule: rule, Passed: false, Error: label + " not present"}
+		return fail(rule, "", label+" not present")
 	case types.AssertAbsent:
 		if !ok {
-			return Result{Rule: rule, Passed: true}
+			return pass(rule, "")
 		}
-		return Result{Rule: rule, Passed: false, Actual: value, Error: label + " is present"}
+		return fail(rule, value, label+" is present")
 	}
 	if !ok {
-		return Result{Rule: rule, Passed: false, Error: label + " not present"}
+		return fail(rule, "", label+" not present")
 	}
 	return compareString(rule, value, label)
 }
@@ -118,31 +107,28 @@ func EvaluateSDPIn(rule types.AssertRule, contentType string, body []byte) Resul
 		if parseErr != nil {
 			msg += " (" + parseErr.Error() + ")"
 		}
-		return Result{Rule: rule, Passed: false, Error: msg}
+		return fail(rule, "", msg)
 	default:
-		return Result{
-			Rule: rule, Passed: false, Actual: strconv.Itoa(len(sdp)),
-			Error: fmt.Sprintf("multipart body carries %d application/sdp parts; SDP assertions need exactly one", len(sdp)),
-		}
+		return fail(rule, strconv.Itoa(len(sdp)), fmt.Sprintf("multipart body carries %d application/sdp parts; SDP assertions need exactly one", len(sdp)))
 	}
 }
 
 func countResult(rule types.AssertRule, got int, label string, parseErr error) Result {
 	if rule.Operator != types.AssertCount {
-		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for %s count", rule.Operator, label)}
+		return fail(rule, "", fmt.Sprintf("unsupported operator %q for %s count", rule.Operator, label))
 	}
 	want, err := strconv.Atoi(rule.Value)
 	if err != nil {
-		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("count needs an integer, got %q", rule.Value)}
+		return fail(rule, "", fmt.Sprintf("count needs an integer, got %q", rule.Value))
 	}
 	if got == want {
-		return Result{Rule: rule, Passed: true, Actual: strconv.Itoa(got)}
+		return pass(rule, strconv.Itoa(got))
 	}
 	msg := fmt.Sprintf("expected %d %s part(s), got %d", want, label, got)
 	if parseErr != nil {
 		msg += " (" + parseErr.Error() + ")"
 	}
-	return Result{Rule: rule, Passed: false, Actual: strconv.Itoa(got), Error: msg}
+	return fail(rule, strconv.Itoa(got), msg)
 }
 
 // partMissing names the parts that are present, so a failure says what
@@ -163,24 +149,24 @@ func compareString(rule types.AssertRule, actual, label string) Result {
 	switch rule.Operator {
 	case types.AssertEquals:
 		if actual == rule.Value {
-			return Result{Rule: rule, Passed: true, Actual: actual}
+			return pass(rule, actual)
 		}
-		return Result{Rule: rule, Passed: false, Actual: actual, Error: fmt.Sprintf("expected %s %q, got %q", label, rule.Value, actual)}
+		return fail(rule, actual, fmt.Sprintf("expected %s %q, got %q", label, rule.Value, actual))
 	case types.AssertContains:
 		if strings.Contains(actual, rule.Value) {
-			return Result{Rule: rule, Passed: true, Actual: actual}
+			return pass(rule, actual)
 		}
-		return Result{Rule: rule, Passed: false, Actual: actual, Error: fmt.Sprintf("%s does not contain %q", label, rule.Value)}
+		return fail(rule, actual, fmt.Sprintf("%s does not contain %q", label, rule.Value))
 	case types.AssertMatches:
 		matched, err := filepath.Match(rule.Value, actual)
 		if err != nil {
-			return Result{Rule: rule, Passed: false, Actual: actual, Error: fmt.Sprintf("invalid glob pattern: %v", err)}
+			return fail(rule, actual, fmt.Sprintf("invalid glob pattern: %v", err))
 		}
 		if !matched {
-			return Result{Rule: rule, Passed: false, Actual: actual, Error: fmt.Sprintf("%s does not match pattern %q", label, rule.Value)}
+			return fail(rule, actual, fmt.Sprintf("%s does not match pattern %q", label, rule.Value))
 		}
-		return Result{Rule: rule, Passed: true, Actual: actual}
+		return pass(rule, actual)
 	default:
-		return Result{Rule: rule, Passed: false, Error: fmt.Sprintf("unsupported operator %q for %s", rule.Operator, label)}
+		return fail(rule, "", fmt.Sprintf("unsupported operator %q for %s", rule.Operator, label))
 	}
 }

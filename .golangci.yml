@@ -1,0 +1,25 @@
+version: "2"
+linters:
+  default: standard
+  enable:
+    - errorlint
+    - gocritic
+    - intrange
+    - modernize
+    - perfsprint
+    - prealloc
+    - unconvert
+    - wastedassign
+  settings:
+    gocritic:
+      # hugeParam stays off: types.Step and types.AssertRule are passed by
+      # value on purpose (docs/specs/2026-10-16-simplification-design.md,
+      # decision step-by-value).
+      enabled-checks:
+        - deferInLoop
+        - importShadow
+        - octalLiteral
+        - sloppyReassign
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

@@ -112,7 +112,7 @@ func TestSummarizeFunctionalReason(t *testing.T) {
 			name: "assertion wins over its step",
 			fr: FunctionalResult{
 				Name:       "refer",
-				Steps:      []StepResult{{Index: 3, Dialog: "uac", Label: "200 OK", Error: "assertion failed"}},
+				Steps:      []StepResult{{Index: 3, Dialog: "uac", Label: "200 OK", Error: errors.New("assertion failed")}},
 				Assertions: []AssertionResult{assertion(types.AssertHeader, "status", "200", "480")},
 			},
 			want: "assert header.status: expected 200, got 480",
@@ -121,7 +121,7 @@ func TestSummarizeFunctionalReason(t *testing.T) {
 			name: "step is the fallback when nothing asserted",
 			fr: FunctionalResult{
 				Name:  "tls-reuse",
-				Steps: []StepResult{{Index: 2, Dialog: "uac", Label: "INVITE", Error: "dial tcp 10.0.0.1:5061: connection refused"}},
+				Steps: []StepResult{{Index: 2, Dialog: "uac", Label: "INVITE", Error: errors.New("dial tcp 10.0.0.1:5061: connection refused")}},
 			},
 			want: "step 2 (uac INVITE): dial tcp 10.0.0.1:5061: connection refused",
 		},
@@ -136,7 +136,7 @@ func TestSummarizeFunctionalReason(t *testing.T) {
 			name: "multi-line errors are cut to their first line",
 			fr: FunctionalResult{
 				Name:  "verbose",
-				Steps: []StepResult{{Index: 1, Dialog: "uac", Label: "INVITE", Error: "unexpected response\nSIP/2.0 500\nVia: ..."}},
+				Steps: []StepResult{{Index: 1, Dialog: "uac", Label: "INVITE", Error: errors.New("unexpected response\nSIP/2.0 500\nVia: ...")}},
 			},
 			want: "step 1 (uac INVITE): unexpected response",
 		},
@@ -162,8 +162,8 @@ func TestSummarizeFunctionalCollectsDetail(t *testing.T) {
 		Duration: 12340 * time.Millisecond,
 		Steps: []StepResult{
 			{Index: 1, Dialog: "uac", Label: "INVITE", Passed: true},
-			{Index: 2, Dialog: "uac", Label: "200 OK", Error: "assertion failed"},
-			{Index: 3, Dialog: "uac", Label: "ACK", Error: "skipped"},
+			{Index: 2, Dialog: "uac", Label: "200 OK", Error: errors.New("assertion failed")},
+			{Index: 3, Dialog: "uac", Label: "ACK", Error: errors.New("skipped")},
 		},
 		Assertions: []AssertionResult{
 			{StepIndex: 2, Dialog: "uac", Result: assertpkg.Result{Passed: true}},
@@ -226,7 +226,7 @@ func TestBenchmarkReasonIsDeterministic(t *testing.T) {
 		},
 	}
 	want := SummarizeBenchmark("x.md", br).Reason
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		assert.Equal(t, want, SummarizeBenchmark("x.md", br).Reason)
 	}
 	assert.Contains(t, want, "assertion: 2, runner: 2, sip: 2, transport: 2")
@@ -283,7 +283,7 @@ func TestSummarizeFunctionalBoundsFreeFormStrings(t *testing.T) {
 
 	fr := FunctionalResult{
 		Name:  "multipart",
-		Steps: []StepResult{{Index: 1, Dialog: "uac", Label: "200 OK", Error: "assertion failed\n" + body}},
+		Steps: []StepResult{{Index: 1, Dialog: "uac", Label: "200 OK", Error: errors.New("assertion failed\n" + body)}},
 		Assertions: []AssertionResult{{StepIndex: 1, Dialog: "uac", Result: assertpkg.Result{
 			Rule:   types.AssertRule{Domain: types.AssertBody, Selector: "application/sdp", Subject: "content", Operator: types.AssertContains, Value: body},
 			Actual: body,

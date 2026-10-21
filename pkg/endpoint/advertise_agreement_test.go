@@ -78,9 +78,10 @@ func TestAdvertiseValidateStartAgreement(t *testing.T) {
 				// split first ("invalid bind address", then "invalid port"),
 				// and only then does resolveAdvertised run on the halves.
 				bindRefused := false
-				startRejects := false
+				var startRejects bool
 				host, portStr, err := net.SplitHostPort(bind)
-				port, cerr := 0, error(nil)
+				var port int
+				var cerr error
 				switch {
 				case err != nil:
 					bindRefused = true

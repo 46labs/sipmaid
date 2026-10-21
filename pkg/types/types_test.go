@@ -133,14 +133,6 @@ func TestBenchmarkConfigDefaults(t *testing.T) {
 	assert.Equal(t, float64(95), bc.PassThreshold)
 }
 
-func TestDurationRange(t *testing.T) {
-	dr := DurationRange{
-		Min: 30 * time.Second,
-		Max: 120 * time.Second,
-	}
-	assert.True(t, dr.Max >= dr.Min)
-}
-
 func TestStepNewFields(t *testing.T) {
 	step := Step{
 		Dialog: "original",

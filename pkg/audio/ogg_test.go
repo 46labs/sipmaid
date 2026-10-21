@@ -24,7 +24,7 @@ func oggPage(seq uint32, continued, open bool, packets ...[]byte) []byte {
 			body = append(body, p...)
 		}
 	}
-	hdr := make([]byte, 27)
+	hdr := make([]byte, 27, 27+len(lacing)+len(body))
 	copy(hdr, "OggS")
 	if continued {
 		hdr[5] |= 0x01

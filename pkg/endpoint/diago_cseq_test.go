@@ -145,12 +145,10 @@ func TestDiagoCSeqStash(t *testing.T) {
 	}
 }
 
-// TestDiagoCSeqOverridePrecedence pins the resolution order:
-// CSeqOverride=="skip" → no validation;
-// CSeqOverride!="" → override beats inference;
-// CSeqOverride=="" + ExpectedCSeqMethod!="" → inference;
-// CSeqOverride=="" + ExpectedCSeqMethod=="" → no validation.
-func TestDiagoCSeqOverridePrecedence(t *testing.T) {
+// TestDiagoCSeqInference pins the CSeq check on a response step: the
+// runner's paired method must match the wire, and an unpaired step is not
+// validated.
+func TestDiagoCSeqInference(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -161,37 +159,19 @@ func TestDiagoCSeqOverridePrecedence(t *testing.T) {
 		wantMatch bool
 	}{
 		{
-			name:      "override skip accepts any CSeq",
-			step:      types.Step{StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE", CSeqOverride: "skip"},
-			wireCSeq:  "MESSAGE",
-			wantMatch: true,
-		},
-		{
-			name:      "override wins over inference",
-			step:      types.Step{StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE", CSeqOverride: "BYE"},
-			wireCSeq:  "BYE",
-			wantMatch: true,
-		},
-		{
-			name:      "override wins: wire matches inferred but not override -> reject",
-			step:      types.Step{StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE", CSeqOverride: "BYE"},
-			wireCSeq:  "INVITE",
-			wantMatch: false,
-		},
-		{
-			name:      "no override, inference accepts matching CSeq",
+			name:      "inference accepts matching CSeq",
 			step:      types.Step{StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE"},
 			wireCSeq:  "INVITE",
 			wantMatch: true,
 		},
 		{
-			name:      "no override, inference rejects mismatched CSeq",
+			name:      "inference rejects mismatched CSeq",
 			step:      types.Step{StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE"},
 			wireCSeq:  "BYE",
 			wantMatch: false,
 		},
 		{
-			name:      "no override, no inference, any CSeq accepted (orphan-response path)",
+			name:      "no inference, any CSeq accepted (orphan-response path)",
 			step:      types.Step{StatusCode: 200, Type: types.StepTypeResponse},
 			wireCSeq:  "BYE",
 			wantMatch: true,
@@ -212,10 +192,8 @@ func TestDiagoCSeqOverridePrecedence(t *testing.T) {
 				if got.StatusCode != 200 {
 					t.Errorf("matched but StatusCode=%d, want 200", got.StatusCode)
 				}
-			} else {
-				if err == nil {
-					t.Errorf("expected timeout (no match), got: %+v", got)
-				}
+			} else if err == nil {
+				t.Errorf("expected timeout (no match), got: %+v", got)
 			}
 		})
 	}
@@ -246,8 +224,8 @@ func TestDiagoCSeqParallelDialogsByCallID(t *testing.T) {
 	// claim B for the first expectation. With Call-ID scoping on a
 	// step.Dialog="callA" expectation, B is stashed and A is
 	// claimed.
-	pushResponse(t, d, newResponseWithHeaders(t, 200, "INVITE", dialogB.CallID))
-	pushResponse(t, d, newResponseWithHeaders(t, 200, "INVITE", dialogA.CallID))
+	pushResponse(t, d, newResponseWithHeaders(t, 200, "INVITE", dialogB.Identity().CallID))
+	pushResponse(t, d, newResponseWithHeaders(t, 200, "INVITE", dialogA.Identity().CallID))
 
 	// Expect callA's response. step.Dialog="callA" enforces Call-ID
 	// match — Diago must walk past B (stash it) and accept A.
@@ -317,8 +295,8 @@ func TestDiagoCSeqRejectIsSideEffectFree(t *testing.T) {
 	if hdrs := d.LastReceivedHeaders(); len(hdrs) != 0 {
 		t.Errorf("LastReceivedHeaders mutated after reject: %v", hdrs)
 	}
-	if body := d.NegotiatedSDP(); len(body) != 0 {
-		t.Errorf("NegotiatedSDP mutated after reject: %d bytes", len(body))
+	if body := d.RemoteNegotiatedSDP(); len(body) != 0 {
+		t.Errorf("RemoteNegotiatedSDP mutated after reject: %d bytes", len(body))
 	}
 
 	// The rejected message should be in the stash though.

@@ -1,6 +1,7 @@
 package generate
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strings"
@@ -26,7 +27,7 @@ func ExpandPattern(pattern string) string {
 
 func ValidatePattern(pattern string) error {
 	if pattern == "" {
-		return fmt.Errorf("pattern is empty")
+		return errors.New("pattern is empty")
 	}
 	for i, c := range pattern {
 		if c >= '0' && c <= '9' {

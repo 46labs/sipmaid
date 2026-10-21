@@ -5,6 +5,7 @@ package endpoint
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,39 +18,12 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-// webrtcPair starts a WebRTC UAC and a UAS with uasMedia. A video offer
-// repeats the candidate list, which on a host with many interfaces passes
-// sipgo's UDP size limit, so with video the pair runs over TLS.
-func webrtcPair(t *testing.T, ctx context.Context, uasMedia, video string, rel100 bool) (uac, uas *Diago) {
-	t.Helper()
-	transport, freePort := "udp", freeUDPPort
-	if video != "" {
-		transport, freePort = "tls", freeTCPPort
-	}
-	uacAddr := freePort(t)
-	uasAddr := freePort(t)
-
-	uas = NewDiago("UAS")
-	uas.SetTargetResolver(func(name string) string {
-		if name == "UAC" {
-			return uacAddr
-		}
-		return ""
-	})
-	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: transport, TLSInsecure: true, Media: uasMedia, Reliable100rel: rel100}))
-	t.Cleanup(func() { _ = uas.Stop() })
-
-	uac = NewDiago("UAC")
-	uac.SetTargetResolver(func(name string) string {
-		if name == "UAS" {
-			return uasAddr
-		}
-		return ""
-	})
-	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: transport, TLSInsecure: true, Media: "webrtc", Video: video, Reliable100rel: rel100}))
-	t.Cleanup(func() { _ = uac.Stop() })
-	return uac, uas
-}
+// A video offer repeats the candidate list, which on a host with many
+// interfaces passes sipgo's UDP size limit, so a pair with video runs overTLS.
+var (
+	webrtcUAC = withUAC(types.Participant{Media: "webrtc"})
+	webrtcUAS = withUAS(types.Participant{Media: "webrtc"})
+)
 
 // TestDiagoWebRTCVideoDeclined: a browser-shaped offer with a bundled
 // recvonly video section. The answerer declines it with port 0 at the same
@@ -61,8 +35,9 @@ func TestDiagoWebRTCVideoDeclined(t *testing.T) {
 		t.Run("answerer media="+uasMedia, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			uac, uas := webrtcPair(t, ctx, uasMedia, "recvonly", false)
-			inviteAnswerAck(t, ctx, uac, uas)
+			p := newPair(t, ctx, overTLS(), withUAS(types.Participant{Media: uasMedia}),
+				withUAC(types.Participant{Media: "webrtc", Video: "recvonly"}), established())
+			uac, uas := p.UAC, p.UAS
 
 			offer := string(uas.RemoteNegotiatedSDP())
 			assert.Contains(t, offer, "a=group:BUNDLE 0 1\r\n", "offer")
@@ -92,7 +67,7 @@ func TestDiagoWebRTCVideoDeclined(t *testing.T) {
 				assert.True(t, d.WebRTCState().DTLSDone, "%s DTLS done", name)
 				assert.True(t, d.RTPReady(), "%s RTP armed", name)
 			}
-			recFile := "/tmp/sipmaid-test-webrtc-video-rec.wav"
+			recFile := filepath.Join(t.TempDir(), "rec.wav")
 			require.NoError(t, uas.RecordAudio(ctx, recFile))
 			require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav"))
 			outFile, err := uas.StopRecording()
@@ -119,19 +94,6 @@ func TestDiagoWebRTCVideoDeclined(t *testing.T) {
 	}
 }
 
-func inviteAnswerAck(t *testing.T, ctx context.Context, uac, uas *Diago) {
-	t.Helper()
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
-	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse}))
-	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
-	require.NoError(t, err)
-	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-	_, err = uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-}
-
 // TestDiagoWebRTCLoopbackCall: two media=webrtc endpoints, UAC offering.
 // Proves the offer and answer carry the WebRTC attributes, ICE connects,
 // the DTLS-SRTP handshake completes on both sides, RTP is armed only after
@@ -139,8 +101,8 @@ func inviteAnswerAck(t *testing.T, ctx context.Context, uac, uas *Diago) {
 func TestDiagoWebRTCLoopbackCall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := webrtcPair(t, ctx, "webrtc", "", false)
-	inviteAnswerAck(t, ctx, uac, uas)
+	p := newPair(t, ctx, webrtcUAC, webrtcUAS, established())
+	uac, uas := p.UAC, p.UAS
 
 	offer := string(uas.RemoteNegotiatedSDP())
 	for _, want := range []string{"UDP/TLS/RTP/SAVPF", "a=ice-ufrag:", "a=ice-pwd:", "a=candidate:", "a=rtcp-mux", "a=fingerprint:SHA-256", "a=setup:actpass", "a=group:BUNDLE 0", "a=mid:0"} {
@@ -164,7 +126,7 @@ func TestDiagoWebRTCLoopbackCall(t *testing.T) {
 		require.Eventually(t, d.RTPReady, 2*time.Second, 10*time.Millisecond, "%s RTP armed after the handshake", name)
 	}
 
-	recFile := "/tmp/sipmaid-test-webrtc-rec.wav"
+	recFile := filepath.Join(t.TempDir(), "rec.wav")
 	require.NoError(t, uas.RecordAudio(ctx, recFile))
 	require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav"))
 	outFile, err := uas.StopRecording()
@@ -188,7 +150,10 @@ func TestDiagoWebRTCLoopbackCall(t *testing.T) {
 func TestDiagoWebRTCEarlyMediaThenAnswer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	uac, uas := webrtcPair(t, ctx, "webrtc", "", true)
+	p := newPair(t, ctx,
+		withUAC(types.Participant{Media: "webrtc", Reliable100rel: true}),
+		withUAS(types.Participant{Media: "webrtc", Reliable100rel: true}))
+	uac, uas := p.UAC, p.UAS
 
 	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
 	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
@@ -225,8 +190,7 @@ func TestDiagoWebRTCEarlyMediaThenAnswer(t *testing.T) {
 func TestDiagoWebRTCPlainAnswerIsAnError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	uac, uas := webrtcPair(t, ctx, "", "", false)
-	inviteAnswerAck(t, ctx, uac, uas)
+	uac := newPair(t, ctx, webrtcUAC, established()).UAC
 
 	st := uac.WebRTCState()
 	require.Error(t, st.Err)

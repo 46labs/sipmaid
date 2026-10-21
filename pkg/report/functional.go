@@ -19,10 +19,7 @@ func chooseFence(content string) string {
 			current = 0
 		}
 	}
-	n := longest + 1
-	if n < 3 {
-		n = 3
-	}
+	n := max(longest+1, 3)
 	return strings.Repeat("`", n)
 }
 
@@ -64,7 +61,7 @@ func RenderFunctional(r FunctionalResult) string {
 	for _, s := range r.Steps {
 		result := "pass"
 		if !s.Passed {
-			result = fmt.Sprintf("FAIL: %s", s.Error)
+			result = "FAIL: " + errString(s.Error)
 		}
 		fmt.Fprintf(&b, "| %d | %s | %s | %s | %s |\n", s.Index, cell(s.Dialog), cell(s.Label), s.Duration, cell(result))
 	}
@@ -76,7 +73,7 @@ func RenderFunctional(r FunctionalResult) string {
 		for _, a := range r.Assertions {
 			result := "pass"
 			if !a.Result.Passed {
-				result = fmt.Sprintf("FAIL: %s", a.Result.Error)
+				result = "FAIL: " + a.Result.Error
 			}
 			expected := fmt.Sprintf("%s %s %s", a.Result.Rule.Subject, a.Result.Rule.Operator, a.Result.Rule.Value)
 			fmt.Fprintf(&b, "| %d | %s | %s | %s | %s | %s |\n",

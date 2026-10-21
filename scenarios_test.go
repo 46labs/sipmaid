@@ -11,11 +11,19 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/46labs/sipmaid/pkg/parser"
 )
 
+// goldenExcluded names scenarios kept out of the message-sequence golden, with
+// the reason. None today: every DUT-free scenario is deterministic.
+var goldenExcluded = map[string]string{}
+
 // TestScenarios runs every DUT-free scenario in tests/ on loopback, from the
-// repo root (audio/ paths). Binds 15060/15062 move to free ports: pkg/runner
-// uses those.
+// repo root (audio/ paths), and compares the SIP each endpoint captured with
+// tests/golden/<scenario>.txt: a changed method or status sequence, header,
+// or SDP line fails it. Binds 15060/15062 move to free ports: pkg/runner uses
+// those.
 func TestScenarios(t *testing.T) {
 	files, err := filepath.Glob("tests/*.md")
 	if err != nil {
@@ -28,7 +36,6 @@ func TestScenarios(t *testing.T) {
 	ports := strings.NewReplacer("127.0.0.1:15060", freeUDPAddr(t, used), "127.0.0.1:15062", freeUDPAddr(t, used))
 
 	dir := t.TempDir()
-	var paths []string
 	for _, f := range files {
 		src, err := os.ReadFile(f)
 		if err != nil {
@@ -37,16 +44,31 @@ func TestScenarios(t *testing.T) {
 		if needsDUT(src) {
 			continue
 		}
+		replaced := ports.Replace(string(src))
+		td, err := parser.Parse(replaced)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
 		p := filepath.Join(dir, filepath.Base(f))
-		if err := os.WriteFile(p, []byte(ports.Replace(string(src))), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte(replaced), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		paths = append(paths, p)
-	}
-
-	var out bytes.Buffer
-	if err := Run(context.Background(), paths, WithOutput(&out)); err != nil {
-		t.Fatalf("scenarios failed: %v\n%s", err, out.String())
+		name := strings.TrimSuffix(filepath.Base(f), ".md")
+		t.Run(name, func(t *testing.T) {
+			capDir := filepath.Join("results", td.Name)
+			if err := os.RemoveAll(capDir); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := Run(context.Background(), []string{p}, WithOutput(&out)); err != nil {
+				t.Fatalf("scenario failed: %v\n%s", err, out.String())
+			}
+			if reason, ok := goldenExcluded[name]; ok {
+				t.Logf("not in the golden: %s", reason)
+				return
+			}
+			checkGolden(t, filepath.Join("tests", "golden", name+".txt"), reduceCaptures(t, capDir, td))
+		})
 	}
 }
 
@@ -58,7 +80,7 @@ func needsDUT(src []byte) bool {
 	var targets []string
 	for _, m := range participantRE.FindAllSubmatch(src, -1) {
 		attrs := map[string]string{}
-		for _, f := range strings.Fields(string(m[1])) {
+		for f := range strings.FieldsSeq(string(m[1])) {
 			if k, v, ok := strings.Cut(f, "="); ok {
 				attrs[k] = v
 			}

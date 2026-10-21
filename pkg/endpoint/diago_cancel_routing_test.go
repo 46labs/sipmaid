@@ -85,9 +85,7 @@ func TestDiagoCancelRoutingAcrossCurrentCall(t *testing.T) {
 
 	// The endpoint is reused by a new scenario: currentCall advances to c2.
 	c2 := uas.initCall("scenario2", false)
-	uas.callsMu.Lock()
-	uas.currentCall = c2
-	uas.callsMu.Unlock()
+	uas.setCurrentCall(c2)
 
 	// UAC cancels the outstanding INVITE. sipgo matches it to c1's INVITE server
 	// transaction and fires c1's OnCancel hook.

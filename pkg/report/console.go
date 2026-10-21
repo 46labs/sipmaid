@@ -1,4 +1,4 @@
-package runner
+package report
 
 import (
 	"fmt"
@@ -7,12 +7,12 @@ import (
 )
 
 // Console writes a human-readable test result to the given writer.
-func Console(w io.Writer, result Result) {
+func Console(w io.Writer, result FunctionalResult) {
 	_, _ = fmt.Fprintf(w, "=== RUN   %s\n", result.Name)
 
 	for _, sr := range result.Steps {
 		if sr.Skipped {
-			_, _ = fmt.Fprintf(w, "  - Step %-2d: %s (skipped)\n", sr.Index+1, sr.Expected)
+			_, _ = fmt.Fprintf(w, "  - Step %-2d: %s (skipped)\n", sr.Index+1, sr.Label)
 			continue
 		}
 
@@ -21,7 +21,7 @@ func Console(w io.Writer, result Result) {
 			icon = "✗"
 		}
 
-		line := fmt.Sprintf("  %s Step %-2d: %s (%s)", icon, sr.Index+1, sr.Expected, sr.Duration.Round(time.Millisecond))
+		line := fmt.Sprintf("  %s Step %-2d: %s (%s)", icon, sr.Index+1, sr.Label, sr.Duration.Round(time.Millisecond))
 		if sr.AudioScore > 0 {
 			line += fmt.Sprintf(" [audio: %.2f]", sr.AudioScore)
 		}

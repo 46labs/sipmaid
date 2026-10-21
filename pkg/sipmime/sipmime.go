@@ -7,6 +7,7 @@ package sipmime
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -77,7 +78,7 @@ func Boundary(contentType string) string {
 // the Content-Type header value naming the generated boundary.
 func Assemble(parts []Part) (body []byte, contentType string, err error) {
 	if len(parts) == 0 {
-		return nil, "", fmt.Errorf("assemble: no parts")
+		return nil, "", errors.New("assemble: no parts")
 	}
 
 	var buf bytes.Buffer

@@ -58,37 +58,36 @@ type Generator struct {
 
 func NewGenerator(from, to *types.GenerateConfig) (*Generator, error) {
 	g := &Generator{}
-	if from != nil {
-		switch from.Type {
-		case types.GenerateRandom:
-			if err := ValidatePattern(from.Pattern); err != nil {
-				return nil, fmt.Errorf("from pattern: %w", err)
-			}
-			g.fromPattern = from.Pattern
-		case types.GenerateFile:
-			pool, err := NewFilePool(from.File)
-			if err != nil {
-				return nil, fmt.Errorf("from pool: %w", err)
-			}
-			g.fromPool = pool
-		}
+	var err error
+	if g.fromPattern, g.fromPool, err = source(from, "from"); err != nil {
+		return nil, err
 	}
-	if to != nil {
-		switch to.Type {
-		case types.GenerateRandom:
-			if err := ValidatePattern(to.Pattern); err != nil {
-				return nil, fmt.Errorf("to pattern: %w", err)
-			}
-			g.toPattern = to.Pattern
-		case types.GenerateFile:
-			pool, err := NewFilePool(to.File)
-			if err != nil {
-				return nil, fmt.Errorf("to pool: %w", err)
-			}
-			g.toPool = pool
-		}
+	if g.toPattern, g.toPool, err = source(to, "to"); err != nil {
+		return nil, err
 	}
 	return g, nil
+}
+
+// source reads one side's generation config: a validated pattern, or a
+// pool loaded from its file.
+func source(cfg *types.GenerateConfig, side string) (pattern string, pool *FilePool, err error) {
+	if cfg == nil {
+		return "", nil, nil
+	}
+	switch cfg.Type {
+	case types.GenerateRandom:
+		if err := ValidatePattern(cfg.Pattern); err != nil {
+			return "", nil, fmt.Errorf("%s pattern: %w", side, err)
+		}
+		return cfg.Pattern, nil, nil
+	case types.GenerateFile:
+		pool, err := NewFilePool(cfg.File)
+		if err != nil {
+			return "", nil, fmt.Errorf("%s pool: %w", side, err)
+		}
+		return "", pool, nil
+	}
+	return "", nil, nil
 }
 
 func (g *Generator) Next() (from, to string) {

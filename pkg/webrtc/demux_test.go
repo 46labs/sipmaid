@@ -103,6 +103,8 @@ func TestDemuxReadDeadline(t *testing.T) {
 		_, _, err := d.pair.RTP().ReadFrom(make([]byte, 10))
 		done <- err
 	}()
+	// Nothing reports a reader blocked in ReadFrom. The outcome is the same if
+	// it has not blocked yet; the pause only makes the re-arm path the likely one.
 	time.Sleep(10 * time.Millisecond)
 	require.NoError(t, d.pair.RTP().SetReadDeadline(time.Now().Add(10*time.Millisecond)))
 	select {
@@ -124,6 +126,8 @@ func TestDemuxCloseOnce(t *testing.T) {
 		_, _, err := d.pair.RTCP().ReadFrom(make([]byte, 10))
 		blocked <- err
 	}()
+	// As above: no signal that the reader is blocked, and Close unblocks it
+	// either way.
 	time.Sleep(10 * time.Millisecond)
 	require.NoError(t, d.pair.RTP().Close())
 	require.NoError(t, d.pair.RTCP().Close())

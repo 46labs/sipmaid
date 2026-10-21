@@ -122,7 +122,7 @@ func TestStatsAggregator_ConcurrentSafety(t *testing.T) {
 	const n = 100
 	var wg sync.WaitGroup
 	wg.Add(n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		go func(i int) {
 			defer wg.Done()
 			agg.Record(report.CallResult{

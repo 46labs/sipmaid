@@ -74,7 +74,7 @@ func (l *webrtcLeg) handshakeDone() bool {
 // isStarted reports whether a remote description was already applied. A
 // later SDP on the same call (a 200 after a 183 with SDP) must not reach
 // RemoteSDP: it would replace the DTLS conn and the finalizer under the
-// handshake goroutine (media_session.go:587-606, Finalize :686-692).
+// handshake goroutine (media_session.go, Finalize).
 func (l *webrtcLeg) isStarted() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -204,15 +204,6 @@ func (d *Diago) startWebRTC(c *call, body []byte, controlling bool) {
 		leg.settle()
 	}()
 }
-
-// WebRTCState implements Endpoint.
-func (d *Diago) WebRTCState() WebRTCState { return webrtcState(d.currentCall) }
-
-// AwaitMedia implements Endpoint: on a WebRTC leg it blocks until ICE and
-// the DTLS-SRTP handshake settled, so a media step right after the ACK
-// reads, writes and asserts against an armed session. Plain RTP returns
-// at once.
-func (d *Diago) AwaitMedia(ctx context.Context) error { return d.awaitWebRTC(ctx, d.currentCall) }
 
 func webrtcState(c *call) WebRTCState {
 	if c == nil || c.webrtc == nil {

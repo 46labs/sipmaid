@@ -4,13 +4,16 @@ import (
 	"time"
 
 	assertpkg "github.com/46labs/sipmaid/pkg/assert"
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
+// FunctionalResult is the outcome of one functional scenario run: what the
+// runner records and the console, markdown and JSON reports render.
 type FunctionalResult struct {
 	Name              string
 	Passed            bool
 	Duration          time.Duration
-	Dialogs           []string
+	Dialogs           []string // dialog names in declaration order
 	Steps             []StepResult
 	Assertions        []AssertionResult
 	Media             []MediaResult
@@ -19,29 +22,37 @@ type FunctionalResult struct {
 	Error             error
 }
 
-// Refresh is a session refresh answered without a step.
+// Refresh is a session refresh a participant answered without a step
+// (@session.refresh answer).
 type Refresh struct {
 	Participant string
 	Method      string
 	CSeq        uint32
 	At          time.Time
+	Err         error // the 200 did not go out
 }
 
+// StepResult is one step's outcome.
 type StepResult struct {
-	Index    int
-	Dialog   string
-	Label    string
-	Duration time.Duration
-	Passed   bool
-	Error    string
+	Index      int
+	Dialog     string
+	Label      string // the step as written
+	Passed     bool
+	Skipped    bool // not run: an earlier step failed, or the step is another role's
+	IsMedia    bool
+	Duration   time.Duration
+	AudioScore float64
+	Error      error
 }
 
+// AssertionResult pairs a step-level assertion with its dialog context.
 type AssertionResult struct {
 	StepIndex int
 	Dialog    string
 	Result    assertpkg.Result
 }
 
+// MediaResult summarizes a media step for the report.
 type MediaResult struct {
 	Dialog        string
 	Participants  string
@@ -51,6 +62,56 @@ type MediaResult struct {
 	SRTP          string
 	Codec         string
 	AudioScore    float64
+}
+
+// RecordMedia appends the media summary of step, whose outcome is sr, read
+// from the step's recorded @assert.media results: srtp and crypto join as
+// SRTP, codec as Codec, and bidirectional and ssrc_stable as their flags.
+func (r *FunctionalResult) RecordMedia(step types.Step, sr StepResult) {
+	mr := MediaResult{
+		Dialog:     sr.Dialog,
+		Duration:   sr.Duration,
+		AudioScore: sr.AudioScore,
+	}
+	if step.Media != nil {
+		mr.Participants = step.From + " / " + step.To
+	}
+	for _, a := range r.Assertions {
+		if a.StepIndex != step.Index || a.Result.Rule.Domain != types.AssertMedia {
+			continue
+		}
+		switch a.Result.Rule.Subject {
+		case "srtp":
+			if a.Result.Passed {
+				mr.SRTP = a.Result.Rule.Value
+			}
+		case "crypto":
+			if a.Result.Passed {
+				if mr.SRTP != "" {
+					mr.SRTP += " " + a.Result.Rule.Value
+				} else {
+					mr.SRTP = a.Result.Rule.Value
+				}
+			}
+		case "codec":
+			if a.Result.Passed {
+				mr.Codec = a.Result.Rule.Value
+			}
+		case "bidirectional":
+			mr.Bidirectional = a.Result.Passed
+		case "ssrc_stable":
+			mr.SSRCStable = a.Result.Passed
+		}
+	}
+	r.Media = append(r.Media, mr)
+}
+
+// errString is err's text, "" for nil.
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 type DialogTransition struct {
@@ -116,8 +177,6 @@ type BenchmarkResult struct {
 	// the runner every time a load failure needs diagnosing.
 	FailureDetails map[FailCategory][]FailDetail
 
-	RampProfile []RampPoint
-
 	// TimeSeries is a per-second snapshot of cumulative counters over the run,
 	// exposing the steady-state window: aggregate numbers hide a run that
 	// spikes then collapses.
@@ -127,12 +186,6 @@ type BenchmarkResult struct {
 	MediaSampled int
 	MediaPassed  int
 	MediaFailed  int
-}
-
-// RampPoint records CPS at a point in time during ramp-up.
-type RampPoint struct {
-	Elapsed time.Duration
-	CPS     float64
 }
 
 // TimeSample is a ~1-second snapshot of the benchmark's cumulative counters.

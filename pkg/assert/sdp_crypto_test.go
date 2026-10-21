@@ -1,6 +1,7 @@
 package assert
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,11 +17,12 @@ func TestSDPCryptoFormat(t *testing.T) {
 		key29 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxw="
 	)
 	sdp := func(crypto ...string) []byte {
-		body := "v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\ns=-\r\nc=IN IP4 10.0.0.1\r\nt=0 0\r\nm=audio 4000 RTP/SAVP 0\r\n"
+		var body strings.Builder
+		body.WriteString("v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\ns=-\r\nc=IN IP4 10.0.0.1\r\nt=0 0\r\nm=audio 4000 RTP/SAVP 0\r\n")
 		for _, c := range crypto {
-			body += "a=crypto:" + c + "\r\n"
+			body.WriteString("a=crypto:" + c + "\r\n")
 		}
-		return []byte(body)
+		return []byte(body.String())
 	}
 	for _, tt := range []struct {
 		name   string

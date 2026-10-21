@@ -186,11 +186,11 @@ func (p *rtpPath) WriteRTP(pkt *rtp.Packet) error {
 	return cur.WriteRTP(pkt)
 }
 
-// setRTP points the path at rtp; stalePT is the payload type the switch
+// setRTP points the path at sess; stalePT is the payload type the switch
 // retired, -1 when none.
-func (p *rtpPath) setRTP(rtp *media.RTPSession, stalePT int) {
+func (p *rtpPath) setRTP(sess *media.RTPSession, stalePT int) {
 	p.mu.Lock()
-	p.rtp, p.stalePT = rtp, stalePT
+	p.rtp, p.stalePT = sess, stalePT
 	p.mu.Unlock()
 }
 

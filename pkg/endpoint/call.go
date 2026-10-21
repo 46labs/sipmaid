@@ -1,6 +1,7 @@
 package endpoint
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -89,10 +90,8 @@ type call struct {
 	// localNegotiatedSDP is the sticky LOCAL-side counterpart: the SDP
 	// body carried on the most recent SDP-bearing message THIS endpoint
 	// SENT (offer in a sent INVITE, answer in a sent 2xx). Not
-	// overwritten by SDP-less sends (ACK, PRACK without body, etc.).
-	// Cluster-5 #7 followup — required so rtcp_mux_negotiated and
-	// similar SDP-inspection checks can look at the actual O/A body
-	// regardless of what non-SDP message was sent last.
+	// overwritten by SDP-less sends (ACK, PRACK without body, etc.):
+	// SDP checks such as rtcp_mux_negotiated read it.
 	localNegotiatedSDP []byte
 	// sentOffers keeps, per INVITE awaiting its final, the local SDP and
 	// owner before it offered; localOwner is the INVITE that set
@@ -103,8 +102,14 @@ type call struct {
 	// Last incoming Identity header verification result.
 	lastReceivedSTIR *types.STIRResult
 
-	// Message log — every inbound and outbound message for post-test audit.
-	msgLog []LoggedMessage
+	// Message log — every inbound and outbound message for post-test audit;
+	// lastLogged is when it last grew (LastMessage). Appended by logMessage.
+	msgLog     []LoggedMessage
+	lastLogged time.Time
+	// finals holds each sent request a final response arrived for;
+	// finalSeen is closed and replaced on each (AwaitFinal).
+	finals    map[RequestCopy]bool
+	finalSeen chan struct{}
 
 	// Server transactions we still owe a response to, by method, latest
 	// last (an overlapping re-INVITE is answered first). Guarded by call.mu.
@@ -206,6 +211,48 @@ type call struct {
 
 // newCall returns a call with its inbound channel initialized. The buffer size
 // matches the historical endpoint-level incoming channel.
+// logMessage appends e to the message log and stamps the time. The caller
+// holds mu.
+func (c *call) logMessage(e LoggedMessage) {
+	c.msgLog = append(c.msgLog, e)
+	c.lastLogged = time.Now()
+}
+
+// noteFinal records that a final response arrived for the request rc
+// identifies (responseCopyOf) and wakes awaitFinal. The caller holds mu.
+func (c *call) noteFinal(rc RequestCopy) {
+	if c.finals == nil {
+		c.finals = make(map[RequestCopy]bool)
+	}
+	c.finals[rc] = true
+	if c.finalSeen != nil {
+		close(c.finalSeen)
+	}
+	c.finalSeen = make(chan struct{})
+}
+
+// awaitFinal blocks until a final response arrived for the request rc
+// identifies, or ctx ends.
+func (c *call) awaitFinal(ctx context.Context, rc RequestCopy) error {
+	for {
+		c.mu.Lock()
+		done := c.finals[rc]
+		if c.finalSeen == nil {
+			c.finalSeen = make(chan struct{})
+		}
+		seen := c.finalSeen
+		c.mu.Unlock()
+		if done {
+			return nil
+		}
+		select {
+		case <-seen:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 func newCall() *call {
 	c := &call{
 		incoming:        make(chan incomingMsg, 100),
@@ -281,12 +328,12 @@ func (c *call) noteInbound(method string, r inboundReq) {
 	c.inboundOrder[method] = slices.Insert(list, i, r)
 }
 
-// inboundIn returns the method requests received on dialog, in send
+// inboundIn returns the method requests received on dialogName, in send
 // order. Caller holds c.mu.
-func (c *call) inboundIn(method, dialog string) []inboundReq {
+func (c *call) inboundIn(method, dialogName string) []inboundReq {
 	var out []inboundReq
 	for _, r := range c.inboundOrder[method] {
-		if r.dialog == dialog {
+		if r.dialog == dialogName {
 			out = append(out, r)
 		}
 	}
@@ -294,9 +341,9 @@ func (c *call) inboundIn(method, dialog string) []inboundReq {
 }
 
 // pendingByOrdinal finds the pending transaction for the ordinal-th method
-// request received on dialog (1-based, see noteInbound). Caller holds c.mu.
-func (c *call) pendingByOrdinal(method, dialog string, ordinal int, out *pendingTransaction) bool {
-	list := c.inboundIn(method, dialog)
+// request received on dialogName (1-based, see noteInbound). Caller holds c.mu.
+func (c *call) pendingByOrdinal(method, dialogName string, ordinal int, out *pendingTransaction) bool {
+	list := c.inboundIn(method, dialogName)
 	if ordinal < 1 || ordinal > len(list) {
 		return false
 	}
@@ -318,11 +365,11 @@ type observedCancel struct {
 	used   bool
 }
 
-// takeCancel marks the oldest unmatched CANCEL on dialog as answered by a
-// scripted 200. Caller holds c.mu.
-func (c *call) takeCancel(dialog string) bool {
+// takeCancel marks the oldest unmatched CANCEL on dialogName as answered by
+// a scripted 200. Caller holds c.mu.
+func (c *call) takeCancel(dialogName string) bool {
 	for i := range c.cancels {
-		if !c.cancels[i].used && c.cancels[i].dialog == dialog {
+		if !c.cancels[i].used && c.cancels[i].dialog == dialogName {
 			c.cancels[i].used = true
 			return true
 		}
@@ -363,8 +410,7 @@ func (c *call) noteInviteFinal(callID string, cseq uint32) {
 // whose final arrived last and is not yet ACKed, else fallback. Caller
 // holds c.mu.
 func (c *call) takeAckTarget(callID string, fallback uint32) uint32 {
-	for i := len(c.unackedFinals) - 1; i >= 0; i-- {
-		key := c.unackedFinals[i]
+	for i, key := range slices.Backward(c.unackedFinals) {
 		if key.callID != callID {
 			continue
 		}

@@ -3,8 +3,6 @@ package media
 import (
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,14 +18,6 @@ const (
 	maxDropout  = 3000
 	maxMisorder = 100
 )
-
-// staticClocks are the RTP clocks of the static audio payload types
-// (RFC 3551 §6; G.722 runs its RTP clock at 8000).
-var staticClocks = map[uint8]int{
-	0: 8000, 3: 8000, 4: 8000, 5: 8000, 6: 16000, 7: 8000, 8: 8000, 9: 8000,
-	10: 44100, 11: 44100, 12: 8000, 13: 8000, 14: 90000, 15: 8000, 16: 11025,
-	17: 22050, 18: 8000,
-}
 
 // Continuity tracks each inbound SSRC's sequence (RFC 3550 A.1) and the
 // relative transit between its in-order packets (§6.4.1): a source spliced
@@ -130,7 +120,9 @@ func (c *Continuity) time(s *ssrcTrack, h rtp.Header, at time.Time) {
 	}
 	clock := c.clocks[h.PayloadType]
 	if clock == 0 {
-		clock = staticClocks[h.PayloadType]
+		// A type the description left out keeps its RFC 3551 clock.
+		static, _ := sdp.Static(h.PayloadType)
+		clock = static.Clock
 	}
 	if clock == 0 {
 		return
@@ -168,24 +160,12 @@ func (c *Continuity) Take() ContinuityWindow {
 // type's clock, and the telephone-event types.
 func PayloadClocks(body []byte) (map[uint8]int, map[uint8]bool) {
 	clocks, events := map[uint8]int{}, map[uint8]bool{}
-	_, sections := sdp.Split(body)
-	audio, _ := sdp.Audio(sections)
-	for _, a := range audio.Attrs {
-		v, ok := strings.CutPrefix(a, "a=rtpmap:")
-		if !ok {
-			continue
+	for _, f := range sdp.Formats(body) {
+		if f.Clock > 0 {
+			clocks[f.PT] = f.Clock
 		}
-		pt, enc, _ := strings.Cut(v, " ")
-		name, rest, _ := strings.Cut(enc, "/")
-		rate, _, _ := strings.Cut(rest, "/")
-		p, perr := strconv.ParseUint(pt, 10, 7)
-		r, rerr := strconv.Atoi(rate)
-		if perr != nil || rerr != nil || r <= 0 {
-			continue
-		}
-		clocks[uint8(p)] = r
-		if strings.EqualFold(name, "telephone-event") {
-			events[uint8(p)] = true
+		if f.Is("telephone-event") {
+			events[f.PT] = true
 		}
 	}
 	return clocks, events

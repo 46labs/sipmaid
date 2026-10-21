@@ -8,7 +8,6 @@ import (
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/zaf/g711"
 
 	"github.com/46labs/sipmaid/pkg/media"
 )
@@ -69,6 +68,7 @@ func TestNew(t *testing.T) {
 func TestStartStop_Duration(t *testing.T) {
 	c := media.New("alice")
 	c.Start()
+	// Duration is the wall time between Start and Stop.
 	time.Sleep(50 * time.Millisecond)
 	c.Stop()
 	stats := c.Stats()
@@ -83,139 +83,125 @@ func TestStopWithoutStart_ZeroDuration(t *testing.T) {
 	assert.Zero(t, c.Stats().Duration)
 }
 
-func TestOnRTPRead_SSRCTracking_Single(t *testing.T) {
-	c := media.New("alice")
-	pkt := makeRTPPacket(0xDEADBEEF, 0, ulawSilence(160))
-	now := time.Now()
-	c.OnRTPRead(pkt, now)
-	c.OnRTPRead(pkt, now)
-	stats := c.Stats()
-	assert.Equal(t, 2, stats.PacketsRecv)
-	require.Len(t, stats.SSRCRecv, 1)
-	assert.Equal(t, uint32(0xDEADBEEF), stats.SSRCRecv[0])
-}
-
-func TestOnRTPRead_SSRCTracking_Multiple(t *testing.T) {
-	c := media.New("alice")
-	now := time.Now()
-	c.OnRTPRead(makeRTPPacket(0x1111, 0, ulawSilence(160)), now)
-	c.OnRTPRead(makeRTPPacket(0x2222, 0, ulawSilence(160)), now)
-	c.OnRTPRead(makeRTPPacket(0x1111, 0, ulawSilence(160)), now)
-	stats := c.Stats()
-	assert.Equal(t, 3, stats.PacketsRecv)
-	assert.Len(t, stats.SSRCRecv, 2)
-}
-
-func TestOnRTPWrite_SSRCTracking(t *testing.T) {
-	c := media.New("alice")
-	pkt := makeRTPPacket(0xCAFEBABE, 0, ulawSilence(160))
-	now := time.Now()
-	c.OnRTPWrite(pkt, now)
-	c.OnRTPWrite(pkt, now)
-	stats := c.Stats()
-	assert.Equal(t, 2, stats.PacketsSent)
-	require.Len(t, stats.SSRCSent, 1)
-	assert.Equal(t, uint32(0xCAFEBABE), stats.SSRCSent[0])
-}
-
-func TestOnRTPRead_EnergyAccumulation_Silence(t *testing.T) {
-	c := media.New("alice")
-	// ulaw 0xFF decodes to near-zero; energy should be very low.
-	pkt := makeRTPPacket(1, 0, ulawSilence(160))
-	now := time.Now()
-	for i := 0; i < 10; i++ {
-		c.OnRTPRead(pkt, now)
+// TestOnRTP_SSRCTracking: every packet counts, and each SSRC is kept once, on
+// the read or the write side.
+func TestOnRTP_SSRCTracking(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		write     bool
+		ssrcs     []uint32 // one packet each, in order
+		wantSSRCs []uint32
+	}{
+		{"read, one SSRC", false, []uint32{0xDEADBEEF, 0xDEADBEEF}, []uint32{0xDEADBEEF}},
+		{"read, two SSRCs", false, []uint32{0x1111, 0x2222, 0x1111}, []uint32{0x1111, 0x2222}},
+		{"write, one SSRC", true, []uint32{0xCAFEBABE, 0xCAFEBABE}, []uint32{0xCAFEBABE}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := media.New("alice")
+			now := time.Now()
+			for _, ssrc := range tc.ssrcs {
+				pkt := makeRTPPacket(ssrc, 0, ulawSilence(160))
+				if tc.write {
+					c.OnRTPWrite(pkt, now)
+				} else {
+					c.OnRTPRead(pkt, now)
+				}
+			}
+			stats := c.Stats()
+			packets, ssrcs := stats.PacketsRecv, stats.SSRCRecv
+			if tc.write {
+				packets, ssrcs = stats.PacketsSent, stats.SSRCSent
+			}
+			assert.Equal(t, len(tc.ssrcs), packets)
+			assert.ElementsMatch(t, tc.wantSSRCs, ssrcs)
+		})
 	}
-	stats := c.Stats()
-	// Silence should produce very low energy (well below the bidirectional threshold of 10.0).
-	assert.Less(t, stats.EnergyRecv, 1.0)
 }
 
-func TestOnRTPRead_EnergyAccumulation_Tone(t *testing.T) {
-	c := media.New("alice")
-	// Mid-tone payload: ulaw 0x3F decodes to -1980 (moderate amplitude).
-	midSample := g711.DecodeUlawFrame(0x3F)
-	t.Logf("ulaw 0x3F decodes to int16: %d", midSample)
-
-	pkt := makeRTPPacket(1, 0, ulawMidTone(160))
-	now := time.Now()
-	for i := 0; i < 10; i++ {
-		c.OnRTPRead(pkt, now)
+// TestOnRTP_EnergyAccumulation: ten packets of ulaw silence (0xFF, near zero)
+// stay well under the bidirectional threshold of 10.0; ten of a mid tone (0x3F,
+// -1980) go well over it, read or written.
+func TestOnRTP_EnergyAccumulation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		write   bool
+		payload []byte
+		loud    bool
+	}{
+		{"read silence", false, ulawSilence(160), false},
+		{"read tone", false, ulawMidTone(160), true},
+		{"write tone", true, ulawMidTone(160), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := media.New("alice")
+			pkt := makeRTPPacket(1, 0, tc.payload)
+			now := time.Now()
+			for range 10 {
+				if tc.write {
+					c.OnRTPWrite(pkt, now)
+				} else {
+					c.OnRTPRead(pkt, now)
+				}
+			}
+			stats := c.Stats()
+			energy := stats.EnergyRecv
+			if tc.write {
+				energy = stats.EnergySent
+			}
+			if tc.loud {
+				assert.Greater(t, energy, 10.0)
+			} else {
+				assert.Less(t, energy, 1.0)
+			}
+		})
 	}
-	stats := c.Stats()
-	// Moderate tone should produce energy well above the bidirectional threshold of 10.0.
-	assert.Greater(t, stats.EnergyRecv, 10.0)
 }
 
-func TestOnRTPWrite_EnergyAccumulation(t *testing.T) {
-	c := media.New("alice")
-	pkt := makeRTPPacket(1, 0, ulawMidTone(160))
-	now := time.Now()
-	for i := 0; i < 10; i++ {
-		c.OnRTPWrite(pkt, now)
+// TestOnRTPRead_CNDetection: payload type 13 is comfort noise, any other is not.
+func TestOnRTPRead_CNDetection(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pt      uint8
+		payload []byte
+		want    bool
+	}{
+		{"PT 13", 13, []byte{0x00}, true},
+		{"PT 0", 0, ulawSilence(160), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := media.New("alice")
+			c.OnRTPRead(makeRTPPacket(1, tc.pt, tc.payload), time.Now())
+			assert.Equal(t, tc.want, c.Stats().CNDetected)
+		})
 	}
-	stats := c.Stats()
-	assert.Greater(t, stats.EnergySent, 10.0)
 }
 
-func TestOnRTPRead_CNDetection_PT13(t *testing.T) {
-	c := media.New("alice")
-	// PT 13 = Comfort Noise
-	pkt := makeRTPPacket(1, 13, []byte{0x00})
-	c.OnRTPRead(pkt, time.Now())
-	stats := c.Stats()
-	assert.True(t, stats.CNDetected)
-}
-
-func TestOnRTPRead_CNDetection_NotTriggeredByOtherPT(t *testing.T) {
-	c := media.New("alice")
-	pkt := makeRTPPacket(1, 0, ulawSilence(160))
-	c.OnRTPRead(pkt, time.Now())
-	stats := c.Stats()
-	assert.False(t, stats.CNDetected)
-}
-
-func TestClipping_MaxAmplitude_Within200ms(t *testing.T) {
-	// Clipping is detected within the first 200ms.
-	// At 8kHz, 200ms = 1600 samples = 1600 ulaw bytes at 1 byte/sample.
-	// A single packet with max-amplitude payload (0x00) within the first 200ms triggers clipping.
-	c := media.New("alice")
-	c.Start()
-	// Deliver packet immediately (within 200ms window).
-	pkt := makeRTPPacket(1, 0, ulawMaxAmplitude(160))
-	c.OnRTPRead(pkt, time.Now())
-	stats := c.Stats()
-	assert.True(t, stats.Clipping, "should detect clipping for max-amplitude ulaw in first 200ms")
-}
-
-func TestClipping_MaxAmplitude_After200ms(t *testing.T) {
-	// Clipping is only checked within first 200ms — packets after that window should not set it.
-	c := media.New("alice")
-	// Set start time far in the past so packets arrive after 200ms.
-	c.Start()
-	// Deliver packet at 300ms past start.
-	pkt := makeRTPPacket(1, 0, ulawMaxAmplitude(160))
-	c.OnRTPRead(pkt, time.Now().Add(300*time.Millisecond))
-	stats := c.Stats()
-	assert.False(t, stats.Clipping, "should not detect clipping for packets arriving after 200ms")
-}
-
-func TestClipping_NormalTone_NoClipping(t *testing.T) {
-	c := media.New("alice")
-	c.Start()
-	pkt := makeRTPPacket(1, 0, ulawMidTone(160))
-	c.OnRTPRead(pkt, time.Now())
-	stats := c.Stats()
-	assert.False(t, stats.Clipping, "mid-tone should not trigger clipping")
-}
-
-func TestClipping_NoStart_NotChecked(t *testing.T) {
-	// Without a Start(), the clipping window cannot be computed; no clipping should be set.
-	c := media.New("alice")
-	pkt := makeRTPPacket(1, 0, ulawMaxAmplitude(160))
-	c.OnRTPRead(pkt, time.Now())
-	stats := c.Stats()
-	assert.False(t, stats.Clipping, "clipping check requires Start() to be called")
+// TestClipping: clipping is checked on packets in the first 200 ms after Start.
+// At 8 kHz that is 1600 samples; one max-amplitude packet (0x00) in the window
+// sets it. Later packets, a normal tone, and a collector never started do not.
+func TestClipping(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		start   bool
+		offset  time.Duration
+		payload []byte
+		want    bool
+	}{
+		{"max amplitude within 200ms", true, 0, ulawMaxAmplitude(160), true},
+		{"max amplitude after 200ms", true, 300 * time.Millisecond, ulawMaxAmplitude(160), false},
+		{"normal tone", true, 0, ulawMidTone(160), false},
+		// Without a Start() the clipping window cannot be computed.
+		{"not started", false, 0, ulawMaxAmplitude(160), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := media.New("alice")
+			if tc.start {
+				c.Start()
+			}
+			c.OnRTPRead(makeRTPPacket(1, 0, tc.payload), time.Now().Add(tc.offset))
+			assert.Equal(t, tc.want, c.Stats().Clipping)
+		})
+	}
 }
 
 func TestRTCPCounters_PerType_TypedPackets(t *testing.T) {

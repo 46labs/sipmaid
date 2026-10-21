@@ -92,7 +92,7 @@ func TestRunnerDiagoIntegration(t *testing.T) {
 		} else if !sr.Passed {
 			status = "FAIL"
 		}
-		t.Logf("  Step %d: %s [%s] (%v) err=%v", sr.Index, sr.Expected, status, sr.Duration, sr.Error)
+		t.Logf("  Step %d: %s [%s] (%v) err=%v", sr.Index, sr.Label, status, sr.Duration, sr.Error)
 	}
 
 	if !result.Passed {
@@ -102,7 +102,7 @@ func TestRunnerDiagoIntegration(t *testing.T) {
 	// Verify all steps passed.
 	for _, sr := range result.Steps {
 		if !sr.Passed && !sr.Skipped {
-			t.Errorf("step %d failed: %s (err: %v)", sr.Index, sr.Expected, sr.Error)
+			t.Errorf("step %d failed: %s (err: %v)", sr.Index, sr.Label, sr.Error)
 		}
 	}
 
@@ -164,7 +164,7 @@ func TestRunnerDiagoTargetResolution(t *testing.T) {
 		if !sr.Passed {
 			status = "FAIL"
 		}
-		t.Logf("  Step %d: %s [%s] (%v) err=%v", sr.Index, sr.Expected, status, sr.Duration, sr.Error)
+		t.Logf("  Step %d: %s [%s] (%v) err=%v", sr.Index, sr.Label, status, sr.Duration, sr.Error)
 	}
 
 	if !result.Passed {

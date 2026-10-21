@@ -89,7 +89,7 @@ func SupportedOps(rule types.AssertRule) ([]types.AssertOp, bool) {
 }
 
 func unsupported(rule types.AssertRule) Result {
-	return Result{Rule: rule, Error: fmt.Sprintf("unsupported operator %q for %s %s", rule.Operator, rule.Domain, rule.Subject)}
+	return fail(rule, "", fmt.Sprintf("unsupported operator %q for %s %s", rule.Operator, rule.Domain, rule.Subject))
 }
 
 // Supported reports whether rule's operator is one its subject evaluates;

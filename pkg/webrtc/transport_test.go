@@ -32,7 +32,7 @@ func TestTransportLoopbackPair(t *testing.T) {
 		assert.NotEmpty(t, l.Ufrag)
 		assert.NotEmpty(t, l.Pwd)
 		require.NotEmpty(t, l.Candidates)
-		assert.Contains(t, l.Candidates[0], "127.0.0.1 "+itoa(tr.Port())+" typ host", "candidate carries the socket port")
+		assert.Contains(t, l.Candidates[0], "127.0.0.1 "+strconv.Itoa(tr.Port())+" typ host", "candidate carries the socket port")
 		assert.Equal(t, tr.Port(), tr.RTP().LocalAddr().(*net.UDPAddr).Port)
 		assert.False(t, tr.Connected())
 	}
@@ -104,7 +104,7 @@ func TestTransportAdvertise(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tr.Close() })
 	joined := strings.Join(tr.Local().Candidates, "\n")
-	assert.Contains(t, joined, "203.0.113.7 "+itoa(tr.Port())+" typ host")
+	assert.Contains(t, joined, "203.0.113.7 "+strconv.Itoa(tr.Port())+" typ host")
 	assert.NotContains(t, joined, "127.0.0.1 ")
 }
 

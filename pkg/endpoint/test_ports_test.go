@@ -65,7 +65,7 @@ func freeUDPPort(t *testing.T) string {
 func freePort(t *testing.T, probe func(addr string) error) string {
 	t.Helper()
 	const maxAttempts = 256
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for range maxAttempts {
 		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(testPortMin+rand.IntN(testPortMax-testPortMin+1)))
 		if probe(addr) != nil || !claimPort(addr) {
 			continue

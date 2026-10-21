@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/report"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
 	"github.com/stretchr/testify/assert"
@@ -61,7 +62,7 @@ func TestIntegration_MediaAndTLS(t *testing.T) {
 	result := New(td, endpoints, vars).Run(context.Background())
 
 	// Collect assertions by domain.
-	var tlsAsserts, mediaAsserts []AssertResult
+	var tlsAsserts, mediaAsserts []report.AssertionResult
 	for _, a := range result.Assertions {
 		switch a.Result.Rule.Domain {
 		case types.AssertTLS:

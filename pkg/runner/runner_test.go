@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/report"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
 )
@@ -33,6 +35,42 @@ func (m *mockWithDialog) DialogManager() *dialog.Manager { return m.dm }
 type mockNoDialogManager struct{ *endpoint.Mock }
 
 func (m *mockNoDialogManager) DialogManager() *dialog.Manager { return nil }
+
+// sendrecv is a sendrecv media config of duration d with the given assertions.
+func sendrecv(d time.Duration, rules ...types.MediaAssertRule) types.MediaConfig {
+	return types.MediaConfig{Direction: types.MediaDirectionSendRecv, Duration: d, Assertions: rules}
+}
+
+// mediaTD is a scenario of one media step over two SIP participants, UAC and
+// UAS, after the pre steps. The step runs UAC to UAS under the label "RTP
+// Media"; a test edits td.Steps for anything else.
+func mediaTD(name string, media types.MediaConfig, pre ...types.Step) *types.TestDefinition {
+	return &types.TestDefinition{
+		Name:    name,
+		Timeout: 10 * time.Second,
+		Participants: []types.Participant{
+			{Name: "UAC", Type: types.ParticipantTypeSIP},
+			{Name: "UAS", Type: types.ParticipantTypeSIP},
+		},
+		Steps: append(pre, types.Step{Index: len(pre), From: "UAC", To: "UAS", Type: types.StepTypeMedia, Label: "RTP Media", Media: &media}),
+	}
+}
+
+// runUACUAS runs td over the two endpoints.
+func runUACUAS(td *types.TestDefinition, uac, uas endpoint.Endpoint) report.FunctionalResult {
+	return New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil).Run(context.Background())
+}
+
+// mediaAssertsOf are the media-domain assertion results of r.
+func mediaAssertsOf(r report.FunctionalResult) []report.AssertionResult {
+	var out []report.AssertionResult
+	for _, a := range r.Assertions {
+		if a.Result.Rule.Domain == types.AssertMedia {
+			out = append(out, a)
+		}
+	}
+	return out
+}
 
 func TestRunnerSimpleFlow(t *testing.T) {
 	td := &types.TestDefinition{
@@ -69,7 +107,7 @@ func TestRunnerSimpleFlow(t *testing.T) {
 		t.Errorf("expected test to pass, got failures:")
 		for _, sr := range result.Steps {
 			if !sr.Passed {
-				t.Errorf("  step %d: %s (err: %v)", sr.Index, sr.Expected, sr.Error)
+				t.Errorf("  step %d: %s (err: %v)", sr.Index, sr.Label, sr.Error)
 			}
 		}
 	}
@@ -220,34 +258,13 @@ func TestRunnerStepFailure(t *testing.T) {
 }
 
 func TestRunnerMediaStep(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-test",
-		Timeout: 10 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  100 * time.Millisecond,
-				}},
-		},
-	}
-
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
-	result := r.Run(context.Background())
+	result := runUACUAS(mediaTD("media-test", sendrecv(100*time.Millisecond)), endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	if !result.Passed {
 		t.Errorf("expected media step to pass with mock endpoints")
 		for _, sr := range result.Steps {
 			if !sr.Passed {
-				t.Errorf("  step %d: %s (err: %v)", sr.Index, sr.Expected, sr.Error)
+				t.Errorf("  step %d: %s (err: %v)", sr.Index, sr.Label, sr.Error)
 			}
 		}
 	}
@@ -271,35 +288,14 @@ func TestRunnerMediaStep(t *testing.T) {
 // accessors, so we prime SetLocalNegotiatedSDP /
 // SetRemoteNegotiatedSDP instead.
 func TestRunnerMediaCheck_RTCPMuxNegotiated(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-rtcp-mux",
-		Timeout: 10 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  50 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "UAC", Checks: []string{"rtcp_mux_negotiated"}},
-					},
-				}},
-		},
-	}
+	td := mediaTD("media-rtcp-mux", sendrecv(50*time.Millisecond,
+		types.MediaAssertRule{Participant: "UAC", Checks: []string{"rtcp_mux_negotiated"}}))
 
 	uac := endpoint.NewMock("UAC")
 	uac.SetLocalNegotiatedSDP([]byte("v=0\r\nm=audio 5000 RTP/AVP 0\r\na=rtcp-mux\r\n"))
 	uac.SetRemoteNegotiatedSDP([]byte("v=0\r\nm=audio 5002 RTP/AVP 0\r\na=rtcp-mux\r\n"))
 
-	r := New(td, map[string]endpoint.Endpoint{
-		"UAC": uac,
-		"UAS": endpoint.NewMock("UAS"),
-	}, nil)
-	result := r.Run(context.Background())
+	result := runUACUAS(td, uac, endpoint.NewMock("UAS"))
 
 	require.Len(t, result.Assertions, 1)
 	ar := result.Assertions[0]
@@ -322,31 +318,10 @@ func TestRunnerMediaCheck_RTCPMuxNegotiated(t *testing.T) {
 // Collector, wired the observer, and called the single-leg evaluator
 // without misrouting to EvaluateCrossLegCheck.
 func TestRunnerMediaCheck_DTMFTelephoneEvent(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-dtmf",
-		Timeout: 10 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  50 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "UAS", Checks: []string{"dtmf_telephone_event"}},
-					},
-				}},
-		},
-	}
+	td := mediaTD("media-dtmf", sendrecv(50*time.Millisecond,
+		types.MediaAssertRule{Participant: "UAS", Checks: []string{"dtmf_telephone_event"}}))
 
-	r := New(td, map[string]endpoint.Endpoint{
-		"UAC": endpoint.NewMock("UAC"),
-		"UAS": endpoint.NewMock("UAS"),
-	}, nil)
-	result := r.Run(context.Background())
+	result := runUACUAS(td, endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	require.Len(t, result.Assertions, 1,
 		"single-leg dtmf check must produce exactly one assertion result")
@@ -359,93 +334,32 @@ func TestRunnerMediaCheck_DTMFTelephoneEvent(t *testing.T) {
 }
 
 // TestRunnerMediaCrossLegCheck_TwoParticipants pins the cluster-5 #2
-// routing: a cross-leg check (rtcp_passthrough) on `both` participants
-// must produce exactly ONE assertion result (the paired evaluation),
-// not one-per-participant. With mock endpoints the underlying RTCP
-// plane is silent, so the assertion fails with the no-observations
-// message — which itself confirms EvaluateCrossLegCheck was reached.
+// routing: a cross-leg check (rtcp_passthrough, rtcp_terminated) on `both`
+// participants must produce exactly ONE assertion result (the paired
+// evaluation), not one-per-participant. With mock endpoints the underlying
+// RTCP plane is silent, so the assertion fails with the no-observations
+// message, which itself confirms EvaluateCrossLegCheck was reached.
 func TestRunnerMediaCrossLegCheck_TwoParticipants(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-crossleg",
-		Timeout: 10 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  50 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Checks: []string{"rtcp_passthrough"}},
-					},
-				}},
-		},
-	}
+	for _, check := range []string{"rtcp_passthrough", "rtcp_terminated"} {
+		t.Run(check, func(t *testing.T) {
+			td := mediaTD("media-crossleg-"+check, sendrecv(50*time.Millisecond,
+				types.MediaAssertRule{Participant: "both", Checks: []string{check}}))
+			result := runUACUAS(td, endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
-	r := New(td, map[string]endpoint.Endpoint{
-		"UAC": endpoint.NewMock("UAC"),
-		"UAS": endpoint.NewMock("UAS"),
-	}, nil)
-	result := r.Run(context.Background())
-
-	// Exactly ONE cross-leg assertion result (not 2 — that would prove
-	// the runner double-evaluated as a single-leg check).
-	if len(result.Assertions) != 1 {
-		t.Fatalf("expected 1 cross-leg assertion result, got %d: %+v", len(result.Assertions), result.Assertions)
-	}
-	ar := result.Assertions[0]
-	if ar.Result.Passed {
-		t.Errorf("expected silent-plane cross-leg to fail; got pass")
-	}
-	if !strings.Contains(ar.Result.Actual, "no observations") {
-		t.Errorf("expected cross-leg semantics (no-observations gate); got actual=%q error=%v",
-			ar.Result.Actual, ar.Result.Error)
-	}
-}
-
-// TestRunnerMediaCrossLegCheck_TerminatedRouting mirrors the
-// passthrough routing test for rtcp_terminated so the runner-level
-// dispatch is explicitly exercised for the second cross-leg check.
-func TestRunnerMediaCrossLegCheck_TerminatedRouting(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-crossleg-terminated",
-		Timeout: 10 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  50 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Checks: []string{"rtcp_terminated"}},
-					},
-				}},
-		},
-	}
-
-	r := New(td, map[string]endpoint.Endpoint{
-		"UAC": endpoint.NewMock("UAC"),
-		"UAS": endpoint.NewMock("UAS"),
-	}, nil)
-	result := r.Run(context.Background())
-
-	if len(result.Assertions) != 1 {
-		t.Fatalf("expected 1 cross-leg assertion result, got %d", len(result.Assertions))
-	}
-	ar := result.Assertions[0]
-	if ar.Result.Passed {
-		t.Errorf("silent-plane rtcp_terminated must fail")
-	}
-	if !strings.Contains(ar.Result.Actual, "no observations") {
-		t.Errorf("expected silent-plane semantic; got actual=%q error=%v",
-			ar.Result.Actual, ar.Result.Error)
+			// Exactly ONE cross-leg assertion result (not 2: that would prove
+			// the runner double-evaluated as a single-leg check).
+			if len(result.Assertions) != 1 {
+				t.Fatalf("expected 1 cross-leg assertion result, got %d: %+v", len(result.Assertions), result.Assertions)
+			}
+			ar := result.Assertions[0]
+			if ar.Result.Passed {
+				t.Errorf("expected silent-plane %s to fail; got pass", check)
+			}
+			if !strings.Contains(ar.Result.Actual, "no observations") {
+				t.Errorf("expected cross-leg semantics (no-observations gate); got actual=%q error=%v",
+					ar.Result.Actual, ar.Result.Error)
+			}
+		})
 	}
 }
 
@@ -454,33 +368,12 @@ func TestRunnerMediaCrossLegCheck_TerminatedRouting(t *testing.T) {
 // step.From/To), the cross-leg evaluator must still produce a clear
 // arity error rather than crash on the EvaluateCrossLegCheck call.
 func TestRunnerMediaCrossLegCheck_RejectsZeroParticipants(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-crossleg-zero",
-		Timeout: 10 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			// Media step with no From/To and no prior SIP exchange —
-			// expandBothParticipants returns nil → N=0.
-			{Index: 0, Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  50 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Checks: []string{"rtcp_passthrough"}},
-					},
-				}},
-		},
-	}
+	td := mediaTD("media-crossleg-zero", sendrecv(50*time.Millisecond,
+		types.MediaAssertRule{Participant: "both", Checks: []string{"rtcp_passthrough"}}))
+	// No From/To and no prior SIP exchange: expandBothParticipants returns nil.
+	td.Steps[0].From, td.Steps[0].To = "", ""
 
-	r := New(td, map[string]endpoint.Endpoint{
-		"UAC": endpoint.NewMock("UAC"),
-		"UAS": endpoint.NewMock("UAS"),
-	}, nil)
-	result := r.Run(context.Background())
+	result := runUACUAS(td, endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	if len(result.Assertions) != 1 {
 		t.Fatalf("expected 1 assertion result, got %d", len(result.Assertions))
@@ -500,31 +393,10 @@ func TestRunnerMediaCrossLegCheck_RejectsZeroParticipants(t *testing.T) {
 // runner must produce: 1 cross-leg result + N single-leg results
 // (one per participant in scope).
 func TestRunnerMediaCrossLegCheck_MixedCrossAndSingleLegChecks(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-mixed-checks",
-		Timeout: 10 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  50 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Checks: []string{"rtcp_passthrough", "ssrc_stable"}},
-					},
-				}},
-		},
-	}
+	td := mediaTD("media-mixed-checks", sendrecv(50*time.Millisecond,
+		types.MediaAssertRule{Participant: "both", Checks: []string{"rtcp_passthrough", "ssrc_stable"}}))
 
-	r := New(td, map[string]endpoint.Endpoint{
-		"UAC": endpoint.NewMock("UAC"),
-		"UAS": endpoint.NewMock("UAS"),
-	}, nil)
-	result := r.Run(context.Background())
+	result := runUACUAS(td, endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	// Expect 3 assertion results: 1 cross-leg (passthrough) + 2 single-leg
 	// (ssrc_stable per participant).
@@ -555,33 +427,12 @@ func TestRunnerMediaCrossLegCheck_MixedCrossAndSingleLegChecks(t *testing.T) {
 // would silently corrupt reports without any of the existing tests
 // noticing.
 func TestRunnerMediaCrossLegCheck_PopulatesStepIndexAndDialog(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-crossleg-fields",
-		Timeout: 10 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			// Non-media step at index 0 so the media step lands at index 1.
-			{Index: 0, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
-			{Index: 1, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  50 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Checks: []string{"rtcp_passthrough"}},
-					},
-				}},
-		},
-	}
+	// A non-media step at index 0 puts the media step at index 1.
+	td := mediaTD("media-crossleg-fields", sendrecv(50*time.Millisecond,
+		types.MediaAssertRule{Participant: "both", Checks: []string{"rtcp_passthrough"}}),
+		types.Step{Index: 0, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend})
 
-	r := New(td, map[string]endpoint.Endpoint{
-		"UAC": endpoint.NewMock("UAC"),
-		"UAS": endpoint.NewMock("UAS"),
-	}, nil)
-	result := r.Run(context.Background())
+	result := runUACUAS(td, endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	if len(result.Assertions) != 1 {
 		t.Fatalf("expected 1 cross-leg assertion result, got %d", len(result.Assertions))
@@ -605,31 +456,10 @@ func TestRunnerMediaCrossLegCheck_PopulatesStepIndexAndDialog(t *testing.T) {
 // that targets a single participant for a cross-leg check fails with
 // a clear error (not silently as a single-leg).
 func TestRunnerMediaCrossLegCheck_RejectsSingleParticipant(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-crossleg-single",
-		Timeout: 10 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  50 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "UAC", Checks: []string{"rtcp_terminated"}},
-					},
-				}},
-		},
-	}
+	td := mediaTD("media-crossleg-single", sendrecv(50*time.Millisecond,
+		types.MediaAssertRule{Participant: "UAC", Checks: []string{"rtcp_terminated"}}))
 
-	r := New(td, map[string]endpoint.Endpoint{
-		"UAC": endpoint.NewMock("UAC"),
-		"UAS": endpoint.NewMock("UAS"),
-	}, nil)
-	result := r.Run(context.Background())
+	result := runUACUAS(td, endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	if len(result.Assertions) != 1 {
 		t.Fatalf("expected 1 assertion result, got %d", len(result.Assertions))
@@ -644,30 +474,9 @@ func TestRunnerMediaCrossLegCheck_RejectsSingleParticipant(t *testing.T) {
 }
 
 func TestRunnerMediaStepWithPlayAndVerify(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-verify-test",
-		Timeout: 10 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					PlayFile:  "audio/reference.wav",
-					Verify:    types.MediaVerifyBoth,
-					Duration:  100 * time.Millisecond,
-				}},
-		},
-	}
-
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
-	result := r.Run(context.Background())
+	mc := sendrecv(100 * time.Millisecond)
+	mc.PlayFile, mc.Verify = "audio/reference.wav", types.MediaVerifyBoth
+	result := runUACUAS(mediaTD("media-verify-test", mc), endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	// Mock StopRecording returns ("", nil) so audio comparison is skipped
 	// (no recorded file path). The step should still pass.
@@ -675,7 +484,7 @@ func TestRunnerMediaStepWithPlayAndVerify(t *testing.T) {
 		t.Errorf("expected media step with mock endpoints to pass")
 		for _, sr := range result.Steps {
 			if !sr.Passed {
-				t.Errorf("  step %d: %s (err: %v)", sr.Index, sr.Expected, sr.Error)
+				t.Errorf("  step %d: %s (err: %v)", sr.Index, sr.Label, sr.Error)
 			}
 		}
 	}
@@ -685,29 +494,9 @@ func TestRunnerMediaStepWithPlayAndVerify(t *testing.T) {
 // that runs BEFORE recorders are started. An unknown participant in
 // PlayFiles must produce a clean error without leaking recorder state.
 func TestRunnerMediaPlayFilesUnknownParticipant(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "unknown-participant",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  50 * time.Millisecond,
-					Verify:    types.MediaVerifyBoth,
-					PlayFiles: map[string]string{"GHOST": "audio/file.wav"},
-				}},
-		},
-	}
-
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
-	result := r.Run(context.Background())
+	mc := sendrecv(50 * time.Millisecond)
+	mc.Verify, mc.PlayFiles = types.MediaVerifyBoth, map[string]string{"GHOST": "audio/file.wav"}
+	result := runUACUAS(mediaTD("unknown-participant", mc), endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	if result.Passed {
 		t.Fatalf("expected failure on unknown participant, got pass")
@@ -727,30 +516,9 @@ func TestRunnerMediaPlayFilesUnknownParticipant(t *testing.T) {
 // single-arg) and PlayFiles (per-participant) coexist on the same step
 // and both fire.
 func TestRunnerMediaPlayFilesMixedForm(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "mixed-form",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "mixed",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  50 * time.Millisecond,
-					Verify:    types.MediaVerifyBoth,
-					PlayFile:  "audio/legacy.wav",
-					PlayFiles: map[string]string{"UAS": "audio/uas.wav"},
-				}},
-		},
-	}
-
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
-	result := r.Run(context.Background())
+	mc := sendrecv(50 * time.Millisecond)
+	mc.Verify, mc.PlayFile, mc.PlayFiles = types.MediaVerifyBoth, "audio/legacy.wav", map[string]string{"UAS": "audio/uas.wav"}
+	result := runUACUAS(mediaTD("mixed-form", mc), endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	if !result.Passed {
 		t.Fatalf("expected pass with mixed PlayFile + PlayFiles, got fail: %v", result.Error)
@@ -1090,7 +858,7 @@ func TestRunnerBodyVariableResolution(t *testing.T) {
 		Steps: []types.Step{
 			{
 				Index: 0, From: "UAC", To: "UAS", Method: "MESSAGE", Type: types.StepTypeSend,
-				Body: "Hello from {pod_ip}",
+				StructuredBody: &types.BodyConfig{Content: "Hello from {pod_ip}"},
 			},
 			{
 				Index: 1, From: "UAC", To: "UAS", Method: "MESSAGE", Type: types.StepTypeSend,
@@ -1125,8 +893,8 @@ func TestRunnerBodyVariableResolution(t *testing.T) {
 	}
 
 	// Step 0: Body should have resolved variable.
-	if sent[0].Body != "Hello from 10.0.0.42" {
-		t.Errorf("expected body 'Hello from 10.0.0.42', got %q", sent[0].Body)
+	if sent[0].StructuredBody.Content != "Hello from 10.0.0.42" {
+		t.Errorf("expected body 'Hello from 10.0.0.42', got %q", sent[0].StructuredBody.Content)
 	}
 
 	// Step 1: StructuredBody.Content should have resolved variable.
@@ -1138,145 +906,85 @@ func TestRunnerBodyVariableResolution(t *testing.T) {
 	}
 }
 
-func TestRunnerMediaPropertyAssertionSRTP(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-assert-srtp",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  100 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "UAC", Properties: map[string]string{"srtp": "sdes"}},
-					},
-				},
-			},
-		},
-	}
-
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	// UAC's last received SDP has a crypto line.
-	uac.SetLastReceived(nil, []byte("v=0\r\nm=audio 49170 RTP/SAVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:key\r\n"))
-
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
-	result := r.Run(context.Background())
-
-	// Find media assertions in result.
-	var mediaAsserts []AssertResult
-	for _, a := range result.Assertions {
-		if a.Result.Rule.Domain == types.AssertMedia {
-			mediaAsserts = append(mediaAsserts, a)
+// TestRunnerMediaPropertyAssertions covers the srtp and codec properties,
+// read from the SDP a side last received or, when it received none, from its
+// negotiated SDP, and "both" over two sides.
+func TestRunnerMediaPropertyAssertions(t *testing.T) {
+	const (
+		pcmu = "v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+		g729 = "v=0\r\nm=audio 49170 RTP/AVP 18\r\na=rtpmap:18 G729/8000\r\n"
+		sdes = "v=0\r\nm=audio 49170 RTP/SAVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:key\r\n"
+	)
+	received := func(uacSDP, uasSDP string) func(uac, uas *endpoint.Mock) {
+		return func(uac, uas *endpoint.Mock) {
+			if uacSDP != "" {
+				uac.SetLastReceived(nil, []byte(uacSDP))
+			}
+			if uasSDP != "" {
+				uas.SetLastReceived(nil, []byte(uasSDP))
+			}
 		}
 	}
-	if len(mediaAsserts) == 0 {
-		t.Fatal("expected media assertion results")
-	}
-	if !mediaAsserts[0].Result.Passed {
-		t.Errorf("srtp=sdes should pass with crypto in SDP: %s", mediaAsserts[0].Result.Error)
+	for _, tc := range []struct {
+		name  string
+		rule  types.MediaAssertRule
+		prime func(uac, uas *endpoint.Mock)
+		pass  bool
+	}{
+		{"srtp=sdes with crypto in the received SDP", prop("UAC", "srtp", "sdes"), received(sdes, ""), true},
+		{"codec=G729 against an SDP with only PCMU", prop("UAC", "codec", "G729"), received(pcmu, ""), false},
+		{"both codec=PCMU with PCMU on both", prop("both", "codec", "PCMU"), received(pcmu, pcmu), true},
+		// UAC has G729, UAS has PCMU.
+		{"both codec=G729 with one side on PCMU", prop("both", "codec", "G729"), received(g729, pcmu), false},
+		{"unknown property codce", prop("UAC", "codce", "PCMU"), received(pcmu, ""), false},
+		// LastReceivedBody is nil (an ACK); the SDP negotiated in the INVITE/200
+		// exchange carries the crypto line.
+		{"srtp=sdes from the negotiated SDP", prop("UAC", "srtp", "sdes"), func(uac, _ *endpoint.Mock) {
+			uac.SetLastReceived(nil, nil)
+			uac.SetNegotiatedSDP([]byte(sdes))
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uac, uas := endpoint.NewMock("UAC"), endpoint.NewMock("UAS")
+			tc.prime(uac, uas)
+			result := runUACUAS(mediaTD("media-assert", sendrecv(100*time.Millisecond, tc.rule)), uac, uas)
+
+			asserts := mediaAssertsOf(result)
+			require.NotEmpty(t, asserts, "expected media assertion results")
+			if tc.pass {
+				assert.True(t, asserts[0].Result.Passed, "%s", asserts[0].Result.Error)
+				return
+			}
+			assert.False(t, result.Passed)
+			assert.True(t, slices.ContainsFunc(asserts, func(a report.AssertionResult) bool { return !a.Result.Passed }), "expected a failing media assertion")
+		})
 	}
 }
 
-func TestRunnerMediaPropertyAssertionCodecFails(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-assert-codec-fail",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  100 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "UAC", Properties: map[string]string{"codec": "G729"}},
-					},
-				},
-			},
-		},
-	}
-
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	// UAC's SDP only has PCMU, not G729.
-	uac.SetLastReceived(nil, []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
-
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
-	result := r.Run(context.Background())
-
-	if result.Passed {
-		t.Error("expected test to fail when codec assertion does not match")
-	}
-
-	var mediaAsserts []AssertResult
-	for _, a := range result.Assertions {
-		if a.Result.Rule.Domain == types.AssertMedia {
-			mediaAsserts = append(mediaAsserts, a)
-		}
-	}
-	if len(mediaAsserts) == 0 {
-		t.Fatal("expected media assertion results")
-	}
-	if mediaAsserts[0].Result.Passed {
-		t.Error("codec=G729 should fail with only PCMU in SDP")
-	}
+// prop is a media assertion of one property.
+func prop(participant, name, value string) types.MediaAssertRule {
+	return types.MediaAssertRule{Participant: participant, Properties: map[string]string{name: value}}
 }
 
 func TestRunnerMediaCheckUnimplementedFails(t *testing.T) {
 	// With real collector wiring, check-based assertions produce genuine results
 	// from the collected stats (no RTP with mock endpoints => checks fail).
 	// Error messages must NOT contain "not yet implemented".
-	td := &types.TestDefinition{
-		Name:    "media-check-unimplemented",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  100 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "UAC", Checks: []string{"ssrc_stable", "bidirectional"}},
-					},
-				},
-			},
-		},
-	}
+	td := mediaTD("media-check-unimplemented", sendrecv(100*time.Millisecond,
+		types.MediaAssertRule{Participant: "UAC", Checks: []string{"ssrc_stable", "bidirectional"}}))
 
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
-	result := r.Run(context.Background())
+	result := runUACUAS(td, endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	// Checks still fail (no real RTP with mock endpoints).
 	if result.Passed {
 		t.Error("expected media checks to fail with mock endpoints (no real RTP)")
 	}
 
-	var mediaAsserts []AssertResult
-	for _, a := range result.Assertions {
-		if a.Result.Rule.Domain == types.AssertMedia {
-			mediaAsserts = append(mediaAsserts, a)
-		}
+	asserts := mediaAssertsOf(result)
+	if len(asserts) != 2 {
+		t.Fatalf("expected 2 media assertions, got %d", len(asserts))
 	}
-	if len(mediaAsserts) != 2 {
-		t.Fatalf("expected 2 media assertions, got %d", len(mediaAsserts))
-	}
-	for _, ma := range mediaAsserts {
+	for _, ma := range asserts {
 		if ma.Result.Passed {
 			t.Errorf("media check should fail with no RTP traffic, got passed for %q", ma.Result.Rule.Subject)
 		}
@@ -1287,67 +995,19 @@ func TestRunnerMediaCheckUnimplementedFails(t *testing.T) {
 	}
 }
 
-func TestRunnerMediaVerifyUAC(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-verify-uac",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  100 * time.Millisecond,
-					Verify:    types.MediaVerifyUAC,
-				},
-			},
-		},
-	}
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
+// TestRunnerMediaVerifyTarget: Verify names the side that records. A Mock does
+// not record, so the check is that the step passes.
+func TestRunnerMediaVerifyTarget(t *testing.T) {
+	for _, verify := range []types.MediaVerify{types.MediaVerifyUAC, types.MediaVerifyUAS} {
+		t.Run(string(verify), func(t *testing.T) {
+			mc := sendrecv(100 * time.Millisecond)
+			mc.Verify = verify
+			result := runUACUAS(mediaTD("media-verify-"+string(verify), mc), endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
-	r := New(td, endpoints, nil)
-	result := r.Run(context.Background())
-
-	// UAC should have been the recording target, not UAS.
-	// Mock doesn't actually record, but we verify the step passes.
-	if !result.Passed {
-		t.Errorf("media verify uac should pass: %v", result.Error)
-	}
-}
-
-func TestRunnerMediaVerifyUAS(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-verify-uas",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  100 * time.Millisecond,
-					Verify:    types.MediaVerifyUAS,
-				},
-			},
-		},
-	}
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
-
-	r := New(td, endpoints, nil)
-	result := r.Run(context.Background())
-
-	if !result.Passed {
-		t.Errorf("media verify uas should pass: %v", result.Error)
+			if !result.Passed {
+				t.Errorf("media verify %s should pass: %v", verify, result.Error)
+			}
+		})
 	}
 }
 
@@ -1372,185 +1032,12 @@ func TestRunnerDialogTransitions(t *testing.T) {
 	r := New(td, endpoints, nil)
 	result := r.Run(context.Background())
 
-	if result.DialogTransitions == nil {
-		t.Fatal("expected DialogTransitions to be populated")
+	i := slices.IndexFunc(result.DialogTransitions, func(dt report.DialogTransition) bool { return dt.Name == "call" })
+	if i < 0 {
+		t.Fatalf("expected transitions for 'call' dialog, got %v", result.DialogTransitions)
 	}
-	trans, ok := result.DialogTransitions["call"]
-	if !ok {
-		t.Fatal("expected transitions for 'call' dialog")
-	}
-	if !contains(trans, "init") {
+	if trans := result.DialogTransitions[i].Transitions; !contains(trans, "init") {
 		t.Errorf("expected transitions to contain 'init', got %q", trans)
-	}
-}
-
-func TestRunnerMediaAssertBoth(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-both-test",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  100 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Properties: map[string]string{"codec": "PCMU"}},
-					},
-				},
-			},
-		},
-	}
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	uac.SetLastReceived(nil, []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
-	uas.SetLastReceived(nil, []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
-
-	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
-	r := New(td, endpoints, nil)
-	result := r.Run(context.Background())
-
-	var mediaAsserts []AssertResult
-	for _, a := range result.Assertions {
-		if a.Result.Rule.Domain == types.AssertMedia {
-			mediaAsserts = append(mediaAsserts, a)
-		}
-	}
-	if len(mediaAsserts) == 0 {
-		t.Fatal("expected media assertion results")
-	}
-	if !mediaAsserts[0].Result.Passed {
-		t.Errorf("both codec=PCMU should pass: %s", mediaAsserts[0].Result.Error)
-	}
-}
-
-func TestRunnerMediaAssertBothFailsOnMismatch(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "media-both-fail",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  100 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Properties: map[string]string{"codec": "G729"}},
-					},
-				},
-			},
-		},
-	}
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	// UAC has G729, UAS has PCMU — "both" should fail.
-	uac.SetLastReceived(nil, []byte("v=0\r\nm=audio 49170 RTP/AVP 18\r\na=rtpmap:18 G729/8000\r\n"))
-	uas.SetLastReceived(nil, []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
-
-	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
-	r := New(td, endpoints, nil)
-	result := r.Run(context.Background())
-
-	if result.Passed {
-		t.Error("expected test to fail when one participant's codec does not match")
-	}
-}
-
-func TestRunnerUnknownMediaPropertyFails(t *testing.T) {
-	td := &types.TestDefinition{
-		Name:    "unknown-prop-fail",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  100 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "UAC", Properties: map[string]string{"codce": "PCMU"}},
-					},
-				},
-			},
-		},
-	}
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	uac.SetLastReceived(nil, []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"))
-
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
-	result := r.Run(context.Background())
-
-	if result.Passed {
-		t.Error("expected test to fail on unknown media property 'codce'")
-	}
-	var found bool
-	for _, a := range result.Assertions {
-		if a.Result.Rule.Domain == types.AssertMedia && !a.Result.Passed {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("expected a failing media assertion for unknown property")
-	}
-}
-
-func TestRunnerMediaAssertUsesNegotiatedSDP(t *testing.T) {
-	// Issue 1: When last received is ACK (no body), media assertions should
-	// use the negotiated SDP from the INVITE/200 OK exchange.
-	td := &types.TestDefinition{
-		Name:    "negotiated-sdp-test",
-		Timeout: 5 * time.Second,
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{Index: 0, From: "UAC", To: "UAS", Type: types.StepTypeMedia,
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Direction: types.MediaDirectionSendRecv,
-					Duration:  100 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "UAC", Properties: map[string]string{"srtp": "sdes"}},
-					},
-				},
-			},
-		},
-	}
-
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	// LastReceivedBody is nil (simulates ACK with no body).
-	uac.SetLastReceived(nil, nil)
-	// But negotiated SDP has crypto (set during INVITE/200 exchange).
-	uac.SetNegotiatedSDP([]byte("v=0\r\nm=audio 49170 RTP/SAVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:key\r\n"))
-
-	r := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil)
-	result := r.Run(context.Background())
-
-	var mediaAsserts []AssertResult
-	for _, a := range result.Assertions {
-		if a.Result.Rule.Domain == types.AssertMedia {
-			mediaAsserts = append(mediaAsserts, a)
-		}
-	}
-	if len(mediaAsserts) == 0 {
-		t.Fatal("expected media assertion results")
-	}
-	if !mediaAsserts[0].Result.Passed {
-		t.Errorf("srtp=sdes should pass using negotiated SDP when last received is empty: %s", mediaAsserts[0].Result.Error)
 	}
 }
 
@@ -1662,12 +1149,7 @@ func TestRunnerMediaBothUsesDialogParticipants(t *testing.T) {
 	result := r.Run(context.Background())
 
 	// Should pass because "both" targets UAC/UAS (dialog participants), not PROXY.
-	var mediaAsserts []AssertResult
-	for _, a := range result.Assertions {
-		if a.Result.Rule.Domain == types.AssertMedia {
-			mediaAsserts = append(mediaAsserts, a)
-		}
-	}
+	mediaAsserts := mediaAssertsOf(result)
 	if len(mediaAsserts) == 0 {
 		t.Fatal("expected media assertion results")
 	}
@@ -1702,12 +1184,7 @@ func TestRunnerMediaAssertBothWithoutNote(t *testing.T) {
 	result := r.Run(context.Background())
 
 	// both should have actually checked both endpoints, not auto-passed
-	var mediaAsserts []AssertResult
-	for _, a := range result.Assertions {
-		if a.Result.Rule.Domain == types.AssertMedia {
-			mediaAsserts = append(mediaAsserts, a)
-		}
-	}
+	mediaAsserts := mediaAssertsOf(result)
 	if len(mediaAsserts) == 0 {
 		t.Fatal("expected media assertion results")
 	}
@@ -1769,43 +1246,13 @@ func searchSubstring(s, substr string) bool {
 }
 
 func TestRunner_MediaCheckBothExpansion(t *testing.T) {
-	td := &types.TestDefinition{
-		Name: "both-check-test",
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{
-				Index: 0,
-				Type:  types.StepTypeMedia,
-				From:  "UAC",
-				To:    "UAS",
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Duration: 50 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Checks: []string{"ssrc_stable"}},
-					},
-				},
-			},
-		},
-	}
+	td := mediaTD("both-check-test", types.MediaConfig{Duration: 50 * time.Millisecond,
+		Assertions: []types.MediaAssertRule{{Participant: "both", Checks: []string{"ssrc_stable"}}}})
 
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
-	vars := variables.New()
-
-	result := New(td, endpoints, vars).Run(context.Background())
+	result := runUACUAS(td, endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	// "both" should expand to UAC + UAS, producing 2 assertions (one per participant)
-	var mediaAsserts []AssertResult
-	for _, a := range result.Assertions {
-		if a.Result.Rule.Domain == types.AssertMedia {
-			mediaAsserts = append(mediaAsserts, a)
-		}
-	}
+	mediaAsserts := mediaAssertsOf(result)
 	if len(mediaAsserts) != 2 {
 		t.Fatalf("expected 2 media assertions (one per participant), got %d", len(mediaAsserts))
 	}
@@ -1824,42 +1271,13 @@ func TestRunner_MediaCheckBothUnscopedNoDialogContext(t *testing.T) {
 	// Unscoped media step (no From/To) with "both" and no prior SIP exchange:
 	// the runner cannot infer which participants to check, an authoring
 	// error that fails the check rather than passing over nobody.
-	td := &types.TestDefinition{
-		Name: "both-unscoped-no-context",
-		Participants: []types.Participant{
-			{Name: "UAC", Type: types.ParticipantTypeSIP},
-			{Name: "UAS", Type: types.ParticipantTypeSIP},
-		},
-		Steps: []types.Step{
-			{
-				Index: 0,
-				Type:  types.StepTypeMedia,
-				From:  "", // unscoped
-				To:    "", // unscoped
-				Label: "RTP Media",
-				Media: &types.MediaConfig{
-					Duration: 50 * time.Millisecond,
-					Assertions: []types.MediaAssertRule{
-						{Participant: "both", Checks: []string{"ssrc_stable"}},
-					},
-				},
-			},
-		},
-	}
+	td := mediaTD("both-unscoped-no-context", types.MediaConfig{Duration: 50 * time.Millisecond,
+		Assertions: []types.MediaAssertRule{{Participant: "both", Checks: []string{"ssrc_stable"}}}})
+	td.Steps[0].From, td.Steps[0].To = "", ""
 
-	uac := endpoint.NewMock("UAC")
-	uas := endpoint.NewMock("UAS")
-	endpoints := map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}
-	vars := variables.New()
+	result := runUACUAS(td, endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
-	result := New(td, endpoints, vars).Run(context.Background())
-
-	var mediaAsserts []AssertResult
-	for _, a := range result.Assertions {
-		if a.Result.Rule.Domain == types.AssertMedia {
-			mediaAsserts = append(mediaAsserts, a)
-		}
-	}
+	mediaAsserts := mediaAssertsOf(result)
 	if len(mediaAsserts) != 1 || mediaAsserts[0].Result.Passed || !strings.Contains(mediaAsserts[0].Result.Error, "no controlled participant in scope") {
 		t.Fatalf("expected one failing ssrc_stable for an unresolvable 'both', got %+v", mediaAsserts)
 	}
@@ -1903,7 +1321,7 @@ func TestCleanupDialogsGating(t *testing.T) {
 				ep := newMockWithDialog("answered")
 				ep.dm.Set("default")
 				ds := ep.dm.Active()
-				ds.PeerName = "peer"
+				ds.SetPeerName("peer")
 				_ = ds.Transition(dialog.EventInviteSent)
 				_ = ds.Transition(dialog.EventAnswered)
 				_ = ds.Transition(dialog.EventAckSent)
@@ -1917,7 +1335,7 @@ func TestCleanupDialogsGating(t *testing.T) {
 				ep := newMockWithDialog("held")
 				ep.dm.Set("default")
 				ds := ep.dm.Active()
-				ds.PeerName = "peer"
+				ds.SetPeerName("peer")
 				_ = ds.Transition(dialog.EventInviteSent)
 				_ = ds.Transition(dialog.EventAnswered)
 				_ = ds.Transition(dialog.EventAckSent)
@@ -2005,21 +1423,11 @@ func TestCleanupDialogsGating(t *testing.T) {
 			endpoints := map[string]endpoint.Endpoint{ep.Name(): ep}
 			r := New(td, endpoints, variables.New())
 
-			start := time.Now()
-			r.cleanupDialogs(context.Background())
-			elapsed := time.Since(start)
+			r.cleanupDialogs()
 
 			got := len(getSent(ep))
 			if got != tt.wantSends {
 				t.Fatalf("Send call count: got %d, want %d", got, tt.wantSends)
-			}
-
-			// Conditional sleep: only fires when at least one BYE was attempted.
-			if tt.wantSends == 0 && elapsed >= 100*time.Millisecond {
-				t.Fatalf("expected no 500ms sleep when nothing attempted, got %v", elapsed)
-			}
-			if tt.wantSends > 0 && elapsed < 400*time.Millisecond {
-				t.Fatalf("expected ~500ms sleep after attempted BYE, got %v", elapsed)
 			}
 		})
 	}

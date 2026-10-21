@@ -13,68 +13,68 @@ import (
 
 func TestSDPRoleForINVITERequest(t *testing.T) {
 	// Fresh INVITE offer/answer cycle.
-	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 0, dialog.OfferNone))
-	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "INVITE", 0, dialog.OfferNone))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 0, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "INVITE", 0, dialog.OfferNone, false))
 	// INVITE while another offer is outstanding is Invalid both ways.
 	for _, dir := range []Direction{DirectionOutbound, DirectionInbound} {
-		assert.Equal(t, SDPRoleInvalid, SDPRoleFor(dir, "INVITE", 0, dialog.OfferLocal))
-		assert.Equal(t, SDPRoleInvalid, SDPRoleFor(dir, "INVITE", 0, dialog.OfferRemote))
+		assert.Equal(t, SDPRoleInvalid, SDPRoleFor(dir, "INVITE", 0, dialog.OfferLocal, false))
+		assert.Equal(t, SDPRoleInvalid, SDPRoleFor(dir, "INVITE", 0, dialog.OfferRemote, false))
 	}
 }
 
 func TestSDPRoleForINVITE2xx(t *testing.T) {
 	// Delayed-offer 200 — body is a fresh offer.
-	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferNone))
-	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "INVITE", 200, dialog.OfferNone))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "INVITE", 200, dialog.OfferNone, false))
 	// Standard offer/answer: we offered (Local), peer's 200 answers
 	// inbound. Outbound 200 in OfferLocal is Invalid (would mean we
 	// answered our own offer).
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "INVITE", 200, dialog.OfferLocal))
-	assert.Equal(t, SDPRoleInvalid, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferLocal))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "INVITE", 200, dialog.OfferLocal, false))
+	assert.Equal(t, SDPRoleInvalid, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferLocal, false))
 	// Inverse: peer offered (Remote), our 200 answers outbound.
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferRemote))
-	assert.Equal(t, SDPRoleInvalid, SDPRoleFor(DirectionInbound, "INVITE", 200, dialog.OfferRemote))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferRemote, false))
+	assert.Equal(t, SDPRoleInvalid, SDPRoleFor(DirectionInbound, "INVITE", 200, dialog.OfferRemote, false))
 }
 
 func TestSDPRoleForReliable18x(t *testing.T) {
 	// Reliable 18x carries the same SDP role table as 2xx.
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "INVITE", 180, dialog.OfferLocal))
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "INVITE", 183, dialog.OfferRemote))
-	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 183, dialog.OfferNone))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "INVITE", 180, dialog.OfferLocal, false))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "INVITE", 183, dialog.OfferRemote, false))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 183, dialog.OfferNone, false))
 }
 
 func TestSDPRoleForINVITEFinalError(t *testing.T) {
 	// 3xx-6xx — no SDP role.
-	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionInbound, "INVITE", 486, dialog.OfferLocal))
-	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "INVITE", 488, dialog.OfferRemote))
+	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionInbound, "INVITE", 486, dialog.OfferLocal, false))
+	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "INVITE", 488, dialog.OfferRemote, false))
 }
 
 func TestSDPRoleForACK(t *testing.T) {
 	// ACK without an outstanding offer carries no body.
-	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "ACK", 0, dialog.OfferNone))
-	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionInbound, "ACK", 0, dialog.OfferNone))
+	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "ACK", 0, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionInbound, "ACK", 0, dialog.OfferNone, false))
 	// Delayed-offer 2xx → UAC ACK carries the answer outbound.
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "ACK", 0, dialog.OfferRemote))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "ACK", 0, dialog.OfferRemote, false))
 	// Same path observed inbound on UAS — UAS sees inbound ACK
 	// carrying answer when UAS sent delayed-offer 2xx.
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "ACK", 0, dialog.OfferLocal))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "ACK", 0, dialog.OfferLocal, false))
 }
 
 func TestSDPRoleForPRACK(t *testing.T) {
 	// PRACK request answers a reliable 18x offer (the most common
 	// shape).
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "PRACK", 0, dialog.OfferLocal))
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "PRACK", 0, dialog.OfferRemote))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "PRACK", 0, dialog.OfferLocal, false))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "PRACK", 0, dialog.OfferRemote, false))
 	// PRACK request with offer=None classifies a body-IF-present as
 	// Offer (RFC 3262 §5 — PRACK CAN open its own O/A cycle when no
 	// outstanding offer exists). Auto-attach is OFF for PRACK (see
 	// AutoAttachLocalSDP); explicit StructuredBody opts in, and the
 	// table then correctly tracks the resulting body as Offer.
-	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "PRACK", 0, dialog.OfferNone))
-	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "PRACK", 0, dialog.OfferNone))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "PRACK", 0, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "PRACK", 0, dialog.OfferNone, false))
 	// PRACK 200 — answer if peer's PRACK opened an offer, else None.
-	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "PRACK", 200, dialog.OfferNone))
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "PRACK", 200, dialog.OfferLocal))
+	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "PRACK", 200, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "PRACK", 200, dialog.OfferLocal, false))
 }
 
 func TestSDPRoleForUPDATE(t *testing.T) {
@@ -82,17 +82,17 @@ func TestSDPRoleForUPDATE(t *testing.T) {
 	// as Offer (RFC 3311 §5 — UPDATE MAY carry an offer). Auto-
 	// attach is OFF for UPDATE; explicit StructuredBody opts in,
 	// and the table correctly tracks the resulting body as Offer.
-	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "UPDATE", 0, dialog.OfferNone))
-	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "UPDATE", 0, dialog.OfferNone))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "UPDATE", 0, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "UPDATE", 0, dialog.OfferNone, false))
 	// UPDATE during an outstanding offer cycle is illegal per RFC
 	// 3311 §5.1 — interleaved offers are forbidden.
-	assert.Equal(t, SDPRoleInvalid, SDPRoleFor(DirectionInbound, "UPDATE", 0, dialog.OfferLocal))
-	assert.Equal(t, SDPRoleInvalid, SDPRoleFor(DirectionOutbound, "UPDATE", 0, dialog.OfferRemote))
+	assert.Equal(t, SDPRoleInvalid, SDPRoleFor(DirectionInbound, "UPDATE", 0, dialog.OfferLocal, false))
+	assert.Equal(t, SDPRoleInvalid, SDPRoleFor(DirectionOutbound, "UPDATE", 0, dialog.OfferRemote, false))
 	// UPDATE 200 — answers if we have an outstanding offer cycle.
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "UPDATE", 200, dialog.OfferLocal))
-	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "UPDATE", 200, dialog.OfferRemote))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "UPDATE", 200, dialog.OfferLocal, false))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "UPDATE", 200, dialog.OfferRemote, false))
 	// UPDATE 200 with no outstanding offer — no body expected.
-	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionInbound, "UPDATE", 200, dialog.OfferNone))
+	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionInbound, "UPDATE", 200, dialog.OfferNone, false))
 }
 
 // TestAutoAttachLocalSDP guards the body-attach decision: only INVITE
@@ -121,8 +121,8 @@ func TestSDPRoleForByeCancelOptions(t *testing.T) {
 	for _, method := range []string{"BYE", "CANCEL", "OPTIONS", "REGISTER", "INFO", "REFER", "NOTIFY", "SUBSCRIBE", "MESSAGE"} {
 		for _, offer := range []dialog.OfferState{dialog.OfferNone, dialog.OfferLocal, dialog.OfferRemote} {
 			for _, dir := range []Direction{DirectionOutbound, DirectionInbound} {
-				got := SDPRoleFor(dir, method, 0, offer)
-				assert.Equal(t, SDPRoleNone, got, "method=%s offer=%s dir=%s", method, offer, dir)
+				got := SDPRoleFor(dir, method, 0, offer, false)
+				assert.Equal(t, SDPRoleNone, got, "method=%s offer=%s dir=%d", method, offer, dir)
 			}
 		}
 	}
@@ -133,12 +133,12 @@ func TestSDPRoleForUnknownMethod(t *testing.T) {
 	// roles for arbitrary methods. Cluster 3's REFER + NOTIFY are
 	// already in the bodyless-method list above; this guards future
 	// additions.
-	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "PUBLISH", 0, dialog.OfferNone))
+	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "PUBLISH", 0, dialog.OfferNone, false))
 }
 
 // TestBodyForbidden (codex v5 BLOCKER): an SDP body on INVITE 2xx /
 // reliable 18x after the early O/A cycle has closed is a protocol
-// violation per RFC 3261 §13.2.1. SDPRoleForWithFlags
+// violation per RFC 3261 §13.2.1. SDPRoleFor
 // collapses this to None (no auto-attach); bodyForbidden detects the
 // stricter "body-present-when-forbidden" case for violation firing.
 func TestBodyForbidden(t *testing.T) {
@@ -171,22 +171,17 @@ func TestBodyForbidden(t *testing.T) {
 func TestSDPRoleForInviteOAClosed(t *testing.T) {
 	// Without the flag: 200-INVITE with OfferNone is a (rare)
 	// delayed-offer 2xx.
-	assert.Equal(t, SDPRoleOffer, SDPRoleForWithFlags(DirectionOutbound, "INVITE", 200, dialog.OfferNone, false))
-	assert.Equal(t, SDPRoleOffer, SDPRoleForWithFlags(DirectionInbound, "INVITE", 200, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "INVITE", 200, dialog.OfferNone, false))
 	// With the flag: the final 200 must be bodyless.
-	assert.Equal(t, SDPRoleNone, SDPRoleForWithFlags(DirectionOutbound, "INVITE", 200, dialog.OfferNone, true))
-	assert.Equal(t, SDPRoleNone, SDPRoleForWithFlags(DirectionInbound, "INVITE", 200, dialog.OfferNone, true))
+	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferNone, true))
+	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionInbound, "INVITE", 200, dialog.OfferNone, true))
 	// Reliable 18x mirrors 2xx.
-	assert.Equal(t, SDPRoleOffer, SDPRoleForWithFlags(DirectionOutbound, "INVITE", 183, dialog.OfferNone, false))
-	assert.Equal(t, SDPRoleNone, SDPRoleForWithFlags(DirectionOutbound, "INVITE", 183, dialog.OfferNone, true))
+	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 183, dialog.OfferNone, false))
+	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "INVITE", 183, dialog.OfferNone, true))
 	// Flag does not affect outstanding-offer rows.
-	assert.Equal(t, SDPRoleAnswer, SDPRoleForWithFlags(DirectionOutbound, "INVITE", 200, dialog.OfferRemote, true))
-	assert.Equal(t, SDPRoleAnswer, SDPRoleForWithFlags(DirectionInbound, "INVITE", 200, dialog.OfferLocal, true))
-}
-
-func TestDirectionString(t *testing.T) {
-	assert.Equal(t, "out", DirectionOutbound.String())
-	assert.Equal(t, "in", DirectionInbound.String())
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferRemote, true))
+	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "INVITE", 200, dialog.OfferLocal, true))
 }
 
 func TestSDPRoleString(t *testing.T) {

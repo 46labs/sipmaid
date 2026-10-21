@@ -3,8 +3,11 @@ package webrtc
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/46labs/sipmaid/pkg/sdp"
 )
 
 // Local is what this endpoint adds to diago's SDP so a WebRTC peer can
@@ -44,12 +47,46 @@ type Remote struct {
 // repeating the transport attributes. Dynamic payload types in 64..95 are refused:
 // with RTCP on the RTP port they are indistinguishable from RTCP (RFC 5761
 // §4), and the demux relies on that rule being exact.
-func Decorate(sdp []byte, l Local) ([]byte, error) {
+func Decorate(body []byte, l Local) ([]byte, error) {
 	if l.Ufrag == "" || l.Pwd == "" || len(l.Candidates) == 0 {
 		return nil, errors.New("webrtc: local ICE credentials or candidates missing")
 	}
-	lines := splitLines(sdp)
-	out := make([]string, 0, len(lines)+6+len(l.Candidates))
+	session, sections := sdp.Split(body)
+	var audio *sdp.Section
+	for i := range sections {
+		switch s := &sections[i]; {
+		case s.Media() != "audio":
+			return nil, fmt.Errorf("webrtc: unsupported media section %q", "m="+s.Line)
+		case audio != nil:
+			return nil, errors.New("webrtc: more than one audio media section")
+		default:
+			audio = s
+		}
+	}
+	if audio == nil {
+		return nil, errors.New("webrtc: no audio media section")
+	}
+	fields := strings.Fields(audio.Line)
+	if len(fields) < 4 {
+		return nil, fmt.Errorf("webrtc: malformed media line %q", "m="+audio.Line)
+	}
+	switch fields[2] {
+	case "UDP/TLS/RTP/SAVP", "UDP/TLS/RTP/SAVPF":
+	default:
+		return nil, fmt.Errorf("webrtc: media profile %q is not DTLS-SRTP", fields[2])
+	}
+	fields[2] = "UDP/TLS/RTP/SAVPF"
+	for _, f := range fields[3:] {
+		pt, err := strconv.Atoi(f)
+		if err != nil {
+			return nil, fmt.Errorf("webrtc: payload type %q: %w", f, err)
+		}
+		if pt >= 64 && pt <= 95 {
+			return nil, fmt.Errorf("webrtc: payload type %d collides with RTCP under rtcp-mux (RFC 5761 §4)", pt)
+		}
+	}
+	audio.Line = strings.Join(fields, " ")
+
 	mid := l.Mid
 	if mid == "" {
 		mid = "0"
@@ -58,96 +95,49 @@ func Decorate(sdp []byte, l Local) ([]byte, error) {
 	if l.Video {
 		bundle += " 1"
 	}
-	var port string
-	var dtls []string // a=setup and a=fingerprint, repeated in the video section
-	for _, line := range lines {
-		switch {
-		case strings.HasPrefix(line, "m=audio "):
-			if port != "" {
-				return nil, errors.New("webrtc: more than one audio media section")
-			}
-			fields := strings.Fields(line)
-			if len(fields) < 4 {
-				return nil, fmt.Errorf("webrtc: malformed media line %q", line)
-			}
-			switch fields[2] {
-			case "UDP/TLS/RTP/SAVP", "UDP/TLS/RTP/SAVPF":
-			default:
-				return nil, fmt.Errorf("webrtc: media profile %q is not DTLS-SRTP", fields[2])
-			}
-			fields[2] = "UDP/TLS/RTP/SAVPF"
-			for _, f := range fields[3:] {
-				pt, err := strconv.Atoi(f)
-				if err != nil {
-					return nil, fmt.Errorf("webrtc: payload type %q: %w", f, err)
-				}
-				if pt >= 64 && pt <= 95 {
-					return nil, fmt.Errorf("webrtc: payload type %d collides with RTCP under rtcp-mux (RFC 5761 §4)", pt)
-				}
-			}
-			port = fields[1]
-			out = append(out, strings.Join(fields, " "))
-		case strings.HasPrefix(line, "m="):
-			return nil, fmt.Errorf("webrtc: unsupported media section %q", line)
-		case strings.HasPrefix(line, "t="):
-			out = append(out, line, bundle)
-		case strings.HasPrefix(line, "a=setup:"), strings.HasPrefix(line, "a=fingerprint:"):
-			dtls = append(dtls, line)
-			out = append(out, line)
-		default:
-			out = append(out, line)
-		}
-	}
-	if port == "" {
-		return nil, errors.New("webrtc: no audio media section")
+	if i := slices.IndexFunc(session, func(l string) bool { return strings.HasPrefix(l, "t=") }); i >= 0 {
+		session = slices.Insert(session, i+1, bundle)
 	}
 	ice := []string{"a=rtcp-mux", "a=ice-ufrag:" + l.Ufrag, "a=ice-pwd:" + l.Pwd}
 	for _, c := range l.Candidates {
 		ice = append(ice, "a=candidate:"+strings.TrimPrefix(c, "candidate:"))
 	}
-	out = append(out, "a=mid:"+mid)
-	out = append(out, ice...)
+	// a=setup and a=fingerprint, repeated in the video section.
+	dtls := slices.DeleteFunc(slices.Concat(session, audio.Attrs), func(l string) bool {
+		return !strings.HasPrefix(l, "a=setup:") && !strings.HasPrefix(l, "a=fingerprint:")
+	})
+	audio.Attrs = append(audio.Attrs, "a=mid:"+mid)
+	audio.Attrs = append(audio.Attrs, ice...)
 	if l.Video {
-		out = append(out,
-			fmt.Sprintf("m=video %s UDP/TLS/RTP/SAVPF %d", port, VideoPayloadType),
-			fmt.Sprintf("a=rtpmap:%d VP8/90000", VideoPayloadType),
-			"a=recvonly", "a=mid:1")
-		out = append(out, dtls...)
-		out = append(out, ice...)
+		video := sdp.Section{Index: 1, Line: fmt.Sprintf("video %s UDP/TLS/RTP/SAVPF %d", fields[1], VideoPayloadType)}
+		video.Attrs = append(video.Attrs, fmt.Sprintf("a=rtpmap:%d VP8/90000", VideoPayloadType), "a=recvonly", "a=mid:1")
+		video.Attrs = append(video.Attrs, dtls...)
+		video.Attrs = append(video.Attrs, ice...)
+		sections = append(sections, video)
 	}
-	return []byte(strings.Join(out, "\r\n") + "\r\n"), nil
+	return sdp.Join(session, sections), nil
 }
 
 // ParseRemote reads the WebRTC attributes from the peer's SDP. Session-level
 // and media-level placements are both accepted (RFC 8839 §5.2, RFC 8122 §5),
-// but only the first audio section counts: diago negotiates that one, and
+// but only the audio section counts: diago negotiates that one, and
 // attributes of another section must not stand in for its missing ones.
-func ParseRemote(sdp []byte) (Remote, error) {
-	r := scanRemote(sdp)
+func ParseRemote(body []byte) (Remote, error) {
+	r := scanRemote(body)
 	if err := r.validate(); err != nil {
 		return Remote{}, err
 	}
 	return r, nil
 }
 
-// scanRemote collects the WebRTC attributes from the session section and
-// the first audio section.
-func scanRemote(sdp []byte) Remote {
+// scanRemote collects the WebRTC attributes in force for the audio section.
+func scanRemote(body []byte) Remote {
 	var r Remote
-	inSession, inAudio, audioSeen := true, false, false
-	for _, line := range splitLines(sdp) {
-		if strings.HasPrefix(line, "m=") {
-			inSession = false
-			inAudio = strings.HasPrefix(line, "m=audio ") && !audioSeen
-			if inAudio {
-				audioSeen = true
-			}
+	for _, line := range sdp.Scope(body) {
+		attr, ok := strings.CutPrefix(line, "a=")
+		if !ok {
 			continue
 		}
-		if !strings.HasPrefix(line, "a=") || (!inSession && !inAudio) {
-			continue
-		}
-		attr := line[2:]
 		name, value, _ := strings.Cut(attr, ":")
 		switch name {
 		case "ice-ufrag":
@@ -207,12 +197,3 @@ const (
 	SetupActive  = "active"
 	SetupPassive = "passive"
 )
-
-func splitLines(sdp []byte) []string {
-	s := strings.TrimRight(string(sdp), "\r\n")
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = strings.TrimRight(l, "\r")
-	}
-	return lines
-}

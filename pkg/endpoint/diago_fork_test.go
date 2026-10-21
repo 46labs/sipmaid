@@ -86,14 +86,12 @@ func TestDiagoForkEmitTwoEarlyDialogsOneAnswers(t *testing.T) {
 		t.Fatalf("UAC ACK: %v", err)
 	}
 
-	// Allow the ACK to land and route.
-	deadline := time.Now().Add(2 * time.Second)
+	// Wait for the ACK to land and route.
+	waitCtx, cancelWait := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelWait()
 	mgr := uas.DialogManager()
-	for mgr.Get("default").CurrentPhase() != dialog.PhaseAnswered {
-		if time.Now().After(deadline) {
-			t.Fatalf("answered branch did not reach Answered; phase=%s", mgr.Get("default").CurrentPhase())
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := mgr.Get("default").WaitForPhase(waitCtx, dialog.PhaseAnswered); err != nil {
+		t.Fatalf("answered branch did not reach Answered; phase=%s", mgr.Get("default").CurrentPhase())
 	}
 
 	// Distinct per-branch To-tags were minted.
@@ -225,10 +223,10 @@ func TestDiagoForkReceiveTracksBranchesByToTag(t *testing.T) {
 	}
 
 	promoted := uacMgr.Get("default")
-	if promoted.RemoteTag != tagBOnUAC {
-		t.Fatalf("UAC promoted dialog RemoteTag=%q, want branch B tag %q", promoted.RemoteTag, tagBOnUAC)
+	if promoted.Identity().RemoteTag != tagBOnUAC {
+		t.Fatalf("UAC promoted dialog RemoteTag=%q, want branch B tag %q", promoted.Identity().RemoteTag, tagBOnUAC)
 	}
-	if !promoted.Established {
+	if !promoted.Identity().Established {
 		t.Fatalf("UAC promoted dialog not established")
 	}
 
@@ -237,12 +235,10 @@ func TestDiagoForkReceiveTracksBranchesByToTag(t *testing.T) {
 	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}); err != nil {
 		t.Fatalf("UAC ACK: %v", err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for uasMgr.Get("default").CurrentPhase() != dialog.PhaseAnswered {
-		if time.Now().After(deadline) {
-			t.Fatalf("UAS answered branch did not reach Answered; phase=%s", uasMgr.Get("default").CurrentPhase())
-		}
-		time.Sleep(10 * time.Millisecond)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelWait()
+	if err := uasMgr.Get("default").WaitForPhase(waitCtx, dialog.PhaseAnswered); err != nil {
+		t.Fatalf("UAS answered branch did not reach Answered; phase=%s", uasMgr.Get("default").CurrentPhase())
 	}
 
 	t.Logf("fork receive OK: A=%s B=%s, UAC promoted to branch B Established, UAS branch B Answered",
@@ -311,8 +307,8 @@ func TestDiagoUASStableToTagAcrossResponses(t *testing.T) {
 		}
 		to := uac.LastReceivedHeaders()["To"]
 		tag := ""
-		if i := strings.Index(to, "tag="); i >= 0 {
-			tag = to[i+4:]
+		if _, after, ok := strings.Cut(to, "tag="); ok {
+			tag = after
 			if j := strings.IndexAny(tag, ";>"); j >= 0 {
 				tag = tag[:j]
 			}
@@ -341,7 +337,7 @@ func TestDiagoUASStableToTagAcrossResponses(t *testing.T) {
 	if first == "" {
 		t.Fatal("no tagged responses observed; cannot verify stability")
 	}
-	uasTag := uas.DialogManager().Get("default").LocalTag
+	uasTag := uas.DialogManager().Get("default").Identity().LocalTag
 	if uasTag != first {
 		t.Fatalf("UAS dialog.LocalTag=%q does not match the tag sent on the wire %q", uasTag, first)
 	}

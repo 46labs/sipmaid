@@ -19,7 +19,7 @@ func EvaluateHeader(rule types.AssertRule, headers map[string]string) Result {
 	}
 	hs, err := parseHeaderSubject(rule.Subject)
 	if err != nil {
-		return Result{Rule: rule, Error: err.Error()}
+		return fail(rule, "", err.Error())
 	}
 	if hs.hasSelectorOrPart() {
 		return evaluateHeaderValues(rule, hs, headers)
@@ -38,12 +38,12 @@ func EvaluateHeader(rule types.AssertRule, headers map[string]string) Result {
 func countValues(rule types.AssertRule, name string, values []string) Result {
 	want, err := strconv.Atoi(rule.Value)
 	if err != nil {
-		return Result{Rule: rule, Error: fmt.Sprintf("count needs an integer, got %q", rule.Value)}
+		return fail(rule, "", fmt.Sprintf("count needs an integer, got %q", rule.Value))
 	}
 	if got := len(values); got != want {
-		return Result{Rule: rule, Actual: strconv.Itoa(got), Error: fmt.Sprintf("expected %d %s value(s), got %d", want, name, got)}
+		return fail(rule, strconv.Itoa(got), fmt.Sprintf("expected %d %s value(s), got %d", want, name, got))
 	}
-	return Result{Rule: rule, Passed: true, Actual: strconv.Itoa(want)}
+	return pass(rule, strconv.Itoa(want))
 }
 
 // compareHeader applies a value operator to a header value, or to a part of
@@ -51,14 +51,14 @@ func countValues(rule types.AssertRule, name string, values []string) Result {
 func compareHeader(rule types.AssertRule, value string, exists bool) Result {
 	switch {
 	case rule.Operator == types.AssertAbsent && exists:
-		return Result{Rule: rule, Actual: value, Error: fmt.Sprintf("header %q present but expected absent", rule.Subject)}
+		return fail(rule, value, fmt.Sprintf("header %q present but expected absent", rule.Subject))
 	case rule.Operator == types.AssertAbsent:
-		return Result{Rule: rule, Passed: true}
+		return pass(rule, "")
 	case !exists:
-		return Result{Rule: rule, Error: fmt.Sprintf("header %q not present", rule.Subject)}
+		return fail(rule, "", fmt.Sprintf("header %q not present", rule.Subject))
 	}
 	if err := CheckPattern(rule); err != nil {
-		return Result{Rule: rule, Actual: value, Error: err.Error()}
+		return fail(rule, value, err.Error())
 	}
 	var ok bool
 	switch rule.Operator {
@@ -76,14 +76,23 @@ func compareHeader(rule types.AssertRule, value string, exists bool) Result {
 		return unsupported(rule)
 	}
 	if !ok {
-		return Result{Rule: rule, Actual: value, Error: fmt.Sprintf("header %q value %q does not %s %q", rule.Subject, value, verbs[rule.Operator], rule.Value)}
+		return fail(rule, value, fmt.Sprintf("header %q value %q does not %s %q", rule.Subject, value, verbs[rule.Operator], rule.Value))
 	}
-	return Result{Rule: rule, Passed: true, Actual: value}
+	return pass(rule, value)
 }
 
 var verbs = map[types.AssertOp]string{
 	types.AssertEquals: "equal", types.AssertContains: "contain",
 	types.AssertMatches: "match pattern", types.AssertFormat: "match format",
+}
+
+// CSeqMethod is the method of a CSeq header value (RFC 3261 §20.16), upper
+// case: "1 INVITE" gives "INVITE"; "" for a malformed or missing one.
+func CSeqMethod(cseq string) string {
+	if f := strings.Fields(cseq); len(f) >= 2 {
+		return strings.ToUpper(f[len(f)-1])
+	}
+	return ""
 }
 
 // HeaderValue looks name up case-insensitively (RFC 3261 §7.3.1).
@@ -170,14 +179,14 @@ func EvaluateAllow(rule types.AssertRule, allow string) Result {
 	case types.AssertContains:
 		missing := slices.DeleteFunc(splitHeaderValues(rule.Value), func(m string) bool { return slices.Contains(methods, m) })
 		if len(missing) > 0 {
-			return Result{Rule: rule, Actual: allow, Error: fmt.Sprintf("Allow missing: %s", strings.Join(missing, ", "))}
+			return fail(rule, allow, "Allow missing: "+strings.Join(missing, ", "))
 		}
-		return Result{Rule: rule, Passed: true, Actual: allow}
+		return pass(rule, allow)
 	case types.AssertAbsent:
 		if m := strings.TrimSpace(rule.Value); slices.Contains(methods, m) {
-			return Result{Rule: rule, Actual: allow, Error: fmt.Sprintf("Allow contains %q but expected absent", m)}
+			return fail(rule, allow, fmt.Sprintf("Allow contains %q but expected absent", m))
 		}
-		return Result{Rule: rule, Passed: true, Actual: allow}
+		return pass(rule, allow)
 	default:
 		return unsupported(rule)
 	}

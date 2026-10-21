@@ -47,7 +47,7 @@ func TestPatternValidate(t *testing.T) {
 func TestFilePool(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "numbers.csv")
-	err := os.WriteFile(path, []byte("+15551234567\n+15559876543\n+15550001111\n"), 0644)
+	err := os.WriteFile(path, []byte("+15551234567\n+15559876543\n+15550001111\n"), 0o644)
 	require.NoError(t, err)
 
 	pool, err := NewFilePool(path)
@@ -68,7 +68,7 @@ func TestFilePool(t *testing.T) {
 func TestFilePoolEmpty(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "empty.csv")
-	err := os.WriteFile(path, []byte(""), 0644)
+	err := os.WriteFile(path, []byte(""), 0o644)
 	require.NoError(t, err)
 
 	_, err = NewFilePool(path)
@@ -78,7 +78,7 @@ func TestFilePoolEmpty(t *testing.T) {
 func TestFilePoolConcurrent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "numbers.csv")
-	err := os.WriteFile(path, []byte("+15551000001\n+15551000002\n+15551000003\n"), 0644)
+	err := os.WriteFile(path, []byte("+15551000001\n+15551000002\n+15551000003\n"), 0o644)
 	require.NoError(t, err)
 
 	pool, err := NewFilePool(path)

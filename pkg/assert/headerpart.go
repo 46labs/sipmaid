@@ -184,7 +184,7 @@ func isDNSName(h string) bool {
 	if h == "" || len(h) > 253 {
 		return false
 	}
-	for _, label := range strings.Split(h, ".") {
+	for label := range strings.SplitSeq(h, ".") {
 		if !dnsLabel.MatchString(label) {
 			return false
 		}
@@ -206,7 +206,7 @@ func param(params sip.HeaderParams, name string) (string, error) {
 // (none passes: presence is its own assertion).
 func evaluateHeaderValues(rule types.AssertRule, hs headerSubject, headers map[string]string) Result {
 	if err := ambiguous(rule.Subject, hs, headers); err != nil {
-		return Result{Rule: rule, Error: err.Error()}
+		return fail(rule, "", err.Error())
 	}
 	raw, exists := HeaderValue(headers, hs.name)
 	var values []string
@@ -219,9 +219,9 @@ func evaluateHeaderValues(rule types.AssertRule, hs headerSubject, headers map[s
 	if hs.sel == "*" {
 		if len(values) == 0 {
 			if err := CheckPattern(rule); err != nil {
-				return Result{Rule: rule, Error: err.Error()}
+				return fail(rule, "", err.Error())
 			}
-			return Result{Rule: rule, Passed: true, Actual: "no values"}
+			return pass(rule, "no values")
 		}
 		actual := make([]string, 0, len(values))
 		for i, v := range values {
@@ -232,12 +232,12 @@ func evaluateHeaderValues(rule types.AssertRule, hs headerSubject, headers map[s
 				return res
 			}
 		}
-		return Result{Rule: rule, Passed: true, Actual: strings.Join(actual, ", ")}
+		return pass(rule, strings.Join(actual, ", "))
 	}
 	v, err := hs.value(values)
 	switch {
 	case err != nil && hs.sel != "": // an explicit index names a value that must exist
-		return Result{Rule: rule, Error: err.Error()}
+		return fail(rule, "", err.Error())
 	case err != nil:
 		return compareHeader(rule, "", false)
 	}
@@ -250,7 +250,7 @@ func evaluateHeaderValue(rule types.AssertRule, hs headerSubject, value string) 
 	case errors.Is(err, errAbsent):
 		return compareHeader(rule, "", false)
 	case err != nil:
-		return Result{Rule: rule, Actual: value, Error: fmt.Sprintf("%s value %q: %v", hs.name, value, err)}
+		return fail(rule, value, fmt.Sprintf("%s value %q: %v", hs.name, value, err))
 	}
 	return compareHeader(rule, got, true)
 }

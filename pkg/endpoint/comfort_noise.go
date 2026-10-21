@@ -14,36 +14,17 @@ import (
 	"github.com/46labs/sipmaid/pkg/sdp"
 )
 
-// Cluster 5 #5: comfort-noise generation.
+// Comfort noise: with `%% @media.send_cn true`, a controlled endpoint sends
+// RFC 3389 CN every 100 ms while PlayAudio is not sending. It starts with
+// RTP (initRTP) and stops with the endpoint (Stop waits on cnDone). Each
+// emit takes the call's sendMu, which PlayAudio holds across its loop, so CN
+// never interleaves with audio.
 //
-// When a scenario sets `%% @media.send_cn true`, controlled endpoints
-// emit RFC 3389 Comfort Noise (RTP payload type 13) packets during
-// silence windows — any time PlayAudio is not actively pushing audio.
-//
-// Design:
-//
-//   - Started by initRTP when d.cfg.SendCN is true.
-//   - Stopped by Stop() which cancels d.cancel; CN goroutine selects
-//     on ctx.Done. Stop() then waits on d.cnDone before tearing down
-//     the RTP session.
-//   - Per tick: acquires the call's sendMu, builds an rtp.Packet, and writes
-//     directly via d.currentCall.rtpSess.Sess.WriteRTP (the underlying
-//     MediaSession). PlayAudio holds the call's sendMu across its entire
-//     write loop, so CN is starved during active playback and the
-//     first audio frame is delayed by at most one in-flight CN
-//     write — never dropped.
-//
-// Why bypass RTPPacketWriter / RTPSession.WriteRTP for CN: diago's
-// (*RTPSession).WriteRTP returns on an unknown payload type without
-// releasing s.rtcpMU (v0.32.2 rtp_session.go:406-420), and CN is never in
-// diago's codec list (cn=true adds it to the SDP only). Writing through
-// (*MediaSession).WriteRTP goes straight to the wire. CN packets keep their
-// own SSRC, sequence and timestamp (RFC 3389 allows a distinct stream).
-//
-// CN is sent only on a call that negotiated it (cn=true, and the peer's
-// description carries it), on the peer's payload type for it.
-//
-// CN tick interval: 100 ms.
+// CN bypasses RTPSession.WriteRTP: diago returns on an unknown payload type
+// without releasing s.rtcpMU (rtp_session.go), and CN is never in its codec
+// list. MediaSession.WriteRTP goes straight to the wire; CN keeps its own
+// SSRC, sequence and timestamp (RFC 3389 allows a distinct stream). It goes
+// out only on a call that negotiated it, on the peer's payload type.
 
 const (
 	cnPayloadType  = 13 // RFC 3389
@@ -91,8 +72,8 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 // exit the goroutine.
 //
 // Observer fan-out goes through buildRTPObserverLocked so any future
-// observer slot added there (capture, metrics, etc.) flows here too —
-// no manual duplication of the fan-out logic (codex round 7 M2).
+// observer slot added there (capture, metrics, etc.) flows here too,
+// without a second copy of the fan-out.
 func (d *Diago) emitCN(ssrc, seq uint32, ts func() uint32, payload []byte) bool {
 	v := d.currentCall.media.load()
 	rtpSess := v.rtp
@@ -143,52 +124,23 @@ func (d *Diago) emitCN(ssrc, seq uint32, ts func() uint32, payload []byte) bool 
 // negotiatedCN is the payload type the peer's committed description lists
 // for CN when this side's active one carries CN too, -1 otherwise.
 func negotiatedCN(active, committed []byte) int {
-	if sdpCNPT(active) < 0 || audioRejected(active) || audioRejected(committed) {
+	if sdpCNPT(active) < 0 {
 		return -1
 	}
 	return sdpCNPT(committed)
 }
 
-// audioRejected reports a first audio section with port 0 (RFC 3264 §6).
-func audioRejected(body []byte) bool {
-	_, sections := sdp.Split(body)
-	audio, ok := sdp.Audio(sections)
-	return ok && audio.Port() == "0"
-}
-
-// sdpCNPT is the payload type body's first audio section lists for CN at
-// 8 kHz: 13, or a dynamic type whose rtpmap names CN/8000 (or CN/8000/1).
-// -1 without one.
+// sdpCNPT is the payload type body's audio section lists for CN at 8 kHz:
+// 13, or a dynamic type whose rtpmap names CN/8000 (or CN/8000/1). -1
+// without one, a declined audio section included.
 func sdpCNPT(body []byte) int {
-	_, sections := sdp.Split(body)
-	audio, ok := sdp.Audio(sections)
-	if !ok {
-		return -1
-	}
-	return cnPT(audio)
+	return cnPT(sdp.Formats(body))
 }
 
-func cnPT(audio sdp.Section) int {
-	f := strings.Fields(audio.Line)
-	if len(f) < 4 {
-		return -1
-	}
-	formats := f[3:]
-	if slices.Contains(formats, strconv.Itoa(cnPayloadType)) {
-		return cnPayloadType
-	}
-	for _, a := range audio.Attrs {
-		rest, ok := strings.CutPrefix(a, "a=rtpmap:")
-		if !ok {
-			continue
-		}
-		pt, codec, _ := strings.Cut(rest, " ")
-		name, rate, _ := strings.Cut(strings.TrimSpace(codec), "/")
-		rate, channels, _ := strings.Cut(rate, "/")
-		if strings.EqualFold(name, "CN") && rate == "8000" && (channels == "" || channels == "1") && slices.Contains(formats, pt) {
-			if n, err := strconv.Atoi(pt); err == nil && n >= 96 && n <= 127 {
-				return n
-			}
+func cnPT(formats []sdp.Format) int {
+	for _, f := range formats {
+		if f.Is("CN") && f.Clock == 8000 && f.Channels <= 1 && (f.PT == cnPayloadType || f.PT >= 96) {
+			return int(f.PT)
 		}
 	}
 	return -1
@@ -212,59 +164,44 @@ func (d *Diago) withCN(body []byte, role SDPRole, offer []byte) []byte {
 // none: listed after the audio codecs and before telephone-event, with
 // its rtpmap. A pt another format holds leaves CN out.
 func setCN(body []byte, pt int) []byte {
-	session, sections := sdp.Split(body)
-	i := slices.IndexFunc(sections, func(s sdp.Section) bool { return s.Media() == "audio" })
-	if i < 0 {
+	formats := sdp.Formats(body)
+	old := cnPT(formats)
+	if len(formats) == 0 || old == pt {
 		return body
 	}
-	s := sections[i]
-	f := strings.Fields(s.Line)
-	old := cnPT(s)
-	if len(f) < 4 || old == pt {
-		return body
-	}
-	formats := slices.Clone(f[3:])
-	attrs := slices.Clone(s.Attrs)
-	if old >= 0 {
-		o := strconv.Itoa(old)
-		formats = slices.DeleteFunc(formats, func(x string) bool { return x == o })
-		attrs = slices.DeleteFunc(attrs, func(a string) bool {
-			return strings.HasPrefix(a, "a=rtpmap:"+o+" ") || strings.HasPrefix(a, "a=fmtp:"+o+" ")
-		})
-	}
-	if p := strconv.Itoa(pt); pt >= 0 && slices.Contains(formats, p) {
-		// Another format holds the type; no CN rather than a clash.
-		pt = -1
-	}
-	if pt >= 0 {
+	return sdp.EditAudio(body, func(s *sdp.Section) {
+		if old >= 0 {
+			s.Keep(func(f sdp.Format) bool { return int(f.PT) != old })
+		}
 		p := strconv.Itoa(pt)
-		te := ""
-		if m := telephoneEventRTPMap.FindStringSubmatch(strings.Join(attrs, "\r\n")); m != nil {
-			te = m[1]
+		if pt < 0 || slices.Contains(s.PTs(), p) {
+			// Another format holds the type; no CN rather than a clash.
+			return
 		}
-		at := len(formats)
-		if j := slices.Index(formats, te); te != "" && j >= 0 {
+		te := "" // the telephone-event type CN goes before
+		if i := slices.IndexFunc(formats, func(f sdp.Format) bool { return f.Is("telephone-event") && f.Clock == 8000 }); i >= 0 {
+			te = strconv.Itoa(int(formats[i].PT))
+		}
+		pts := s.PTs()
+		at := len(pts)
+		if j := slices.Index(pts, te); te != "" && j >= 0 {
 			at = j
 		}
-		formats = slices.Insert(formats, at, p)
-		line := "a=rtpmap:" + p + " CN/8000"
-		at = len(attrs)
-		if j := slices.IndexFunc(attrs, func(a string) bool { return te != "" && strings.HasPrefix(a, "a=rtpmap:"+te+" ") }); j >= 0 {
+		s.SetPTs(slices.Insert(pts, at, p))
+		line := sdp.Format{PT: uint8(pt), Name: "CN", Clock: 8000}.Rtpmap()
+		at = len(s.Attrs)
+		if j := slices.IndexFunc(s.Attrs, func(a string) bool { return te != "" && strings.HasPrefix(a, "a=rtpmap:"+te+" ") }); j >= 0 {
 			at = j
-		} else if j := lastIndexFunc(attrs, func(a string) bool { return strings.HasPrefix(a, "a=rtpmap:") }); j >= 0 {
+		} else if j := lastIndexFunc(s.Attrs, func(a string) bool { return strings.HasPrefix(a, "a=rtpmap:") }); j >= 0 {
 			at = j + 1
 		}
-		attrs = slices.Insert(attrs, at, line)
-	}
-	s.Line = strings.Join(append(f[:3:3], formats...), " ")
-	s.Attrs = attrs
-	sections[i] = s
-	return sdp.Join(session, sections)
+		s.Attrs = slices.Insert(s.Attrs, at, line)
+	})
 }
 
 func lastIndexFunc(s []string, f func(string) bool) int {
-	for i := len(s) - 1; i >= 0; i-- {
-		if f(s[i]) {
+	for i, v := range slices.Backward(s) {
+		if f(v) {
 			return i
 		}
 	}

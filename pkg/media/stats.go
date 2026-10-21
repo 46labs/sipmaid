@@ -8,10 +8,8 @@ import (
 )
 
 // RTCPTypeCounts breaks down RTCP packets observed in one direction
-// (read or write) by RTCP packet type. Cluster 5 #1: replaces the
-// pre-cluster-5 "single counter" model so cert assertions can
-// distinguish SR/RR (regular reporting) from feedback messages
-// (PLI/FIR/NACK) and from session-termination (BYE).
+// (read or write) by type, so assertions tell reports (SR, RR) from
+// feedback (PLI, FIR, NACK) and BYE.
 type RTCPTypeCounts struct {
 	SR    int // RFC 3550 Sender Report
 	RR    int // RFC 3550 Receiver Report
@@ -23,8 +21,7 @@ type RTCPTypeCounts struct {
 	Other int // any RTCP type not enumerated above (APP, XR, REMB, TCC, ...)
 }
 
-// Total returns the sum across all RTCP types, equivalent to the
-// pre-cluster-5 single-counter value.
+// Total returns the sum across all RTCP types.
 func (c RTCPTypeCounts) Total() int {
 	return c.SR + c.RR + c.SDES + c.BYE + c.PLI + c.FIR + c.NACK + c.Other
 }
@@ -34,10 +31,8 @@ func (c RTCPTypeCounts) Total() int {
 // (start + intermediate + end packets with the same RTP timestamp)
 // collapse into a single DTMFEvent entry; Duration tracks the largest
 // value reported across those packets, and EndOfEvent latches true when
-// the final (E=1) packet is seen.
-//
-// Cluster 5 #4: enables `@assert.media dtmf_telephone_event` checks
-// against the MS Teams DR SBC cert plan (RFC 2833 DTMF cells).
+// the final (E=1) packet is seen. `@assert.media dtmf_telephone_event`
+// reads it.
 type DTMFEvent struct {
 	Event          uint8  // event code: 0-9='0'-'9', 10='*', 11='#', 12-15='A'-'D', 16=flash
 	Duration       uint16 // duration in RTP timebase (typically 8000 Hz)
@@ -86,10 +81,9 @@ type Stats struct {
 	// Collector.OnRTPWrite, which (per endpoint.RTPObserver semantics)
 	// fires for every WriteRTP attempt — including the diago codec-
 	// mismatch path that always succeeds on the wire, AND the rarer
-	// real-network-error path that does not. Cluster 5 #5 cert
-	// scenarios use CNSent as "the sender intended to emit CN"; for
-	// strict wire-delivery proof, capture pcap output is the source
-	// of truth.
+	// real-network-error path that does not. Scenarios read CNSent as
+	// "the sender intended to emit CN". It is no proof of wire delivery,
+	// and neither is the pcap, which records failed writes too.
 	CNSent   bool
 	Clipping bool
 
@@ -101,8 +95,8 @@ type Stats struct {
 	PayloadRecv map[uint8]int
 	PayloadSent map[uint8]int
 
-	// DTMFEvents is the receive-side telephone-event log for this leg
-	// (cluster 5 #4). Insertion order is preserved: the first time a
+	// DTMFEvents is the receive-side telephone-event log for this leg.
+	// Insertion order is preserved: the first time a
 	// new (SSRC, StartTimestamp) pair is seen the event is appended;
 	// subsequent packets for the same pair update the existing entry.
 	DTMFEvents []DTMFEvent

@@ -16,39 +16,18 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-// Session is a per-call view of a shared Diago endpoint. It implements the
-// Endpoint interface, scoping every call-bearing operation to its own call (c)
-// rather than the endpoint's currentCall, so many concurrent calls can share
-// one socket. The functional/1:1 path continues to drive the endpoint directly;
-// the benchmark drives one Session per concurrent call.
+// Session is the Endpoint implementation: one call (c) on a shared Diago,
+// so many concurrent calls can share one socket. The functional path drives
+// the Diago, which embeds the Session of its one call; the benchmark drives
+// one Session per concurrent call.
 //
-// Media observer/capture slots remain endpoint-shared for now — the first
-// concurrent benchmark runs signaling-only (media steps stripped), so those
-// setters are not exercised per-session. Per-call media isolation is a
-// follow-up.
+// The media observer and capture slots are endpoint-shared: the concurrent
+// benchmark runs signaling-only, so those setters are not exercised per
+// session.
 type Session struct {
 	d *Diago
 	c *call
 }
-
-var _ Endpoint = (*Session)(nil)
-var _ CopyCounter = (*Session)(nil)
-var _ RequestURIReporter = (*Session)(nil)
-var _ CommittedCodecReporter = (*Session)(nil)
-var _ CommittedCodecReporter = (*Diago)(nil)
-var _ RTCPMuxReporter = (*Session)(nil)
-var _ SRTPReporter = (*Session)(nil)
-var _ ContinuityReporter = (*Session)(nil)
-var _ ContinuityReporter = (*Diago)(nil)
-var _ SSRCReporter = (*Session)(nil)
-var _ SSRCReporter = (*Diago)(nil)
-var _ SRTPReporter = (*Diago)(nil)
-var _ RTCPMuxReporter = (*Diago)(nil)
-var _ RequestURIReporter = (*Diago)(nil)
-var _ RequestURIReporter = (*Mock)(nil)
-var _ CopyCounter = (*Diago)(nil)
-var _ RetransmitWaiter = (*Diago)(nil)
-var _ RetransmitWaiter = (*Session)(nil)
 
 // initCall returns fully-initialized per-call state on this endpoint: its own
 // dialog manager, transaction tables, and (if the endpoint has a media IP) a
@@ -127,12 +106,7 @@ func (d *Diago) serverCreateCall(req *sip.Request) *call {
 // hasToTag reports whether a request carries a To-tag (i.e. it is in-dialog,
 // not an initial request).
 func hasToTag(req *sip.Request) bool {
-	if to := req.To(); to != nil {
-		if _, ok := to.Params.Get("tag"); ok {
-			return true
-		}
-	}
-	return false
+	return tagOf(req.To()) != ""
 }
 
 // inboundDialog is the dialog an inbound request belongs to. An in-dialog
@@ -146,14 +120,7 @@ func inboundDialog(dialogs *dialog.Manager, req *sip.Request) *dialog.State {
 	if !hasToTag(req) || (active != nil && active.Identity().CallID == callID) {
 		return active
 	}
-	var localTag, remoteTag string
-	if to := req.To(); to != nil {
-		localTag, _ = to.Params.Get("tag")
-	}
-	if from := req.From(); from != nil {
-		remoteTag, _ = from.Params.Get("tag")
-	}
-	if owner, ok := dialogs.ByMessage(callID, localTag, remoteTag); ok {
+	if owner, ok := dialogs.ByMessage(callID, tagOf(req.To()), tagOf(req.From())); ok {
 		return owner
 	}
 	return active
@@ -190,6 +157,23 @@ func (s *Session) SSRCSources() ([]mediapkg.SSRCCount, bool) { return s.c.ssrcSo
 // LastRequestURI returns the Request-URI of the last request this session's
 // call sent (sent=true) or received.
 func (s *Session) LastRequestURI(sent bool) string { return s.c.lastRequestURI(sent) }
+
+// AutoAnswered lists the call's refreshes answered without a step, once
+// those in flight have their outcome.
+func (s *Session) AutoAnswered() []AutoAnswer { return s.d.autoAnswered(s.c) }
+
+// AwaitFinal blocks until a final response arrived for the request req
+// identifies, or ctx ends.
+func (s *Session) AwaitFinal(ctx context.Context, req RequestCopy) error {
+	return s.c.awaitFinal(ctx, req)
+}
+
+// LastMessage is when the call last logged a SIP message, sent or received.
+func (s *Session) LastMessage() time.Time {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	return s.c.lastLogged
+}
 
 // InitialInviteUsers returns the From/To user parts of the INVITE that
 // server-created this call. Both are empty for a client-created call.
@@ -255,12 +239,6 @@ func (s *Session) LastSentBody() []byte {
 	return bytes.Clone(s.c.lastSentBody)
 }
 
-func (s *Session) NegotiatedSDP() []byte {
-	s.c.mu.Lock()
-	defer s.c.mu.Unlock()
-	return bytes.Clone(s.c.negotiatedSDP)
-}
-
 func (s *Session) LocalNegotiatedSDP() []byte {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
@@ -273,10 +251,16 @@ func (s *Session) RemoteNegotiatedSDP() []byte {
 	return bytes.Clone(s.c.negotiatedSDP)
 }
 
+// LastReceivedSTIR returns a copy of the last Identity verification result,
+// nil before one; the call keeps its own.
 func (s *Session) LastReceivedSTIR() *types.STIRResult {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
-	return s.c.lastReceivedSTIR
+	if s.c.lastReceivedSTIR == nil {
+		return nil
+	}
+	cp := *s.c.lastReceivedSTIR
+	return &cp
 }
 
 func (s *Session) LastReceivedTransport() TransportContext { return s.d.transportOf(s.c, false) }
@@ -292,7 +276,12 @@ func (s *Session) PlayAudio(ctx context.Context, file string) error {
 
 func (s *Session) NegotiatedCodec() string { return negotiatedCodec(s.c) }
 
+// RecordAudio starts recording the call's received RTP to a WAV file, once
+// the media is armed; StopRecording ends it.
 func (s *Session) RecordAudio(ctx context.Context, file string) error {
+	if err := s.d.awaitWebRTC(ctx, s.c); err != nil {
+		return err
+	}
 	return s.d.recordAudio(ctx, s.c, file)
 }
 
