@@ -596,3 +596,12 @@ Directory arguments skip plans.
 =======
 Applied in v6.
 >>>>>>> v6-review
+
+<<<<<<< plan-report-review
+||| codex [gap] Phase 4 review, 21 rounds: report paths colliding through symlinks, hard links, a dangling link, the --json path and the run's own inputs; lifecycle nodes missed or invented by Mermaid syntax (edge sides and labels, accDescr blocks, edge ids and property maps); reasons lost or borrowed for failed entries; a cancel or failed setup reported as passed or unfiltered.
+||| claude [accept-partial] Fixed, each with a test. Two rules replaced path-by-path guards: a plan report replaces only a file that starts with `PlanReportMarker`, never a command-line input or a path this run wrote; setup and teardown are colored only when the chart's node tokens (labels, link text and metadata removed) name them.
+||| claude [reject] Round 21: an @include or @run of a generated report that the report would replace. Such an input always fails preflight (its sipmaid_ classDefs are a parse error; a report is not a scenario), and a marked file is sipmaid's own output, so replacing it with the newer report loses nothing an author wrote.
+||| claude [edit] 4-band pass: the path-identity guards (symlinks, hard links, --json path, inputs) and the Mermaid tokenizer for lifecycle nodes are removed. Both chased an open-ended set of edge cases; the marker rule already keeps every authored file.
+=======
+A plan report replaces only a file starting with `PlanReportMarker`, and never one this run wrote. A node, `setup` and `teardown` included, is colored only when its id and a shape open a chart line.
+>>>>>>> plan-report-review

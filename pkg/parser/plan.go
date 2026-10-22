@@ -115,7 +115,8 @@ var (
 )
 
 // ParsePlan reads a test plan. It returns every parse error in the file,
-// each with its line, joined.
+// each with its line, joined, and the plan as far as it parsed (nil when the
+// file is not a plan).
 func ParsePlan(doc string) (*types.Plan, error) {
 	blocks := scanFences(doc)
 	var chart *fencedBlock
@@ -134,17 +135,14 @@ func ParsePlan(doc string) (*types.Plan, error) {
 		return nil, errors.New("not a plan: no mermaid flowchart block")
 	}
 	ps := planParser{
-		plan:   &types.Plan{OnFailure: types.OnFailureContinue, Chart: chart.body},
+		plan:   &types.Plan{OnFailure: types.OnFailureContinue, Chart: chart.body, Declared: map[string]bool{}},
 		blocks: blocks,
 		nodes:  map[string]int{},
 	}
 	for i, line := range strings.Split(chart.body, "\n") {
 		ps.line(chart.line+1+i, strings.TrimSpace(line))
 	}
-	if errs = append(errs, ps.errs...); len(errs) > 0 {
-		return nil, errors.Join(errs...)
-	}
-	return ps.plan, nil
+	return ps.plan, errors.Join(append(errs, ps.errs...)...)
 }
 
 type planParser struct {
@@ -169,6 +167,9 @@ func (ps *planParser) line(n int, line string) {
 		}
 	default:
 		ps.drawing = line
+		if m := nodeDecl.FindStringSubmatch(line); m != nil {
+			ps.plan.Declared[m[1]] = true
+		}
 		for _, stmt := range statements(line) {
 			f := strings.Fields(stmt)
 			if len(f) < 2 || f[0] != "classDef" {

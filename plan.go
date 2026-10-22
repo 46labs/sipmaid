@@ -3,7 +3,10 @@ package sipmaid
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,10 +19,12 @@ import (
 	"github.com/46labs/sipmaid/pkg/variables"
 )
 
-// plannedEntry is a spliced plan entry and whether the tag filter selected it.
+// plannedEntry is a spliced plan entry and whether the tag filter selected
+// it; a scenario's ref is relative to the plan's directory, path to the run's.
 type plannedEntry struct {
 	types.SplicedEntry
-	selected bool
+	selected  bool
+	ref, path string
 }
 
 // preflightPlan checks everything the plan at path needs before its setup
@@ -28,12 +33,9 @@ type plannedEntry struct {
 // error means no hook may be called; the plan comes back named either way
 // when it parsed.
 func preflightPlan(cfg *runConfig, path string, data []byte) (*types.Plan, []plannedEntry, []string) {
-	p, err := parser.ParsePlan(string(data))
+	p, err := parsePlan(path, data)
 	if err != nil {
-		return nil, nil, strings.Split(err.Error(), "\n")
-	}
-	if p.Name == "" {
-		p.Name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		return p, nil, strings.Split(err.Error(), "\n")
 	}
 	spliced, valErrs := validate.ValidatePlan(path, p, func(td *types.TestDefinition) {
 		applyBenchmarkOverrides(td, cfg)
@@ -46,7 +48,20 @@ func preflightPlan(cfg *runConfig, path string, data []byte) (*types.Plan, []pla
 	if len(errs) > 0 {
 		return p, nil, errs
 	}
-	return p, selectEntries(spliced, cfg.tags), nil
+	entries := selectEntries(spliced, cfg.tags)
+	if dir, err := filepath.Abs(filepath.Dir(path)); err == nil {
+		for i := range entries {
+			e := &entries[i]
+			if e.Kind != types.PlanEntryRun {
+				continue
+			}
+			e.ref, e.path = e.File, e.File
+			if rel, err := filepath.Rel(dir, e.File); err == nil {
+				e.ref, e.path = filepath.ToSlash(rel), filepath.Join(filepath.Dir(path), rel)
+			}
+		}
+	}
+	return p, entries, nil
 }
 
 // resolvePlanHooks names every hook and check the plan calls that the
@@ -114,13 +129,6 @@ const (
 	planPhaseComplete  = "complete"
 )
 
-// Entry statuses.
-const (
-	entryPassed  = "passed"
-	entryFailed  = "failed"
-	entrySkipped = "skipped"
-)
-
 // entryOutcome is how one plan entry ended.
 type entryOutcome struct {
 	status   string
@@ -136,7 +144,9 @@ type planResult struct {
 	errs    []string // preflight
 	entries []plannedEntry
 	// outcomes runs parallel to entries; empty after a failed preflight.
-	outcomes         []entryOutcome
+	outcomes []entryOutcome
+	// cancelled is a run stopped before the plan's setup, which never ran.
+	cancelled        bool
 	setupErr         error
 	asyncErr         error
 	teardownErr      error
@@ -158,7 +168,7 @@ func runPlan(ctx context.Context, cfg *runConfig, rep *report.RunReport, path st
 			names[p.Name] = path
 		}
 	}
-	res.plan, res.entries = p, entries
+	res.plan = p
 	_, _ = fmt.Fprintf(cfg.output, "▶ plan %s\n", path)
 	if len(errs) > 0 {
 		res.errs = errs
@@ -167,6 +177,7 @@ func runPlan(ctx context.Context, cfg *runConfig, rep *report.RunReport, path st
 		}
 		return res
 	}
+	res.entries = entries
 	res.outcomes = make([]entryOutcome, len(entries))
 	for _, e := range entries {
 		if e.Kind != types.PlanEntryRun {
@@ -184,10 +195,9 @@ func runPlan(ctx context.Context, cfg *runConfig, rep *report.RunReport, path st
 	res.phase = planPhaseSetup
 	if ctx.Err() != nil {
 		// A stopped run provisions nothing more.
+		res.cancelled = true
 		res.setupErr = fmt.Errorf("run cancelled: %w", ctx.Err())
-		for i := range res.outcomes {
-			res.outcomes[i] = entryOutcome{status: entrySkipped, reason: "run cancelled"}
-		}
+		res.skipAll("run cancelled")
 		return res
 	}
 	var fn setup.Func
@@ -199,9 +209,7 @@ func runPlan(ctx context.Context, cfg *runConfig, rep *report.RunReport, path st
 			res.setupErr = err
 			_, _ = fmt.Fprintf(cfg.output, "✗ plan %s: setup %q failed: %s\n", p.Name, p.Setup.Run, err)
 			rep.AddSetupError(fmt.Errorf("plan %s: setup %q failed: %w", p.Name, p.Setup.Run, err))
-			for i := range res.outcomes {
-				res.outcomes[i] = entryOutcome{status: entrySkipped, reason: "plan setup failed"}
-			}
+			res.skipAll("plan setup failed")
 			return res
 		}
 	}
@@ -217,6 +225,7 @@ func runPlan(ctx context.Context, cfg *runConfig, rep *report.RunReport, path st
 	res.teardownErr, res.teardownTimedOut = planTeardown(ctx, cfg, p, fn)
 	if res.asyncErr != nil {
 		_, _ = fmt.Fprintf(cfg.output, "✗ plan %s: async setup job: %s\n", p.Name, res.asyncErr)
+		rep.AddSetupError(fmt.Errorf("plan %s: async setup job: %w", p.Name, res.asyncErr))
 	}
 	if res.teardownErr != nil {
 		_, _ = fmt.Fprintf(cfg.output, "✗ plan %s: teardown: %s\n", p.Name, res.teardownErr)
@@ -225,11 +234,22 @@ func runPlan(ctx context.Context, cfg *runConfig, rep *report.RunReport, path st
 	ran := false
 	res.passed = res.asyncErr == nil && res.teardownErr == nil
 	for _, o := range res.outcomes {
-		ran = ran || o.status != entrySkipped
-		res.passed = res.passed && o.status != entryFailed
+		ran = ran || o.status != report.StatusSkipped
+		res.passed = res.passed && o.status != report.StatusFailed
 	}
-	res.passed = res.passed && ran
+	// A cancel that skipped selected entries is not a pass.
+	res.passed = res.passed && ran && ctx.Err() == nil
 	return res
+}
+
+// skipAll skips every entry for reason; a filtered entry keeps "filtered".
+func (res *planResult) skipAll(reason string) {
+	for i, e := range res.entries {
+		res.outcomes[i] = entryOutcome{status: report.StatusSkipped, reason: reason}
+		if !e.selected {
+			res.outcomes[i].reason = "filtered"
+		}
+	}
 }
 
 // runPlanEntries runs the selected entries in order, recording each outcome.
@@ -240,31 +260,31 @@ func runPlanEntries(ctx context.Context, cfg *runConfig, rep *report.RunReport, 
 		out := &res.outcomes[i]
 		switch {
 		case !e.selected:
-			*out = entryOutcome{status: entrySkipped, reason: "filtered"}
+			*out = entryOutcome{status: report.StatusSkipped, reason: "filtered"}
 		case stopped:
-			*out = entryOutcome{status: entrySkipped, reason: "on_failure stop: an earlier entry failed"}
+			*out = entryOutcome{status: report.StatusSkipped, reason: "on_failure stop: an earlier entry failed"}
 		case ctx.Err() != nil:
-			*out = entryOutcome{status: entrySkipped, reason: "run cancelled"}
+			*out = entryOutcome{status: report.StatusSkipped, reason: "run cancelled"}
 		default:
 			if why := unmetAfter(e, scenarioStatus); why != "" {
-				*out = entryOutcome{status: entrySkipped, reason: why}
+				*out = entryOutcome{status: report.StatusSkipped, reason: why}
 				break
 			}
 			start := time.Now()
 			if e.Kind == types.PlanEntryRun {
-				*out = runPlanScenario(ctx, cfg, rep, e, planVars)
+				*out = runPlanScenario(ctx, cfg, rep, e, res.plan.Name, planVars)
 			} else {
 				*out = runPlanCheck(ctx, cfg, e, planVars)
 			}
 			out.duration = time.Since(start)
 		}
-		if out.status == entrySkipped && e.selected {
+		if out.status == report.StatusSkipped && e.selected {
 			_, _ = fmt.Fprintf(cfg.output, "— %s: skipped (%s)\n", entryLabel(e), out.reason)
 		}
 		if e.Kind == types.PlanEntryRun {
 			scenarioStatus[e.Scenario.Name] = out.status
 		}
-		stopped = stopped || (out.status == entryFailed && res.plan.OnFailure == types.OnFailureStop)
+		stopped = stopped || (out.status == report.StatusFailed && res.plan.OnFailure == types.OnFailureStop)
 	}
 }
 
@@ -272,8 +292,8 @@ func runPlanEntries(ctx context.Context, cfg *runConfig, rep *report.RunReport, 
 func unmetAfter(e plannedEntry, status map[string]string) string {
 	for _, a := range e.After {
 		switch status[a] {
-		case entryPassed:
-		case entryFailed:
+		case report.StatusPassed:
+		case report.StatusFailed:
 			return fmt.Sprintf("after=%s: the scenario failed", a)
 		default:
 			return fmt.Sprintf("after=%s: the scenario did not run", a)
@@ -287,33 +307,47 @@ func entryLabel(e plannedEntry) string {
 	if e.Kind == types.PlanEntryCheck {
 		return "check " + e.Check + " (" + e.Node + ")"
 	}
-	return e.Path
+	return e.path
 }
 
 // runPlanScenario runs a @run entry with the plan's variables under its own.
-func runPlanScenario(ctx context.Context, cfg *runConfig, rep *report.RunReport, e plannedEntry, planVars *variables.Variables) entryOutcome {
+func runPlanScenario(ctx context.Context, cfg *runConfig, rep *report.RunReport, e plannedEntry, plan string, planVars *variables.Variables) entryOutcome {
 	td := e.Scenario
 	inheritDefaults(td)
-	first := len(rep.Scenarios)
+	first, firstErr := len(rep.Scenarios), len(rep.Errors)
+	cfg.entryFailure = ""
 	var passed bool
 	if td.Benchmark != nil {
-		passed = runBenchmark(ctx, cfg, rep, e.File, td, planVars)
+		passed = runBenchmark(ctx, cfg, rep, e.path, td, planVars)
 	} else {
 		var asyncErr error
-		passed, asyncErr = runFunctional(ctx, cfg, rep, e.File, td, planVars)
+		passed, asyncErr = runFunctional(ctx, cfg, rep, e.path, td, planVars)
 		passed = passed && asyncErr == nil
 	}
-	if passed {
-		return entryOutcome{status: entryPassed}
+	for i := first; i < len(rep.Scenarios); i++ {
+		rep.Scenarios[i].Plan = plan
 	}
-	reason := "failed"
+	if passed {
+		return entryOutcome{status: report.StatusPassed}
+	}
+	return entryOutcome{status: report.StatusFailed, reason: failureReason(rep, first, firstErr, cfg.entryFailure)}
+}
+
+// failureReason is why a scenario entry failed: its first failed scenario
+// report, else its setup failure, else the first run error it recorded.
+func failureReason(rep *report.RunReport, first, firstErr int, entryFailure string) string {
 	for _, sr := range rep.Scenarios[first:] {
 		if !sr.Passed && sr.Reason != "" {
-			reason = sr.Reason
-			break
+			return sr.Reason
 		}
 	}
-	return entryOutcome{status: entryFailed, reason: reason}
+	if entryFailure != "" {
+		return entryFailure
+	}
+	if len(rep.Errors) > firstErr {
+		return report.OneLine(rep.Errors[firstErr])
+	}
+	return "failed"
 }
 
 // runPlanCheck calls a @check with its own copy of the plan's variables.
@@ -329,10 +363,10 @@ func runPlanCheck(ctx context.Context, cfg *runConfig, e plannedEntry, planVars 
 	}
 	if err := c.Check(ctx, params, vars); err != nil {
 		_, _ = fmt.Fprintf(cfg.output, "✗ %s: %s\n", entryLabel(e), err)
-		return entryOutcome{status: entryFailed, reason: report.OneLine(err.Error())}
+		return entryOutcome{status: report.StatusFailed, reason: report.OneLine(err.Error())}
 	}
 	_, _ = fmt.Fprintf(cfg.output, "✓ %s\n", entryLabel(e))
-	return entryOutcome{status: entryPassed}
+	return entryOutcome{status: report.StatusPassed}
 }
 
 // planTeardown runs the plan's teardown on its own goroutine, under a context
@@ -357,4 +391,136 @@ func planTeardown(ctx context.Context, cfg *runConfig, p *types.Plan, setupFn se
 	case <-tctx.Done():
 		return fmt.Errorf("teardown timed out after %s", bound), true
 	}
+}
+
+// parsePlan parses the plan at path, named for its file when it has no
+// @name; the plan is partial when err is set.
+func parsePlan(path string, data []byte) (*types.Plan, error) {
+	p, err := parser.ParsePlan(string(data))
+	if p != nil && p.Name == "" {
+		p.Name = fileName(path)
+	}
+	return p, err
+}
+
+func fileName(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+}
+
+// skippedPlan is a plan the run did not start, reported failed in preflight.
+func skippedPlan(path string, data []byte, reason string) *planResult {
+	p, _ := parsePlan(path, data)
+	return &planResult{path: path, plan: p, phase: planPhasePreflight, errs: []string{"skipped: " + reason}}
+}
+
+// report is the plan's entry in the run report.
+func (res *planResult) report() report.PlanReport {
+	pr := report.PlanReport{
+		Path:          res.path,
+		Name:          fileName(res.path),
+		Phase:         res.phase,
+		Passed:        res.passed,
+		Error:         strings.Join(res.errs, "; "),
+		SetupError:    errText(res.setupErr),
+		AsyncError:    errText(res.asyncErr),
+		TeardownError: errText(res.teardownErr),
+		Entries:       []report.PlanEntry{},
+	}
+	if p := res.plan; p != nil {
+		pr.Name = p.Name
+		hasSetup := p.Setup != nil && p.Setup.Run != ""
+		setupRan := res.phase == planPhaseComplete
+		if hasSetup {
+			switch {
+			case res.phase == planPhasePreflight || res.cancelled:
+				pr.SetupStatus = report.StatusSkipped
+			case res.setupErr != nil || res.asyncErr != nil:
+				pr.SetupStatus = report.StatusFailed
+			default:
+				pr.SetupStatus = report.StatusPassed
+			}
+		}
+		if hasSetup || (p.Teardown != nil && p.Teardown.Run != "") {
+			switch {
+			case !setupRan:
+				pr.TeardownStatus = report.StatusSkipped
+			case res.teardownErr != nil:
+				pr.TeardownStatus = report.StatusFailed
+			default:
+				pr.TeardownStatus = report.StatusPassed
+			}
+		}
+	}
+	for i, e := range res.entries {
+		o := res.outcomes[i]
+		pe := report.PlanEntry{
+			Kind: report.PlanEntryScenario, Ref: e.ref, Node: e.Node, Include: e.Include, SourceNode: e.SourceNode,
+			Status: o.status, Reason: o.reason, DurationMS: o.duration.Milliseconds(),
+		}
+		if e.Kind == types.PlanEntryCheck {
+			pe.Kind, pe.Ref = report.PlanEntryCheck, e.Check
+		}
+		pr.Entries = append(pr.Entries, pe)
+	}
+	return pr
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	if s := report.OneLine(err.Error()); s != "" {
+		return s
+	}
+	return "failed with an empty error"
+}
+
+// reportPlan adds the plan to the run report, prints its summary and writes
+// results/plans/<name>.md; false when the write was refused or failed.
+func reportPlan(cfg *runConfig, rep *report.RunReport, res *planResult) bool {
+	pr := res.report()
+	rep.Plans = append(rep.Plans, pr)
+
+	counts := map[string]int{}
+	for _, e := range pr.Entries {
+		counts[e.Status]++
+	}
+	mark, verdict := "✓", "passed"
+	if !pr.Passed {
+		mark, verdict = "✗", "FAILED in "+pr.Phase
+	}
+	_, _ = fmt.Fprintf(cfg.output, "%s plan %s %s: %d passed, %d failed, %d skipped\n",
+		mark, pr.Name, verdict, counts[report.StatusPassed], counts[report.StatusFailed], counts[report.StatusSkipped])
+
+	var chart string
+	var declared map[string]bool
+	if res.plan != nil {
+		chart, declared = res.plan.Chart, res.plan.Declared
+	}
+	dir := filepath.Join("results", "plans")
+	path := filepath.Join(dir, pr.Name+".md")
+	fail := func(format string, args ...any) bool {
+		msg := fmt.Sprintf(format, args...)
+		_, _ = fmt.Fprintf(cfg.output, "✗ %s\n", msg)
+		rep.AddError("%s", msg)
+		return false
+	}
+	if cfg.planReports[path] {
+		return fail("%s: plan report %s was written earlier in this run; not written", res.path, path)
+	}
+	// Only an earlier plan report is replaced, never a file an author wrote.
+	switch old, err := os.ReadFile(path); {
+	case err == nil && !strings.HasPrefix(string(old), report.PlanReportMarker):
+		return fail("%s: %s exists and is not a plan report; not written", res.path, path)
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return fail("%s: plan report: %s; not written", res.path, err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fail("%s: plan report: %s", res.path, err)
+	}
+	if err := os.WriteFile(path, []byte(report.RenderPlan(pr, chart, declared)), 0o644); err != nil {
+		return fail("%s: plan report: %s", res.path, err)
+	}
+	cfg.planReports[path] = true
+	return true
 }

@@ -3,6 +3,7 @@ package sipmaid
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,7 +79,8 @@ func TestPreflightPlanErrors(t *testing.T) {
 	p, entries, errs := preflightAt(t, &runConfig{registry: reg}, map[string]string{
 		"plan.md": "```mermaid\nflowchart LR\n%% @bogus x\n%% @run a.md\n```\n",
 	})
-	assert.Nil(t, p)
+	require.NotNil(t, p, "the partial plan")
+	assert.Equal(t, "plan", p.Name)
 	assert.Nil(t, entries)
 	assert.Equal(t, []string{
 		"line 3: unknown plan annotation @bogus",
@@ -148,4 +150,10 @@ func TestSelectEntries(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestErrText(t *testing.T) {
+	assert.Empty(t, errText(nil))
+	assert.Equal(t, "failed with an empty error", errText(errors.New(" \n")))
+	assert.Equal(t, "boom", errText(errors.New("boom\nmore")))
 }

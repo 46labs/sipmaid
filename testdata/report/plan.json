@@ -1,0 +1,95 @@
+{
+  "phase": "complete",
+  "passed": false,
+  "duration_ms": 1234,
+  "totals": {
+    "selected": 3,
+    "ran": 3,
+    "passed": 2,
+    "failed": 1,
+    "skipped": 0,
+    "checks": {
+      "ran": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 1
+    }
+  },
+  "scenarios": [
+    {
+      "name": "options",
+      "file": "tests/options.md",
+      "passed": true,
+      "duration_ms": 1100,
+      "plan": "microsoft"
+    },
+    {
+      "name": "x-ms-sbc",
+      "file": "tests/x-ms-sbc.md",
+      "passed": false,
+      "duration_ms": 800,
+      "reason": "assert header.X-MS-SBC: absent",
+      "plan": "microsoft"
+    },
+    {
+      "name": "hold",
+      "file": "tests/hold.md",
+      "passed": true,
+      "duration_ms": 8600,
+      "plan": "microsoft"
+    }
+  ],
+  "plans": [
+    {
+      "path": "plans/microsoft.md",
+      "name": "microsoft",
+      "phase": "complete",
+      "passed": false,
+      "setup_status": "passed",
+      "teardown_status": "passed",
+      "entries": [
+        {
+          "kind": "scenario",
+          "ref": "../tests/options.md",
+          "node": "opt",
+          "status": "passed",
+          "duration_ms": 1200
+        },
+        {
+          "kind": "scenario",
+          "ref": "../tests/x-ms-sbc.md",
+          "node": "xms",
+          "status": "failed",
+          "reason": "assert header.X-MS-SBC: absent",
+          "duration_ms": 900
+        },
+        {
+          "kind": "check",
+          "ref": "pee.assert",
+          "node": "rated",
+          "status": "skipped",
+          "reason": "after=x-ms-sbc: the scenario failed",
+          "duration_ms": 0
+        },
+        {
+          "kind": "scenario",
+          "ref": "../tests/hold.md",
+          "node": "more",
+          "include": "more.md",
+          "source_node": "hold",
+          "status": "passed",
+          "duration_ms": 8700
+        },
+        {
+          "kind": "check",
+          "ref": "pee.assert",
+          "node": "more",
+          "include": "sub/cdr.md",
+          "source_node": "cdr",
+          "status": "passed",
+          "duration_ms": 40
+        }
+      ]
+    }
+  ]
+}

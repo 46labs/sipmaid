@@ -107,6 +107,7 @@ func TestParsePlanSpecExample(t *testing.T) {
 	assert.Equal(t, 10*time.Minute, p.TeardownTimeout)
 	assert.Equal(t, types.OnFailureStop, p.OnFailure)
 	assert.True(t, strings.HasPrefix(p.Chart, "flowchart LR\n"))
+	assert.Equal(t, map[string]bool{"setup": true, "opt": true, "xms": true, "dom": true, "rated": true, "emerg": true, "more": true, "teardown": true}, p.Declared)
 
 	assert.Equal(t, []types.PlanEntry{
 		{Kind: types.PlanEntryRun, Node: "opt", Line: 15, Path: "../tests/cert-11112-options-responder.md"},
@@ -187,9 +188,8 @@ func TestParsePlanErrors(t *testing.T) {
 		{"every error reported", planDoc("", `%% @bogus x`, `%% @run a.md`), []string{"unknown plan annotation @bogus", "@run has no node"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := ParsePlan(tc.doc)
+			_, err := ParsePlan(tc.doc)
 			require.Error(t, err)
-			assert.Nil(t, p)
 			for _, want := range tc.wants {
 				assert.Contains(t, err.Error(), want)
 			}
@@ -208,4 +208,25 @@ func TestParsePlanAllowsDrawing(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, p.Entries, 1)
 	assert.Equal(t, "a", p.Entries[0].Node)
+}
+
+// TestParsePlanPartial: a plan with errors still returns what parsed.
+func TestParsePlanPartial(t *testing.T) {
+	p, err := ParsePlan(planDoc("", `%% @setup.run hook`, `%% @bogus x`, `setup(["s"])`))
+	require.Error(t, err)
+	require.NotNil(t, p)
+	assert.Equal(t, "hook", p.Setup.Run)
+	assert.True(t, p.Declared["setup"])
+	p, err = ParsePlan("```mermaid\nsequenceDiagram\n```")
+	require.Error(t, err)
+	assert.Nil(t, p)
+}
+
+// TestParsePlanDeclared: a node is declared by its id and a shape at the
+// start of a line; setup and teardown follow the same rule.
+func TestParsePlanDeclared(t *testing.T) {
+	p, err := ParsePlan(planDoc("", `a["x"]`, `%% @run a.md`, `setup(["S"]) --> a`, `a --> teardown(["T"])`,
+		`x["run setup(foo)"]`, `subgraph teardown [T]`, `end`))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"a": true, "setup": true, "x": true}, p.Declared)
 }

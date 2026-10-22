@@ -41,6 +41,13 @@ type runConfig struct {
 	benchCPS      int
 	benchCalls    int
 	benchDuration time.Duration
+
+	// planReports holds the plan reports this run wrote.
+	planReports map[string]bool
+
+	// entryFailure is the scenario's setup failure, a plan entry's reason;
+	// the run report dedupes setup errors.
+	entryFailure string
 }
 
 // WithTags filters test execution to scenarios matching at least one tag.
@@ -121,8 +128,9 @@ func applyBenchmarkOverrides(td *types.TestDefinition, cfg *runConfig) {
 // any test fails. The result is named for the cancellation check below.
 func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 	cfg := &runConfig{
-		output:   os.Stdout,
-		registry: registry,
+		output:      os.Stdout,
+		registry:    registry,
+		planReports: map[string]bool{},
 	}
 	for _, o := range opts {
 		o(cfg)
@@ -180,6 +188,10 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 		if halted {
 			_, _ = fmt.Fprintf(cfg.output, "— %s: skipped (previous plan teardown still running)\n", path)
 			rep.Totals.Skipped++
+			// A named plan is still reported, skipped, with no hook called.
+			if data, err := os.ReadFile(path); err == nil && parser.IsPlan(string(data)) && !f.fromDir {
+				reportPlan(cfg, &rep, skippedPlan(path, data, "previous plan teardown still running"))
+			}
 			continue
 		}
 		data, err := os.ReadFile(path)
@@ -199,10 +211,8 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 				continue
 			}
 			res := runPlan(ctx, cfg, &rep, path, data, planNames)
-			if !res.passed {
-				hasFailure = true
-				rep.AddError("%s: plan failed in %s", path, res.phase)
-			}
+			written := reportPlan(cfg, &rep, res)
+			hasFailure = hasFailure || !res.passed || !written
 			halted = res.teardownTimedOut
 			continue
 		}
@@ -274,7 +284,8 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 		}
 	}
 
-	if hasFailure {
+	// A refused report write is a run error without a failed scenario.
+	if hasFailure || len(rep.Errors) > 0 {
 		return errors.Join(errors.New("one or more tests failed"), asyncSetupErr)
 	}
 	return nil
@@ -289,7 +300,8 @@ func runSetup(ctx context.Context, cfg *runConfig, rep *report.RunReport, path s
 		f, ok := cfg.registry.Get(td.Setup.Run)
 		if !ok {
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
-			rep.AddSetupError(fmt.Errorf("setup function %q not registered", td.Setup.Run))
+			cfg.entryFailure = fmt.Sprintf("setup function %q not registered", td.Setup.Run)
+			rep.AddSetupError(errors.New(cfg.entryFailure))
 			return nil, nil, nil, false
 		}
 		fn = f
@@ -297,6 +309,7 @@ func runSetup(ctx context.Context, cfg *runConfig, rep *report.RunReport, path s
 		res, err = fn.Setup(ctx, marshalParams(td.Setup.Params))
 		if err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
+			cfg.entryFailure = report.OneLine(fmt.Sprintf("setup %q failed: %s", td.Setup.Run, err))
 			rep.AddSetupError(fmt.Errorf("setup %q failed: %w", td.Setup.Run, err))
 			return nil, nil, nil, false
 		}
@@ -580,8 +593,13 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	md := report.RenderFunctional(result)
 	_, _ = fmt.Fprint(cfg.output, md)
 
-	if err := os.MkdirAll("results", 0o755); err == nil {
-		_ = os.WriteFile(filepath.Join("results", td.Name+".md"), []byte(md), 0o644)
+	mdPath := filepath.Join("results", td.Name+".md")
+	switch {
+	case cfg.planReports[mdPath]:
+		_, _ = fmt.Fprintf(cfg.output, "✗ %s: report %s is a plan's report in this run; not written\n", path, mdPath)
+		rep.AddError("%s: report %s is a plan's report in this run; not written", path, mdPath)
+	case os.MkdirAll("results", 0o755) == nil:
+		_ = os.WriteFile(mdPath, []byte(md), 0o644)
 	}
 
 	asyncErr = awaitAsync(ctx, setupResult)

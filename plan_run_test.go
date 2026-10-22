@@ -309,7 +309,7 @@ func TestRunPlanTeardownTimeout(t *testing.T) {
 	r := newPlanRig(t)
 	r.hook.block = make(chan struct{})
 	t.Cleanup(func() { close(r.hook.block) })
-	_, out, err := runIn(t, context.Background(), map[string]string{
+	rep, out, err := runIn(t, context.Background(), map[string]string{
 		"plan.md":  flow(`%% @setup.run plan`, `%% @teardown.timeout 100ms`, `c{{"c"}}`, `%% @check verify`),
 		"later.md": flow(`%% @name later`, `%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
 		"solo.md":  loopScenario("solo", "x", r.a, r.b, false),
@@ -318,6 +318,10 @@ func TestRunPlanTeardownTimeout(t *testing.T) {
 	assert.Equal(t, []string{"plan setup {}", "verify {}", "plan teardown ctx=<nil>"}, r.ev.all())
 	assert.Contains(t, out, "teardown: teardown timed out after 100ms")
 	assert.Contains(t, out, "— later.md: skipped (previous plan teardown still running)")
+	require.Len(t, rep.Plans, 2)
+	assert.Equal(t, "later", rep.Plans[1].Name)
+	assert.Equal(t, "skipped: previous plan teardown still running", rep.Plans[1].Error)
+	assert.False(t, rep.Plans[1].Passed)
 	assert.Contains(t, out, "— solo.md: skipped (previous plan teardown still running)")
 }
 
@@ -329,7 +333,7 @@ func TestRunPlanCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r.check.fn = func(context.Context, *variables.Variables) error { cancel(); return nil }
-	_, out, err := runIn(t, ctx, map[string]string{
+	rep, out, err := runIn(t, ctx, map[string]string{
 		"plan.md": flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`, `s["ok"]`, `%% @run ok.md`),
 		"ok.md":   loopScenario("ok", "x", "{a}", "{b}", false),
 	}, []string{"plan.md"}, WithRegistry(r.reg))
@@ -337,6 +341,8 @@ func TestRunPlanCancelled(t *testing.T) {
 	assert.Equal(t, []string{"plan setup {}", "verify {}", "plan teardown ctx=<nil>"}, r.ev.all())
 	assert.Contains(t, out, "— ok.md: skipped (run cancelled)")
 	assert.Contains(t, out, "async setup job: async job: cancelled")
+	require.Len(t, rep.Plans, 1)
+	assert.False(t, rep.Plans[0].Passed)
 }
 
 // TestRunPlanAsyncError: a failed async job fails the plan; teardown follows.
@@ -347,12 +353,13 @@ func TestRunPlanAsyncError(t *testing.T) {
 		ch <- errors.New("cdr export failed")
 		return ch
 	}
-	_, out, err := runIn(t, context.Background(), map[string]string{
+	rep, out, err := runIn(t, context.Background(), map[string]string{
 		"plan.md": flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
 	}, []string{"plan.md"}, WithRegistry(r.reg))
 	require.Error(t, err)
 	assert.Equal(t, []string{"plan setup {}", "verify {}", "plan teardown ctx=<nil>"}, r.ev.all())
 	assert.Contains(t, out, "async setup job: cdr export failed")
+	assert.Contains(t, rep.SetupError, "cdr export failed")
 }
 
 // TestRunScenarioAsyncCancelled: a scenario waiting on an async job that never
@@ -534,5 +541,276 @@ func TestRunPlanFailureFailsReport(t *testing.T) {
 	}, []string{"solo.md", "plan.md"}, WithRegistry(r.reg))
 	require.Error(t, err)
 	assert.False(t, rep.Passed)
-	assert.Contains(t, rep.Errors, "plan.md: plan failed in complete")
+	assert.Empty(t, rep.Errors)
+	require.Len(t, rep.Plans, 1)
+	assert.False(t, rep.Plans[0].Passed)
+	assert.Equal(t, report.CheckTotals{Ran: 1, Failed: 1}, rep.Totals.Checks)
+}
+
+// TestRunPlanReport: the plan's JSON entry, the scenarios it ran, the check
+// totals and its markdown report.
+func TestRunPlanReport(t *testing.T) {
+	r := newPlanRig(t)
+	rep, out, err := runIn(t, context.Background(), map[string]string{
+		"plan.md": flow(
+			`%% @name regress`, `%% @setup.run plan`,
+			`setup(["p"])`,
+			`s1["ok"]`, `%% @run ok.md`,
+			`c1{{"after ok"}}`, `%% @check verify after=ok`,
+			`i[["child"]]`, `%% @include child.md`,
+			`teardown(["t"])`,
+		),
+		"child.md": flow(`s2["bad"]`, `%% @run bad.md`, `c2{{"after bad"}}`, `%% @check verify after=bad`),
+		"ok.md":    loopScenario("ok", "x", "{a}", "{b}", false),
+		"bad.md":   loopScenario("bad", "x", "{a}", "{b}", true),
+	}, []string{"plan.md"}, WithRegistry(r.reg))
+	require.Error(t, err)
+	assert.Contains(t, out, "✗ plan regress FAILED in complete: 2 passed, 1 failed, 1 skipped")
+
+	require.Len(t, rep.Plans, 1)
+	pr := rep.Plans[0]
+	assert.Equal(t, "plan.md", pr.Path)
+	assert.Equal(t, "complete", pr.Phase)
+	assert.Equal(t, report.StatusPassed, pr.SetupStatus)
+	assert.Equal(t, report.StatusPassed, pr.TeardownStatus)
+	for i, e := range pr.Entries {
+		if e.Kind == report.PlanEntryScenario && e.Status == report.StatusPassed {
+			assert.Positive(t, e.DurationMS, "a full call's wall time: %+v", e)
+		}
+		pr.Entries[i].DurationMS = 0
+	}
+	assert.Equal(t, []report.PlanEntry{
+		{Kind: "scenario", Ref: "ok.md", Node: "s1", Status: "passed"},
+		{Kind: "check", Ref: "verify", Node: "c1", Status: "passed"},
+		{Kind: "scenario", Ref: "bad.md", Node: "i", Include: "child.md", SourceNode: "s2", Status: "failed", Reason: rep.Scenarios[1].Reason},
+		{Kind: "check", Ref: "verify", Node: "i", Include: "child.md", SourceNode: "c2", Status: "skipped", Reason: "after=bad: the scenario failed"},
+	}, pr.Entries)
+	assert.Equal(t, report.CheckTotals{Ran: 1, Passed: 1, Skipped: 1}, rep.Totals.Checks)
+	assert.Equal(t, "regress", rep.Scenarios[0].Plan)
+	assert.Equal(t, "ok.md", rep.Scenarios[0].File)
+
+	md, err := os.ReadFile(filepath.Join("results", "plans", "regress.md"))
+	require.NoError(t, err)
+	assert.Contains(t, string(md), "  class setup,s1,c1,teardown sipmaid_pass\n  class i sipmaid_fail\n")
+}
+
+// TestRunPlanCheckOnly: a selection of only a passing check passes; one that
+// selects nothing fails.
+func TestRunPlanCheckOnly(t *testing.T) {
+	r := newPlanRig(t)
+	files := map[string]string{
+		"plan.md": flow(`%% @setup.run plan`, `s["ok"]`, `%% @run ok.md`, `c{{"c"}}`, `%% @check verify tags=cdr`),
+		"ok.md":   loopScenario("ok", "x", "{a}", "{b}", false),
+	}
+	rep, out, err := runIn(t, context.Background(), files, []string{"plan.md"}, WithRegistry(r.reg), WithTags("cdr"))
+	require.NoError(t, err, out)
+	assert.True(t, rep.Passed)
+	assert.Zero(t, rep.Totals.Ran)
+	assert.Equal(t, 1, rep.Totals.Checks.Ran)
+
+	rep, _, err = runIn(t, context.Background(), files, []string{"plan.md"}, WithRegistry(r.reg), WithTags("none"))
+	require.Error(t, err)
+	assert.False(t, rep.Passed)
+}
+
+// TestRunPlanReportCollision: a plan report never overwrites a report this
+// run wrote.
+func TestRunPlanReportCollision(t *testing.T) {
+	r := newPlanRig(t)
+	rep, _, err := runIn(t, context.Background(), map[string]string{
+		"solo.md": loopScenario("plans/p", "x", r.a, r.b, false),
+		"p.md":    flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
+	}, []string{"solo.md", "p.md"}, WithRegistry(r.reg))
+	require.Error(t, err)
+	assert.Contains(t, rep.Errors, filepath.FromSlash("p.md: results/plans/p.md exists and is not a plan report; not written"))
+}
+
+// TestRunPlanDuplicateName: a second plan with a name already used fails
+// preflight and calls no hook.
+func TestRunPlanDuplicateName(t *testing.T) {
+	r := newPlanRig(t)
+	rep, out, err := runIn(t, context.Background(), map[string]string{
+		"one.md": flow(`%% @name same`, `%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
+		"two.md": flow(`%% @name same`, `%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
+	}, []string{"one.md", "two.md"}, WithRegistry(r.reg))
+	require.Error(t, err)
+	assert.Equal(t, []string{"plan setup {}", "verify {}", "plan teardown ctx=<nil>"}, r.ev.all())
+	assert.Contains(t, out, `preflight: plan name "same" is already used by one.md`)
+	require.Len(t, rep.Plans, 2)
+	assert.Equal(t, "preflight", rep.Plans[1].Phase)
+	assert.Empty(t, rep.Plans[1].Entries)
+	assert.Contains(t, out, "plan report results/plans/same.md was written earlier in this run; not written")
+}
+
+// TestRunScenarioKeepsPlanReport: a scenario report never overwrites a plan
+// report this run wrote.
+func TestRunScenarioKeepsPlanReport(t *testing.T) {
+	r := newPlanRig(t)
+	rep, out, err := runIn(t, context.Background(), map[string]string{
+		"p.md":    flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
+		"solo.md": loopScenario("plans/p", "x", r.a, r.b, false),
+	}, []string{"p.md", "solo.md"}, WithRegistry(r.reg))
+	require.Error(t, err)
+	assert.Contains(t, out, "is a plan's report in this run; not written")
+	assert.False(t, rep.Passed)
+	md, err := os.ReadFile(filepath.Join("results", "plans", "p.md"))
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(md), report.PlanReportMarker+"# Plan p\n"))
+}
+
+// TestRunPlanReportKeepsChartOnParseError: a plan that does not parse still
+// reports its chart as written.
+func TestRunPlanReportKeepsChartOnParseError(t *testing.T) {
+	r := newPlanRig(t)
+	_, _, err := runIn(t, context.Background(), map[string]string{
+		"p.md": flow(`%% @setup.run plan`, `%% @bogus x`, `setup(["s"])`, `a["A"]`),
+	}, []string{"p.md"}, WithRegistry(r.reg))
+	require.Error(t, err)
+	assert.Empty(t, r.ev.all())
+	md, err := os.ReadFile(filepath.Join("results", "plans", "p.md"))
+	require.NoError(t, err)
+	assert.Contains(t, string(md), "**Preflight error:** line 4: unknown plan annotation @bogus")
+	assert.Contains(t, string(md), "```mermaid\nflowchart LR\n%% @setup.run plan\n%% @bogus x\n")
+	assert.Contains(t, string(md), "  class setup sipmaid_skip\n")
+	assert.Contains(t, string(md), "| setup | | | | skipped |")
+}
+
+// TestRunPlanEntryReasons: an entry that failed outside its call reports why.
+func TestRunPlanEntryReasons(t *testing.T) {
+	r := newPlanRig(t)
+	r.reg.Register("broken", &testHook{ev: r.ev, name: "broken", setupErr: errors.New("trunk 404")})
+	r.reg.Register("leaky", &testHook{ev: r.ev, name: "leaky", tdErr: errors.New("restore failed")})
+	rep, _, err := runIn(t, context.Background(), map[string]string{
+		"plan.md": flow(`%% @setup.run plan`, `a["a"]`, `%% @run a.md`, `b["b"]`, `%% @run b.md`),
+		"a.md":    loopScenario("a", "x", "{a}", "{b}", false, "%% @setup.run broken"),
+		"b.md":    loopScenario("b", "x", "{a}", "{b}", false, "%% @setup.run leaky"),
+	}, []string{"plan.md"}, WithRegistry(r.reg))
+	require.Error(t, err)
+	require.Len(t, rep.Plans, 1)
+	assert.Equal(t, `setup "broken" failed: trunk 404`, rep.Plans[0].Entries[0].Reason)
+	assert.Equal(t, "b.md: teardown: restore failed", rep.Plans[0].Entries[1].Reason)
+}
+
+// TestRunPlanEntryOwnSetupReason: a later entry's setup failure is its own
+// reason, not the run's first.
+func TestRunPlanEntryOwnSetupReason(t *testing.T) {
+	r := newPlanRig(t)
+	r.reg.Register("one", &testHook{ev: r.ev, name: "one", setupErr: errors.New("first")})
+	r.reg.Register("two", &testHook{ev: r.ev, name: "two", setupErr: errors.New("second")})
+	rep, _, err := runIn(t, context.Background(), map[string]string{
+		"plan.md": flow(`%% @setup.run plan`, `a["a"]`, `%% @run a.md`, `b["b"]`, `%% @run b.md`),
+		"a.md":    loopScenario("a", "x", "{a}", "{b}", false, "%% @setup.run one"),
+		"b.md":    loopScenario("b", "x", "{a}", "{b}", false, "%% @setup.run two"),
+	}, []string{"plan.md"}, WithRegistry(r.reg))
+	require.Error(t, err)
+	assert.Equal(t, `setup "two" failed: second`, rep.Plans[0].Entries[1].Reason)
+}
+
+// TestRunPlanSetupFailureKeepsFiltered: entries the filter left out stay
+// filtered when plan setup fails.
+func TestRunPlanSetupFailureKeepsFiltered(t *testing.T) {
+	r := newPlanRig(t)
+	r.hook.setupErr = errors.New("down")
+	rep, _, err := runIn(t, context.Background(), map[string]string{
+		"plan.md": flow(`%% @setup.run plan`, `a["a"]`, `%% @run a.md`, `b["b"]`, `%% @run b.md`),
+		"a.md":    loopScenario("a", "smoke", "{a}", "{b}", false),
+		"b.md":    loopScenario("b", "other", "{a}", "{b}", false),
+	}, []string{"plan.md"}, WithRegistry(r.reg), WithTags("smoke"))
+	require.Error(t, err)
+	assert.Equal(t, "plan setup failed", rep.Plans[0].Entries[0].Reason)
+	assert.Equal(t, "filtered", rep.Plans[0].Entries[1].Reason)
+}
+
+// TestRunPlanReportKeepsInputs: a plan report never overwrites a file the run
+// reads, the plan itself included.
+func TestRunPlanReportKeepsInputs(t *testing.T) {
+	r := newPlanRig(t)
+	dir := t.TempDir()
+	plan := flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "results", "plans"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "results", "plans", "p.md"), []byte(plan), 0o644))
+	origCwd, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(origCwd) })
+	require.NoError(t, os.Chdir(dir))
+	var out bytes.Buffer
+	err := Run(context.Background(), []string{"results/plans/p.md"}, WithRegistry(r.reg), WithOutput(&out))
+	require.Error(t, err)
+	assert.Contains(t, out.String(), "results/plans/p.md exists and is not a plan report; not written")
+	got, err := os.ReadFile(filepath.Join("results", "plans", "p.md"))
+	require.NoError(t, err)
+	assert.Equal(t, plan, string(got))
+}
+
+// TestRunPlanReportKeepsIncludedInputs: a plan that fails preflight still
+// keeps every file it read, an included plan at its report path included.
+func TestRunPlanReportKeepsIncludedInputs(t *testing.T) {
+	r := newPlanRig(t)
+	dir := t.TempDir()
+	child := flow(`c{{"c"}}`, `%% @check missing`)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "results", "plans"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "results", "plans", "p.md"), []byte(child), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "p.md"), []byte(flow(`%% @setup.run plan`, `i[["I"]]`, `%% @include results/plans/p.md`)), 0o644))
+	origCwd, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(origCwd) })
+	require.NoError(t, os.Chdir(dir))
+	var out bytes.Buffer
+	err := Run(context.Background(), []string{"p.md"}, WithRegistry(r.reg), WithOutput(&out))
+	require.Error(t, err)
+	got, err := os.ReadFile(filepath.Join("results", "plans", "p.md"))
+	require.NoError(t, err)
+	assert.Equal(t, child, string(got))
+}
+
+// TestRunPlanReportReplacesItsOwn: a later run replaces an earlier report.
+func TestRunPlanReportReplacesItsOwn(t *testing.T) {
+	r := newPlanRig(t)
+	files := map[string]string{"p.md": flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`)}
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "p.md"), []byte(files["p.md"]), 0o644))
+	origCwd, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(origCwd) })
+	require.NoError(t, os.Chdir(dir))
+	for range 2 {
+		var out bytes.Buffer
+		require.NoError(t, Run(context.Background(), []string{"p.md"}, WithRegistry(r.reg), WithOutput(&out)), out.String())
+	}
+}
+
+// TestRunPlanReportUnreadableTarget: a file there that cannot be read is not
+// replaced.
+func TestRunPlanReportUnreadableTarget(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	r := newPlanRig(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "p.md"), []byte(flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`)), 0o644))
+	target := filepath.Join(dir, "results", "plans", "p.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+	require.NoError(t, os.WriteFile(target, []byte("keep"), 0o200))
+	origCwd, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(origCwd) })
+	require.NoError(t, os.Chdir(dir))
+	var out bytes.Buffer
+	err := Run(context.Background(), []string{"p.md"}, WithRegistry(r.reg), WithOutput(&out))
+	require.Error(t, err)
+	assert.Contains(t, out.String(), "permission denied; not written")
+	require.NoError(t, os.Chmod(target, 0o600))
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(got))
+}
+
+// TestRunPlanEntryReasonNotDeduped: a teardown error the run already holds
+// still names the plan entry's failure.
+func TestRunPlanEntryReasonNotDeduped(t *testing.T) {
+	r := newPlanRig(t)
+	r.reg.Register("leaky", &testHook{ev: r.ev, name: "leaky", tdErr: errors.New("restore failed")})
+	rep, _, err := runIn(t, context.Background(), map[string]string{
+		"plan.md": flow(`%% @setup.run plan`, `b["b"]`, `%% @run b.md`),
+		"b.md":    loopScenario("b", "x", "{a}", "{b}", false, "%% @setup.run leaky"),
+	}, []string{"b.md", "plan.md"}, WithRegistry(r.reg))
+	require.Error(t, err)
+	require.Len(t, rep.Plans, 1)
+	assert.Contains(t, rep.Plans[0].Entries[0].Reason, "teardown: restore failed")
 }

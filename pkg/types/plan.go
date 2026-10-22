@@ -36,8 +36,10 @@ type Plan struct {
 	OnFailure       OnFailure
 	Entries         []PlanEntry
 	// Chart is the flowchart body as written, which the plan report appends
-	// status classes to.
-	Chart string
+	// status classes to; Declared the node ids it declares with a shape at the
+	// start of a line.
+	Chart    string
+	Declared map[string]bool
 }
 
 // PlanEntry is one @run, @check or @include line.
