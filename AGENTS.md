@@ -40,8 +40,17 @@ flowchart LR
 
 Two entry points: `cmd/sipmaid` is a thin cobra CLI with no logic; the root
 package `sipmaid` (`sipmaid.go`, `run.go`) is the embeddable API
-(`RegisterSetup`, `Run`) that external Go projects import to register
-provisioning hooks.
+(`RegisterSetup`, `RegisterCheck`, `Run`) that external Go projects import to
+register provisioning hooks and plan checks.
+
+Test plans (spec `docs/specs/2026-10-21-test-plans-design.md`): a `.md` whose
+Mermaid block is a `flowchart` (`parser.IsPlan`). `parser.ParsePlan` reads its
+`%% @` keys and `@run`/`@check`/`@include` entries, each attached to the node
+declared on the line above; `validate.ValidatePlan` splices includes and
+validates every scenario; `plan.go` preflights, provisions once, runs entries
+with the plan's variables, tears down under `@teardown.timeout`, and writes
+`results/plans/<name>.md` (`report.RenderPlan`). `Run` routes named plans
+there; a directory argument skips them.
 
 ## Setup
 
@@ -59,6 +68,7 @@ servers to `0.0.0.0`; the reachable host is `10.77.77.227`.
 ./sipmaid validate tests/*.md   # parse + validate, no execution
 ./sipmaid run tests/            # run all .md tests in a dir
 ./sipmaid run --tags smoke t/   # filter by @tags
+./sipmaid run tests/plans/example.md   # a plan; needs its hooks registered (embedding binary)
 ```
 
 Functional `run` writes a markdown report per test to `results/<name>.md`.
@@ -80,6 +90,10 @@ default run. `pkg/runner/integration_v2_test.go` is the inverse (`//go:build
 !integration`), running only in the default build. Each integration test
 package owns a disjoint loopback port range (endpoint `15070-15096`, runner
 `15080-15082`); keep them disjoint so `go test ./...` stays parallel-safe.
+`TestPlans` runs `tests/plans/example.md` (with `more.md` included) on
+loopback, registering the `example.provision` hook and `example.verify` check;
+its scenarios in `tests/plans/scenarios/` take their binds from the plan's
+variables, so they run only in a plan.
 `TestScenarios` (root package) runs every `tests/*.md` without a DUT through
 `Run`, moving their 15060/15062 binds to free ports, and compares the SIP each
 endpoint captured with `tests/golden/<scenario>.txt`. Dynamically chosen test
