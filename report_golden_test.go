@@ -129,3 +129,53 @@ func TestReportGolden(t *testing.T) {
 		})
 	}
 }
+
+// TestPlanReportGolden renders a plan report with every status on entry,
+// include, setup and teardown nodes, and a nested include's provenance, and
+// compares the markdown and the --json report with testdata/report/plan.*.
+func TestPlanReportGolden(t *testing.T) {
+	chart := `flowchart LR
+  %% @name microsoft
+  %% @setup.run pee.provision
+  setup(["Provision"])
+  opt["OPTIONS"]
+  %% @run ../tests/options.md
+  xms["X-MS-SBC"]
+  %% @run ../tests/x-ms-sbc.md
+  rated{{"Rated report"}}
+  %% @check pee.assert {"mode": "assert-rated-report"} after=x-ms-sbc
+  more[["More"]]
+  %% @include more.md
+  teardown(["Teardown"])
+  setup --> opt --> xms --> rated --> more --> teardown`
+	pr := report.PlanReport{
+		Path: "plans/microsoft.md", Name: "microsoft", Phase: "complete", Passed: false,
+		SetupStatus: report.StatusPassed, TeardownStatus: report.StatusPassed,
+		Entries: []report.PlanEntry{
+			{Kind: report.PlanEntryScenario, Ref: "../tests/options.md", Node: "opt", Status: report.StatusPassed, DurationMS: 1200},
+			{Kind: report.PlanEntryScenario, Ref: "../tests/x-ms-sbc.md", Node: "xms", Status: report.StatusFailed, Reason: "assert header.X-MS-SBC: absent", DurationMS: 900},
+			{Kind: report.PlanEntryCheck, Ref: "pee.assert", Node: "rated", Status: report.StatusSkipped, Reason: "after=x-ms-sbc: the scenario failed"},
+			{Kind: report.PlanEntryScenario, Ref: "../tests/hold.md", Node: "more", Include: "more.md", SourceNode: "hold", Status: report.StatusPassed, DurationMS: 8700},
+			{Kind: report.PlanEntryCheck, Ref: "pee.assert", Node: "more", Include: "sub/cdr.md", SourceNode: "cdr", Status: report.StatusPassed, DurationMS: 40},
+		},
+	}
+	checkGolden(t, filepath.Join("testdata", "report", "plan.md"), report.RenderPlan(pr, chart, map[string]bool{"setup": true, "teardown": true}))
+
+	rep := report.RunReport{DurationMS: 1234, Plans: []report.PlanReport{pr}}
+	rep.Totals.Selected = 3
+	rep.Scenarios = []report.ScenarioReport{
+		{Name: "options", File: "tests/options.md", Passed: true, DurationMS: 1100, Plan: "microsoft"},
+		{Name: "x-ms-sbc", File: "tests/x-ms-sbc.md", Passed: false, DurationMS: 800, Reason: "assert header.X-MS-SBC: absent", Plan: "microsoft"},
+		{Name: "hold", File: "tests/hold.md", Passed: true, DurationMS: 8600, Plan: "microsoft"},
+	}
+	rep.Finalize()
+	jsonPath := filepath.Join(t.TempDir(), "run.json")
+	if err := report.WriteJSON(jsonPath, rep, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, filepath.Join("testdata", "report", "plan.json"), string(b))
+}

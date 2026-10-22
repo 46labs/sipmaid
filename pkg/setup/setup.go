@@ -33,16 +33,36 @@ type FuncWithTeardownParams interface {
 	TeardownWithParams(ctx context.Context, params json.RawMessage) error
 }
 
-// Registry maps names to Func implementations.
+// Check asserts state that earlier plan entries produced (a CDR, a report, a
+// recording). It returns nil when the assertion holds.
+type Check interface {
+	Check(ctx context.Context, params json.RawMessage, vars *variables.Variables) error
+}
+
+// Registry maps names to Func implementations and, in a separate name
+// space, to Checks.
 type Registry struct {
-	funcs map[string]Func
+	funcs  map[string]Func
+	checks map[string]Check
 }
 
 // NewRegistry creates a new empty Registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		funcs: make(map[string]Func),
+		funcs:  make(map[string]Func),
+		checks: make(map[string]Check),
 	}
+}
+
+// RegisterCheck adds a Check under the given name.
+func (r *Registry) RegisterCheck(name string, c Check) {
+	r.checks[name] = c
+}
+
+// GetCheck retrieves a registered Check by name.
+func (r *Registry) GetCheck(name string) (Check, bool) {
+	c, ok := r.checks[name]
+	return c, ok
 }
 
 // Register adds a Func under the given name.

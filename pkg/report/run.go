@@ -58,6 +58,9 @@ type RunReport struct {
 	Errors []string `json:"errors,omitempty"`
 
 	Scenarios []ScenarioReport `json:"scenarios"`
+
+	// Plans holds each plan's outcome, its skipped entries included.
+	Plans []PlanReport `json:"plans,omitempty"`
 }
 
 // RunTotals counts scenarios by outcome. Selected counts scenarios that passed
@@ -71,6 +74,16 @@ type RunTotals struct {
 	Passed   int `json:"passed"`
 	Failed   int `json:"failed"`
 	Skipped  int `json:"skipped"`
+	// Checks counts plan checks; absent from a run with none.
+	Checks CheckTotals `json:"checks,omitzero"`
+}
+
+// CheckTotals counts plan checks by outcome.
+type CheckTotals struct {
+	Ran     int `json:"ran"`
+	Passed  int `json:"passed"`
+	Failed  int `json:"failed"`
+	Skipped int `json:"skipped"`
 }
 
 // ScenarioReport is one scenario's outcome.
@@ -89,6 +102,9 @@ type ScenarioReport struct {
 	FailedStep       *StepReport       `json:"failed_step,omitempty"`
 	FailedAssertions []AssertionReport `json:"failed_assertions,omitempty"`
 	Benchmark        *BenchmarkSummary `json:"benchmark,omitempty"`
+
+	// Plan names the plan the scenario ran in; empty when run alone.
+	Plan string `json:"plan,omitempty"`
 }
 
 type StepReport struct {
@@ -181,14 +197,37 @@ func (r *RunReport) Finalize() {
 	if r.Totals.Selected < r.Totals.Ran {
 		r.Totals.Selected = r.Totals.Ran
 	}
+	r.Totals.Checks = CheckTotals{}
+	plansPassed := true
+	for _, p := range r.Plans {
+		plansPassed = plansPassed && p.Passed
+		for _, e := range p.Entries {
+			if e.Kind != PlanEntryCheck {
+				continue
+			}
+			switch e.Status {
+			case StatusPassed:
+				r.Totals.Checks.Ran++
+				r.Totals.Checks.Passed++
+			case StatusFailed:
+				r.Totals.Checks.Ran++
+				r.Totals.Checks.Failed++
+			default:
+				r.Totals.Checks.Skipped++
+			}
+		}
+	}
+	ran := r.Totals.Ran + r.Totals.Checks.Ran
 
 	r.Phase = PhaseComplete
-	if r.Totals.Ran == 0 && r.SetupError != "" {
+	if ran == 0 && r.SetupError != "" {
 		r.Phase = PhaseSetup
 	}
 
-	r.Passed = r.Totals.Ran > 0 &&
+	r.Passed = ran > 0 &&
 		r.Totals.Failed == 0 &&
+		r.Totals.Checks.Failed == 0 &&
+		plansPassed &&
 		r.SetupError == "" &&
 		len(r.Errors) == 0
 }

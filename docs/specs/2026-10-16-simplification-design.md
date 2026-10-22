@@ -327,6 +327,33 @@ arm: `State.WaitForPhase`/`WaitForCondition`, `require.Eventually` on
   arrivals where each check reads them (the transport when tracked, the
   recording after its write), maps each reader to the participants that
   send to it, and counts every packet put on the wire.
+- Found by Codex in the test-plans spec review (2026-10-21), kept as it is:
+  a capture directory that cannot be created (`run.go:587`, a path held by a
+  file such as another scenario's or a plan's report) disables capture for
+  that scenario without failing it, so a scenario that asserts on its PCAP
+  sees a missing capture, not the collision. Report and capture paths come
+  from free-text `@name`s, so two scenarios can also collide with each other.
+  A name holding `/` (`plans/p`) writes no markdown report at all: only
+  `results/` is created (`run.go`), so the write fails silently.
+- Found by Codex in test-plans phase 3 (2026-10-21), kept as it is: a
+  cancelled run still calls the next scenario's `@setup.run` (the run loop in
+  `run.go` checks no context between files), so a hook that does not honour
+  its context provisions after the run stopped. Plans guard their setup on
+  the context; plain scenarios keep today's behaviour until decided.
+- Seen in test-plans phase 4's gate (2026-10-21), not yet fixed:
+  `TestStopReleasesListener` failed once under a full `go test -race ./...`
+  (iteration 22: `listen udp 0.0.0.0:23292: bind: address already in use`
+  after both endpoints' `Stop` returned), preceded by sipgo's `UDP ref went
+  negative on try close`. It passed 20 runs alone and 3 runs of the package.
+  `Stop` can return before the UDP listener is released when the host is
+  loaded; the sipgo connection ref count is the lead.
+- Seen in the same gate (2026-10-21, load average 18-20 from another
+  session's build), not yet fixed: `TestScenarios/media-echo` step 4 failed at
+  2.52 s with `[echo-test] error "UAC": [echo-test]: parent context was
+  canceled`, its assertions passing. It passed 5 runs alone and 5 with
+  `-race`. The echo step's end can surface the cancel that stops its readers
+  as the step's error; a `review-echo-mode-fix` branch elsewhere touches echo
+  mode, so check it there first.
 
 ## Phases
 

@@ -41,6 +41,13 @@ type runConfig struct {
 	benchCPS      int
 	benchCalls    int
 	benchDuration time.Duration
+
+	// planReports holds the plan reports this run wrote.
+	planReports map[string]bool
+
+	// entryFailure is the scenario's setup failure, a plan entry's reason;
+	// the run report dedupes setup errors.
+	entryFailure string
 }
 
 // WithTags filters test execution to scenarios matching at least one tag.
@@ -121,8 +128,9 @@ func applyBenchmarkOverrides(td *types.TestDefinition, cfg *runConfig) {
 // any test fails. The result is named for the cancellation check below.
 func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 	cfg := &runConfig{
-		output:   os.Stdout,
-		registry: registry,
+		output:      os.Stdout,
+		registry:    registry,
+		planReports: map[string]bool{},
 	}
 	for _, o := range opts {
 		o(cfg)
@@ -170,14 +178,42 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 
 	hasFailure := false
 	var asyncSetupErr error
+	planNames := map[string]string{}
+	// halted is set by a plan teardown that timed out: its hook may still be
+	// running against shared state, so the run starts nothing more.
+	halted := false
 
 	for _, f := range files {
 		path := f.path
+		if halted {
+			_, _ = fmt.Fprintf(cfg.output, "— %s: skipped (previous plan teardown still running)\n", path)
+			rep.Totals.Skipped++
+			// A named plan is still reported, skipped, with no hook called.
+			if data, err := os.ReadFile(path); err == nil && parser.IsPlan(string(data)) && !f.fromDir {
+				reportPlan(cfg, &rep, skippedPlan(path, data, "previous plan teardown still running"))
+			}
+			continue
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, err)
 			rep.AddError("%s: %s", path, err)
 			hasFailure = true
+			continue
+		}
+
+		if parser.IsPlan(string(data)) {
+			// A directory that holds a plan and its scenarios would run each
+			// scenario twice; a plan runs when named.
+			if f.fromDir {
+				_, _ = fmt.Fprintf(cfg.output, "— %s: skipped (plan; name it to run)\n", path)
+				rep.Totals.Skipped++
+				continue
+			}
+			res := runPlan(ctx, cfg, &rep, path, data, planNames)
+			written := reportPlan(cfg, &rep, res)
+			hasFailure = hasFailure || !res.passed || !written
+			halted = res.teardownTimedOut
 			continue
 		}
 
@@ -234,12 +270,12 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 		inheritDefaults(td)
 
 		if td.Benchmark != nil {
-			if !runBenchmark(ctx, cfg, &rep, path, td) {
+			if !runBenchmark(ctx, cfg, &rep, path, td, nil) {
 				hasFailure = true
 			}
 			continue
 		}
-		passed, asyncErr := runFunctional(ctx, cfg, &rep, path, td)
+		passed, asyncErr := runFunctional(ctx, cfg, &rep, path, td, nil)
 		if asyncErr != nil {
 			asyncSetupErr = asyncErr
 		}
@@ -248,41 +284,77 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 		}
 	}
 
-	if hasFailure {
+	// A refused report write is a run error without a failed scenario.
+	if hasFailure || len(rep.Errors) > 0 {
 		return errors.Join(errors.New("one or more tests failed"), asyncSetupErr)
 	}
 	return nil
 }
 
-// runSetup runs the scenario's @setup.run hook, resolves its variables into
-// the participants and re-validates them. On a failure it reports it, tears
-// down what setup provisioned and returns ok false.
-func runSetup(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition) (fn setup.Func, res *setup.SetupResult, ok bool) {
+// runSetup runs the scenario's @setup.run hook, resolves its variables over
+// base (a plan's, nil outside one) into the participants and re-validates
+// them. On a failure it reports it, tears down what setup provisioned and
+// returns ok false.
+func runSetup(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition, base *variables.Variables) (fn setup.Func, res *setup.SetupResult, vars *variables.Variables, ok bool) {
 	if td.Setup != nil && td.Setup.Run != "" {
 		f, ok := cfg.registry.Get(td.Setup.Run)
 		if !ok {
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup function %q not registered\n", path, td.Setup.Run)
-			rep.AddSetupError(fmt.Errorf("setup function %q not registered", td.Setup.Run))
-			return nil, nil, false
+			cfg.entryFailure = fmt.Sprintf("setup function %q not registered", td.Setup.Run)
+			rep.AddSetupError(errors.New(cfg.entryFailure))
+			return nil, nil, nil, false
 		}
 		fn = f
 		var err error
 		res, err = fn.Setup(ctx, marshalParams(td.Setup.Params))
 		if err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: setup %q failed: %s\n", path, td.Setup.Run, err)
+			cfg.entryFailure = report.OneLine(fmt.Sprintf("setup %q failed: %s", td.Setup.Run, err))
 			rep.AddSetupError(fmt.Errorf("setup %q failed: %w", td.Setup.Run, err))
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
 	}
-	// Resolve variables into participant configs; res is nil without a
-	// @setup.run.
-	if res != nil && res.Vars != nil {
-		resolveParticipants(td, res.Vars)
+	// res is nil without a @setup.run.
+	if res != nil {
+		vars = res.Vars
+	}
+	vars = entryVars(base, vars)
+	if vars != nil {
+		resolveParticipants(td, vars)
 	}
 	if rejectResolved(ctx, cfg, rep, path, td, fn) {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	return fn, res, true
+	return fn, res, vars, true
+}
+
+// entryVars is a plan entry's fresh variable set: a copy of the plan's, the
+// scenario hook's merged on top (docs/specs/2026-10-21-test-plans-design.md,
+// section 2). Outside a plan it is the scenario's own.
+func entryVars(plan, scenario *variables.Variables) *variables.Variables {
+	if plan == nil {
+		return scenario
+	}
+	vars := variables.New()
+	vars.Merge(plan)
+	if scenario != nil {
+		vars.Merge(scenario)
+	}
+	return vars
+}
+
+// awaitAsync waits for a setup's async job, or for ctx: a cancelled run must
+// still reach its cleanup.
+func awaitAsync(ctx context.Context, res *setup.SetupResult) error {
+	if res == nil || res.AsyncJobResult == nil {
+		return nil
+	}
+	select {
+	case err := <-res.AsyncJobResult:
+		return err
+	case <-ctx.Done():
+		return errors.New("async job: cancelled")
+	}
 }
 
 // runBenchmark runs a benchmark scenario on shared endpoints: one per
@@ -291,26 +363,28 @@ func runSetup(ctx context.Context, cfg *runConfig, rep *report.RunReport, path s
 // other controlled participant is an autonomous UAS responder, running its
 // side of the test on each server-created Session. This is what lets many
 // calls share one socket without rebinding the port per call. It returns
-// whether the benchmark passed.
-func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition) bool {
-	setupFn, setupResult, ok := runSetup(ctx, cfg, rep, path, td)
+// whether the benchmark passed. base is a plan's variables, nil outside one.
+func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition, base *variables.Variables) (passed bool) {
+	setupFn, setupResult, vars, ok := runSetup(ctx, cfg, rep, path, td, base)
 	if !ok {
 		return false
-	}
-	var vars *variables.Variables
-	if setupResult != nil {
-		vars = setupResult.Vars
 	}
 	addrMap := addressMap(td)
 	overrides := hostOverrides(vars)
 
 	clientName := firstInviteSender(td)
 	sharedEps := make(map[string]*endpoint.Diago)
-	stopShared := func() {
+	// Every exit stops the shared endpoints and tears setup down.
+	defer func() {
 		for _, ep := range sharedEps {
 			_ = ep.Stop()
 		}
-	}
+		if err := callTeardown(ctx, setupFn, td.Teardown, cfg.registry); err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %v\n", err)
+			rep.AddError("%s: teardown: %s", path, err)
+			passed = false
+		}
+	}()
 	for _, p := range td.Participants {
 		if p.Type == types.ParticipantTypeDUT {
 			continue
@@ -355,7 +429,6 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: start %s: %v\n", td.Name, p.Name, err)
 			rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
 				path, td.Name, fmt.Sprintf("start %s: %v", p.Name, err)))
-			stopShared()
 			return false
 		}
 		sharedEps[p.Name] = ep
@@ -381,11 +454,12 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 		gen = g
 	}
 
-	passed := true
+	passed = true
+	var results []report.BenchmarkResult
 	if len(td.Benchmark.Tiers) > 0 {
 		// Ramp mode: run each tier in sequence over the shared
 		// endpoints, stopping at the first that fails.
-		results := runner.RunRamp(ctx, td, callFactory, gen, td.Benchmark.Tiers, cfg.benchDuration)
+		results = runner.RunRamp(ctx, td, callFactory, gen, td.Benchmark.Tiers, cfg.benchDuration)
 		_, _ = fmt.Fprint(cfg.output, report.RenderRamp(results, len(td.Benchmark.Tiers), ctx.Err() != nil))
 		// An incomplete ramp is a failure: it either hit a wall (a
 		// failing tier stops the loop) or was aborted. ctx.Err() also
@@ -393,12 +467,6 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 		// still equals the tier count but the last tier was cut short.
 		if len(results) != len(td.Benchmark.Tiers) || ctx.Err() != nil {
 			passed = false
-		}
-		for _, r := range results {
-			if !r.Passed {
-				passed = false
-			}
-			rep.Scenarios = append(rep.Scenarios, report.SummarizeBenchmark(path, r))
 		}
 		// A ramp that stopped early ran fewer tiers than it has, and
 		// every tier it DID run passed — so without this the report
@@ -413,35 +481,42 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 
 		md := report.RenderBenchmark(benchResult)
 		_, _ = fmt.Fprint(cfg.output, md)
-
-		rep.Scenarios = append(rep.Scenarios, report.SummarizeBenchmark(path, benchResult))
-		if !benchResult.Passed {
-			passed = false
-		}
+		results = []report.BenchmarkResult{benchResult}
 	}
 
-	// Tear down the shared endpoints (closes the sockets).
-	stopShared()
-
-	if setupFn != nil {
-		if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
-			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %v\n", err)
+	// As runFunctional does: a failed async setup job fails the benchmark.
+	asyncErr := awaitAsync(ctx, setupResult)
+	if asyncErr != nil {
+		rep.AddSetupError(asyncErr)
+		passed = false
+	}
+	for _, r := range results {
+		sr := report.SummarizeBenchmark(path, r)
+		if asyncErr != nil {
+			failAsync(&sr, asyncErr)
 		}
+		passed = passed && sr.Passed
+		rep.Scenarios = append(rep.Scenarios, sr)
 	}
 	return passed
 }
 
+// failAsync marks a scenario report failed by its async setup job.
+func failAsync(sr *report.ScenarioReport, err error) {
+	sr.Passed = false
+	if sr.Reason == "" {
+		sr.Reason = report.OneLine(fmt.Sprintf("async setup job failed: %s", err))
+	}
+}
+
 // runFunctional runs one functional scenario: setup, one endpoint per
 // controlled participant, the Runner, its reports, then teardown. It returns
-// whether the scenario passed and its async setup job's error, if any.
-func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition) (passed bool, asyncErr error) {
-	setupFn, setupResult, ok := runSetup(ctx, cfg, rep, path, td)
+// whether the scenario passed and its async setup job's error, if any. base
+// is a plan's variables, nil outside one.
+func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition, base *variables.Variables) (passed bool, asyncErr error) {
+	setupFn, setupResult, setupVars, ok := runSetup(ctx, cfg, rep, path, td, base)
 	if !ok {
 		return false, nil
-	}
-	var setupVars *variables.Variables
-	if setupResult != nil {
-		setupVars = setupResult.Vars
 	}
 	addrMap := addressMap(td)
 	overrides := hostOverrides(setupVars)
@@ -499,7 +574,7 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	}
 	if startFailed {
 		stopEndpoints()
-		if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+		if err := callTeardown(ctx, setupFn, td.Teardown, cfg.registry); err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
 		}
 		return false, nil
@@ -518,29 +593,29 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	md := report.RenderFunctional(result)
 	_, _ = fmt.Fprint(cfg.output, md)
 
-	if err := os.MkdirAll("results", 0o755); err == nil {
-		_ = os.WriteFile(filepath.Join("results", td.Name+".md"), []byte(md), 0o644)
+	mdPath := filepath.Join("results", td.Name+".md")
+	switch {
+	case cfg.planReports[mdPath]:
+		_, _ = fmt.Fprintf(cfg.output, "✗ %s: report %s is a plan's report in this run; not written\n", path, mdPath)
+		rep.AddError("%s: report %s is a plan's report in this run; not written", path, mdPath)
+	case os.MkdirAll("results", 0o755) == nil:
+		_ = os.WriteFile(mdPath, []byte(md), 0o644)
 	}
 
-	if setupResult != nil && setupResult.AsyncJobResult != nil {
-		asyncErr = <-setupResult.AsyncJobResult
-	}
+	asyncErr = awaitAsync(ctx, setupResult)
 
 	// Built after the async wait so a scenario failed by its async setup job
 	// is reported as failed, not as a pass with an unrelated run-level error.
 	sr := report.SummarizeFunctional(path, result)
 	if asyncErr != nil {
-		sr.Passed = false
-		if sr.Reason == "" {
-			sr.Reason = report.OneLine(fmt.Sprintf("async setup job failed: %s", asyncErr))
-		}
+		failAsync(&sr, asyncErr)
 		rep.AddSetupError(asyncErr)
 	}
 	rep.Scenarios = append(rep.Scenarios, sr)
 	passed = result.Passed
 
 	stopEndpoints()
-	if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+	if err := callTeardown(ctx, setupFn, td.Teardown, cfg.registry); err != nil {
 		_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
 		rep.AddError("%s: teardown: %s", path, err)
 		passed = false
@@ -658,31 +733,31 @@ func rejectResolved(ctx context.Context, cfg *runConfig, rep *report.RunReport, 
 	if len(errs) == 0 {
 		return false
 	}
-	if err := callTeardown(ctx, setupFn, td, cfg.registry); err != nil {
+	if err := callTeardown(ctx, setupFn, td.Teardown, cfg.registry); err != nil {
 		_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
 	}
 	return true
 }
 
 // callTeardown invokes teardown logic. If a separate teardown hook is
-// configured (td.Teardown.Run differs from the setup hook), it is looked up
+// configured (teardown.Run differs from the setup hook), it is looked up
 // from the registry and its Teardown method is called. Otherwise the setup
 // hook's own Teardown method is used.
 //
-// Separate teardown hooks (td.Teardown.Run != td.Setup.Run) must be independently
+// Separate teardown hooks (teardown.Run != the setup hook) must be independently
 // stateless — they cannot depend on state created during Setup() since Setup() was
 // never called on the teardown hook instance. This is a constraint of the setup.Func
 // interface where Teardown() is designed to clean up its own Setup()'s resources.
 //
 // If the hook implements setup.FuncWithTeardownParams and @teardown.params is set,
 // TeardownWithParams is called with the raw JSON. Otherwise the base Teardown() is used.
-func callTeardown(ctx context.Context, setupFn setup.Func, td *types.TestDefinition, reg *setup.Registry) error {
+func callTeardown(ctx context.Context, setupFn setup.Func, teardown *types.SetupConfig, reg *setup.Registry) error {
 	var fn setup.Func
-	if td.Teardown != nil && td.Teardown.Run != "" {
+	if teardown != nil && teardown.Run != "" {
 		var ok bool
-		fn, ok = reg.Get(td.Teardown.Run)
+		fn, ok = reg.Get(teardown.Run)
 		if !ok {
-			return fmt.Errorf("teardown hook %q not registered", td.Teardown.Run)
+			return fmt.Errorf("teardown hook %q not registered", teardown.Run)
 		}
 	} else if setupFn != nil {
 		fn = setupFn
@@ -693,9 +768,9 @@ func callTeardown(ctx context.Context, setupFn setup.Func, td *types.TestDefinit
 	}
 
 	// If teardown params exist and the hook supports them, use TeardownWithParams.
-	if td.Teardown != nil && td.Teardown.Params != nil {
+	if teardown != nil && teardown.Params != nil {
 		if fwp, ok := fn.(setup.FuncWithTeardownParams); ok {
-			params := marshalParams(td.Teardown.Params)
+			params := marshalParams(teardown.Params)
 			return fwp.TeardownWithParams(ctx, params)
 		}
 	}

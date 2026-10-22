@@ -51,8 +51,13 @@ sipmaid validate tests/*.md
 # Run a functional test (real SIP + RTP)
 sipmaid run tests/media-call.md
 
-# Run all tests in a directory
+# Run all tests in a directory (plans in it are skipped; name them to run)
 sipmaid run tests/
+
+# Run a test plan: one provision, many scenarios and checks. Its hooks must
+# be registered, so plans usually run from an embedding binary.
+sipmaid run plans/microsoft.md
+sipmaid validate tests/plans/example.md
 
 # Filter by tags
 sipmaid run --tags smoke tests/
@@ -136,6 +141,70 @@ scenarios ran and some failed. `scenarios` is always an array, never null, so
 
 With a path, the file is indented instead, since a file is read by a person at
 least as often as by a tool.
+
+## Test plans
+
+A plan provisions once, runs scenarios and checks in order, and tears down
+once. It is a `.md` file whose Mermaid block is a `flowchart`: the nodes draw
+the run, and `%% @` lines below a node attach entries to it. See
+[`tests/plans/example.md`](tests/plans/example.md).
+
+````markdown
+```mermaid
+flowchart LR
+  %% @name microsoft
+  %% @setup.run pee.provision
+  %% @setup.params teams-trunks
+  %% @on_failure stop
+
+  setup(["Provision"])
+  opt["OPTIONS"]
+  %% @run ../tests/cert-11112-options-responder.md
+  rated{{"Rated report"}}
+  %% @check pee.assert {"mode": "assert-rated-report"} after=cert-11112-options-responder
+  more[["More"]]
+  %% @include more.md
+  teardown(["Teardown"])
+
+  setup --> opt --> rated --> more --> teardown
+```
+
+```json teams-trunks
+{"trunk_groups": [{"name": "teams-tls", "transport": "tls"}]}
+```
+````
+
+| Key | Meaning |
+|---|---|
+| `@name` | Plan name; defaults to the file's base name. |
+| `@setup.run`, `@setup.params` | One `setup.Func`, run once before the first entry. Params are inline JSON or the name of a `json <name>` block in the file. |
+| `@teardown.run`, `@teardown.params` | As for a scenario; default is the setup hook's `Teardown`. |
+| `@teardown.timeout` | Bound on plan teardown. Default `5m`. A timeout skips the rest of the run. |
+| `@on_failure` | `continue` (default) or `stop`: skip the remaining entries after a failure. Teardown runs either way. |
+
+| Entry | Meaning |
+|---|---|
+| `@run <path>` | A scenario, relative to the plan. |
+| `@check <name> [json] [after=<s>,...] [tags=<t>,...]` | A registered `setup.Check`. `after=` names earlier scenarios by `@name`; the check is skipped when one failed. |
+| `@include <path>` | Another plan's entries, spliced here. It runs on this plan's setup and must declare the same setup or none. |
+
+An entry attaches to the node declared, with a shape, on the line above it.
+Setup variables reach every scenario; a scenario's own `@setup.run` variables
+win the merge for that scenario. Everything (parse, includes, scenario
+validation, registered hooks and checks) is checked before setup runs.
+
+Register checks beside setup hooks in the embedding binary:
+
+```go
+sipmaid.RegisterSetup("pee.provision", provision)
+sipmaid.RegisterCheck("pee.assert", assertions)
+```
+
+Each plan writes `results/plans/<name>.md`: the flowchart with nodes colored
+passed, failed or skipped, and a table of every entry with its duration and
+reason. A plan report replaces only an earlier plan report. In `--json`, plans
+appear under `plans`, scenarios they ran carry `plan`, and `totals.checks`
+counts checks.
 
 ## Features
 

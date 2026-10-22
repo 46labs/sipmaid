@@ -16,6 +16,13 @@ func RegisterSetup(name string, fn setup.Func) {
 	registry.Register(name, fn)
 }
 
+// RegisterCheck registers a plan check by name. Call this before Run(). Plans
+// reference checks by name via the @check annotation; a hook that shares
+// state with a check registers one instance under both names.
+func RegisterCheck(name string, c setup.Check) {
+	registry.RegisterCheck(name, c)
+}
+
 // GetRegistry returns the global setup registry. Use this when you need to
 // inspect or pass the registry directly.
 func GetRegistry() *setup.Registry {
