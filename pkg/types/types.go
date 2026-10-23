@@ -412,6 +412,9 @@ const (
 	// AssertCount compares a cardinality (currently multipart body
 	// part counts) against a decimal Value.
 	AssertCount AssertOp = "count"
+	// AssertExcludes passes when no comma-separated value of a header,
+	// parameters dropped, equals Value; a missing header passes.
+	AssertExcludes AssertOp = "excludes"
 )
 
 // AssertRule defines a single assertion on a SIP message or media stream.

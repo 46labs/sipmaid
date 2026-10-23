@@ -913,6 +913,21 @@ func TestAssertReasonStep(t *testing.T) {
 	}
 }
 
+// TestAssertExcludesToken: excludes takes exactly one token.
+func TestAssertExcludesToken(t *testing.T) {
+	for value, ok := range map[string]bool{"100rel": true, "{tag}": true, "": false, "a, b": false, "refer;x=1": false, "a b": false, `"100rel"`: false, "a=b": false} {
+		step := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+			Assertions: []types.AssertRule{{Domain: types.AssertHeader, Subject: "Supported", Operator: types.AssertExcludes, Value: value}}}
+		td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: []types.Step{step}}
+		rules := ruleNames(Validate(td))
+		if ok {
+			assert.NotContains(t, rules, "assert_excludes_token", value)
+		} else {
+			assert.Contains(t, rules, "assert_excludes_token", value)
+		}
+	}
+}
+
 // TestSRTPCheckParticipant: srtp_secure and srtcp_present read the SDES tap,
 // which only an srtp=sdes participant has.
 func TestSRTPCheckParticipant(t *testing.T) {

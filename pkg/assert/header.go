@@ -54,6 +54,8 @@ func compareHeader(rule types.AssertRule, value string, exists bool) Result {
 		return fail(rule, value, fmt.Sprintf("header %q present but expected absent", rule.Subject))
 	case rule.Operator == types.AssertAbsent:
 		return pass(rule, "")
+	case rule.Operator == types.AssertExcludes:
+		return excludes(rule, value)
 	case !exists:
 		return fail(rule, "", fmt.Sprintf("header %q not present", rule.Subject))
 	}
@@ -80,6 +82,29 @@ func compareHeader(rule types.AssertRule, value string, exists bool) Result {
 	}
 	return pass(rule, value)
 }
+
+// excludes passes when no value of the header, its parameters dropped, is
+// the rule's token. Values are HeaderValues': a list header's comma items,
+// another header's rows.
+func excludes(rule types.AssertRule, value string) Result {
+	if !IsToken(rule.Value) {
+		return fail(rule, value, fmt.Sprintf("excludes takes one token, got %q", rule.Value))
+	}
+	for _, v := range HeaderValues(rule.Subject, value) {
+		if token, _, _ := strings.Cut(v, ";"); strings.TrimSpace(token) == rule.Value {
+			return fail(rule, value, fmt.Sprintf("header %q value %q has %q", rule.Subject, value, rule.Value))
+		}
+	}
+	return pass(rule, value)
+}
+
+// sipToken is RFC 3261 §25.1 token. A value outside it never equals a
+// header value with its parameters dropped, so excludes would pass on
+// anything.
+var sipToken = regexp.MustCompile("^[A-Za-z0-9.!%*_+`'~-]+$")
+
+// IsToken reports whether v is one SIP token.
+func IsToken(v string) bool { return sipToken.MatchString(v) }
 
 var verbs = map[types.AssertOp]string{
 	types.AssertEquals: "equal", types.AssertContains: "contain",

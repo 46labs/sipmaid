@@ -959,6 +959,9 @@ func ruleProblems(a types.AssertRule) []ruleProblem {
 			out = append(out, ruleProblem{"assert_header_subject", err})
 		}
 	}
+	if a.Operator == types.AssertExcludes && !assertpkg.IsToken(a.Value) && !variableRef.MatchString(a.Value) {
+		out = append(out, ruleProblem{"assert_excludes_token", fmt.Errorf("excludes takes one token, got %q", a.Value)})
+	}
 	if err := assertpkg.CheckPattern(a); err != nil && !variableRef.MatchString(a.Value) {
 		out = append(out, ruleProblem{"assert_pattern", err})
 	}

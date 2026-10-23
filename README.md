@@ -564,7 +564,8 @@ Assert on SIP headers, SDP attributes, TLS transport, and media streams:
 ```
 
 The first word is the operator when it names one (`present`, `absent`,
-`equals`, `contains`, `matches`, `format`, `range`, `count`, `stable`);
+`equals`, `contains`, `matches`, `format`, `range`, `count`, `stable`,
+`excludes`);
 otherwise the whole value is compared with `equals`, as in
 `@assert.sdp.direction sendrecv`. `validate` rejects an operator the
 subject does not take (rule `assert_operator`), so a misspelled one such as
@@ -585,6 +586,15 @@ gives the number of values, counting rows for a non-list header:
 ```
 %% @assert.header Record-Route count 2
 %% @assert.header Via count 1
+```
+
+`excludes TOKEN` passes when no value of the header, its parameters dropped,
+is `TOKEN`, compared exactly; a missing header passes. It takes one token.
+`absent` checks the whole header is missing.
+
+```
+%% @assert.header Supported excludes 100rel
+%% @assert.header Allow-Events excludes refer
 ```
 
 A header subject can name one value and a part of it, `NAME[SEL].PART`.

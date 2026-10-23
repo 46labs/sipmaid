@@ -10,7 +10,9 @@ import (
 
 var (
 	ruriOps   = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}
-	headerOps = append(slices.Clone(ruriOps), types.AssertCount)
+	countOps  = append(slices.Clone(ruriOps), types.AssertCount)
+	// excludes reads every value already, so it takes no selector.
+	headerOps = append(slices.Clone(countOps), types.AssertExcludes)
 )
 
 // supportedOps lists the operators each domain and subject evaluates; an
@@ -63,7 +65,7 @@ func SupportedOps(rule types.AssertRule) ([]types.AssertOp, bool) {
 	if rule.Domain == types.AssertHeader {
 		if hs, err := parseHeaderSubject(rule.Subject); err == nil && hs.hasSelectorOrPart() {
 			if hs.sel == "*" && hs.part == "" {
-				return headerOps, true // X-A.B[*] count N
+				return countOps, true // X-A.B[*] count N
 			}
 			return ruriOps, true
 		}

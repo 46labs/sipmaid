@@ -1654,3 +1654,19 @@ func TestParse_CommentWithArrow(t *testing.T) {
 		t.Fatalf("steps = %+v, want only the BYE", td.Steps)
 	}
 }
+
+// TestParseAssertExcludes: excludes is a header operator; elsewhere the word
+// stays part of an equals value.
+func TestParseAssertExcludes(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @assert.header Supported excludes 100rel
+  %% @assert.body excludes this text
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps[0].Assertions, 2)
+	assert.Equal(t, types.AssertRule{Domain: types.AssertHeader, Subject: "Supported", Operator: types.AssertExcludes, Value: "100rel"}, td.Steps[0].Assertions[0])
+	assert.Equal(t, types.AssertRule{Domain: types.AssertBody, Subject: "content", Operator: types.AssertEquals, Value: "excludes this text"}, td.Steps[0].Assertions[1])
+}
