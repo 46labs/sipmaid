@@ -1496,3 +1496,40 @@ func TestCheckActions(t *testing.T) {
 		})
 	}
 }
+
+// TestRTPMaxGapRules: rtp_max_gap takes a positive bound, on controlled
+// legs, not media=webrtc and not in a benchmark; it is a property only.
+func TestRTPMaxGapRules(t *testing.T) {
+	parts := []types.Participant{{Name: "UAC"}, {Name: "WEB", Media: "webrtc"}, {Name: "DUT", Type: types.ParticipantTypeDUT}}
+	prop := func(who, bound string) types.MediaAssertRule {
+		return types.MediaAssertRule{Participant: who, Properties: map[string]string{"rtp_max_gap": bound}}
+	}
+	for _, tt := range []struct {
+		name  string
+		ma    types.MediaAssertRule
+		bench bool
+		want  string
+	}{
+		{"bound", prop("UAC", "100ms"), false, ""},
+		{"zero bound", prop("UAC", "0s"), false, "media_rtp_max_gap"},
+		{"bad bound", prop("UAC", "soon"), false, "media_rtp_max_gap"},
+		{"on the DUT", prop("DUT", "100ms"), false, "media_rtp_max_gap"},
+		{"on media=webrtc", prop("WEB", "100ms"), false, "media_rtp_max_gap"},
+		{"in a benchmark", prop("UAC", "100ms"), true, "media_rtp_max_gap"},
+		{"as a check", types.MediaAssertRule{Participant: "UAC", Checks: []string{"rtp_max_gap"}}, false, "media_assert_check"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			step := types.Step{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{tt.ma}}}
+			td := &types.TestDefinition{Participants: parts, Steps: []types.Step{step}}
+			if tt.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			rules := ruleNames(Validate(td))
+			if tt.want == "" {
+				assert.NotContains(t, rules, "media_rtp_max_gap")
+				return
+			}
+			assert.Contains(t, rules, tt.want)
+		})
+	}
+}

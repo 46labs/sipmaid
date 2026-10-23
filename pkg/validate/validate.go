@@ -47,7 +47,7 @@ var dialogRefRE = regexp.MustCompile(`\{dialog\.([^.}]+)\.[^}]+\}`)
 // validMediaProperties is the set of known property keys for @assert.media.
 var validMediaProperties = map[string]bool{
 	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true, "rtp_codec": true, "onset": true,
-	"rtp_continuous": true,
+	"rtp_continuous": true, "rtp_max_gap": true,
 }
 
 // Validate checks a TestDefinition for correctness before execution.
@@ -652,7 +652,7 @@ func checkMediaAssertions(td *types.TestDefinition, ps participants, i int) []Er
 func checkTracked(td *types.TestDefinition, ps participants, i int, mar types.MediaAssertRule) []Error {
 	step := td.Steps[i]
 	var errs []Error
-	for _, tracked := range []string{"rtp_continuous", "ssrc_constant"} {
+	for _, tracked := range []string{"rtp_continuous", "ssrc_constant", "rtp_max_gap"} {
 		bound, ok := mar.Properties[tracked]
 		if !ok && !slices.Contains(mar.Checks, tracked) {
 			continue

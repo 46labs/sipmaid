@@ -55,6 +55,9 @@ type Runner struct {
 	// srtpWindow is each collector participant's SRTP counts over its last
 	// media step.
 	srtpWindow map[string]mediapkg.SRTPCounts
+	// gapWindow is each participant's rtp_max_gap window over its last media
+	// step, closed when the media ended, before the collectors' tail.
+	gapWindow map[string]*mediapkg.GapWindow
 	// contWindow is each participant's rtp_continuous window, taken at the
 	// end of a media step that asserts it.
 	contWindow map[string]*mediapkg.ContinuityWindow
@@ -233,6 +236,9 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			}
 		}
 
+		if step.Type == types.StepTypeMedia && step.Media != nil && actErr == nil {
+			r.markGaps(step)
+		}
 		var sr report.StepResult
 		if actErr != nil {
 			sr = stepFail(resolvedStep, time.Now(), actErr)
@@ -914,6 +920,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		r.awaitDTMF(ctx, step, m.mc, time.Until(start.Add(stepTimeout(step))))
 	}
 
+	r.takeGaps(step, time.Now())
 	m.drain()
 
 	score, err := m.stopAndVerify()
@@ -1384,8 +1391,11 @@ func (r *Runner) evaluateOnset(participant, bound string, step types.Step) asser
 // evaluateMediaPropertyForEndpoint checks a single endpoint's SDP/media state.
 func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected string) assertpkg.Result {
 	rule := types.AssertRule{Domain: types.AssertMedia, Subject: key, Operator: types.AssertEquals, Value: expected}
-	if key == "rtp_continuous" {
+	switch key {
+	case "rtp_continuous":
 		return mediapkg.EvaluateContinuity(expected, r.contWindow[participant])
+	case "rtp_max_gap":
+		return mediapkg.EvaluateMaxGap(expected, r.gapWindow[participant])
 	}
 
 	ep, ok := r.endpoints[participant]
@@ -1928,6 +1938,35 @@ func (r *Runner) takeContinuity(step types.Step) {
 			}
 		}
 		r.sources[name] = got
+	}
+}
+
+// markGaps opens the rtp_max_gap window of each participant the step asserts
+// it on, at the step's start. Its previous window is dropped: a step that
+// fails before its media ends leaves none to judge.
+func (r *Runner) markGaps(step types.Step) {
+	if r.gapWindow == nil {
+		r.gapWindow = map[string]*mediapkg.GapWindow{}
+	}
+	for _, name := range r.trackedTargets(step, "rtp_max_gap") {
+		r.gapWindow[name] = nil
+		if ep, ok := r.endpoints[name]; ok {
+			ep.MarkGap()
+		}
+	}
+}
+
+// takeGaps closes those windows at end, when the step's media ended.
+func (r *Runner) takeGaps(step types.Step, end time.Time) {
+	if r.gapWindow == nil {
+		r.gapWindow = map[string]*mediapkg.GapWindow{}
+	}
+	for _, name := range r.trackedTargets(step, "rtp_max_gap") {
+		if ep, ok := r.endpoints[name]; ok {
+			if got, tracked := ep.TakeGap(end); tracked {
+				r.gapWindow[name] = &got
+			}
+		}
 	}
 }
 

@@ -450,6 +450,19 @@ func (c *call) takeContinuity() (mediapkg.ContinuityWindow, bool) {
 	return c.wire.takeContinuity()
 }
 
+func (c *call) markGap() {
+	if c != nil {
+		c.wire.markGap()
+	}
+}
+
+func (c *call) takeGap(end time.Time) (mediapkg.GapWindow, bool) {
+	if c == nil {
+		return mediapkg.GapWindow{}, false
+	}
+	return c.wire.takeGap(end)
+}
+
 func (c *call) ssrcSources() ([]mediapkg.SSRCCount, bool) {
 	if c == nil {
 		return nil, false

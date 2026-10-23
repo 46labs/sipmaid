@@ -151,6 +151,11 @@ func (s *Session) SRTPCounts() mediapkg.SRTPCounts { return s.c.srtpCounts() }
 
 func (s *Session) TakeContinuity() (mediapkg.ContinuityWindow, bool) { return s.c.takeContinuity() }
 
+// MarkGap opens the call's rtp_max_gap window; TakeGap closes it at end.
+func (s *Session) MarkGap() { s.c.markGap() }
+
+func (s *Session) TakeGap(end time.Time) (mediapkg.GapWindow, bool) { return s.c.takeGap(end) }
+
 // SSRCSources returns every SSRC this session's call received.
 func (s *Session) SSRCSources() ([]mediapkg.SSRCCount, bool) { return s.c.ssrcSources() }
 

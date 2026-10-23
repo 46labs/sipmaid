@@ -31,6 +31,48 @@ type Continuity struct {
 	// sources counts packets per SSRC for the whole call, first seen first;
 	// Take does not reset it.
 	sources []SSRCCount
+	// gap is rtp_max_gap's window, open from MarkGap to TakeGap; last is
+	// the previous packet's arrival in it.
+	gap     GapWindow
+	gapOpen bool
+	last    time.Time
+}
+
+// GapWindow is rtp_max_gap's measure over a media step: the packets that
+// arrived in it and the longest wall-clock interval between consecutive ones,
+// or from the last one to the step's end.
+type GapWindow struct {
+	Packets int
+	Max     time.Duration
+	Where   string // where Max was
+}
+
+// MarkGap opens a gap window at the step's start. The time before its first
+// packet does not count: RTP can start a little after the ACK.
+func (c *Continuity) MarkGap() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gap, c.gapOpen, c.last = GapWindow{}, true, time.Time{}
+}
+
+// TakeGap closes the window at end, the step's media end, counting the time
+// from the last packet to it.
+func (c *Continuity) TakeGap(end time.Time) GapWindow {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gapOpen && c.gap.Packets > 0 {
+		c.gapAt(end, "from the last packet to the step's end")
+	}
+	w := c.gap
+	c.gap, c.gapOpen, c.last = GapWindow{}, false, time.Time{}
+	return w
+}
+
+// gapAt measures the interval from the previous packet to at.
+func (c *Continuity) gapAt(at time.Time, where string) {
+	if g := at.Sub(c.last); g > c.gap.Max {
+		c.gap.Max, c.gap.Where = g, where
+	}
 }
 
 // SSRCCount is the packets received with one SSRC.
@@ -71,6 +113,15 @@ func (c *Continuity) SetPayloads(clocks map[uint8]int, events map[uint8]bool) {
 func (c *Continuity) Packet(h rtp.Header, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Every packet counts toward the gap: comfort noise, events, duplicates,
+	// any SSRC.
+	if c.gapOpen {
+		if c.gap.Packets > 0 {
+			c.gapAt(at, fmt.Sprintf("before ssrc=%d seq %d", h.SSRC, h.SequenceNumber))
+		}
+		c.gap.Packets++
+		c.last = at
+	}
 	if c.ssrcs == nil {
 		c.ssrcs = map[uint32]*ssrcTrack{}
 	}
@@ -169,6 +220,30 @@ func PayloadClocks(body []byte) (map[uint8]int, map[uint8]bool) {
 		}
 	}
 	return clocks, events
+}
+
+// EvaluateMaxGap checks `rtp_max_gap=BOUND` on a window: at least one packet
+// in the step, and no interval over BOUND. A nil window is a call that was
+// not tracked.
+func EvaluateMaxGap(bound string, w *GapWindow) assert.Result {
+	rule := types.AssertRule{Domain: types.AssertMedia, Subject: "rtp_max_gap", Operator: types.AssertEquals, Value: bound}
+	limit, err := time.ParseDuration(bound)
+	switch {
+	case err != nil || limit <= 0:
+		return assert.Result{Rule: rule, Error: fmt.Sprintf("rtp_max_gap needs a positive duration, got %q", bound)}
+	case w == nil:
+		return assert.Result{Rule: rule, Error: "the call's RTP is not tracked"}
+	}
+	res := assert.Result{Rule: rule, Actual: fmt.Sprintf("packets=%d max_gap=%s", w.Packets, w.Max.Round(time.Millisecond))}
+	switch {
+	case w.Packets == 0:
+		res.Error = "no RTP received in the step"
+	case w.Max > limit:
+		res.Error = fmt.Sprintf("RTP gap %s over %s, %s", w.Max.Round(time.Millisecond), limit, w.Where)
+	default:
+		res.Passed = true
+	}
+	return res
 }
 
 // DefaultContinuityBound is rtp_continuous's |D| bound without one given.

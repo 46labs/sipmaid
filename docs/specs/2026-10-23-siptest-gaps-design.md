@@ -148,8 +148,10 @@ after the ACK, and a tight bound must not flake on it. No packet in the step
 fails.
 
 The gap is measured where `Continuity.Packet` receives each packet, before
-its sequencing returns, against a mark the runner sets at the step's start;
-the step's end is its media tail. A scenario asserting `rtp_max_gap` turns
+its sequencing returns, from a mark the runner sets at the step's start. The
+window closes when the step's media ends, before the collectors' 200 ms
+tail: a sipmaid peer stops sending when the media ends, so counting the tail
+would put a 200 ms gap at the end of every step and make a tight bound flaky. A scenario asserting `rtp_max_gap` turns
 on the RTP tracking `rtp_continuous` uses. A hold (`inactive`, `recvonly`)
 sends no RTP by design, so the check belongs on a step that expects media.
 
@@ -179,4 +181,13 @@ Add `rtp_max_gap` to this branch; nothing flaky.
 =======
 Section 6. The lead-in before the first packet is excluded so a tight bound
 cannot flake on RTP starting late (2026-10-23).
+>>>>>>> resolved
+
+<<<<<<< resolved
+||| Codex [gap]
+Keep the rtp_max_gap window open through the media tail.
+||| Claude [reject] A sipmaid peer stops at the media's end; the tail would
+add a 200 ms gap to every step. The window closes at the media's end.
+=======
+The window closes before the tail (2026-10-23).
 >>>>>>> resolved

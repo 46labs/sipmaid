@@ -975,6 +975,7 @@ rather than the scenario file.
 | `bidirectional` | Sound in both directions: G.711 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | No energy spike at call start | single-leg |
 | `rtp_continuous` | Each received SSRC keeps its sequence and timestamps continuous with arrival (`rtp_continuous=<duration>` sets the bound, 200ms by default) | single-leg |
+| `rtp_max_gap=<duration>` | No wall-clock interval between consecutive received RTP packets in the step, or from the last one to the media's end, over the bound | single-leg |
 | `rtcp_present` | RTCP packets received (any type) | single-leg |
 | `rtcp_generated` | RTCP packets sent (any type) | single-leg |
 | `rtcp_absent` | No RTCP packets received | single-leg |
@@ -1035,6 +1036,18 @@ are not timed; on an SDES call only authenticated packets count. The call
 then runs on sipmaid's own sockets, which stamp each packet on arrival. Not
 on a `media=webrtc` participant or in a benchmark. sipmaid's sender
 advances its timestamp through its own pauses between media steps.
+
+`rtp_max_gap=<duration>` reads the same transport over the step: the
+longest interval between consecutive RTP packets X received, and from the
+last one to the end of the step's media (before the collectors' tail), is at
+most the bound. Every packet counts: comfort noise, telephone-events,
+duplicates, any SSRC. The time from the step's start to its first packet
+does not count, so RTP starting a little after the ACK cannot fail a tight
+bound; no packet at all fails. It catches what `rtp_continuous` cannot: a
+sender that pauses and resumes with continuous sequence numbers and a
+timestamp advanced by the pause keeps the relative transit near zero. A hold
+sends no RTP by design, so assert it on a step that expects media. Rejected
+where `rtp_continuous` is.
 
 `ssrc_constant` reads the same transport, over the whole call rather than a
 window: every SSRC received since the call began, signaling between media
