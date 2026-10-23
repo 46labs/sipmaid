@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -22,6 +23,7 @@ import (
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/report"
 	"github.com/46labs/sipmaid/pkg/sdp"
+	"github.com/46labs/sipmaid/pkg/setup"
 	"github.com/46labs/sipmaid/pkg/sipmime"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
@@ -44,6 +46,7 @@ func stepFail(step types.Step, start time.Time, err error) report.StepResult {
 // Runner executes a test definition against a set of endpoints.
 type Runner struct {
 	td                  *types.TestDefinition
+	actions             *setup.Registry
 	endpoints           map[string]endpoint.Endpoint
 	dm                  *dialog.Manager
 	vars                *variables.Variables
@@ -110,6 +113,39 @@ func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, vars 
 	}
 }
 
+// WithActions gives the runner the registry its steps' @action names resolve
+// against. Without one, a step with an action fails.
+func (r *Runner) WithActions(reg *setup.Registry) *Runner {
+	r.actions = reg
+	return r
+}
+
+// runActions runs the step's @action hooks in order, with the scenario's
+// variables; the first error stops them.
+func (r *Runner) runActions(ctx context.Context, step types.Step) error {
+	for _, call := range step.Actions {
+		var a setup.Action
+		ok := r.actions != nil
+		if ok {
+			a, ok = r.actions.GetAction(call.Name)
+		}
+		if !ok {
+			return fmt.Errorf("@action %s: not registered", call.Name)
+		}
+		if r.vars == nil {
+			r.vars = variables.New()
+		}
+		params := json.RawMessage(call.Params)
+		if len(params) == 0 {
+			params = json.RawMessage("{}") // as setup and check hooks get
+		}
+		if err := a.Act(ctx, params, r.vars); err != nil {
+			return fmt.Errorf("@action %s: %w", call.Name, err)
+		}
+	}
+	return nil
+}
+
 // Run executes all steps in the test definition sequentially.
 // It applies the test-level timeout and skips remaining steps on failure.
 func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
@@ -166,6 +202,9 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			}
 		}
 
+		// Actions run first, so the step resolves the variables they set.
+		actErr := r.runActions(ctx, step)
+
 		// Resolve variables in step headers
 		resolvedStep := r.resolveStep(step)
 
@@ -177,7 +216,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 
 		// Set up media collectors BEFORE executing media steps with check assertions.
 		collectStart := time.Now()
-		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
+		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 && actErr == nil {
 			r.lastMediaCollectors = make(map[string]*mediapkg.Collector)
 			r.srtpWindow = make(map[string]mediapkg.SRTPCounts)
 			participants := r.mediaParticipants(step)
@@ -194,14 +233,21 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			}
 		}
 
-		sr := r.executeStep(ctx, resolvedStep)
+		var sr report.StepResult
+		if actErr != nil {
+			sr = stepFail(resolvedStep, time.Now(), actErr)
+		} else {
+			sr = r.executeStep(ctx, resolvedStep)
+		}
 		if step.Type == types.StepTypeMedia && step.Media != nil {
 			r.takeContinuity(step)
 		}
 
 		// Stop collectors AFTER media step execution.
 		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
-			r.awaitRoundTrips(ctx, step, collectStart)
+			if actErr == nil {
+				r.awaitRoundTrips(ctx, step, collectStart)
+			}
 			for name, c := range r.lastMediaCollectors {
 				c.Stop()
 				r.srtpWindow[name] = r.srtpCounts(name).Sub(r.srtpWindow[name])
@@ -239,12 +285,13 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		// Evaluate assertions on this step. Skipped steps did not execute for
 		// this role (foreign leg in a shared-endpoint benchmark), so there is no
 		// message context to assert against — skip their assertions too.
-		if len(resolvedStep.Assertions) > 0 && !sr.Skipped {
+		// A step whose action failed never ran: nothing to assert against.
+		if len(resolvedStep.Assertions) > 0 && !sr.Skipped && actErr == nil {
 			copiesChecks = append(copiesChecks, r.evaluateStepAssertions(step, resolvedStep, record)...)
 		}
 
 		// Evaluate media assertions on this step.
-		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
+		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 && actErr == nil {
 			r.evaluateMediaAssertions(step, record)
 		}
 		if step.Type == types.StepTypeMedia {

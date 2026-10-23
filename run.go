@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -291,11 +292,30 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 	return nil
 }
 
+// unregisteredActions names the scenario's @action hooks reg lacks, each once.
+func unregisteredActions(reg *setup.Registry, td *types.TestDefinition) []string {
+	var missing []string
+	for _, step := range td.Steps {
+		for _, a := range step.Actions {
+			if _, ok := reg.GetAction(a.Name); !ok && !slices.Contains(missing, a.Name) {
+				missing = append(missing, a.Name)
+			}
+		}
+	}
+	return missing
+}
+
 // runSetup runs the scenario's @setup.run hook, resolves its variables over
 // base (a plan's, nil outside one) into the participants and re-validates
 // them. On a failure it reports it, tears down what setup provisioned and
 // returns ok false.
 func runSetup(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition, base *variables.Variables) (fn setup.Func, res *setup.SetupResult, vars *variables.Variables, ok bool) {
+	if missing := unregisteredActions(cfg.registry, td); len(missing) > 0 {
+		cfg.entryFailure = fmt.Sprintf("@action %s not registered", strings.Join(missing, ", "))
+		_, _ = fmt.Fprintf(cfg.output, "✗ %s: %s\n", path, cfg.entryFailure)
+		rep.AddSetupError(errors.New(cfg.entryFailure))
+		return nil, nil, nil, false
+	}
 	if td.Setup != nil && td.Setup.Run != "" {
 		f, ok := cfg.registry.Get(td.Setup.Run)
 		if !ok {
@@ -581,7 +601,7 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	}
 
 	// Run the test.
-	r := runner.New(td, endpoints, setupVars)
+	r := runner.New(td, endpoints, setupVars).WithActions(cfg.registry)
 	result := r.Run(ctx)
 
 	report.Console(cfg.output, result)

@@ -198,3 +198,21 @@ func TestRegistryTeardown(t *testing.T) {
 		t.Error("Teardown was not called")
 	}
 }
+
+type nopAction struct{}
+
+func (nopAction) Act(context.Context, json.RawMessage, *variables.Variables) error { return nil }
+
+func TestRegistryActions(t *testing.T) {
+	reg := NewRegistry()
+	reg.RegisterAction("flip", nopAction{})
+	if _, ok := reg.GetAction("flip"); !ok {
+		t.Fatal("GetAction returned false for a registered action")
+	}
+	if _, ok := reg.GetAction("other"); ok {
+		t.Error("GetAction returned true for an unregistered action")
+	}
+	if _, ok := reg.Get("flip"); ok {
+		t.Error("an action is not a setup function")
+	}
+}

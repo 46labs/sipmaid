@@ -206,6 +206,27 @@ reason. A plan report replaces only an earlier plan report. In `--json`, plans
 appear under `plans`, scenarios they ran carry `plan`, and `totals.checks`
 counts checks.
 
+## Actions
+
+`%% @action NAME [JSON]` runs a registered `setup.Action` before the step
+below it: a change to the DUT in the middle of a call, such as a trunk
+group's REFER policy turned off. It gets the raw JSON params and the
+scenario's variables; a variable it sets resolves in that step and every
+later one. An error fails the step, which stops the scenario as any step
+failure does. A run, and a plan's preflight, reject an unregistered action
+before setup. sipmaid undoes nothing an action changed: that belongs to the
+setup hook's teardown. Not in a benchmark.
+
+```go
+sipmaid.RegisterAction("pee.refer", referPolicy)
+```
+
+```
+%% @action pee.refer {"enabled": false}
+UAS->>DUT: REFER
+DUT->>UAS: 403 Forbidden
+```
+
 ## Features
 
 ### Multi-dialog support
@@ -920,6 +941,7 @@ rather than the scenario file.
 | `@dialog` | `original` | Switch dialog context |
 | `@timeout` | `5s` | Max wait for this step |
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
+| `@action` | `pee.refer {"enabled": false}` | Run a registered action before the step |
 | `@assert.header` | `Contact contains example.com`, `Record-Route[*].host equals {msg.Contact.host}` | Assert on a header, or a part of its values (`NAME[SEL].PART`) |
 | `@assert.ruri[.PART]` | `contains anonymous.invalid`, `.user format ^\+1` | Assert on the request's Request-URI or a part of it (request steps only) |
 | `@assert.reason` | `equals Network Blocked` | Assert on the response's reason phrase (response steps only) |

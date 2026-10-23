@@ -247,19 +247,17 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		if currentDialog != "" {
 			step.Dialog = currentDialog
 		}
-		if hasMediaAttrs(pending) {
-			// The media attrs are this step's; the rest stay pending.
-			var media, remaining []attribute
-			for _, a := range pending {
-				if a.key == "media" || strings.HasPrefix(a.key, "media.") {
-					media = append(media, a)
-				} else {
-					remaining = append(remaining, a)
-				}
+		// The media attrs and actions are this step's; the rest stay pending.
+		var own, remaining []attribute
+		for _, a := range pending {
+			if a.key == "media" || strings.HasPrefix(a.key, "media.") || a.key == "action" {
+				own = append(own, a)
+			} else {
+				remaining = append(remaining, a)
 			}
-			applyStepAttrs(&step, media, &td.Warnings)
-			pending = remaining
 		}
+		applyStepAttrs(&step, own, &td.Warnings)
+		pending = remaining
 		if step.Media == nil {
 			step.Media = &types.MediaConfig{}
 		}
@@ -652,6 +650,11 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 		if name, val, ok := strings.Cut(v, ":"); ok {
 			step.Headers[strings.TrimSpace(name)] = strings.TrimSpace(val)
 		}
+	},
+	// "NAME [JSON]": a registered action run before the step.
+	"action": func(step *types.Step, v string, _ *[]string) {
+		name, params, _ := strings.Cut(strings.TrimSpace(v), " ")
+		step.Actions = append(step.Actions, types.ActionCall{Name: name, Params: strings.TrimSpace(params)})
 	},
 	// `@body VALUE` is the structured body's content.
 	"body": func(step *types.Step, v string, _ *[]string) {

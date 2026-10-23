@@ -39,18 +39,27 @@ type Check interface {
 	Check(ctx context.Context, params json.RawMessage, vars *variables.Variables) error
 }
 
-// Registry maps names to Func implementations and, in a separate name
-// space, to Checks.
+// Action changes external state in the middle of a scenario (`@action`),
+// before the step it attaches to: a trunk group flag turned off mid-call.
+// Undoing it belongs to the scenario's setup hook teardown.
+type Action interface {
+	Act(ctx context.Context, params json.RawMessage, vars *variables.Variables) error
+}
+
+// Registry maps names to Func implementations and, in separate name
+// spaces, to Checks and Actions.
 type Registry struct {
-	funcs  map[string]Func
-	checks map[string]Check
+	funcs   map[string]Func
+	checks  map[string]Check
+	actions map[string]Action
 }
 
 // NewRegistry creates a new empty Registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		funcs:  make(map[string]Func),
-		checks: make(map[string]Check),
+		funcs:   make(map[string]Func),
+		checks:  make(map[string]Check),
+		actions: make(map[string]Action),
 	}
 }
 
@@ -63,6 +72,17 @@ func (r *Registry) RegisterCheck(name string, c Check) {
 func (r *Registry) GetCheck(name string) (Check, bool) {
 	c, ok := r.checks[name]
 	return c, ok
+}
+
+// RegisterAction adds an Action under the given name.
+func (r *Registry) RegisterAction(name string, a Action) {
+	r.actions[name] = a
+}
+
+// GetAction retrieves a registered Action by name.
+func (r *Registry) GetAction(name string) (Action, bool) {
+	a, ok := r.actions[name]
+	return a, ok
 }
 
 // Register adds a Func under the given name.

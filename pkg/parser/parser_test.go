@@ -1670,3 +1670,53 @@ func TestParseAssertExcludes(t *testing.T) {
 	assert.Equal(t, types.AssertRule{Domain: types.AssertHeader, Subject: "Supported", Operator: types.AssertExcludes, Value: "100rel"}, td.Steps[0].Assertions[0])
 	assert.Equal(t, types.AssertRule{Domain: types.AssertBody, Subject: "content", Operator: types.AssertEquals, Value: "excludes this text"}, td.Steps[0].Assertions[1])
 }
+
+// TestParseAction: @action attaches to the step below with its raw params,
+// in order.
+func TestParseAction(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @action pee.refer {"enabled": false}
+  %% @action note
+  UAC->>UAS: REFER
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 2)
+	assert.Empty(t, td.Steps[0].Actions)
+	assert.Equal(t, []types.ActionCall{{Name: "pee.refer", Params: `{"enabled": false}`}, {Name: "note"}}, td.Steps[1].Actions)
+	assert.Empty(t, td.Warnings)
+}
+
+// TestParseActionTrailingMedia: an action before a media block with no
+// closing Note attaches to the media step made for it.
+func TestParseActionTrailingMedia(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @action flip
+  %% @media sendrecv 1s
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 2)
+	assert.Equal(t, []types.ActionCall{{Name: "flip"}}, td.Steps[1].Actions)
+	assert.Empty(t, td.Warnings)
+}
+
+// TestParseActionTrailingAssertions: the media step made for trailing media
+// assertions takes a pending action too.
+func TestParseActionTrailingAssertions(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @action flip
+  %% @assert.media both rtcp_present
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 2)
+	assert.Equal(t, []types.ActionCall{{Name: "flip"}}, td.Steps[1].Actions)
+	assert.Empty(t, td.Warnings)
+}

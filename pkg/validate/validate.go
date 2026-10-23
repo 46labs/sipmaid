@@ -72,6 +72,7 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkPatterns(td)...)
 	errs = append(errs, checkBenchmark(td)...)
 	errs = append(errs, checkSetupParams(td)...)
+	errs = append(errs, checkActions(td)...)
 	switch {
 	case td.SessionRefresh != "" && td.SessionRefresh != "answer":
 		errs = append(errs, Error{Rule: "session_refresh", Message: fmt.Sprintf("@session.refresh %q: the only mode is answer", td.SessionRefresh)})
@@ -80,6 +81,27 @@ func Validate(td *types.TestDefinition) []Error {
 	}
 	errs = append(errs, checkSteps(td, ps)...)
 
+	return errs
+}
+
+// checkActions checks each @action's form: a name, JSON params when given,
+// and no benchmark, whose runners run per call and per side. Whether the name
+// is registered is the run's preflight: validate has no registry.
+func checkActions(td *types.TestDefinition) []Error {
+	var errs []Error
+	for i, step := range td.Steps {
+		for _, a := range step.Actions {
+			switch {
+			case a.Name == "":
+				errs = append(errs, stepErr(i, step.Index, "action_name", "@action needs a name"))
+			case a.Params != "" && !json.Valid([]byte(a.Params)):
+				errs = append(errs, stepErr(i, step.Index, "action_params", "@action %s: params are not JSON: %s", a.Name, a.Params))
+			}
+			if td.Benchmark != nil {
+				errs = append(errs, stepErr(i, step.Index, "action_benchmark", "@action %s: not in a benchmark", a.Name))
+			}
+		}
+	}
 	return errs
 }
 

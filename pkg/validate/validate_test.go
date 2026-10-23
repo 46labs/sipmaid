@@ -1465,3 +1465,34 @@ func TestSessionRefreshRules(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckActions(t *testing.T) {
+	step := func(a ...types.ActionCall) types.Step {
+		return types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Actions: a}
+	}
+	for _, tc := range []struct {
+		name  string
+		step  types.Step
+		bench bool
+		want  string
+	}{
+		{"name and JSON", step(types.ActionCall{Name: "flip", Params: `{"a":1}`}), false, ""},
+		{"no params", step(types.ActionCall{Name: "flip"}), false, ""},
+		{"no name", step(types.ActionCall{}), false, "action_name"},
+		{"params not JSON", step(types.ActionCall{Name: "flip", Params: "{a:1"}), false, "action_params"},
+		{"benchmark", step(types.ActionCall{Name: "flip"}), true, "action_benchmark"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: []types.Step{tc.step}}
+			if tc.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			errs := checkActions(td)
+			if tc.want == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			assert.Contains(t, ruleNames(errs), tc.want)
+		})
+	}
+}

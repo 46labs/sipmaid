@@ -301,6 +301,9 @@ type Step struct {
 	// scenarios so authors don't silently ship illegal traffic.
 	AllowIllegal bool
 
+	// Actions run in order before the step (`@action NAME [JSON]`).
+	Actions []ActionCall
+
 	// Auto marks a response sipmaid sends without a scenario step (a
 	// session refresh answer). Set by the endpoint, never parsed.
 	Auto bool
@@ -320,6 +323,13 @@ func (s *Step) IsProvisional() bool {
 // IsRequest returns true if this step is a SIP request (not a response).
 func (s *Step) IsRequest() bool {
 	return s.Type == StepTypeSend
+}
+
+// ActionCall is one `@action`: a registered setup.Action and its raw JSON
+// params, empty for none.
+type ActionCall struct {
+	Name   string
+	Params string
 }
 
 // MediaConfig holds media-related configuration for a step.
