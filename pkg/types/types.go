@@ -137,6 +137,11 @@ type Participant struct {
 	// sends RTCP on the RTP port once the peer agrees (RFC 5761).
 	RTCPMux bool
 
+	// ICE, `ice=true`, runs a full ICE agent (RFC 8445) on a plain RTP call:
+	// credentials and host candidates in the SDP, RTP and RTCP on the
+	// selected pair. Needs rtcp_mux=true (one component).
+	ICE bool
+
 	// CN, `cn=true`, offers RFC 3389 comfort noise (PT 13) and accepts it
 	// in an answer when the offer carries it. Required by @media.send_cn.
 	CN bool

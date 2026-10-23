@@ -105,6 +105,41 @@ func checkActions(td *types.TestDefinition) []Error {
 	return errs
 }
 
+// checkICE checks ice=true: one component (rtcp_mux=true), plain RTP, and
+// none of media=webrtc (which runs ICE itself), a benchmark or an ACK that
+// withholds its answer.
+func checkICE(td *types.TestDefinition, p types.Participant) []Error {
+	if !p.ICE {
+		return nil
+	}
+	var errs []Error
+	add := func(rule, format string, a ...any) {
+		errs = append(errs, Error{Rule: rule, Message: fmt.Sprintf("participant %q: ", p.Name) + fmt.Sprintf(format, a...)})
+	}
+	if !p.RTCPMux {
+		add("ice_rtcp_mux", "ice=true runs one ICE component; add rtcp_mux=true")
+	}
+	if strings.EqualFold(p.Media, "webrtc") {
+		add("ice_webrtc", "media=webrtc runs ICE already; drop ice=true")
+	}
+	if p.SRTP != "" && !types.WellFormedPlaceholder(p.SRTP) {
+		add("ice_srtp", "ice=true carries plain RTP; drop srtp=%s", p.SRTP)
+	}
+	if td.Benchmark != nil {
+		add("ice_benchmark", "ice=true is not supported in benchmark runs")
+	}
+	// An ACK without its answer (`none`, or `delayed` on the ACK) leaves a
+	// 2xx's offer unanswered: the peer gets no credentials.
+	for _, s := range td.Steps {
+		withheld := s.SDP != nil && (s.SDP.Mode == types.SDPModeNone || s.SDP.Mode == types.SDPModeDelayed && strings.EqualFold(s.Method, "ACK"))
+		if s.From == p.Name && withheld {
+			add("ice_sdp_mode", "an ACK that withholds its answer is not supported from an ice=true participant")
+			break
+		}
+	}
+	return errs
+}
+
 // stepErr is rule failing on step i, "step i: message", with the step's
 // line as its hint.
 func stepErr(i, line int, rule, format string, args ...any) Error {
@@ -242,6 +277,7 @@ func checkTransports(td *types.TestDefinition) []Error {
 				Message: fmt.Sprintf("participant %q: @media.send_cn sends CN only when negotiated; add cn=true", p.Name),
 			})
 		}
+		errs = append(errs, checkICE(td, p)...)
 		if p.RTCPMux && strings.EqualFold(p.Media, "webrtc") {
 			errs = append(errs, Error{
 				Rule:    "rtcp_mux_webrtc",
@@ -673,6 +709,8 @@ func checkTracked(td *types.TestDefinition, ps participants, i int, mar types.Me
 				}
 			case strings.EqualFold(p.Media, "webrtc"):
 				add("%q has media=webrtc, whose RTP sipmaid's transport does not carry", leg)
+			case p.ICE:
+				add("%q has ice=true, whose RTP sipmaid's transport does not carry", leg)
 			case tracked == "ssrc_constant" && len(inviteDialogs(td, leg)) > 1:
 				add("%q has INVITEs on dialogs %v; it keeps one media stream for all of them", leg, inviteDialogs(td, leg))
 			}

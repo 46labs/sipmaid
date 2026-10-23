@@ -1089,6 +1089,7 @@ func (op *sendOp) onResponse(res *sip.Response) {
 	}
 	respRole := applyInboundSDPRole(respDialog, DirectionInbound, string(op.method), res.StatusCode, roleBody)
 	op.d.noteInboundSDP(op.c, respDialog, resSDP)
+	op.d.checkICERestart(op.c, respRole, resSDP)
 	success := res.StatusCode >= 200 && res.StatusCode < 300
 	// A 2xx offer is owed its answer by the ACK, which takes this.
 	if op.method == sip.INVITE && success && respRole == SDPRoleOffer && len(resSDP) > 0 && respDialog != nil {

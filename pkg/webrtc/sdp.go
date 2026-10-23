@@ -39,6 +39,9 @@ type Remote struct {
 	Fingerprint string // SHA-256 value
 	Setup       string // actpass, active, passive
 	RTCPMux     bool
+	// Lite is a=ice-lite: the peer answers checks but never sends them, so
+	// this full agent controls (RFC 8445 §6.1.1).
+	Lite bool
 }
 
 // Decorate rewrites a diago DTLS-SRTP offer or answer into a WebRTC one:
@@ -155,6 +158,8 @@ func scanRemote(body []byte) Remote {
 			r.Setup = strings.TrimSpace(value)
 		case "rtcp-mux":
 			r.RTCPMux = true
+		case "ice-lite":
+			r.Lite = true
 		}
 	}
 	return r
@@ -189,6 +194,56 @@ func (r Remote) validate() error {
 		return fmt.Errorf("webrtc: remote SDP is not a WebRTC description, missing %s", strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// DecorateICE adds this endpoint's ICE credentials and host candidates to
+// the audio section of a plain RTP or SDES description (`ice=true`), keeping
+// its profile; a=rtcp-mux comes from rtcp_mux=true.
+func DecorateICE(body []byte, l Local) ([]byte, error) {
+	if l.Ufrag == "" || l.Pwd == "" || len(l.Candidates) == 0 {
+		return nil, errors.New("ice: local ICE credentials or candidates missing")
+	}
+	if _, sections := sdp.Split(body); !hasAudio(sections) {
+		return nil, errors.New("ice: no audio media section")
+	}
+	attrs := []string{"a=ice-ufrag:" + l.Ufrag, "a=ice-pwd:" + l.Pwd}
+	for _, c := range l.Candidates {
+		attrs = append(attrs, "a=candidate:"+strings.TrimPrefix(c, "candidate:"))
+	}
+	return sdp.EditAudio(body, func(s *sdp.Section) { s.Attrs = append(s.Attrs, attrs...) }), nil
+}
+
+func hasAudio(sections []sdp.Section) bool {
+	_, ok := sdp.Audio(sections)
+	return ok
+}
+
+// ParseRemoteICE reads the ICE attributes of a plain RTP peer's description:
+// credentials, candidates, and a=rtcp-mux, since the leg runs one component.
+func ParseRemoteICE(body []byte) (Remote, error) {
+	r := scanRemote(body)
+	var missing []string
+	if r.Ufrag == "" {
+		missing = append(missing, "a=ice-ufrag")
+	}
+	if r.Pwd == "" {
+		missing = append(missing, "a=ice-pwd")
+	}
+	if len(r.Candidates) == 0 {
+		missing = append(missing, "a=candidate")
+	}
+	if !r.RTCPMux {
+		missing = append(missing, "a=rtcp-mux (one ICE component)")
+	}
+	if len(missing) > 0 {
+		return Remote{}, fmt.Errorf("ice: remote SDP missing %s", strings.Join(missing, ", "))
+	}
+	// The leg carries clear RTP: a secure profile has no key here.
+	_, sections := sdp.Split(body)
+	if audio, ok := sdp.Audio(sections); ok && audio.Proto() != "RTP/AVP" {
+		return Remote{}, fmt.Errorf("ice: remote audio profile %q, the leg carries RTP/AVP", audio.Proto())
+	}
+	return r, nil
 }
 
 // DTLS setup roles (RFC 8842 §5.5), as carried in a=setup.

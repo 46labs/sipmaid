@@ -1,6 +1,7 @@
 package assert
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -65,5 +66,24 @@ func TestSDPVideo(t *testing.T) {
 				assert.Contains(t, r.Error, tt.err)
 			}
 		})
+	}
+}
+
+// TestSDPICELite: a=ice-lite counts at session or media level.
+func TestSDPICELite(t *testing.T) {
+	media := "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\na=ice-lite\r\n"
+	session := "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=ice-lite\r\nm=audio 4000 RTP/AVP 0\r\n"
+	none := "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+	rule := func(op types.AssertOp) types.AssertRule {
+		return types.AssertRule{Domain: types.AssertSDP, Subject: "ice-lite", Operator: op}
+	}
+	for _, body := range []string{media, session} {
+		assert.True(t, EvaluateSDP(rule(types.AssertPresent), []byte(body)).Passed, body)
+		assert.False(t, EvaluateSDP(rule(types.AssertAbsent), []byte(body)).Passed, body)
+	}
+	assert.True(t, EvaluateSDP(rule(types.AssertAbsent), []byte(none)).Passed)
+	for _, malformed := range []string{"a=ice-litefoo", "a=ice-lite:garbage"} {
+		body := []byte(strings.Replace(media, "a=ice-lite", malformed, 1))
+		assert.False(t, EvaluateSDP(rule(types.AssertPresent), body).Passed, malformed)
 	}
 }

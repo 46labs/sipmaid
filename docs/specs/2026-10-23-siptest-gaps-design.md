@@ -107,10 +107,12 @@ rejected by `validate`: its runners run per call and per side.
 
 ### 5. ICE on plain RTP
 
-`ice=true` on a participant with `rtcp_mux=true` and plain or SDES media
+`ice=true` on a participant with `rtcp_mux=true` and plain RTP media
 gives it a full ICE agent (RFC 8445) on its RTP socket: the offer or answer
 carries `a=ice-ufrag`, `a=ice-pwd` and host candidates beside `a=rtcp-mux`,
-with the audio profile unchanged (`RTP/AVP`, or `RTP/SAVP` with SDES). It
+with the audio profile unchanged (`RTP/AVP`). SDES over ICE is out: no
+siptest scenario needs it, and the SDES path reads sipmaid's own transport,
+which the ICE conns replace. It
 takes the controlling role against an `a=ice-lite` peer and when it
 offers to a full agent, and the controlled role when it answers a full
 agent's offer (RFC 8445 §6.1.1). RTP and RTCP flow over the selected pair,
@@ -126,12 +128,25 @@ connects (no handshake), and publishes its state for `ice=connected` and
 
 Limits, each rejected by `validate` or failed with a reason:
 - Two components (ICE without rtcp-mux): `ice=true` requires `rtcp_mux=true`.
-- Delayed offer (`@sdp.mode delayed` or `none` from the participant): rejected.
-- A re-INVITE offer or answer repeats the same credentials and candidates
-  (no ICE restart, RFC 8839 §4.4.1.1.2); the selected pair is kept. A peer
-  that restarts ICE fails the call with a recorded reason.
+- Delayed offer: supported. The side offering in its 2xx starts its agent
+  from the ACK's answer, as the controlling one; the side that sent the
+  bodyless INVITE answers controlled. `@sdp.mode none` from the participant
+  is rejected: the peer never gets the answer.
+- A re-INVITE (a hold included) goes through the media exchange: the fork
+  keeps the session's conns, so RTP stays on the selected pair, and every
+  offer and answer repeats the same credentials and candidates (no ICE
+  restart, RFC 8839 §4.4.1.1.2). A peer whose offer or answer restarts or
+  drops ICE fails the call with a recorded reason; SDP outside offer/answer
+  (an OPTIONS body) is not judged.
 - Benchmarks: rejected, as `media=webrtc` is.
 - `media=webrtc` already runs ICE: `ice=true` with it is rejected.
+- `srtp` with `ice=true`: rejected (above).
+- The RTP-tracking checks read sipmaid's own transport, so they are
+  rejected on an ICE leg, as on a WebRTC one.
+
+The ICE-lite controlling rule applies to WebRTC legs too: a WebRTC answerer
+facing an ICE-lite offerer was controlled, and two controlled agents never
+nominate a pair.
 
 `@assert.sdp.ice-lite present|absent` reads `a=ice-lite` at session or
 media level, beside the existing `candidate`, `ice-ufrag` and `ice-pwd`

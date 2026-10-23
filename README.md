@@ -814,6 +814,38 @@ cert 11367: the peer's `rtcp_absent` holds, and RTCP the peer still
 receives came from the DUT. `validate` rejects `rtcp_mux=true` with `media=webrtc`, which
 multiplexes already, and with `@sdp.rtcp-mux false` from that participant.
 
+### ICE on plain RTP
+
+`ice=true` with `rtcp_mux=true` runs a full ICE agent (RFC 8445) on a plain
+RTP call: the offer or answer keeps its `RTP/AVP` profile and adds
+`a=ice-ufrag`, `a=ice-pwd` and host candidates beside `a=rtcp-mux`, and RTP
+and RTCP flow over the selected pair, one component. The agent controls when
+it offers, and against an `a=ice-lite` peer whichever side offered (RFC 8445
+§6.1.1); otherwise it is controlled. RTP starts once ICE connects; there is
+no DTLS. A delayed offer works either way: the side that offers in its 2xx
+starts its agent from the ACK's answer. A re-INVITE, a hold included, goes
+through the media exchange, repeats the credentials and keeps the pair. A peer that
+restarts ICE (another ufrag) or drops it in a later description fails the
+call with that reason.
+
+```
+%% @participant.UAC bind=127.0.0.1:15060 transport=udp ice=true rtcp_mux=true
+UAC->>DUT: INVITE
+DUT->>UAC: 200 OK
+%% @assert.sdp.ice-lite present
+%% @assert.sdp.candidate present
+...
+%% @assert.media UAC ice=connected
+```
+
+`validate` rejects `ice=true` without `rtcp_mux=true`, with `media=webrtc`
+(which runs ICE itself), with `srtp`, in a benchmark, and with `@sdp.mode
+none` (or `delayed` on an ACK) from that participant, which leaves the peer
+without its answer. The RTP-tracking checks
+(`rtp_continuous`, `ssrc_constant`, `rtp_max_gap`) do not run on its leg.
+`@assert.sdp.ice-lite present|absent` reads `a=ice-lite` at session or media
+level, beside the `ice-ufrag`, `ice-pwd` and `candidate` subjects.
+
 ### Comfort noise
 
 `cn=true` offers RFC 3389 comfort noise: PT 13 with `a=rtpmap:13 CN/8000`,

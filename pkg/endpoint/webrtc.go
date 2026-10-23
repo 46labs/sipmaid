@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/emiago/diago/media"
 
@@ -19,20 +20,31 @@ import (
 // `media=webrtc` endpoint: ICE connection state, whether the DTLS-SRTP
 // handshake completed, and the first error on the way there.
 type WebRTCState struct {
+	// Started is set once the peer's description started the leg.
+	Started   bool
 	ICE       string
 	Connected bool
 	DTLSDone  bool
 	Err       error
 }
 
-// webrtcLeg is a call's WebRTC media state beside its diago MediaSession.
+// webrtcLeg is a call's ICE media state beside its diago MediaSession: a
+// WebRTC leg (ICE, then DTLS-SRTP), or with plain an ICE-only leg on a plain
+// RTP call (`ice=true`) that arms RTP once ICE connects.
 type webrtcLeg struct {
 	transport *webrtc.Transport
+	plain     bool
 
 	mu       sync.Mutex
 	started  bool
 	dtlsDone bool
-	err      error
+	// armed is set once RTP may run: after the handshake, or for a plain leg
+	// once ICE connected.
+	armed bool
+	// remoteUfrag is the peer's ufrag the leg connected with; a later
+	// description with another is an ICE restart.
+	remoteUfrag string
+	err         error
 
 	// done closes once the leg is settled: RTP armed after the handshake,
 	// or failed. PlayAudio and RecordAudio wait on it, because a media step
@@ -65,10 +77,11 @@ func (l *webrtcLeg) await(ctx context.Context) error {
 	return l.err
 }
 
-func (l *webrtcLeg) handshakeDone() bool {
+// ready reports whether RTP may run on the leg.
+func (l *webrtcLeg) ready() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.dtlsDone
+	return l.armed
 }
 
 // isStarted reports whether a remote description was already applied. A
@@ -115,6 +128,18 @@ func (d *Diago) newWebRTCMediaSession(bindIP, advertiseIP net.IP) (*media.MediaS
 	return sess, &webrtcLeg{transport: tr, done: make(chan struct{})}, nil
 }
 
+// newICEMediaSession builds a plain RTP MediaSession on an ICE transport's
+// conns (`ice=true`): RTP and RTCP multiplexed on the selected pair, no DTLS.
+func (d *Diago) newICEMediaSession(bindIP, advertiseIP net.IP) (*media.MediaSession, *webrtcLeg, error) {
+	tr, err := webrtc.New(bindIP, advertiseIP)
+	if err != nil {
+		return nil, nil, err
+	}
+	sess := listenerSession(tr.RTP(), tr.RTCP())
+	sess.ExternalIP = advertiseIP
+	return sess, &webrtcLeg{transport: tr, plain: true, done: make(chan struct{})}, nil
+}
+
 // awaitWebRTC waits for a WebRTC leg to settle before a media operation;
 // a no-op on a plain RTP call.
 func (d *Diago) awaitWebRTC(ctx context.Context, c *call) error {
@@ -138,6 +163,13 @@ func (d *Diago) awaitWebRTC(ctx context.Context, c *call) error {
 func (d *Diago) decorateWebRTC(c *call, sdp []byte, offer bool, mid string) ([]byte, error) {
 	if c.webrtc == nil {
 		return sdp, nil
+	}
+	if c.webrtc.plain {
+		out, err := webrtc.DecorateICE(sdp, c.webrtc.transport.Local())
+		if err != nil {
+			return nil, fmt.Errorf("diago %q: ICE SDP: %w", d.name, err)
+		}
+		return out, nil
 	}
 	l := c.webrtc.transport.Local()
 	l.Video = offer && strings.EqualFold(d.cfg.Video, "recvonly")
@@ -168,13 +200,22 @@ func (d *Diago) startWebRTC(c *call, body []byte, controlling bool) {
 	leg.started = true
 	leg.mu.Unlock()
 
-	remote, err := webrtc.ParseRemote(body)
+	parse := webrtc.ParseRemote
+	if leg.plain {
+		parse = webrtc.ParseRemoteICE
+	}
+	remote, err := parse(body)
 	if err != nil {
 		leg.fail(err)
 		log.Printf("diago %q: %v", d.name, err)
 		return
 	}
-	if err := leg.transport.Connect(remote, controlling); err != nil {
+	leg.mu.Lock()
+	leg.remoteUfrag = remote.Ufrag
+	leg.mu.Unlock()
+	// Against an ICE-lite peer the full agent controls, offerer or not
+	// (RFC 8445 §6.1.1).
+	if err := leg.transport.Connect(remote, controlling || remote.Lite); err != nil {
 		leg.fail(err)
 		log.Printf("diago %q: %v", d.name, err)
 		return
@@ -191,6 +232,14 @@ func (d *Diago) startWebRTC(c *call, body []byte, controlling bool) {
 			leg.fail(fmt.Errorf("webrtc: %w", err))
 			return
 		}
+		if leg.plain {
+			leg.mu.Lock()
+			leg.armed = true
+			leg.mu.Unlock()
+			d.initRTP(c)
+			leg.settle()
+			return
+		}
 		// Finalize runs the handshake on the RTP conn. It is unbounded;
 		// Stop closes the demux, which fails the read and returns it.
 		if err := c.mediaSession().Finalize(); err != nil {
@@ -198,7 +247,7 @@ func (d *Diago) startWebRTC(c *call, body []byte, controlling bool) {
 			return
 		}
 		leg.mu.Lock()
-		leg.dtlsDone = true
+		leg.dtlsDone, leg.armed = true, true
 		leg.mu.Unlock()
 		d.initRTP(c)
 		leg.settle()
@@ -213,13 +262,62 @@ func webrtcState(c *call) WebRTCState {
 	leg.mu.Lock()
 	defer leg.mu.Unlock()
 	st := WebRTCState{
+		Started:   leg.started,
 		ICE:       leg.transport.State(),
 		Connected: leg.transport.Connected(),
 		DTLSDone:  leg.dtlsDone,
 		Err:       leg.err,
 	}
 	if st.Err == nil && !leg.started {
-		st.Err = errors.New("no WebRTC description received")
+		st.Err = errors.New("no ICE description received")
 	}
 	return st
+}
+
+// iceArmWait bounds how long a re-INVITE waits for a plain ICE leg that is
+// still connecting to arm RTP, so the exchange can fork its session.
+const iceArmWait = 5 * time.Second
+
+// awaitICE waits, at most iceArmWait, for a started plain ICE leg to settle:
+// a re-INVITE right after the ACK otherwise finds no RTP to fork and leaves
+// its media change unapplied. A leg that does not arm in time fails, so the
+// change cannot pass unapplied. Not from the media owner goroutine.
+func (d *Diago) awaitICE(c *call) error {
+	leg := c.webrtc
+	if leg == nil || !leg.plain || !leg.isStarted() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(d.ctx, iceArmWait)
+	defer cancel()
+	if err := leg.await(ctx); err != nil {
+		leg.fail(err)
+		return fmt.Errorf("diago %q: re-INVITE before ICE armed: %w", d.name, err)
+	}
+	return nil
+}
+
+// checkICERestart fails a plain ICE leg on a later offer or answer that
+// restarts ICE (another ufrag, RFC 8839 §4.4.1.1.2) or drops it: the leg
+// keeps its selected pair and supports neither. SDP outside offer/answer (an
+// OPTIONS capability body) is not checked.
+func (d *Diago) checkICERestart(c *call, role SDPRole, body []byte) {
+	if role != SDPRoleOffer && role != SDPRoleAnswer {
+		return
+	}
+	leg := c.webrtc
+	if leg == nil || !leg.plain {
+		return
+	}
+	leg.mu.Lock()
+	started, ufrag := leg.started, leg.remoteUfrag
+	leg.mu.Unlock()
+	if !started || ufrag == "" {
+		return
+	}
+	switch remote, err := webrtc.ParseRemoteICE(body); {
+	case err != nil:
+		leg.fail(fmt.Errorf("ice: a later description dropped ICE: %w", err))
+	case remote.Ufrag != ufrag:
+		leg.fail(fmt.Errorf("ice: the peer restarted ICE (ufrag %q to %q), which this leg does not support", ufrag, remote.Ufrag))
+	}
 }

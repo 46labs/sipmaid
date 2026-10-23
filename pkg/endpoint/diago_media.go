@@ -26,7 +26,7 @@ func (d *Diago) initRTP(c *call) {
 		}
 		// A WebRTC leg arms RTP from its handshake goroutine: reading the RTP
 		// conn before the DTLS flights completed would consume them.
-		if c.webrtc != nil && !c.webrtc.handshakeDone() {
+		if c.webrtc != nil && !c.webrtc.ready() {
 			return
 		}
 		v.rtp = media.NewRTPSession(v.sess)

@@ -154,9 +154,59 @@ func TestParseRemote(t *testing.T) {
 	r, err := ParseRemote([]byte(rtpengineAnswer))
 	require.NoError(t, err)
 	assert.Equal(t, Remote{
-		Ufrag: "abcd", Pwd: "efghijklmnopqrstuvwxyz", Fingerprint: "11:22:33", Setup: "active", RTCPMux: true,
+		Ufrag: "abcd", Pwd: "efghijklmnopqrstuvwxyz", Fingerprint: "11:22:33", Setup: "active", RTCPMux: true, Lite: true,
 		Candidates: []string{"foo 1 UDP 2130706431 127.0.0.1 30002 typ host"},
 	}, r)
+}
+
+// plainOffer is a plain RTP offer from an rtcp_mux=true participant.
+const plainOffer = "v=0\r\n" +
+	"o=- 1 1 IN IP4 127.0.0.1\r\n" +
+	"s=Sip Go Media\r\n" +
+	"c=IN IP4 127.0.0.1\r\n" +
+	"t=0 0\r\n" +
+	"m=audio 40000 RTP/AVP 0 101\r\n" +
+	"a=rtpmap:0 PCMU/8000\r\n" +
+	"a=rtpmap:101 telephone-event/8000\r\n" +
+	"a=sendrecv\r\n" +
+	"a=rtcp-mux\r\n"
+
+// TestDecorateICE: the ICE attributes go on the audio section and nothing
+// WebRTC-only is added; the profile is kept.
+func TestDecorateICE(t *testing.T) {
+	out, err := DecorateICE([]byte(plainOffer), local)
+	require.NoError(t, err)
+	s := string(out)
+	assert.Contains(t, s, "m=audio 40000 RTP/AVP 0 101\r\n")
+	for _, want := range []string{"a=ice-ufrag:uf\r\n", "a=ice-pwd:pw\r\n", "a=candidate:"} {
+		assert.Contains(t, s, want)
+	}
+	for _, not := range []string{"a=group:BUNDLE", "a=mid:", "a=fingerprint", "a=setup", "SAVP"} {
+		assert.NotContains(t, s, not)
+	}
+	r, err := ParseRemoteICE(out)
+	require.NoError(t, err, "a decorated description parses back")
+	assert.Equal(t, "uf", r.Ufrag)
+	assert.False(t, r.Lite)
+
+	_, err = DecorateICE([]byte(plainOffer), Local{})
+	assert.Error(t, err, "no credentials")
+}
+
+// TestParseRemoteICE: credentials, candidates and rtcp-mux are required; no
+// DTLS attribute is.
+func TestParseRemoteICE(t *testing.T) {
+	r, err := ParseRemoteICE([]byte(strings.Replace(rtpengineAnswer, "UDP/TLS/RTP/SAVPF", "RTP/AVP", 1)))
+	require.NoError(t, err)
+	_, err = ParseRemoteICE([]byte(rtpengineAnswer))
+	assert.ErrorContains(t, err, "UDP/TLS/RTP/SAVPF", "a secure profile is refused")
+	assert.True(t, r.Lite)
+	assert.Equal(t, "abcd", r.Ufrag)
+	plain := strings.Replace(rtpengineAnswer, "UDP/TLS/RTP/SAVPF", "RTP/AVP", 1)
+	for _, drop := range []string{"a=ice-ufrag:abcd\r\n", "a=ice-pwd:efghijklmnopqrstuvwxyz\r\n", "a=rtcp-mux\r\n", "a=candidate:foo 1 UDP 2130706431 127.0.0.1 30002 typ host\r\n"} {
+		_, err := ParseRemoteICE([]byte(strings.Replace(plain, drop, "", 1)))
+		assert.Error(t, err, "without %q", drop)
+	}
 }
 
 func TestParseRemoteMissing(t *testing.T) {

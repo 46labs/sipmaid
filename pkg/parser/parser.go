@@ -558,6 +558,7 @@ var participantAttrs = map[string]func(p *types.Participant, v string){
 	"stir_attest":        func(p *types.Participant, v string) { p.STIRAttest = strings.ToUpper(v) },
 	"stir_trust_anchors": func(p *types.Participant, v string) { p.STIRTrustAnchorsFile = v },
 	"rtcp_mux":           func(p *types.Participant, v string) { p.RTCPMux = strictBool(v) },
+	"ice":                func(p *types.Participant, v string) { p.ICE = strictBool(v) },
 	"cn":                 func(p *types.Participant, v string) { p.CN = strictBool(v) },
 	"rtcp":               func(p *types.Participant, v string) { p.RTCP = v }, // a setup placeholder keeps its case
 	// The per-participant 100rel opt-in (RFC 3262): "100rel" goes into

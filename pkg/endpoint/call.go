@@ -479,7 +479,12 @@ func (c *call) srtpCounts() mediapkg.SRTPCounts {
 
 // rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
 func (c *call) rtcpOnRTPPort() int64 {
-	if c == nil || c.wire == nil {
+	switch {
+	case c == nil:
+		return 0
+	case c.webrtc != nil && c.webrtc.plain:
+		return c.webrtc.transport.RTCPCount()
+	case c.wire == nil:
 		return 0
 	}
 	return c.wire.onRTPPort.Load()

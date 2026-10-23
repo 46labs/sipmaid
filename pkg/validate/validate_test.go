@@ -1533,3 +1533,40 @@ func TestRTPMaxGapRules(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckICE(t *testing.T) {
+	ice := types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", ICE: true, RTCPMux: true}
+	for _, tt := range []struct {
+		name  string
+		p     types.Participant
+		step  types.Step
+		bench bool
+		want  string
+	}{
+		{"plain with rtcp_mux", ice, types.Step{}, false, ""},
+		{"no rtcp_mux", types.Participant{Name: "UAC", ICE: true}, types.Step{}, false, "ice_rtcp_mux"},
+		{"with webrtc", types.Participant{Name: "UAC", ICE: true, RTCPMux: true, Media: "webrtc"}, types.Step{}, false, "ice_webrtc"},
+		{"with srtp", types.Participant{Name: "UAC", ICE: true, RTCPMux: true, SRTP: "sdes"}, types.Step{}, false, "ice_srtp"},
+		{"in a benchmark", ice, types.Step{}, true, "ice_benchmark"},
+		{"delayed offer", ice, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}, false, ""},
+		{"ACK delayed", ice, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend, SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}, false, "ice_sdp_mode"},
+		{"ACK without its answer", ice, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend, SDP: &types.SDPConfig{Mode: types.SDPModeNone}}, false, "ice_sdp_mode"},
+		{"srtp placeholder", types.Participant{Name: "UAC", ICE: true, RTCPMux: true, SRTP: "{media_security}"}, types.Step{}, false, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{Participants: []types.Participant{tt.p, {Name: "UAS"}}}
+			if tt.step.From != "" {
+				td.Steps = []types.Step{tt.step}
+			}
+			if tt.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			errs := checkICE(td, tt.p)
+			if tt.want == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			assert.Contains(t, ruleNames(errs), tt.want)
+		})
+	}
+}

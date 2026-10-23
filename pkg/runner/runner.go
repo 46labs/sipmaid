@@ -477,9 +477,18 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 		quiet, cancelQuiet := context.WithTimeout(context.Background(), auditQuietCeiling)
 		r.awaitQuiet(quiet, auditQuiet)
 		cancelQuiet()
+		// Once quiet, inbound handling (an ACK's answer) has settled: an ICE
+		// or WebRTC leg that failed after it started (an ICE restart, a
+		// re-INVITE before it armed) fails the scenario, media step or not.
+		for name, ep := range r.endpoints {
+			if st := ep.WebRTCState(); st.Started && st.Err != nil {
+				result.Passed = false
+				result.Error = errors.Join(result.Error, fmt.Errorf("%s: %w", name, st.Err))
+			}
+		}
 		if auditErr := r.auditMessages(); auditErr != nil {
 			result.Passed = false
-			result.Error = auditErr
+			result.Error = errors.Join(result.Error, auditErr)
 		}
 	}
 	for _, pc := range copiesChecks {

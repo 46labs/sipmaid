@@ -36,6 +36,7 @@ var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 		"ice-ufrag":       {types.AssertPresent, types.AssertAbsent},
 		"ice-pwd":         {types.AssertPresent, types.AssertAbsent},
 		"candidate":       {types.AssertPresent, types.AssertAbsent},
+		"ice-lite":        {types.AssertPresent, types.AssertAbsent},
 		"profile":         {types.AssertEquals, types.AssertPresent, types.AssertContains},
 		"video":           {types.AssertPresent, types.AssertAbsent, types.AssertEquals},
 	},

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -1553,5 +1554,35 @@ func TestRunnerResolvesAssertionValuesThroughRun(t *testing.T) {
 	}
 	if !result.Passed {
 		t.Errorf("expected run to pass, got error: %v", result.Error)
+	}
+}
+
+// TestRunnerFailedLegFailsScenario: a leg that failed after it started fails
+// the scenario though no media step read it; one never started does not.
+func TestRunnerFailedLegFailsScenario(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		st   endpoint.WebRTCState
+		pass bool
+	}{
+		{"restart after start", endpoint.WebRTCState{Started: true, Err: errors.New("ice: the peer restarted ICE")}, false},
+		{"never started", endpoint.WebRTCState{Err: errors.New("no ICE description received")}, true},
+		{"healthy", endpoint.WebRTCState{Started: true}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{Name: "leg", Steps: []types.Step{
+				{Index: 0, From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend},
+				{Index: 1, From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse},
+				{Index: 2, From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend},
+			}}
+			uac, uas := endpoint.NewMock("UAC"), endpoint.NewMock("UAS")
+			uac.QueueResponse(types.Step{StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
+			uac.SetWebRTCState(tt.st)
+			result := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, nil).Run(context.Background())
+			assert.Equal(t, tt.pass, result.Passed, "%v", result.Error)
+			if !tt.pass {
+				assert.ErrorContains(t, result.Error, "restarted ICE")
+			}
+		})
 	}
 }

@@ -208,6 +208,9 @@ func (t *Transport) AwaitConnect(ctx context.Context) error {
 	}
 }
 
+// RTCPCount is the RTCP received over the selected pair, on the RTP port.
+func (t *Transport) RTCPCount() int64 { return t.dm.rtcp.Load() }
+
 // Connected reports whether ICE has a selected pair.
 func (t *Transport) Connected() bool {
 	switch ice.ConnectionState(t.state.Load()) {

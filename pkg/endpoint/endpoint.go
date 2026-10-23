@@ -196,6 +196,7 @@ type Mock struct {
 	lastReceivedSTIR *types.STIRResult
 	lastURI          map[bool]string // Request-URI by sent
 	lastReason       map[bool]string // reason phrase by sent
+	webrtc           WebRTCState
 	mu               sync.Mutex
 }
 
@@ -373,7 +374,18 @@ func (m *Mock) SetCapture(_ *capture.Writer) {}
 // RTPSession returns nil for the mock endpoint.
 func (m *Mock) RTPSession() *media.RTPSession { return nil }
 
-func (m *Mock) WebRTCState() WebRTCState { return WebRTCState{} }
+// SetWebRTCState sets the state WebRTCState reports.
+func (m *Mock) SetWebRTCState(st WebRTCState) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.webrtc = st
+}
+
+func (m *Mock) WebRTCState() WebRTCState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.webrtc
+}
 
 func (m *Mock) AwaitMedia(context.Context) error { return nil }
 
