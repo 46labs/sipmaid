@@ -176,6 +176,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		r.applyCSeqPairing(&resolvedStep)
 
 		// Set up media collectors BEFORE executing media steps with check assertions.
+		collectStart := time.Now()
 		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
 			r.lastMediaCollectors = make(map[string]*mediapkg.Collector)
 			r.srtpWindow = make(map[string]mediapkg.SRTPCounts)
@@ -200,6 +201,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 
 		// Stop collectors AFTER media step execution.
 		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
+			r.awaitRoundTrips(ctx, step, collectStart)
 			for name, c := range r.lastMediaCollectors {
 				c.Stop()
 				r.srtpWindow[name] = r.srtpCounts(name).Sub(r.srtpWindow[name])

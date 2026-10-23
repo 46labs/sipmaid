@@ -958,6 +958,7 @@ rather than the scenario file.
 | `rtcp_absent` | No RTCP packets received | single-leg |
 | `rtcp_sr_present` | At least one inbound Sender Report | single-leg |
 | `rtcp_rr_present` | At least one inbound Receiver Report | single-leg |
+| `rtcp_round_trip` | A received report about this participant's SSRC echoes an SR it sent (LSR, RFC 3550 §6.4.1): RTCP flowed both ways. The collectors keep running after the step until it lands, 15s from the step's start at most | single-leg |
 | `rtcp_pli_present` | At least one inbound Picture Loss Indication (RFC 4585 PSFB) | single-leg |
 | `rtcp_fir_present` | At least one inbound Full Intra Request (RFC 5104 PSFB) | single-leg |
 | `rtcp_nack_present` | At least one inbound Generic NACK (RFC 4585 RTPFB) | single-leg |

@@ -486,3 +486,35 @@ func TestOnRTPRead_EnergyAlaw(t *testing.T) {
 	c.OnRTPRead(makeRTPPacket(1, 8, payload), time.Now())
 	assert.Greater(t, c.Stats().EnergyRecv, 10.0)
 }
+
+// TestCollectorRTCPRoundTrip: a received report block counts when its LSR is
+// an SR this participant sent, about that SR's SSRC.
+func TestCollectorRTCPRoundTrip(t *testing.T) {
+	ntp := uint64(0x0123456789ABCDEF)
+	lsr := uint32(ntp >> 16)
+	block := func(ssrc, lsr uint32) []rtcp.ReceptionReport {
+		return []rtcp.ReceptionReport{{SSRC: ssrc, LastSenderReport: lsr}}
+	}
+	for _, tt := range []struct {
+		name string
+		read rtcp.Packet
+		want int
+	}{
+		{"RR echoes our SR", &rtcp.ReceiverReport{SSRC: 0x2222, Reports: block(0x1111, lsr)}, 1},
+		{"SR echoes our SR", &rtcp.SenderReport{SSRC: 0x2222, Reports: block(0x1111, lsr)}, 1},
+		{"another SSRC", &rtcp.ReceiverReport{SSRC: 0x2222, Reports: block(0x3333, lsr)}, 0},
+		{"no SR received yet", &rtcp.ReceiverReport{SSRC: 0x2222, Reports: block(0x1111, 0)}, 0},
+		{"an SR we never sent", &rtcp.ReceiverReport{SSRC: 0x2222, Reports: block(0x1111, lsr+1)}, 0},
+		{"no report block", &rtcp.ReceiverReport{SSRC: 0x2222}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := media.New("UAC")
+			c.Start()
+			c.OnRTCPWrite(&rtcp.SenderReport{SSRC: 0x1111, NTPTime: ntp})
+			c.OnRTCPRead(tt.read)
+			assert.Equal(t, tt.want, c.Stats().RTCPRoundTrips)
+			res := media.EvaluateCheck("rtcp_round_trip", c.Stats())
+			assert.Equal(t, tt.want > 0, res.Passed)
+		})
+	}
+}

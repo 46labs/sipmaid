@@ -9,8 +9,8 @@ import (
 )
 
 var (
-	ruriOps   = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}
-	countOps  = append(slices.Clone(ruriOps), types.AssertCount)
+	ruriOps  = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}
+	countOps = append(slices.Clone(ruriOps), types.AssertCount)
 	// excludes reads every value already, so it takes no selector.
 	headerOps = append(slices.Clone(countOps), types.AssertExcludes)
 )

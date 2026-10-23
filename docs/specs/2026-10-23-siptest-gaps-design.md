@@ -20,6 +20,9 @@ a check or an action it cannot today:
    scenarios.
 5. ICE on a plain RTP call (siptest `ice_term`, `ice_mux_*`). ICE exists only
    inside `media=webrtc`, with DTLS-SRTP.
+6. A pause in received RTP. `rtp_continuous` measures relative transit, so a
+   sender that stops and resumes with continuous sequence numbers and a
+   timestamp advanced by the pause passes it (PEE `cn-fill-carrier-without-cn`).
 
 ## Constraints
 
@@ -71,10 +74,13 @@ counts matching report blocks on read. A one-way leg, where the peer
 receives our SR but sends no report, or sends one without LSR, fails.
 Single-leg, like `rtcp_sr_present`.
 
-The collector runs only during the media step, and a report echoing our SR
-comes one peer reporting interval after it. diago reports every 5 s, so
-`validate` rejects `rtcp_round_trip` on a media step shorter than 12 s:
-two of our intervals and a margin for the peer's.
+A report echoing our SR comes up to two reporting intervals after the step
+starts: diago's next SR, then the peer's next report. A fixed step length
+would race the peer's interval, so the runner waits for the event instead:
+after a step asserting `rtcp_round_trip`, its collectors keep running until
+every asserting participant has seen a round trip, or 15 s from the step's
+start (three diago intervals). A passing step stops waiting when the echo
+lands; only a failing one spends the ceiling.
 
 ### 4. Actions between steps
 
@@ -131,14 +137,31 @@ Limits, each rejected by `validate` or failed with a reason:
 media level, beside the existing `candidate`, `ice-ufrag` and `ice-pwd`
 subjects.
 
+### 6. Longest gap in received RTP
+
+Media check `rtp_max_gap=DURATION`: the longest wall-clock interval between
+consecutive RTP packets the participant received during the step, and from
+the last one to the end of the step, is at most `DURATION`. Every packet
+counts: comfort noise, telephone-events, duplicates, any SSRC. The time from
+the step's start to its first packet does not count: RTP can start a little
+after the ACK, and a tight bound must not flake on it. No packet in the step
+fails.
+
+The gap is measured where `Continuity.Packet` receives each packet, before
+its sequencing returns, against a mark the runner sets at the step's start;
+the step's end is its media tail. A scenario asserting `rtp_max_gap` turns
+on the RTP tracking `rtp_continuous` uses. A hold (`inactive`, `recvonly`)
+sends no RTP by design, so the check belongs on a step that expects media.
+
 ## Phases
 
 1. Reason phrase: the step's phrase on the wire, endpoint accessor, `reason` domain, parser, validate, tests, README.
 2. Header `excludes`: operator, evaluator, validate, tests, README.
-3. `rtcp_round_trip`: collector LSR tracking, check, unit tests, compose DUT scenario.
+3. `rtcp_round_trip`: collector LSR tracking, check, the runner's bounded wait, unit tests, loopback and compose DUT scenarios.
 4. `@action`: setup.Action, registry and root API, parser, validate (form, benchmark), run and plan preflight, runner, tests, README.
-5. ICE on plain RTP: participant property, transport wiring, SDP decoration and remote parsing, `ice-lite` subject, loopback ICE test, README.
-6. 4-band pass over the branch.
+5. `rtp_max_gap`: gap tracking in `Continuity`, step mark, check, validate, tests, README.
+6. ICE on plain RTP: participant property, transport wiring, SDP decoration and remote parsing, `ice-lite` subject, loopback ICE test, README.
+7. 4-band pass over the branch.
 
 ## Decisions
 
@@ -148,4 +171,12 @@ Which gaps go in this branch?
 ||| user [accept] All five, in one sipmaid branch, phase by phase, to a PR.
 =======
 All five in `feat/siptest-gaps` (2026-10-23).
+>>>>>>> resolved
+
+<<<<<<< resolved
+||| user [edit]
+Add `rtp_max_gap` to this branch; nothing flaky.
+=======
+Section 6. The lead-in before the first packet is excluded so a tight bound
+cannot flake on RTP starting late (2026-10-23).
 >>>>>>> resolved
