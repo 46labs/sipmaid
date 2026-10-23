@@ -141,6 +141,9 @@ type Endpoint interface {
 	// LastRequestURI is the Request-URI of the last request sent or received
 	// (`@assert.ruri`).
 	LastRequestURI(sent bool) string
+	// LastReason is the reason phrase of the last response sent or received
+	// (`@assert.reason`).
+	LastReason(sent bool) string
 	// CommittedCodecs are the codecs the committed media session negotiated
 	// (`rtp_codec`); nil without one.
 	CommittedCodecs() []mediapkg.CodecPT
@@ -188,6 +191,7 @@ type Mock struct {
 	localNegSDP      []byte // sticky LOCAL-side SDP
 	lastReceivedSTIR *types.STIRResult
 	lastURI          map[bool]string // Request-URI by sent
+	lastReason       map[bool]string // reason phrase by sent
 	mu               sync.Mutex
 }
 
@@ -405,6 +409,23 @@ func (m *Mock) LastRequestURI(sent bool) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.lastURI[sent]
+}
+
+// SetLastReason sets the reason phrase LastReason reports.
+func (m *Mock) SetLastReason(sent bool, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastReason == nil {
+		m.lastReason = map[bool]string{}
+	}
+	m.lastReason[sent] = reason
+}
+
+// LastReason returns the reason phrase set with SetLastReason.
+func (m *Mock) LastReason(sent bool) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastReason[sent]
 }
 
 // The mock writes no copies, counts nothing and tracks no media.

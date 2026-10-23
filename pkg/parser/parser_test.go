@@ -1596,6 +1596,20 @@ func TestParseAssertRURI(t *testing.T) {
 	assert.Equal(t, "sip:uas@example.com", td.Steps[0].Assertions[1].Value)
 }
 
+func TestParseAssertReason(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAS->>UAC: 603 Network Blocked
+  %% @assert.reason equals Network Blocked
+  %% @assert.reason format ^Network
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps[0].Assertions, 2)
+	assert.Equal(t, types.AssertRule{Domain: types.AssertReason, Subject: types.ReasonPhrase, Operator: types.AssertEquals, Value: "Network Blocked"}, td.Steps[0].Assertions[0])
+	assert.Equal(t, types.AssertFormat, td.Steps[0].Assertions[1].Operator)
+}
+
 func TestParseRTCPOff(t *testing.T) {
 	for _, v := range []string{"OFF", "{UAS.rtcp}"} {
 		td, err := Parse("sequenceDiagram\n  %% @participant.UAS bind=127.0.0.1:15062 rtcp=" + v + "\n  participant UAC\n  participant UAS\n  UAC->>UAS: INVITE\n")

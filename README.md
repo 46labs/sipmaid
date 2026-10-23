@@ -541,6 +541,17 @@ DUT->>UAS: INVITE
 operators: the receiver's when it is controlled, otherwise the sender's. The
 anonymity hides the From; the Request-URI still addresses the target.
 
+`@assert.reason` checks the reason phrase of the step's response, with
+`equals`, `contains`, `matches` or `format`: the receiver's when it is
+controlled, otherwise the sender's. A controlled endpoint sends the phrase its
+step names (`UAS->>DUT: 603 Network Blocked`), or the standard one when the
+step gives only the code.
+
+```
+DUT->>UAC: 603 Network Blocked
+%% @assert.reason equals Network Blocked
+```
+
 ### Assertion framework
 
 Assert on SIP headers, SDP attributes, TLS transport, and media streams:
@@ -901,6 +912,7 @@ rather than the scenario file.
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
 | `@assert.header` | `Contact contains example.com`, `Record-Route[*].host equals {msg.Contact.host}` | Assert on a header, or a part of its values (`NAME[SEL].PART`) |
 | `@assert.ruri[.PART]` | `contains anonymous.invalid`, `.user format ^\+1` | Assert on the request's Request-URI or a part of it (request steps only) |
+| `@assert.reason` | `equals Network Blocked` | Assert on the response's reason phrase (response steps only) |
 | `@sdp.preview` | (none) | On an unreliable 18x: carry the answer as an early-media preview and start RTP |
 | `@sdp.mode` | `delayed` | `early` (default), `delayed` (withhold the offer so it rides a later message) or `none` (withhold it with nothing later to carry it) |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80`, `video declined` | Assert on SDP attribute |

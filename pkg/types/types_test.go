@@ -181,3 +181,14 @@ func TestSDPConfigDelayedSDP(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusReason(t *testing.T) {
+	for label, want := range map[string]string{
+		"603 Network Blocked": "Network Blocked",
+		" 200  OK ":           "OK",
+		"200":                 "",
+		"":                    "",
+	} {
+		assert.Equal(t, want, StatusReason(label), label)
+	}
+}

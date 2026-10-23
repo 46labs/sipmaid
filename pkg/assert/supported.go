@@ -19,6 +19,7 @@ var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 	types.AssertHeader: {"": headerOps},
 	types.AssertRURI:   {"": ruriOps},
 	types.AssertAllow:  {"": {types.AssertContains, types.AssertAbsent}},
+	types.AssertReason: {"": {types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}},
 	types.AssertBody: {
 		"type":    {types.AssertEquals, types.AssertContains, types.AssertPresent},
 		"content": {types.AssertEquals, types.AssertContains, types.AssertAbsent, types.AssertMatches},

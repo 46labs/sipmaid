@@ -363,7 +363,14 @@ const (
 	// AssertRURI checks the Request-URI of the step's request
 	// (`@assert.ruri OP VALUE`), with the header operators.
 	AssertRURI AssertDomain = "ruri"
+	// AssertReason checks the reason phrase of the step's response
+	// (`@assert.reason OP VALUE`).
+	AssertReason AssertDomain = "reason"
 )
+
+// ReasonPhrase is the subject of an @assert.reason rule: the reason phrase,
+// evaluated as a header of that name.
+const ReasonPhrase = "Reason-Phrase"
 
 // AssertsMedia reports a media assertion naming key as a check or a
 // property in any step.
@@ -574,6 +581,13 @@ func ParseStatusCode(label string) int {
 		return 0
 	}
 	return code
+}
+
+// StatusReason returns the reason phrase a response label carries after its
+// status code ("603 Network Blocked" gives "Network Blocked"), "" for none.
+func StatusReason(label string) string {
+	_, reason, _ := strings.Cut(strings.TrimSpace(label), " ")
+	return strings.TrimSpace(reason)
 }
 
 // SIP transport names a participant's `transport=` may carry.

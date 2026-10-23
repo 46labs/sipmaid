@@ -158,6 +158,10 @@ func (s *Session) SSRCSources() ([]mediapkg.SSRCCount, bool) { return s.c.ssrcSo
 // call sent (sent=true) or received.
 func (s *Session) LastRequestURI(sent bool) string { return s.c.lastRequestURI(sent) }
 
+// LastReason returns the reason phrase of the last response this session's
+// call sent (sent=true) or received.
+func (s *Session) LastReason(sent bool) string { return s.c.lastReason(sent) }
+
 // AutoAnswered lists the call's refreshes answered without a step, once
 // those in flight have their outcome.
 func (s *Session) AutoAnswered() []AutoAnswer { return s.d.autoAnswered(s.c) }

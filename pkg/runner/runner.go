@@ -298,6 +298,8 @@ func (r *Runner) evaluateStepAssertions(step, resolved types.Step, record func(a
 			ar = assertpkg.EvaluateIdentity(rule, r.getSTIRResult(step))
 		case rule.Domain == types.AssertRURI:
 			ar = r.evaluateRURI(step, rule)
+		case rule.Domain == types.AssertReason:
+			ar = r.evaluateReason(step, rule)
 		case rule.Domain == types.AssertCopies:
 			if pc, err := r.pendingCopies(step, rule); err != nil {
 				ar = assertpkg.Result{Rule: rule, Error: err.Error()}
@@ -461,6 +463,23 @@ func (r *Runner) evaluateRURI(step types.Step, rule types.AssertRule) assertpkg.
 		headers["Request-URI"] = uri
 	}
 	return assertpkg.EvaluateHeader(rule, headers)
+}
+
+// evaluateReason checks the reason phrase of the step's response, read from
+// the side getAssertionContext reads: the controlled receiver's last
+// received response, else the sender's last sent one.
+func (r *Runner) evaluateReason(step types.Step, rule types.AssertRule) assertpkg.Result {
+	if step.Type != types.StepTypeResponse {
+		return assertpkg.Result{Rule: rule, Error: "a request has no reason phrase"}
+	}
+	ep, sent := r.endpoints[step.To], false
+	if ep == nil {
+		ep, sent = r.endpoints[step.From], true
+	}
+	if ep == nil {
+		return assertpkg.Result{Rule: rule, Error: "endpoint cannot report a reason phrase"}
+	}
+	return assertpkg.EvaluateHeader(rule, map[string]string{types.ReasonPhrase: ep.LastReason(sent)})
 }
 
 // copiesCheck is an @assert.copies rule with the request it counts, taken

@@ -200,6 +200,9 @@ type call struct {
 	// lastSentURI / lastReceivedURI are those requests' Request-URIs.
 	// Guarded by call.mu.
 	lastSentURI, lastReceivedURI string
+	// lastSentReason / lastReceivedReason are the reason phrases of the last
+	// response sent and received. Guarded by call.mu.
+	lastSentReason, lastReceivedReason string
 	// lastReceivedSource / lastSentDest are the peer addresses of the last
 	// received and sent messages. Guarded by call.mu.
 	lastReceivedSource, lastSentDest string
@@ -507,6 +510,15 @@ func (c *call) lastRequestURI(sent bool) string {
 		return c.lastSentURI
 	}
 	return c.lastReceivedURI
+}
+
+func (c *call) lastReason(sent bool) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sent {
+		return c.lastSentReason
+	}
+	return c.lastReceivedReason
 }
 
 func (c *call) lastRequestCopy(sent bool) RequestCopy {

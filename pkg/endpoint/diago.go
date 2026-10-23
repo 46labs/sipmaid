@@ -428,6 +428,7 @@ func (d *Diago) captureLastReceivedOn(c *call, callID string, req *sip.Request, 
 	}
 	if res != nil {
 		c.lastReceivedSource = res.Source()
+		c.lastReceivedReason = res.Reason
 	}
 	c.mu.Unlock()
 	d.registerCall(callID, c)
@@ -476,6 +477,7 @@ func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
 	}
 	if res != nil {
 		c.lastSentDest = res.Destination()
+		c.lastSentReason = res.Reason
 	}
 	// Sticky LOCAL SDP: latch when the sent body carries an SDP payload.
 	// RFC 4566 §5: SDP MUST begin with `v=0` on its own line — a body

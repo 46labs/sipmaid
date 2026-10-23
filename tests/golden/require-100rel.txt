@@ -34,9 +34,9 @@ out ACK sip:uas@{UAS} SIP/2.0
   To: "UAS" <sip:uas@{UAS}>;tag=<tag#2>
   Via: SIP/2.0/UDP {UAC};branch=<branch#1>
 in (sorted)
-  SIP/2.0 420 Unknown
+  SIP/2.0 420 Bad Extension
 ## UAS
-out SIP/2.0 420 Unknown
+out SIP/2.0 420 Bad Extension
   Call-ID: <call-id#1>
   CSeq: 1 INVITE
   From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>

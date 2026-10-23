@@ -684,6 +684,10 @@ func checkStepAssertions(td *types.TestDefinition, ps participants, i int) []Err
 			if step.Type != types.StepTypeSend {
 				errs = append(errs, stepErr(i, lineHint, "assert_ruri_step", "@assert.ruri applies to a request; a response has no Request-URI"))
 			}
+		case types.AssertReason:
+			if step.Type != types.StepTypeResponse {
+				errs = append(errs, stepErr(i, lineHint, "assert_reason_step", "@assert.reason applies to a response; a request has no reason phrase"))
+			}
 		case types.AssertTLS:
 			switch _, known := assertpkg.SupportedOps(a); {
 			case !isTLSTransport(ps.transport(step.From)) && !isTLSTransport(ps.transport(step.To)):

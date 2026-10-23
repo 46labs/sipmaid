@@ -889,6 +889,30 @@ func TestAssertRURIStep(t *testing.T) {
 	}
 }
 
+// TestAssertReasonStep: @assert.reason on a request step is refused, and
+// it takes no presence operator.
+func TestAssertReasonStep(t *testing.T) {
+	rule := func(op types.AssertOp) []types.AssertRule {
+		return []types.AssertRule{{Domain: types.AssertReason, Subject: types.ReasonPhrase, Operator: op, Value: "x"}}
+	}
+	for _, tc := range []struct {
+		step types.Step
+		want string
+	}{
+		{types.Step{From: "UAS", To: "UAC", StatusCode: 603, Type: types.StepTypeResponse, Assertions: rule(types.AssertEquals)}, ""},
+		{types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Assertions: rule(types.AssertEquals)}, "assert_reason_step"},
+		{types.Step{From: "UAS", To: "UAC", StatusCode: 603, Type: types.StepTypeResponse, Assertions: rule(types.AssertAbsent)}, "assert_operator"},
+	} {
+		td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: []types.Step{tc.step}}
+		rules := ruleNames(Validate(td))
+		if tc.want == "" {
+			assert.Empty(t, rules)
+		} else {
+			assert.Contains(t, rules, tc.want)
+		}
+	}
+}
+
 // TestSRTPCheckParticipant: srtp_secure and srtcp_present read the SDES tap,
 // which only an srtp=sdes participant has.
 func TestSRTPCheckParticipant(t *testing.T) {

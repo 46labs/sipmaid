@@ -899,6 +899,8 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 		return types.AssertRule{Domain: types.AssertAllow, Operator: op, Value: val}, true
 	case rest == "ruri" || strings.HasPrefix(rest, "ruri."):
 		return types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI" + strings.TrimPrefix(rest, "ruri"), Operator: op, Value: val}, true
+	case rest == "reason":
+		return types.AssertRule{Domain: types.AssertReason, Subject: types.ReasonPhrase, Operator: op, Value: val}, true
 	case rest == "copies":
 		return types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertEquals, Value: strings.TrimSpace(value)}, true
 	}

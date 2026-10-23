@@ -298,7 +298,12 @@ func (op *respondOp) responseSDP() error {
 // INVITE 2xx, and the step's headers and body.
 func (op *respondOp) buildResponse() error {
 	d, pt, step := op.d, op.pt, op.step
-	reason := step.Method
+	// The step's label names the phrase; a step built in code carries it in
+	// Method.
+	reason := types.StatusReason(step.Label)
+	if reason == "" {
+		reason = step.Method
+	}
 	if reason == "" {
 		reason = reasonPhrase(step.StatusCode)
 	}
@@ -614,6 +619,7 @@ func (d *Diago) cancelAnsweredByTxLayer(ctx context.Context, c *call, step types
 			// sender-side assertion fails instead of reading an old message.
 			c.lastSentHeaders = map[string]string{}
 			c.lastSentBody = nil
+			c.lastSentReason = ""
 			c.mu.Unlock()
 			return true, nil
 		}

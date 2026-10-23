@@ -36,6 +36,7 @@ func TestSupportedAgreesWithEvaluators(t *testing.T) {
 		eval := map[types.AssertDomain]func(types.AssertRule) Result{
 			types.AssertHeader:   func(r types.AssertRule) Result { return EvaluateHeader(r, headers) },
 			types.AssertRURI:     func(r types.AssertRule) Result { return EvaluateHeader(r, headers) },
+			types.AssertReason:   func(r types.AssertRule) Result { return EvaluateHeader(r, headers) },
 			types.AssertAllow:    func(r types.AssertRule) Result { return EvaluateAllow(r, allow) },
 			types.AssertBody:     func(r types.AssertRule) Result { return EvaluateBody(r, "application/sdp", body) },
 			types.AssertSDP:      func(r types.AssertRule) Result { return EvaluateSDP(r, []byte(sdpBody)) },
