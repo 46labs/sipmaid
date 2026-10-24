@@ -61,6 +61,10 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 		c = d.serverCreateCall(req)
 	} else {
 		c = d.current()
+		if hasToTag(req) && !ownsCallID(c.dialogs, msgCallID(req)) {
+			d.rejectForeign(c, req, tx)
+			return
+		}
 	}
 	c.mu.Lock()
 	originDialog := inboundDialog(c.dialogs, req)
@@ -451,6 +455,15 @@ func (d *Diago) drainFailureAcks(ctx context.Context, tx sip.ServerTransaction, 
 func (d *Diago) handleAck(req *sip.Request, tx sip.ServerTransaction) {
 	d.captureSIPMessage(captureDirectionInbound, req)
 	ackCall := d.resolveInboundCall(msgCallID(req))
+	if _, registered := d.callByID(msgCallID(req)); !registered && !ownsCallID(ackCall.dialogs, msgCallID(req)) {
+		// Another call's ACK: logged Auto and dropped; an ACK gets no response.
+		entry := d.inboundLog(req)
+		entry.Auto = true
+		ackCall.mu.Lock()
+		ackCall.logMessage(entry)
+		ackCall.mu.Unlock()
+		return
+	}
 	ackCall.mu.Lock()
 	ackCall.logMessage(d.inboundLog(req))
 	// Look up the originDialog for this ACK by (Call-ID, CSeq)
@@ -1226,4 +1239,30 @@ func (d *Diago) matchMsgLocked(c *call, msg incomingMsg, step types.Step) (bool,
 	c.mu.Unlock()
 	defer c.mu.Lock()
 	return d.matchMsg(c, msg, step)
+}
+
+// ownsCallID reports whether one of the call's dialogs carries callID, fork
+// branches and promoted fork roots included. Every dialog has one: minted for
+// a request it sends, the INVITE's for one it receives.
+func ownsCallID(dialogs *dialog.Manager, callID string) bool {
+	_, ok := dialogs.ByMessage(callID, "", "")
+	return ok
+}
+
+// rejectForeign answers an in-dialog request for another call 481 (RFC 3261
+// §12.2.2), such as a BYE from a call a previous scenario left on a shared
+// port. It is logged Auto, so the audit skips it, and no step sees it.
+func (d *Diago) rejectForeign(c *call, req *sip.Request, tx sip.ServerTransaction) {
+	d.captureSIPMessage(captureDirectionInbound, req)
+	res := sip.NewResponseFromRequest(req, sip.StatusCallTransactionDoesNotExists, "Call/Transaction Does Not Exist", nil)
+	if err := tx.Respond(res); err != nil {
+		log.Printf("diago %q: 481 to %s for Call-ID %q: %v", d.name, req.Method, msgCallID(req), err)
+	}
+	in, out := d.inboundLog(req), outboundLog(res)
+	in.Auto, out.Auto = true, true
+	c.mu.Lock()
+	c.logMessage(in)
+	c.logMessage(out)
+	c.mu.Unlock()
+	d.captureSIPMessage(captureDirectionOutbound, res)
 }
