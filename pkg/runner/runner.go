@@ -764,9 +764,8 @@ func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout tim
 
 // echoRTP reads e's RTP until ctx ends, writing it back when echo is set.
 // RTP arms when the ACK lands, so e may start unarmed. Reads time out every
-// so often, so it sees ctx end.
+// so often, so it sees ctx end. The caller opens e's receive window.
 func echoRTP(ctx context.Context, e endpoint.Endpoint, echo bool) {
-	defer e.ReceiveRTP()()
 	buf := make([]byte, media.RTPBufSize)
 	var pkt rtp.Packet
 	for ctx.Err() == nil {
@@ -987,7 +986,12 @@ func (m *mediaOp) startEcho(ctx context.Context) (stop func()) {
 			m.echoModeEP = ep
 		}
 		m.echoReaders[name] = true
-		echoes.Go(func() { echoRTP(echoCtx, ep, echo) })
+		// Opened here, not in the reader, so playback never starts first.
+		release := ep.ReceiveRTP()
+		echoes.Go(func() {
+			defer release()
+			echoRTP(echoCtx, ep, echo)
+		})
 	}
 	return func() {
 		cancelEcho()

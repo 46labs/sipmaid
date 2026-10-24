@@ -37,6 +37,9 @@ type rtpInbox struct {
 	// a closing window never lands in the next one.
 	mu   sync.Mutex
 	open int
+	// gen counts window changes; a packet read under one generation is not
+	// queued under another.
+	gen uint64
 }
 
 func (b *rtpInbox) queue() chan inboxPacket {
@@ -49,6 +52,7 @@ func (b *rtpInbox) queue() chan inboxPacket {
 func (b *rtpInbox) window() (release func()) {
 	b.mu.Lock()
 	b.open++
+	b.gen++
 	if b.open == 1 {
 		b.drain()
 	}
@@ -58,6 +62,7 @@ func (b *rtpInbox) window() (release func()) {
 		once.Do(func() {
 			b.mu.Lock()
 			b.open--
+			b.gen++
 			if b.open == 0 {
 				b.drain()
 			}
@@ -77,12 +82,20 @@ func (b *rtpInbox) drain() {
 	}
 }
 
-// deliver queues a packet for an open window, dropping the oldest when
-// full, or discards it when none is open.
-func (b *rtpInbox) deliver(p inboxPacket) {
+// generation is the window state a packet read now belongs to.
+func (b *rtpInbox) generation() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.open == 0 {
+	return b.gen
+}
+
+// deliver queues a packet read under generation gen for an open window,
+// dropping the oldest when full. It discards the packet when no window is
+// open or the windows changed since it was read.
+func (b *rtpInbox) deliver(p inboxPacket, gen uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.open == 0 || b.gen != gen {
 		return
 	}
 	q := b.queue()
@@ -138,12 +151,13 @@ func (p *rtpPath) pump() {
 		if n == 0 && len(pkt.Payload) == 0 {
 			continue
 		}
+		gen := p.inbox.generation()
 		p.mu.RLock()
 		obs := p.obs
 		p.mu.RUnlock()
 		if obs != nil {
 			obs.OnRTPRead(pkt.Clone(), time.Now())
 		}
-		p.inbox.deliver(inboxPacket{raw: bytes.Clone(buf[:n]), pkt: pkt.Clone()})
+		p.inbox.deliver(inboxPacket{raw: bytes.Clone(buf[:n]), pkt: pkt.Clone()}, gen)
 	}
 }

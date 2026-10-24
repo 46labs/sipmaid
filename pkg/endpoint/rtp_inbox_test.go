@@ -13,6 +13,9 @@ func inboxPkt(seq uint16) inboxPacket {
 	return inboxPacket{raw: []byte{byte(seq)}, pkt: &rtp.Packet{Header: rtp.Header{SequenceNumber: seq}}}
 }
 
+// deliver hands b a packet read under its current windows.
+func deliver(b *rtpInbox, p inboxPacket) { b.deliver(p, b.generation()) }
+
 // readSeqs reads until the inbox reports a timeout.
 func readSeqs(t *testing.T, b *rtpInbox) []uint16 {
 	t.Helper()
@@ -40,7 +43,7 @@ func TestRTPInbox(t *testing.T) {
 		{
 			name: "discarded without a window",
 			run: func(b *rtpInbox) {
-				b.deliver(inboxPkt(1))
+				deliver(b, inboxPkt(1))
 				defer b.window()()
 			},
 		},
@@ -48,8 +51,8 @@ func TestRTPInbox(t *testing.T) {
 			name: "queued in a window",
 			run: func(b *rtpInbox) {
 				b.window()
-				b.deliver(inboxPkt(1))
-				b.deliver(inboxPkt(2))
+				deliver(b, inboxPkt(1))
+				deliver(b, inboxPkt(2))
 			},
 			want: []uint16{1, 2},
 		},
@@ -58,10 +61,10 @@ func TestRTPInbox(t *testing.T) {
 			run: func(b *rtpInbox) {
 				b.window()()
 				release := b.window()
-				b.deliver(inboxPkt(1))
+				deliver(b, inboxPkt(1))
 				release()
 				b.window()
-				b.deliver(inboxPkt(2))
+				deliver(b, inboxPkt(2))
 			},
 			want: []uint16{2},
 		},
@@ -69,20 +72,30 @@ func TestRTPInbox(t *testing.T) {
 			name: "open while another window is open",
 			run: func(b *rtpInbox) {
 				release := b.window()
-				b.deliver(inboxPkt(1))
+				deliver(b, inboxPkt(1))
 				b.window()
 				release()
 				release() // idempotent
-				b.deliver(inboxPkt(2))
+				deliver(b, inboxPkt(2))
 			},
 			want: []uint16{1, 2},
+		},
+		{
+			name: "read before a window opened is not queued in it",
+			run: func(b *rtpInbox) {
+				gen := b.generation()
+				b.window()
+				b.deliver(inboxPkt(1), gen)
+				deliver(b, inboxPkt(2))
+			},
+			want: []uint16{2},
 		},
 		{
 			name: "full drops the oldest",
 			run: func(b *rtpInbox) {
 				b.window()
 				for i := range inboxDepth + 2 {
-					b.deliver(inboxPkt(uint16(i)))
+					deliver(b, inboxPkt(uint16(i)))
 				}
 			},
 			want: func() []uint16 {
