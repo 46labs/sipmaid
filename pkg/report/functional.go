@@ -3,6 +3,8 @@ package report
 import (
 	"fmt"
 	"strings"
+
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // chooseFence returns a backtick fence longer than any consecutive run of
@@ -76,6 +78,9 @@ func RenderFunctional(r FunctionalResult) string {
 				result = "FAIL: " + a.Result.Error
 			}
 			expected := fmt.Sprintf("%s %s %s", a.Result.Rule.Subject, a.Result.Rule.Operator, a.Result.Rule.Value)
+			if a.Result.Rule.Domain == types.AssertMedia && a.Result.Rule.Selector != "" {
+				expected = a.Result.Rule.Selector + " " + expected
+			}
 			fmt.Fprintf(&b, "| %d | %s | %s | %s | %s | %s |\n",
 				a.StepIndex, cell(a.Dialog), a.Result.Rule.Domain, cell(expected), cell(a.Result.Actual), cell(result))
 		}

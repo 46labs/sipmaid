@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/emiago/diago/media"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,16 +52,7 @@ func TestDiago_DTMF_DetectedThroughObserver(t *testing.T) {
 	t.Cleanup(func() { collector.Stop() })
 	uas.SetRTPObserver(collector)
 
-	// UAS-side read loop pumps inbound packets through the observer.
-	go func() {
-		for {
-			buf := make([]byte, media.RTPBufSize)
-			pkt := &rtp.Packet{}
-			if _, err := uas.RtpReader().Reader().ReadRTP(buf, pkt); err != nil {
-				return
-			}
-		}
-	}()
+	// The receive pump passes inbound packets through the observer.
 
 	// UAC writes three RTP packets for one digit '5' at PT 101:
 	//   start (E=0, duration=160), mid (E=0, duration=320), end (E=1, duration=480).
@@ -113,16 +103,6 @@ func TestDiago_DTMF_InterleavedWithUlaw(t *testing.T) {
 	collector.Start()
 	t.Cleanup(func() { collector.Stop() })
 	uas.SetRTPObserver(collector)
-
-	go func() {
-		for {
-			buf := make([]byte, media.RTPBufSize)
-			pkt := &rtp.Packet{}
-			if _, err := uas.RtpReader().Reader().ReadRTP(buf, pkt); err != nil {
-				return
-			}
-		}
-	}()
 
 	// Pattern: 3 ulaw audio frames, then 3 DTMF packets for digit '7',
 	// then 3 more ulaw frames. Sequence numbers are monotonic; the

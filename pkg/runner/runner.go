@@ -431,7 +431,9 @@ func (r *Runner) evaluateMediaAssertions(step types.Step, record func(assertpkg.
 				})
 			}
 			for _, pName := range checkParticipants {
-				record(mediapkg.EvaluateCheck(check, r.getCollectorStats(pName)))
+				res := mediapkg.EvaluateCheck(check, r.getCollectorStats(pName))
+				res.Rule.Selector = pName // tells a "both" check's two rows apart
+				record(res)
 			}
 		}
 	}
@@ -761,8 +763,10 @@ func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout tim
 }
 
 // echoRTP reads e's RTP until ctx ends, writing it back when echo is set.
-// RTP arms when the ACK lands, so e may start unarmed.
+// RTP arms when the ACK lands, so e may start unarmed. Reads time out every
+// so often, so it sees ctx end.
 func echoRTP(ctx context.Context, e endpoint.Endpoint, echo bool) {
+	defer e.ReceiveRTP()()
 	buf := make([]byte, media.RTPBufSize)
 	var pkt rtp.Packet
 	for ctx.Err() == nil {
@@ -783,30 +787,6 @@ func echoRTP(ctx context.Context, e endpoint.Endpoint, echo bool) {
 		}
 		if echo {
 			_ = e.RtpWriter().Writer().WriteRTP(&pkt)
-		}
-	}
-}
-
-// stopEchoes expires the read deadline until the echo readers return, then
-// clears it. The deadline is per connection and other readers clear it, so
-// it is set repeatedly.
-func stopEchoes(echoes *sync.WaitGroup, endpoints map[string]endpoint.Endpoint, readers map[string]bool) {
-	done := make(chan struct{})
-	go func() { echoes.Wait(); close(done) }()
-	sessions := func(f func(*media.MediaSession)) {
-		for name := range readers {
-			if sess := endpoints[name].RTPSession(); sess != nil {
-				f(sess.Sess)
-			}
-		}
-	}
-	for {
-		sessions(func(s *media.MediaSession) { _ = s.StopRTP(1, 0) })
-		select {
-		case <-done:
-			sessions(func(s *media.MediaSession) { _ = s.StartRTP(1) })
-			return
-		case <-time.After(mediaArmPoll):
 		}
 	}
 }
@@ -1011,7 +991,7 @@ func (m *mediaOp) startEcho(ctx context.Context) (stop func()) {
 	}
 	return func() {
 		cancelEcho()
-		stopEchoes(&echoes, m.r.endpoints, m.echoReaders)
+		echoes.Wait()
 	}
 }
 
