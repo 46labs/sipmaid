@@ -117,11 +117,12 @@ func (p *rtpPath) pump() {
 		pkt.Payload = pkt.Payload[:0]
 		n, err := sess.ReadRTP(buf, &pkt)
 		if err != nil {
-			var nerr net.Error
-			if _, now := p.current(); now != sess || (errors.As(err, &nerr) && nerr.Timeout()) {
-				continue
+			// A malformed or unauthenticated packet, a timeout or a swap
+			// leaves the socket usable; only its close ends the pump.
+			if _, now := p.current(); now == sess && errors.Is(err, net.ErrClosed) {
+				return
 			}
-			return
+			continue
 		}
 		// diago returns 0 for a packet on a payload type the session does
 		// not know (a stale codec after a switch), parsed all the same.
