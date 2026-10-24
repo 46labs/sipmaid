@@ -54,12 +54,10 @@ func ComparePCM(reference, recorded []byte, sampleRate int) (float64, error) {
 	}
 
 	// Length penalty: if the recording covers less than 80% of the reference,
-	// scale the score proportionally.
-	ratio := float64(len(recSamples)) / float64(len(refSamples))
-	if ratio > 1 {
-		ratio = float64(len(refSamples)) / float64(len(recSamples))
-	}
-	if ratio < 0.8 {
+	// scale the score proportionally. A longer recording is not penalized:
+	// the far end may keep sending after the reference (comfort noise), and
+	// the score covers the reference's span only.
+	if ratio := float64(len(recSamples)) / float64(len(refSamples)); ratio < 0.8 {
 		score *= ratio / 0.8
 	}
 

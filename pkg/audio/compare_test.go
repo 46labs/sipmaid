@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -115,6 +116,24 @@ func TestCompareLengthMismatch(t *testing.T) {
 	}
 	if score < 0.5 {
 		t.Errorf("length mismatch should still be similar: got %f", score)
+	}
+}
+
+// A recording that runs past the reference, as when the far end sends
+// comfort noise after it, scores by the reference's span.
+func TestCompareLongerRecording(t *testing.T) {
+	ref := generateSine(440, 8000, 1.5)
+	rec := append(slices.Clone(ref), generateSine(440, 8000, 1.3)...)
+	for i := len(ref); i < len(rec); i++ {
+		rec[i] /= 1000 // low-level noise floor
+	}
+
+	score, err := ComparePCM(samplesToBytes(ref), samplesToBytes(rec), 8000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if score < 0.99 {
+		t.Errorf("longer recording: got %f, want >= 0.99", score)
 	}
 }
 

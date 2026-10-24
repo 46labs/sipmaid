@@ -912,8 +912,11 @@ delivering after the sender is done.
 With per-side `@media.play` files, `@media.verify both` compares each
 side's recording with the tone the other side played (best cross-correlation
 over a half-second lag window, so packet loss and start offsets do not
-score a tone by its phase). Playing a different tone per side, as above,
-is what proves the DUT bridged the legs rather than looping each one back.
+score a tone by its phase). A recording covers only the RTP that arrived
+during the step, and RTP after the tone (a DUT's comfort noise) does not
+lower the score; one shorter than 80% of the tone does. Playing a different
+tone per side, as above, is what proves the DUT bridged the legs rather
+than looping each one back.
 
 `@media.playCount N` plays the file N times, a second apart, within the
 step's duration plus half a second; a play the window closes on is cut, and
