@@ -101,6 +101,11 @@ var checks = map[string]check{
 		return s.LocalSDPRTCPMux && s.RemoteSDPRTCPMux && s.RTCPOnRTPPort > 0,
 			fmt.Sprintf("local_sdp=%v remote_sdp=%v rtcp_on_rtp_port=%d", s.LocalSDPRTCPMux, s.RemoteSDPRTCPMux, s.RTCPOnRTPPort)
 	}),
+	// No RTP reached the socket in the step and its tail, as through a hold
+	// the peer must not fill with comfort noise or silence.
+	"rtp_absent": present(false, func(s Stats) (bool, string) {
+		return s.SRTP.RTP == 0, fmt.Sprintf("rtp_recv=%d", s.SRTP.RTP)
+	}),
 	"rtp_continuous": {eval: func(_ types.AssertRule, s Stats) assert.Result {
 		return EvaluateContinuity(DefaultContinuityBound, s.Continuity)
 	}},

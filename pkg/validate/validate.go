@@ -685,14 +685,15 @@ func checkMediaAssertions(td *types.TestDefinition, ps participants, i int) []Er
 	return errs
 }
 
-// checkTracked checks rtp_continuous and ssrc_constant on a media assertion:
+// checkTracked checks the transport-tracked assertions (rtp_continuous,
+// ssrc_constant, rtp_max_gap, rtp_absent) on a media assertion:
 // a positive duration, legs that are controlled, not media=webrtc and, for
 // ssrc_constant, on one dialog, and no benchmark. Participants runs it again
 // once setup resolved the participants, as a leg's media can resolve to webrtc.
 func checkTracked(td *types.TestDefinition, ps participants, i int, mar types.MediaAssertRule) []Error {
 	step := td.Steps[i]
 	var errs []Error
-	for _, tracked := range []string{"rtp_continuous", "ssrc_constant", "rtp_max_gap"} {
+	for _, tracked := range []string{"rtp_continuous", "ssrc_constant", "rtp_max_gap", "rtp_absent"} {
 		bound, ok := mar.Properties[tracked]
 		if !ok && !slices.Contains(mar.Checks, tracked) {
 			continue
