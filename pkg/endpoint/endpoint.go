@@ -36,6 +36,9 @@ type Endpoint interface {
 	PlayAudio(ctx context.Context, file string) error
 	RecordAudio(ctx context.Context, file string) error
 	RtpReader() *media.RTPPacketReader
+	// ReceiveRTP opens a receive window: RtpReader reads the RTP that
+	// arrives after it. Outside a window received RTP is discarded.
+	ReceiveRTP() (release func())
 	RtpWriter() *media.RTPPacketWriter
 	StopRecording() (string, error)
 	Stop() error
@@ -262,6 +265,7 @@ func (m *Mock) Stop() error {
 func (m *Mock) RtpReader() *media.RTPPacketReader {
 	return nil
 }
+func (m *Mock) ReceiveRTP() func() { return func() {} }
 func (m *Mock) RtpWriter() *media.RTPPacketWriter {
 	return nil
 }

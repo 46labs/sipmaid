@@ -44,6 +44,9 @@ type mediaOwner struct {
 	// wish is the direction this side last asked for with @sdp.direction,
 	// empty for none: a re-INVITE or answer without one keeps it.
 	wish string
+
+	// inbox is where the receive pump queues RTP for a window (rtp_inbox.go).
+	inbox rtpInbox
 }
 
 // mediaView is what the owner last published. Immutable once published.
@@ -152,6 +155,8 @@ type rtpPath struct {
 	// that does not send: the running session's own mode was not
 	// renegotiated (key_continuity.go).
 	muted atomic.Bool
+	// inbox feeds ReadRTP; the pump fills it.
+	inbox *rtpInbox
 }
 
 var _ RTPReaderWriter = (*rtpPath)(nil)
@@ -162,17 +167,10 @@ func (p *rtpPath) current() (ObservingRTPSession, *media.RTPSession) {
 	return ObservingRTPSession{inner: p.rtp, observer: p.obs}, p.rtp
 }
 
-// ReadRTP reads outside the lock, so a swap never waits on a blocked read.
-// A read that failed across a swap is retried on the new session.
+// ReadRTP returns the RTP the pump queued for an open window
+// (rtpInbox.window), or a timeout after inboxPoll.
 func (p *rtpPath) ReadRTP(buf []byte, pkt *rtp.Packet) (int, error) {
-	cur, sess := p.current()
-	n, err := cur.ReadRTP(buf, pkt)
-	if err != nil {
-		if now, nowSess := p.current(); nowSess != sess {
-			return now.ReadRTP(buf, pkt)
-		}
-	}
-	return n, err
+	return p.inbox.read(buf, pkt)
 }
 
 func (p *rtpPath) WriteRTP(pkt *rtp.Packet) error {

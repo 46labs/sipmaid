@@ -4,6 +4,7 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -163,14 +164,19 @@ func TestDiagoCapture_RTP_RecordedToPcap(t *testing.T) {
 	}))
 	uac, uas := p.UAC, p.UAS
 
-	// UAS-side reader loop: pump UAC->UAS RTP packets through the
-	// observer chain so the UAS pcap records them as inbound RTP.
+	// UAS-side reader loop, in a receive window: counts the UAC->UAS RTP
+	// the receive pump passed through the observer chain (UAS pcap, inbound).
 	var read atomic.Int64
+	release := uas.ReceiveRTP()
+	defer release()
 	go func() {
-		for {
+		for ctx.Err() == nil {
 			buf := make([]byte, media.RTPBufSize)
 			pkt := &rtp.Packet{}
 			if _, err := uas.RtpReader().Reader().ReadRTP(buf, pkt); err != nil {
+				if errors.Is(err, os.ErrDeadlineExceeded) {
+					continue
+				}
 				return
 			}
 			read.Add(1)
@@ -193,8 +199,8 @@ func TestDiagoCapture_RTP_RecordedToPcap(t *testing.T) {
 		require.NoError(t, uac.RtpWriter().Writer().WriteRTP(pkt))
 	}
 
-	// The capture tap runs inside ReadRTP, so a packet counted as read is in
-	// the UAS pcap.
+	// The pump taps the capture before queuing, so a packet counted as read
+	// is in the UAS pcap.
 	require.Eventually(t, func() bool { return read.Load() >= nPackets }, 5*time.Second, 5*time.Millisecond)
 
 	require.NoError(t, uacW.Close())

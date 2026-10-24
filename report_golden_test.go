@@ -28,6 +28,14 @@ func TestReportGolden(t *testing.T) {
 			Actual: value,
 		}}
 	}
+	// A check as the runner records it: per participant, in the Selector.
+	mediaCheck := func(participant, subject, actual string, passed bool) report.AssertionResult {
+		return report.AssertionResult{StepIndex: 1, Result: assertpkg.Result{
+			Rule:   types.AssertRule{Domain: types.AssertMedia, Selector: participant, Subject: subject, Operator: types.AssertPresent},
+			Passed: passed,
+			Actual: actual,
+		}}
+	}
 
 	for _, tc := range []struct {
 		name  string
@@ -59,8 +67,9 @@ func TestReportGolden(t *testing.T) {
 					mediaAssert("srtp", "sdes", true),
 					mediaAssert("crypto", "AES_CM_128_HMAC_SHA1_80", true),
 					mediaAssert("codec", "PCMU", true),
-					mediaAssert("bidirectional", "true", true),
-					mediaAssert("ssrc_stable", "true", false),
+					mediaCheck("UAC", "bidirectional", "recv_pkts=75", true),
+					mediaCheck("UAS", "bidirectional", "recv_pkts=74", true),
+					mediaCheck("UAS", "ssrc_stable", "ssrc_count=2", false),
 				},
 			},
 			media: []types.Step{mediaStep},

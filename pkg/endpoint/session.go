@@ -277,6 +277,8 @@ func (s *Session) LastSentTransport() TransportContext     { return s.d.transpor
 
 func (s *Session) RtpReader() *media.RTPPacketReader { return s.c.media.load().reader }
 
+func (s *Session) ReceiveRTP() func() { return s.c.media.inbox.window() }
+
 func (s *Session) RtpWriter() *media.RTPPacketWriter { return s.c.media.load().writer }
 
 func (s *Session) PlayAudio(ctx context.Context, file string) error {

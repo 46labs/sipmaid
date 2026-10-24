@@ -37,7 +37,7 @@ func (d *Diago) initRTP(c *call) {
 		c.mu.Lock()
 		obs := d.buildRTPObserverLocked()
 		c.mu.Unlock()
-		v.path = &rtpPath{rtp: v.rtp, obs: obs, stalePT: -1}
+		v.path = &rtpPath{rtp: v.rtp, obs: obs, stalePT: -1, inbox: &c.media.inbox}
 		v.reader = media.NewRTPPacketReader(v.path, codec)
 		v.writer = media.NewRTPPacketWriter(v.path, codec)
 
@@ -56,6 +56,7 @@ func (d *Diago) initRTP(c *call) {
 
 		_ = v.rtp.MonitorBackground()
 		c.media.publish(v)
+		go v.path.pump()
 
 		// Start the comfort-noise generator if enabled. It
 		// loads the RTP session per emit and takes the call's sendMu, the
@@ -146,10 +147,14 @@ func (d *Diago) recordAudio(ctx context.Context, c *call, file string) error {
 	case v.path == nil:
 		return fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
 	}
-	cancel, err := startRecordRTP(ctx, file, v.path, v.sess)
+	release := v.path.inbox.window()
+	cancel, err := startRecordRTP(ctx, file, v.path)
 	if err != nil {
+		release()
 		return err
 	}
+	stop := cancel
+	cancel = func() { stop(); release() }
 	c.recordCancel = cancel
 	c.recordFile = file
 	return nil

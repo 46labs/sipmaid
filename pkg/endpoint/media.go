@@ -78,12 +78,9 @@ func playWAVFollowing(ctx context.Context, wavPath string, current func() (*medi
 // startRecordRTP reads incoming RTP packets, decodes G.711 (PCMU or PCMA)
 // to PCM16 on the RTP clock (recordCursor), and writes to a WAV file. It runs in a background goroutine until the
 // returned cancel function is called, at which point the WAV header is
-// finalized and the file is closed.
-//
-// It uses MediaSession.StopRTP with short deadlines before each read so the
-// goroutine can respond to cancellation without blocking indefinitely on
-// the UDP socket.
-func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter, mediaSess *media.MediaSession) (cancel func(), err error) {
+// finalized and the file is closed. reader's reads time out periodically
+// (rtpInbox.read), so the goroutine sees cancellation.
+func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter) (cancel func(), err error) {
 	f, err := os.Create(wavPath)
 	if err != nil {
 		return nil, fmt.Errorf("create wav file: %w", err)
@@ -115,9 +112,6 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter,
 				return
 			}
 
-			// Set a short read deadline so we can check for cancellation
-			// periodically instead of blocking forever on the socket.
-			_ = mediaSess.StopRTP(1, 100*time.Millisecond)
 			// diago reuses a payload slice that is large enough without
 			// re-slicing it (rtp_parse.go rtpUnmarshalPayload), so a short
 			// packet after a long one keeps the long length. Hand it an
@@ -181,12 +175,8 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter,
 	})
 
 	cancelFn := func() {
-		// Immediately unblock any pending read.
-		_ = mediaSess.StopRTP(1, 0)
 		recCancel()
 		wg.Wait()
-		// Clear the deadline so the session can be reused.
-		_ = mediaSess.StartRTP(1)
 		_ = wavWriter.Close()
 		_ = f.Close()
 	}

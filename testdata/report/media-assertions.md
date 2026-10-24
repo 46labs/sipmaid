@@ -17,8 +17,9 @@
 | 1 |  | media | srtp equals sdes | sdes | pass |
 | 1 |  | media | crypto equals AES_CM_128_HMAC_SHA1_80 | AES_CM_128_HMAC_SHA1_80 | pass |
 | 1 |  | media | codec equals PCMU | PCMU | pass |
-| 1 |  | media | bidirectional equals true | true | pass |
-| 1 |  | media | ssrc_stable equals true | true | FAIL:  |
+| 1 |  | media | UAC bidirectional present  | recv_pkts=75 | pass |
+| 1 |  | media | UAS bidirectional present  | recv_pkts=74 | pass |
+| 1 |  | media | UAS ssrc_stable present  | ssrc_count=2 | FAIL:  |
 
 ## Media
 
