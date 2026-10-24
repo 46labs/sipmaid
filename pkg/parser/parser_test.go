@@ -1720,3 +1720,18 @@ func TestParseActionTrailingAssertions(t *testing.T) {
 	assert.Equal(t, []types.ActionCall{{Name: "flip"}}, td.Steps[1].Actions)
 	assert.Empty(t, td.Warnings)
 }
+
+// TestParseParticipantSendCN: send_cn=true sets CN sending on one
+// participant only.
+func TestParseParticipantSendCN(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 cn=true
+  %% @participant.UAS bind=127.0.0.1:15062 cn=true send_cn=true
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+`)
+	require.NoError(t, err)
+	assert.False(t, td.Participants[0].SendCN)
+	assert.True(t, td.Participants[1].SendCN)
+}

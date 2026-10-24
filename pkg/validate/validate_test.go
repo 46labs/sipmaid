@@ -1570,3 +1570,12 @@ func TestCheckICE(t *testing.T) {
 		})
 	}
 }
+
+// TestSendCNBenchmark: per-participant send_cn stays out of a benchmark.
+func TestSendCNBenchmark(t *testing.T) {
+	p := types.Participant{Name: "UAS", Bind: "127.0.0.1:15062", CN: true, SendCN: true}
+	td := &types.TestDefinition{Participants: []types.Participant{p}}
+	assert.NotContains(t, ruleNames(Participants(td)), "send_cn_benchmark")
+	td.Benchmark = &types.BenchmarkConfig{}
+	assert.Contains(t, ruleNames(Participants(td)), "send_cn_benchmark")
+}

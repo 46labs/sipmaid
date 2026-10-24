@@ -857,7 +857,9 @@ never one of diago's codecs, so it is not picked as the audio codec.
 
 `%% @media.send_cn true` makes controlled participants send CN every 100ms
 while not playing audio, once CN is negotiated on the call, on the
-negotiated payload type. `validate` requires `cn=true` on each of them.
+negotiated payload type; `send_cn=true` on a participant does it for that
+one only, a silent side beside a talking one. `validate` requires `cn=true`
+on each participant that sends CN.
 `cn_generated` passes when the participant sent CN in the step,
 `cn_present` when it received some (`tests/media-cn.md`,
 `e2e/tests/dut-comfort-noise.md`).
@@ -931,7 +933,7 @@ recording with the plays that fit, back to back.
 | `@participant.<name>` | `bind=10.0.0.2:5060 transport=tls` | Endpoint config (see below) |
 | `@media.codec` | `PCMU` | Default codec |
 | `@srtp.rekey` | `true` | New SDES key on every re-INVITE (default: keep the call's key) |
-| `@media.send_cn` | `true` | Send comfort noise in silence once negotiated (needs `cn=true`) |
+| `@media.send_cn` | `true` | Send comfort noise in silence once negotiated (needs `cn=true`); `send_cn=true` on a participant for one only |
 | `@session.refresh` | `answer` | Answer session timer refreshes without a step |
 | `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
 | `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook |

@@ -175,8 +175,8 @@ type Participant struct {
 	AdvertiseMethods []string
 
 	// SendCN, when true, instructs this endpoint to emit RFC 3389
-	// Comfort Noise packets during silence windows. Inherited from
-	// TestDefinition.MediaDefaults.SendCN unless set per-participant.
+	// Comfort Noise packets during silence windows: `send_cn=true` on the
+	// participant, or every controlled one with `@media.send_cn true`.
 	SendCN bool
 
 	// SRTPRekey is TestDefinition.MediaDefaults.SRTPRekey, copied onto

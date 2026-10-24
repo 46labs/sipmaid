@@ -271,6 +271,10 @@ func checkTransports(td *types.TestDefinition) []Error {
 		case p.RTCPMux || strings.EqualFold(p.Media, "webrtc"):
 			errs = append(errs, Error{Rule: "participant_rtcp", Message: fmt.Sprintf("participant %q: rtcp=off sends no RTCP; it cannot be multiplexed (rtcp_mux, media=webrtc)", p.Name)})
 		}
+		// The CN generator runs on the endpoint's current call, not per call.
+		if p.SendCN && td.Benchmark != nil {
+			errs = append(errs, Error{Rule: "send_cn_benchmark", Message: fmt.Sprintf("participant %q: send_cn=true is not supported in benchmark runs", p.Name)})
+		}
 		if sendCN := p.SendCN || td.MediaDefaults != nil && td.MediaDefaults.SendCN; sendCN && p.IsControlled() && !p.CN {
 			errs = append(errs, Error{
 				Rule:    "send_cn_requires_cn",
