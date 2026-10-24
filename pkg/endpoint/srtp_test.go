@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -101,7 +102,7 @@ func TestRTPTransportVerifiesSRTP(t *testing.T) {
 		return rtpPkt, rtcpPkt
 	}
 
-	send(testRTP, p) // before a key: not counted
+	send(testRTP, p) // before a key: not counted as SRTP, counted as RTP
 	readFrom(t, m.pair.RTP())
 	m.follow(sdesAudio(base64.StdEncoding.EncodeToString(testKey)))
 
@@ -114,10 +115,9 @@ func TestRTPTransportVerifiesSRTP(t *testing.T) {
 	send(badRTP, p)
 	send(testRTCP, p+1)
 	send(badRTCP, p+1)
-	want := struct{ RTPOK, RTPBad, RTCPOK, RTCPBad int64 }{1, 2, 1, 2}
+	want := mediapkg.SRTPCounts{RTPOK: 1, RTPBad: 2, RTCPOK: 1, RTCPBad: 2, RTP: 4}
 	require.Eventually(t, func() bool {
-		c := m.srtpCounts()
-		return c.RTPOK == want.RTPOK && c.RTPBad == want.RTPBad && c.RTCPOK == want.RTCPOK && c.RTCPBad == want.RTCPBad
+		return m.srtpCounts() == want
 	}, 2*time.Second, 5*time.Millisecond, "counts %+v", m.srtpCounts())
 }
 

@@ -457,3 +457,23 @@ func TestEvaluateSRTPChecks(t *testing.T) {
 	}
 	assert.Equal(t, media.SRTPCounts{RTPOK: 2, RTCPBad: 1}, media.SRTPCounts{RTPOK: 5, RTCPBad: 1}.Sub(media.SRTPCounts{RTPOK: 3}))
 }
+
+// TestEvaluateRTPAbsent: any RTP datagram fails rtp_absent, one that failed
+// SRTP authentication included; RTCP alone does not.
+func TestEvaluateRTPAbsent(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		c    media.SRTPCounts
+		pass bool
+	}{
+		{"nothing", media.SRTPCounts{}, true},
+		{"RTCP only", media.SRTPCounts{RTCPOK: 3}, true},
+		{"plain RTP", media.SRTPCounts{RTP: 1}, false},
+		{"unauthenticated SRTP", media.SRTPCounts{RTP: 1, RTPBad: 1}, false},
+	} {
+		res := media.EvaluateCheck("rtp_absent", media.Stats{SRTP: tt.c})
+		assert.Equal(t, tt.pass, res.Passed, tt.name)
+		assert.Equal(t, types.AssertPresent, res.Rule.Operator, tt.name)
+	}
+	assert.Equal(t, media.SRTPCounts{RTP: 4}, media.SRTPCounts{RTP: 9}.Sub(media.SRTPCounts{RTP: 5}))
+}

@@ -131,6 +131,9 @@ type Stats struct {
 // authenticated under the committed remote SDES key.
 type SRTPCounts struct {
 	RTPOK, RTPBad, RTCPOK, RTCPBad int64
+	// RTP is every RTP datagram that reached the RTP port, authenticated or
+	// not, with or without SDES (rtp_absent).
+	RTP int64
 }
 
 func (c SRTPCounts) String() string {
@@ -139,5 +142,5 @@ func (c SRTPCounts) String() string {
 
 // Sub is c's counts since base.
 func (c SRTPCounts) Sub(base SRTPCounts) SRTPCounts {
-	return SRTPCounts{c.RTPOK - base.RTPOK, c.RTPBad - base.RTPBad, c.RTCPOK - base.RTCPOK, c.RTCPBad - base.RTCPBad}
+	return SRTPCounts{c.RTPOK - base.RTPOK, c.RTPBad - base.RTPBad, c.RTCPOK - base.RTCPOK, c.RTCPBad - base.RTCPBad, c.RTP - base.RTP}
 }

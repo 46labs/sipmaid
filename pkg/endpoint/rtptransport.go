@@ -115,14 +115,18 @@ func (m *rtpTransport) read(conn *net.UDPConn, rtpPort bool) {
 	}
 }
 
-// check counts a datagram as authenticated under the committed remote key
-// or not, decrypting a copy: diago decrypts the original. It reports a
+// check counts every RTP datagram, and a datagram as authenticated under the
+// committed remote key or not, decrypting a copy: diago decrypts the
+// original. It reports a
 // datagram to trust: authenticated, or any without SDES. While the committed
 // key is not diago's, it returns the datagram re-encrypted under diago's, or
 // nil for one that fails: diago cannot tell it from the peer's.
 func (m *rtpTransport) check(data []byte, isRTCP bool) ([]byte, bool) {
 	m.verifyMu.Lock()
 	defer m.verifyMu.Unlock()
+	if !isRTCP {
+		m.srtp.RTP++
+	}
 	if m.verify == nil {
 		return data, m.srtpProfile == 0
 	}

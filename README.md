@@ -842,7 +842,7 @@ DUT->>UAC: 200 OK
 (which runs ICE itself), with `srtp`, in a benchmark, and with `@sdp.mode
 none` (or `delayed` on an ACK) from that participant, which leaves the peer
 without its answer. The RTP-tracking checks
-(`rtp_continuous`, `ssrc_constant`, `rtp_max_gap`) do not run on its leg.
+(`rtp_continuous`, `ssrc_constant`, `rtp_max_gap`, `rtp_absent`) do not run on its leg.
 `@assert.sdp.ice-lite present|absent` reads `a=ice-lite` at session or media
 level, beside the `ice-ufrag`, `ice-pwd` and `candidate` subjects.
 
@@ -1010,6 +1010,7 @@ rather than the scenario file.
 | `no_clipping` | No energy spike at call start | single-leg |
 | `rtp_continuous` | Each received SSRC keeps its sequence and timestamps continuous with arrival (`rtp_continuous=<duration>` sets the bound, 200ms by default) | single-leg |
 | `rtp_max_gap=<duration>` | No wall-clock interval between consecutive received RTP packets in the step, or from the last one to the media's end, over the bound | single-leg |
+| `rtp_absent` | No RTP packet received in the step, as through a hold the peer must not fill with comfort noise or silence | single-leg |
 | `rtcp_present` | RTCP packets received (any type) | single-leg |
 | `rtcp_generated` | RTCP packets sent (any type) | single-leg |
 | `rtcp_absent` | No RTCP packets received | single-leg |
@@ -1081,6 +1082,11 @@ bound; no packet at all fails. It catches what `rtp_continuous` cannot: a
 sender that pauses and resumes with continuous sequence numbers and a
 timestamp advanced by the pause keeps the relative transit near zero. A hold
 sends no RTP by design, so assert it on a step that expects media. Rejected
+where `rtp_continuous` is.
+
+`rtp_absent` passes when no RTP datagram reached the participant's RTP port
+from the step's start through the collectors' tail. Every datagram counts:
+comfort noise, generated noise, and SRTP that fails authentication. Rejected
 where `rtp_continuous` is.
 
 `ssrc_constant` reads the same transport, over the whole call rather than a
