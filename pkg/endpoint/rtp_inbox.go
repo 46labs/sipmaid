@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/emiago/diago/media"
@@ -32,9 +31,12 @@ type inboxPacket struct {
 // queued in the socket or rtpmux for the next step to read as its own. The
 // pump reads every packet and queues it only while a window is open.
 type rtpInbox struct {
-	open atomic.Int32
 	once sync.Once
 	q    chan inboxPacket
+	// mu orders window changes with enqueues, so a packet delivered under
+	// a closing window never lands in the next one.
+	mu   sync.Mutex
+	open int
 }
 
 func (b *rtpInbox) queue() chan inboxPacket {
@@ -45,15 +47,21 @@ func (b *rtpInbox) queue() chan inboxPacket {
 // window opens a receive window: reads see RTP that arrived after it.
 // release closes it; RTP then arriving is discarded.
 func (b *rtpInbox) window() (release func()) {
-	if b.open.Add(1) == 1 {
+	b.mu.Lock()
+	b.open++
+	if b.open == 1 {
 		b.drain()
 	}
+	b.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			if b.open.Add(-1) == 0 {
+			b.mu.Lock()
+			b.open--
+			if b.open == 0 {
 				b.drain()
 			}
+			b.mu.Unlock()
 		})
 	}
 }
@@ -72,8 +80,9 @@ func (b *rtpInbox) drain() {
 // deliver queues a packet for an open window, dropping the oldest when
 // full, or discards it when none is open.
 func (b *rtpInbox) deliver(p inboxPacket) {
-	if b.open.Load() == 0 {
-		b.drain()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.open == 0 {
 		return
 	}
 	q := b.queue()
