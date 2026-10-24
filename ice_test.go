@@ -1,12 +1,9 @@
 package sipmaid
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // TestRun_ICEPlainRTP: two ice=true endpoints on plain RTP. The offer and
@@ -16,10 +13,7 @@ import (
 // credentials (another ufrag would fail the leg as a restart), and audio
 // keeps flowing on the same pair, with RTCP on the RTP port.
 func TestRun_ICEPlainRTP(t *testing.T) {
-	dir := t.TempDir()
-	ref, err := filepath.Abs("audio/reference.wav")
-	require.NoError(t, err)
-	p := filepath.Join(dir, "ice.md")
+	ref := audioFile(t, "reference.wav")
 	media := func(note, check string) string {
 		return "  %% @media sendrecv 2s\n" +
 			"  %% @media.play UAC=" + ref + "\n" +
@@ -64,20 +58,15 @@ func TestRun_ICEPlainRTP(t *testing.T) {
 		"  UAC->>UAS: ACK\n" +
 		media("after the hold", "rtcp_mux") +
 		"  UAC->>UAS: BYE\n  UAS->>UAC: 200 OK\n```\n"
-	require.NoError(t, os.WriteFile(p, []byte(scenario), 0o644))
-	rep, _ := readReport(t, dir, []string{p})
-	require.Len(t, rep.Scenarios, 1)
-	assert.True(t, rep.Scenarios[0].Passed, rep.Scenarios[0].Reason)
+	got := runScenario(t, scenario)
+	assert.True(t, got.Passed, got.Reason)
 }
 
 // TestRun_ICEDelayedOffer: the UAC sends a bodyless INVITE, so the UAS
 // offers ICE in its 2xx and starts its agent from the ACK's answer, while
 // the UAC answers as the controlled agent. ICE connects and audio flows.
 func TestRun_ICEDelayedOffer(t *testing.T) {
-	dir := t.TempDir()
-	ref, err := filepath.Abs("audio/reference.wav")
-	require.NoError(t, err)
-	p := filepath.Join(dir, "ice-delayed.md")
+	ref := audioFile(t, "reference.wav")
 	scenario := "```mermaid\nsequenceDiagram\n" +
 		"  %% @name ice-delayed\n" +
 		"  %% @timeout 30s\n" +
@@ -98,20 +87,15 @@ func TestRun_ICEDelayedOffer(t *testing.T) {
 		"  %% @assert.media both bidirectional\n" +
 		"  Note over UAC,UAS: RTP over the selected pair\n" +
 		"  UAC->>UAS: BYE\n  UAS->>UAC: 200 OK\n```\n"
-	require.NoError(t, os.WriteFile(p, []byte(scenario), 0o644))
-	rep, _ := readReport(t, dir, []string{p})
-	require.Len(t, rep.Scenarios, 1)
-	assert.True(t, rep.Scenarios[0].Passed, rep.Scenarios[0].Reason)
+	got := runScenario(t, scenario)
+	assert.True(t, got.Passed, got.Reason)
 }
 
 // TestRun_ICEHoldRightAfterACK: a hold sent right after the ACK, while ICE
 // may still be connecting, waits for the leg to arm and takes the media
 // exchange: its answer is recvonly, and audio flows after the resume.
 func TestRun_ICEHoldRightAfterACK(t *testing.T) {
-	dir := t.TempDir()
-	ref, err := filepath.Abs("audio/reference.wav")
-	require.NoError(t, err)
-	p := filepath.Join(dir, "ice-hold.md")
+	ref := audioFile(t, "reference.wav")
 	scenario := "```mermaid\nsequenceDiagram\n" +
 		"  %% @name ice-hold\n" +
 		"  %% @timeout 30s\n" +
@@ -132,8 +116,6 @@ func TestRun_ICEHoldRightAfterACK(t *testing.T) {
 		"  %% @assert.media both bidirectional\n" +
 		"  Note over UAC,UAS: after the resume\n" +
 		"  UAC->>UAS: BYE\n  UAS->>UAC: 200 OK\n```\n"
-	require.NoError(t, os.WriteFile(p, []byte(scenario), 0o644))
-	rep, _ := readReport(t, dir, []string{p})
-	require.Len(t, rep.Scenarios, 1)
-	assert.True(t, rep.Scenarios[0].Passed, rep.Scenarios[0].Reason)
+	got := runScenario(t, scenario)
+	assert.True(t, got.Passed, got.Reason)
 }

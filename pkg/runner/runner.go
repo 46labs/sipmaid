@@ -205,8 +205,18 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			}
 		}
 
-		// Actions run first, so the step resolves the variables they set.
-		actErr := r.runActions(ctx, step)
+		// Actions run first, so the step resolves the variables they set. A
+		// step whose action failed never runs: nothing to collect or assert.
+		if err := r.runActions(ctx, step); err != nil {
+			sr := stepFail(step, time.Now(), err)
+			sr.Dialog = r.dm.ActiveName()
+			result.Steps = append(result.Steps, sr)
+			if step.Type == types.StepTypeMedia {
+				result.RecordMedia(step, sr)
+			}
+			failed, result.Passed = true, false
+			continue
+		}
 
 		// Resolve variables in step headers
 		resolvedStep := r.resolveStep(step)
@@ -219,7 +229,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 
 		// Set up media collectors BEFORE executing media steps with check assertions.
 		collectStart := time.Now()
-		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 && actErr == nil {
+		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
 			r.lastMediaCollectors = make(map[string]*mediapkg.Collector)
 			r.srtpWindow = make(map[string]mediapkg.SRTPCounts)
 			participants := r.mediaParticipants(step)
@@ -236,24 +246,17 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			}
 		}
 
-		if step.Type == types.StepTypeMedia && step.Media != nil && actErr == nil {
+		if step.Type == types.StepTypeMedia && step.Media != nil {
 			r.markGaps(step)
 		}
-		var sr report.StepResult
-		if actErr != nil {
-			sr = stepFail(resolvedStep, time.Now(), actErr)
-		} else {
-			sr = r.executeStep(ctx, resolvedStep)
-		}
+		sr := r.executeStep(ctx, resolvedStep)
 		if step.Type == types.StepTypeMedia && step.Media != nil {
 			r.takeContinuity(step)
 		}
 
 		// Stop collectors AFTER media step execution.
 		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
-			if actErr == nil {
-				r.awaitRoundTrips(ctx, step, collectStart)
-			}
+			r.awaitRoundTrips(ctx, step, collectStart)
 			for name, c := range r.lastMediaCollectors {
 				c.Stop()
 				r.srtpWindow[name] = r.srtpCounts(name).Sub(r.srtpWindow[name])
@@ -291,13 +294,12 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		// Evaluate assertions on this step. Skipped steps did not execute for
 		// this role (foreign leg in a shared-endpoint benchmark), so there is no
 		// message context to assert against — skip their assertions too.
-		// A step whose action failed never ran: nothing to assert against.
-		if len(resolvedStep.Assertions) > 0 && !sr.Skipped && actErr == nil {
+		if len(resolvedStep.Assertions) > 0 && !sr.Skipped {
 			copiesChecks = append(copiesChecks, r.evaluateStepAssertions(step, resolvedStep, record)...)
 		}
 
 		// Evaluate media assertions on this step.
-		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 && actErr == nil {
+		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
 			r.evaluateMediaAssertions(step, record)
 		}
 		if step.Type == types.StepTypeMedia {

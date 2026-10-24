@@ -203,7 +203,8 @@ func DecorateICE(body []byte, l Local) ([]byte, error) {
 	if l.Ufrag == "" || l.Pwd == "" || len(l.Candidates) == 0 {
 		return nil, errors.New("ice: local ICE credentials or candidates missing")
 	}
-	if _, sections := sdp.Split(body); !hasAudio(sections) {
+	_, sections := sdp.Split(body)
+	if _, ok := sdp.Audio(sections); !ok {
 		return nil, errors.New("ice: no audio media section")
 	}
 	attrs := []string{"a=ice-ufrag:" + l.Ufrag, "a=ice-pwd:" + l.Pwd}
@@ -211,11 +212,6 @@ func DecorateICE(body []byte, l Local) ([]byte, error) {
 		attrs = append(attrs, "a=candidate:"+strings.TrimPrefix(c, "candidate:"))
 	}
 	return sdp.EditAudio(body, func(s *sdp.Section) { s.Attrs = append(s.Attrs, attrs...) }), nil
-}
-
-func hasAudio(sections []sdp.Section) bool {
-	_, ok := sdp.Audio(sections)
-	return ok
 }
 
 // ParseRemoteICE reads the ICE attributes of a plain RTP peer's description:

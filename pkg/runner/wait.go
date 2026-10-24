@@ -30,10 +30,8 @@ const (
 	mediaTail = 200 * time.Millisecond
 	// echoPoll is how often the echo check samples the RTP counters.
 	echoPoll = 100 * time.Millisecond
-	// roundTripCeiling bounds, from the media step's start, how long the
-	// collectors of an rtcp_round_trip step keep running for a report that
-	// echoes an SR: diago sends one every 5 s and the peer reports at its
-	// own interval, so three diago intervals.
+	// roundTripCeiling bounds, from the step's start, the wait for a report
+	// echoing an SR: three of diago's 5 s intervals.
 	roundTripCeiling = 15 * time.Second
 )
 
@@ -45,18 +43,9 @@ func (r *Runner) awaitRoundTrips(ctx context.Context, step types.Step, start tim
 		return
 	}
 	var waiting []*mediapkg.Collector
-	for _, ma := range step.Media.Assertions {
-		if !slices.Contains(ma.Checks, "rtcp_round_trip") {
-			continue
-		}
-		names := []string{ma.Participant}
-		if ma.Participant == "both" {
-			names = r.bothTargets(step)
-		}
-		for _, n := range names {
-			if c := r.lastMediaCollectors[n]; c != nil {
-				waiting = append(waiting, c)
-			}
+	for _, n := range r.trackedTargets(step, "rtcp_round_trip") {
+		if c := r.lastMediaCollectors[n]; c != nil {
+			waiting = append(waiting, c)
 		}
 	}
 	deadline := time.NewTimer(time.Until(start.Add(roundTripCeiling)))

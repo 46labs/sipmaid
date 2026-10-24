@@ -309,9 +309,9 @@ func (d *Diago) checkICERestart(c *call, role SDPRole, body []byte) {
 		return
 	}
 	leg.mu.Lock()
-	started, ufrag := leg.started, leg.remoteUfrag
+	ufrag := leg.remoteUfrag // set once the leg started
 	leg.mu.Unlock()
-	if !started || ufrag == "" {
+	if ufrag == "" {
 		return
 	}
 	switch remote, err := webrtc.ParseRemoteICE(body); {
