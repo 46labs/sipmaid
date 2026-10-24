@@ -1,6 +1,6 @@
 # siptest gaps: what sipmaid cannot express yet
 
-Status: Draft v2, 2026-10-23. v1 reviewed by Codex (10 findings, all accepted).
+Status: Implemented, 2026-10-23, on `feat/siptest-gaps` (one commit per phase, then a 4-band pass). v1 reviewed by Codex (10 findings, all accepted); every phase Codex-reviewed to clean, ICE in six rounds.
 
 ## Goal
 
