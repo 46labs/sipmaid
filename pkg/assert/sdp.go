@@ -46,8 +46,10 @@ func EvaluateSDP(rule types.AssertRule, body []byte) Result {
 	case "ice-lite":
 		// Valueless (RFC 8839 §5.3): the exact line only.
 		switch has := sdp.Has(body, "a=ice-lite"); {
-		case rule.Operator == types.AssertPresent && has, rule.Operator == types.AssertAbsent && !has:
+		case rule.Operator == types.AssertPresent && has:
 			return pass(rule, "a=ice-lite")
+		case rule.Operator == types.AssertAbsent && !has:
+			return pass(rule, "")
 		case has:
 			return fail(rule, "a=ice-lite", "a=ice-lite present but expected absent")
 		default:

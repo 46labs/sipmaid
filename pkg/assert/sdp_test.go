@@ -81,7 +81,9 @@ func TestSDPICELite(t *testing.T) {
 		assert.True(t, EvaluateSDP(rule(types.AssertPresent), []byte(body)).Passed, body)
 		assert.False(t, EvaluateSDP(rule(types.AssertAbsent), []byte(body)).Passed, body)
 	}
-	assert.True(t, EvaluateSDP(rule(types.AssertAbsent), []byte(none)).Passed)
+	res := EvaluateSDP(rule(types.AssertAbsent), []byte(none))
+	assert.True(t, res.Passed)
+	assert.Empty(t, res.Actual)
 	for _, malformed := range []string{"a=ice-litefoo", "a=ice-lite:garbage"} {
 		body := []byte(strings.Replace(media, "a=ice-lite", malformed, 1))
 		assert.False(t, EvaluateSDP(rule(types.AssertPresent), body).Passed, malformed)
