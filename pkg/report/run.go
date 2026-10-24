@@ -8,6 +8,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 // StdoutPrefix marks a JSON run report written to stdout. The suite's human
@@ -118,11 +120,14 @@ type AssertionReport struct {
 	StepIndex int    `json:"step_index"`
 	Dialog    string `json:"dialog"`
 	Domain    string `json:"domain"`
-	Subject   string `json:"subject"`
-	Operator  string `json:"operator"`
-	Expected  string `json:"expected"`
-	Actual    string `json:"actual"`
-	Error     string `json:"error,omitempty"`
+	// Participant is the endpoint a media check judged; a "both" check
+	// reports one entry per participant.
+	Participant string `json:"participant,omitempty"`
+	Subject     string `json:"subject"`
+	Operator    string `json:"operator"`
+	Expected    string `json:"expected"`
+	Actual      string `json:"actual"`
+	Error       string `json:"error,omitempty"`
 }
 
 // BenchmarkSummary is the gating subset of a BenchmarkResult. The per-second
@@ -285,15 +290,20 @@ func SummarizeFunctional(file string, fr FunctionalResult) ScenarioReport {
 				actual += " (differs beyond this excerpt)"
 			}
 		}
+		var participant string
+		if a.Result.Rule.Domain == types.AssertMedia {
+			participant = a.Result.Rule.Selector
+		}
 		s.FailedAssertions = append(s.FailedAssertions, AssertionReport{
-			StepIndex: a.StepIndex,
-			Dialog:    a.Dialog,
-			Domain:    string(a.Result.Rule.Domain),
-			Subject:   a.Result.Rule.Subject,
-			Operator:  string(a.Result.Rule.Operator),
-			Expected:  expected,
-			Actual:    actual,
-			Error:     flattenLine(a.Result.Error),
+			StepIndex:   a.StepIndex,
+			Dialog:      a.Dialog,
+			Domain:      string(a.Result.Rule.Domain),
+			Participant: participant,
+			Subject:     a.Result.Rule.Subject,
+			Operator:    string(a.Result.Rule.Operator),
+			Expected:    expected,
+			Actual:      actual,
+			Error:       flattenLine(a.Result.Error),
 		})
 	}
 	for _, st := range fr.Steps {
@@ -326,6 +336,9 @@ func functionalReason(s ScenarioReport, runErr error) string {
 		subject := a.Subject
 		if a.Domain != "" {
 			subject = a.Domain + "." + a.Subject
+		}
+		if a.Participant != "" {
+			subject = a.Participant + " " + subject
 		}
 		actual := a.Actual
 		if actual == "" {

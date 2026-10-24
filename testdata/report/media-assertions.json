@@ -15,7 +15,7 @@
       "file": "tests/media-assertions.md",
       "passed": false,
       "duration_ms": 1500,
-      "reason": "assert media.ssrc_stable: expected , got ssrc_count=2",
+      "reason": "assert UAS media.ssrc_stable: expected , got ssrc_count=2",
       "failed_step": {
         "index": 1,
         "dialog": "",
@@ -27,6 +27,7 @@
           "step_index": 1,
           "dialog": "",
           "domain": "media",
+          "participant": "UAS",
           "subject": "ssrc_stable",
           "operator": "present",
           "expected": "",
