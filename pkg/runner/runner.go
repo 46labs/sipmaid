@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -22,6 +23,7 @@ import (
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/report"
 	"github.com/46labs/sipmaid/pkg/sdp"
+	"github.com/46labs/sipmaid/pkg/setup"
 	"github.com/46labs/sipmaid/pkg/sipmime"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
@@ -44,6 +46,7 @@ func stepFail(step types.Step, start time.Time, err error) report.StepResult {
 // Runner executes a test definition against a set of endpoints.
 type Runner struct {
 	td                  *types.TestDefinition
+	actions             *setup.Registry
 	endpoints           map[string]endpoint.Endpoint
 	dm                  *dialog.Manager
 	vars                *variables.Variables
@@ -52,6 +55,9 @@ type Runner struct {
 	// srtpWindow is each collector participant's SRTP counts over its last
 	// media step.
 	srtpWindow map[string]mediapkg.SRTPCounts
+	// gapWindow is each participant's rtp_max_gap window over its last media
+	// step, closed when the media ended, before the collectors' tail.
+	gapWindow map[string]*mediapkg.GapWindow
 	// contWindow is each participant's rtp_continuous window, taken at the
 	// end of a media step that asserts it.
 	contWindow map[string]*mediapkg.ContinuityWindow
@@ -110,6 +116,39 @@ func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, vars 
 	}
 }
 
+// WithActions gives the runner the registry its steps' @action names resolve
+// against. Without one, a step with an action fails.
+func (r *Runner) WithActions(reg *setup.Registry) *Runner {
+	r.actions = reg
+	return r
+}
+
+// runActions runs the step's @action hooks in order, with the scenario's
+// variables; the first error stops them.
+func (r *Runner) runActions(ctx context.Context, step types.Step) error {
+	for _, call := range step.Actions {
+		var a setup.Action
+		ok := r.actions != nil
+		if ok {
+			a, ok = r.actions.GetAction(call.Name)
+		}
+		if !ok {
+			return fmt.Errorf("@action %s: not registered", call.Name)
+		}
+		if r.vars == nil {
+			r.vars = variables.New()
+		}
+		params := json.RawMessage(call.Params)
+		if len(params) == 0 {
+			params = json.RawMessage("{}") // as setup and check hooks get
+		}
+		if err := a.Act(ctx, params, r.vars); err != nil {
+			return fmt.Errorf("@action %s: %w", call.Name, err)
+		}
+	}
+	return nil
+}
+
 // Run executes all steps in the test definition sequentially.
 // It applies the test-level timeout and skips remaining steps on failure.
 func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
@@ -166,6 +205,19 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			}
 		}
 
+		// Actions run first, so the step resolves the variables they set. A
+		// step whose action failed never runs: nothing to collect or assert.
+		if err := r.runActions(ctx, step); err != nil {
+			sr := stepFail(step, time.Now(), err)
+			sr.Dialog = r.dm.ActiveName()
+			result.Steps = append(result.Steps, sr)
+			if step.Type == types.StepTypeMedia {
+				result.RecordMedia(step, sr)
+			}
+			failed, result.Passed = true, false
+			continue
+		}
+
 		// Resolve variables in step headers
 		resolvedStep := r.resolveStep(step)
 
@@ -176,6 +228,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		r.applyCSeqPairing(&resolvedStep)
 
 		// Set up media collectors BEFORE executing media steps with check assertions.
+		collectStart := time.Now()
 		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
 			r.lastMediaCollectors = make(map[string]*mediapkg.Collector)
 			r.srtpWindow = make(map[string]mediapkg.SRTPCounts)
@@ -193,6 +246,9 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			}
 		}
 
+		if step.Type == types.StepTypeMedia && step.Media != nil {
+			r.markGaps(step)
+		}
 		sr := r.executeStep(ctx, resolvedStep)
 		if step.Type == types.StepTypeMedia && step.Media != nil {
 			r.takeContinuity(step)
@@ -200,6 +256,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 
 		// Stop collectors AFTER media step execution.
 		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
+			r.awaitRoundTrips(ctx, step, collectStart)
 			for name, c := range r.lastMediaCollectors {
 				c.Stop()
 				r.srtpWindow[name] = r.srtpCounts(name).Sub(r.srtpWindow[name])
@@ -298,6 +355,8 @@ func (r *Runner) evaluateStepAssertions(step, resolved types.Step, record func(a
 			ar = assertpkg.EvaluateIdentity(rule, r.getSTIRResult(step))
 		case rule.Domain == types.AssertRURI:
 			ar = r.evaluateRURI(step, rule)
+		case rule.Domain == types.AssertReason:
+			ar = r.evaluateReason(step, rule)
 		case rule.Domain == types.AssertCopies:
 			if pc, err := r.pendingCopies(step, rule); err != nil {
 				ar = assertpkg.Result{Rule: rule, Error: err.Error()}
@@ -420,9 +479,18 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 		quiet, cancelQuiet := context.WithTimeout(context.Background(), auditQuietCeiling)
 		r.awaitQuiet(quiet, auditQuiet)
 		cancelQuiet()
+		// Once quiet, inbound handling (an ACK's answer) has settled: an ICE
+		// or WebRTC leg that failed after it started (an ICE restart, a
+		// re-INVITE before it armed) fails the scenario, media step or not.
+		for name, ep := range r.endpoints {
+			if st := ep.WebRTCState(); st.Started && st.Err != nil {
+				result.Passed = false
+				result.Error = errors.Join(result.Error, fmt.Errorf("%s: %w", name, st.Err))
+			}
+		}
 		if auditErr := r.auditMessages(); auditErr != nil {
 			result.Passed = false
-			result.Error = auditErr
+			result.Error = errors.Join(result.Error, auditErr)
 		}
 	}
 	for _, pc := range copiesChecks {
@@ -461,6 +529,23 @@ func (r *Runner) evaluateRURI(step types.Step, rule types.AssertRule) assertpkg.
 		headers["Request-URI"] = uri
 	}
 	return assertpkg.EvaluateHeader(rule, headers)
+}
+
+// evaluateReason checks the reason phrase of the step's response, read from
+// the side getAssertionContext reads: the controlled receiver's last
+// received response, else the sender's last sent one.
+func (r *Runner) evaluateReason(step types.Step, rule types.AssertRule) assertpkg.Result {
+	if step.Type != types.StepTypeResponse {
+		return assertpkg.Result{Rule: rule, Error: "a request has no reason phrase"}
+	}
+	ep, sent := r.endpoints[step.To], false
+	if ep == nil {
+		ep, sent = r.endpoints[step.From], true
+	}
+	if ep == nil {
+		return assertpkg.Result{Rule: rule, Error: "endpoint cannot report a reason phrase"}
+	}
+	return assertpkg.EvaluateHeader(rule, map[string]string{types.ReasonPhrase: ep.LastReason(sent)})
 }
 
 // copiesCheck is an @assert.copies rule with the request it counts, taken
@@ -846,6 +931,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 		r.awaitDTMF(ctx, step, m.mc, time.Until(start.Add(stepTimeout(step))))
 	}
 
+	r.takeGaps(step, time.Now())
 	m.drain()
 
 	score, err := m.stopAndVerify()
@@ -1316,8 +1402,11 @@ func (r *Runner) evaluateOnset(participant, bound string, step types.Step) asser
 // evaluateMediaPropertyForEndpoint checks a single endpoint's SDP/media state.
 func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected string) assertpkg.Result {
 	rule := types.AssertRule{Domain: types.AssertMedia, Subject: key, Operator: types.AssertEquals, Value: expected}
-	if key == "rtp_continuous" {
+	switch key {
+	case "rtp_continuous":
 		return mediapkg.EvaluateContinuity(expected, r.contWindow[participant])
+	case "rtp_max_gap":
+		return mediapkg.EvaluateMaxGap(expected, r.gapWindow[participant])
 	}
 
 	ep, ok := r.endpoints[participant]
@@ -1860,6 +1949,35 @@ func (r *Runner) takeContinuity(step types.Step) {
 			}
 		}
 		r.sources[name] = got
+	}
+}
+
+// markGaps opens the rtp_max_gap window of each participant the step asserts
+// it on, at the step's start. Its previous window is dropped: a step that
+// fails before its media ends leaves none to judge.
+func (r *Runner) markGaps(step types.Step) {
+	if r.gapWindow == nil {
+		r.gapWindow = map[string]*mediapkg.GapWindow{}
+	}
+	for _, name := range r.trackedTargets(step, "rtp_max_gap") {
+		r.gapWindow[name] = nil
+		if ep, ok := r.endpoints[name]; ok {
+			ep.MarkGap()
+		}
+	}
+}
+
+// takeGaps closes those windows at end, when the step's media ended.
+func (r *Runner) takeGaps(step types.Step, end time.Time) {
+	if r.gapWindow == nil {
+		r.gapWindow = map[string]*mediapkg.GapWindow{}
+	}
+	for _, name := range r.trackedTargets(step, "rtp_max_gap") {
+		if ep, ok := r.endpoints[name]; ok {
+			if got, tracked := ep.TakeGap(end); tracked {
+				r.gapWindow[name] = &got
+			}
+		}
 	}
 }
 

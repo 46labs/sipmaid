@@ -247,19 +247,17 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		if currentDialog != "" {
 			step.Dialog = currentDialog
 		}
-		if hasMediaAttrs(pending) {
-			// The media attrs are this step's; the rest stay pending.
-			var media, remaining []attribute
-			for _, a := range pending {
-				if a.key == "media" || strings.HasPrefix(a.key, "media.") {
-					media = append(media, a)
-				} else {
-					remaining = append(remaining, a)
-				}
+		// The media attrs and actions are this step's; the rest stay pending.
+		var own, remaining []attribute
+		for _, a := range pending {
+			if a.key == "media" || strings.HasPrefix(a.key, "media.") || a.key == "action" {
+				own = append(own, a)
+			} else {
+				remaining = append(remaining, a)
 			}
-			applyStepAttrs(&step, media, &td.Warnings)
-			pending = remaining
 		}
+		applyStepAttrs(&step, own, &td.Warnings)
+		pending = remaining
 		if step.Media == nil {
 			step.Media = &types.MediaConfig{}
 		}
@@ -560,7 +558,9 @@ var participantAttrs = map[string]func(p *types.Participant, v string){
 	"stir_attest":        func(p *types.Participant, v string) { p.STIRAttest = strings.ToUpper(v) },
 	"stir_trust_anchors": func(p *types.Participant, v string) { p.STIRTrustAnchorsFile = v },
 	"rtcp_mux":           func(p *types.Participant, v string) { p.RTCPMux = strictBool(v) },
+	"ice":                func(p *types.Participant, v string) { p.ICE = strictBool(v) },
 	"cn":                 func(p *types.Participant, v string) { p.CN = strictBool(v) },
+	"send_cn":            func(p *types.Participant, v string) { p.SendCN = strictBool(v) },
 	"rtcp":               func(p *types.Participant, v string) { p.RTCP = v }, // a setup placeholder keeps its case
 	// The per-participant 100rel opt-in (RFC 3262): "100rel" goes into
 	// Supported on the outbound INVITE and 200.
@@ -652,6 +652,11 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 		if name, val, ok := strings.Cut(v, ":"); ok {
 			step.Headers[strings.TrimSpace(name)] = strings.TrimSpace(val)
 		}
+	},
+	// "NAME [JSON]": a registered action run before the step.
+	"action": func(step *types.Step, v string, _ *[]string) {
+		name, params, _ := strings.Cut(strings.TrimSpace(v), " ")
+		step.Actions = append(step.Actions, types.ActionCall{Name: name, Params: strings.TrimSpace(params)})
 	},
 	// `@body VALUE` is the structured body's content.
 	"body": func(step *types.Step, v string, _ *[]string) {
@@ -899,6 +904,8 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 		return types.AssertRule{Domain: types.AssertAllow, Operator: op, Value: val}, true
 	case rest == "ruri" || strings.HasPrefix(rest, "ruri."):
 		return types.AssertRule{Domain: types.AssertRURI, Subject: "Request-URI" + strings.TrimPrefix(rest, "ruri"), Operator: op, Value: val}, true
+	case rest == "reason":
+		return types.AssertRule{Domain: types.AssertReason, Subject: types.ReasonPhrase, Operator: op, Value: val}, true
 	case rest == "copies":
 		return types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertEquals, Value: strings.TrimSpace(value)}, true
 	}

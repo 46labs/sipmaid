@@ -9,8 +9,10 @@ import (
 )
 
 var (
-	ruriOps   = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}
-	headerOps = append(slices.Clone(ruriOps), types.AssertCount)
+	ruriOps  = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}
+	countOps = append(slices.Clone(ruriOps), types.AssertCount)
+	// excludes reads every value already, so it takes no selector.
+	headerOps = append(slices.Clone(countOps), types.AssertExcludes)
 )
 
 // supportedOps lists the operators each domain and subject evaluates; an
@@ -19,6 +21,7 @@ var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 	types.AssertHeader: {"": headerOps},
 	types.AssertRURI:   {"": ruriOps},
 	types.AssertAllow:  {"": {types.AssertContains, types.AssertAbsent}},
+	types.AssertReason: {"": {types.AssertEquals, types.AssertContains, types.AssertMatches, types.AssertFormat}},
 	types.AssertBody: {
 		"type":    {types.AssertEquals, types.AssertContains, types.AssertPresent},
 		"content": {types.AssertEquals, types.AssertContains, types.AssertAbsent, types.AssertMatches},
@@ -33,6 +36,7 @@ var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 		"ice-ufrag":       {types.AssertPresent, types.AssertAbsent},
 		"ice-pwd":         {types.AssertPresent, types.AssertAbsent},
 		"candidate":       {types.AssertPresent, types.AssertAbsent},
+		"ice-lite":        {types.AssertPresent, types.AssertAbsent},
 		"profile":         {types.AssertEquals, types.AssertPresent, types.AssertContains},
 		"video":           {types.AssertPresent, types.AssertAbsent, types.AssertEquals},
 	},
@@ -62,7 +66,7 @@ func SupportedOps(rule types.AssertRule) ([]types.AssertOp, bool) {
 	if rule.Domain == types.AssertHeader {
 		if hs, err := parseHeaderSubject(rule.Subject); err == nil && hs.hasSelectorOrPart() {
 			if hs.sel == "*" && hs.part == "" {
-				return headerOps, true // X-A.B[*] count N
+				return countOps, true // X-A.B[*] count N
 			}
 			return ruriOps, true
 		}

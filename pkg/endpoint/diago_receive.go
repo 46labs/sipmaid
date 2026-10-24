@@ -113,6 +113,7 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 		if inboundRole != SDPRoleInvalid {
 			d.noteInboundSDP(c, originDialog, sdpFromMessage(req.ContentType(), req.Body()))
 		}
+		d.checkICERestart(c, inboundRole, sdpFromMessage(req.ContentType(), req.Body()))
 		// A re-INVITE's offer negotiates on a fork (see exchange).
 		if body := sdpFromMessage(req.ContentType(), req.Body()); reinvite && inboundRole == SDPRoleOffer && len(body) > 0 {
 			d.openAnswerExchange(c, originDialog, cseqNo(req), dialog.RoleUAS, body)
@@ -503,15 +504,18 @@ func (d *Diago) handleAck(req *sip.Request, tx sip.ServerTransaction) {
 			log.Printf("diago %q: ACK CSeq %d carries SDP its 2xx asked for no answer to; ignored", d.name, ackCSeq)
 		case len(body) > 0 && applyInboundSDPRole(ackDialog, DirectionInbound, "ACK", 0, body) == SDPRoleAnswer:
 			answer = body
+			d.checkICERestart(ackOwner, SDPRoleAnswer, answer)
 		}
 		open, record := d.commitOnAnswer(ackOwner, ackDialog, ackCSeq, dialog.RoleUAS, answer)
 		armed := ackOwner.media.load().rtp != nil
 		if answer != nil && !open && ackOwner.mediaSession() != nil {
 			// No exchange: applied in place before RTP arms, recorded
-			// only after. No WebRTC leg starts here (see the spec).
+			// only after. No WebRTC leg starts here (see the spec); a plain
+			// ICE leg does, as the offerer that controls.
 			record = true
 			if !armed {
-				if err := d.applyRemoteSDP(ackOwner, body, false, false); err != nil {
+				plainICE := ackOwner.webrtc != nil && ackOwner.webrtc.plain
+				if err := d.applyRemoteSDP(ackOwner, body, plainICE, true); err != nil {
 					log.Printf("diago %q: parse remote SDP from ACK: %v", d.name, err)
 					record = false
 				}
@@ -1044,8 +1048,10 @@ func (d *Diago) matchResponse(c *call, msg incomingMsg, step types.Step) (matche
 		ds := c.dialogs.Active()
 		offerPreview := msg.response.StatusCode < 200 && ds != nil && ds.DelayedOfferOut()
 		if isInviteResponse && preInitRTP && len(body) > 0 && !webrtcStarted && !offerPreview {
-			// We offered: controlling agent, DTLS server.
-			if err := d.applyRemoteSDP(c, body, true, true); err != nil {
+			// We offered: controlling agent, DTLS server. A 2xx that offers
+			// to our bodyless INVITE makes us the answerer: controlled.
+			offered := ds == nil || !ds.DelayedOfferOut()
+			if err := d.applyRemoteSDP(c, body, true, offered); err != nil {
 				log.Printf("diago %q: parse remote SDP from response: %v", d.name, err)
 			} else {
 				c.mu.Lock()

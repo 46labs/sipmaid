@@ -47,7 +47,7 @@ var dialogRefRE = regexp.MustCompile(`\{dialog\.([^.}]+)\.[^}]+\}`)
 // validMediaProperties is the set of known property keys for @assert.media.
 var validMediaProperties = map[string]bool{
 	"srtp": true, "crypto": true, "rtp": true, "codec": true, "ice": true, "dtmf": true, "rtp_codec": true, "onset": true,
-	"rtp_continuous": true,
+	"rtp_continuous": true, "rtp_max_gap": true,
 }
 
 // Validate checks a TestDefinition for correctness before execution.
@@ -72,6 +72,7 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkPatterns(td)...)
 	errs = append(errs, checkBenchmark(td)...)
 	errs = append(errs, checkSetupParams(td)...)
+	errs = append(errs, checkActions(td)...)
 	switch {
 	case td.SessionRefresh != "" && td.SessionRefresh != "answer":
 		errs = append(errs, Error{Rule: "session_refresh", Message: fmt.Sprintf("@session.refresh %q: the only mode is answer", td.SessionRefresh)})
@@ -80,6 +81,62 @@ func Validate(td *types.TestDefinition) []Error {
 	}
 	errs = append(errs, checkSteps(td, ps)...)
 
+	return errs
+}
+
+// checkActions checks each @action's form: a name, JSON params when given,
+// and no benchmark, whose runners run per call and per side. Whether the name
+// is registered is the run's preflight: validate has no registry.
+func checkActions(td *types.TestDefinition) []Error {
+	var errs []Error
+	for i, step := range td.Steps {
+		for _, a := range step.Actions {
+			switch {
+			case a.Name == "":
+				errs = append(errs, stepErr(i, step.Index, "action_name", "@action needs a name"))
+			case a.Params != "" && !json.Valid([]byte(a.Params)):
+				errs = append(errs, stepErr(i, step.Index, "action_params", "@action %s: params are not JSON: %s", a.Name, a.Params))
+			}
+			if td.Benchmark != nil {
+				errs = append(errs, stepErr(i, step.Index, "action_benchmark", "@action %s: not in a benchmark", a.Name))
+			}
+		}
+	}
+	return errs
+}
+
+// checkICE checks ice=true: one component (rtcp_mux=true), plain RTP, and
+// none of media=webrtc (which runs ICE itself), a benchmark or an ACK that
+// withholds its answer.
+func checkICE(td *types.TestDefinition, p types.Participant) []Error {
+	if !p.ICE {
+		return nil
+	}
+	var errs []Error
+	add := func(rule, format string, a ...any) {
+		errs = append(errs, Error{Rule: rule, Message: fmt.Sprintf("participant %q: ", p.Name) + fmt.Sprintf(format, a...)})
+	}
+	if !p.RTCPMux {
+		add("ice_rtcp_mux", "ice=true runs one ICE component; add rtcp_mux=true")
+	}
+	if strings.EqualFold(p.Media, "webrtc") {
+		add("ice_webrtc", "media=webrtc runs ICE already; drop ice=true")
+	}
+	if p.SRTP != "" && !types.WellFormedPlaceholder(p.SRTP) {
+		add("ice_srtp", "ice=true carries plain RTP; drop srtp=%s", p.SRTP)
+	}
+	if td.Benchmark != nil {
+		add("ice_benchmark", "ice=true is not supported in benchmark runs")
+	}
+	// An ACK without its answer (`none`, or `delayed` on the ACK) leaves a
+	// 2xx's offer unanswered: the peer gets no credentials.
+	for _, s := range td.Steps {
+		withheld := s.SDP != nil && (s.SDP.Mode == types.SDPModeNone || s.SDP.Mode == types.SDPModeDelayed && strings.EqualFold(s.Method, "ACK"))
+		if s.From == p.Name && withheld {
+			add("ice_sdp_mode", "an ACK that withholds its answer is not supported from an ice=true participant")
+			break
+		}
+	}
 	return errs
 }
 
@@ -214,12 +271,17 @@ func checkTransports(td *types.TestDefinition) []Error {
 		case p.RTCPMux || strings.EqualFold(p.Media, "webrtc"):
 			errs = append(errs, Error{Rule: "participant_rtcp", Message: fmt.Sprintf("participant %q: rtcp=off sends no RTCP; it cannot be multiplexed (rtcp_mux, media=webrtc)", p.Name)})
 		}
+		// The CN generator runs on the endpoint's current call, not per call.
+		if p.SendCN && td.Benchmark != nil {
+			errs = append(errs, Error{Rule: "send_cn_benchmark", Message: fmt.Sprintf("participant %q: send_cn=true is not supported in benchmark runs", p.Name)})
+		}
 		if sendCN := p.SendCN || td.MediaDefaults != nil && td.MediaDefaults.SendCN; sendCN && p.IsControlled() && !p.CN {
 			errs = append(errs, Error{
 				Rule:    "send_cn_requires_cn",
 				Message: fmt.Sprintf("participant %q: @media.send_cn sends CN only when negotiated; add cn=true", p.Name),
 			})
 		}
+		errs = append(errs, checkICE(td, p)...)
 		if p.RTCPMux && strings.EqualFold(p.Media, "webrtc") {
 			errs = append(errs, Error{
 				Rule:    "rtcp_mux_webrtc",
@@ -630,7 +692,7 @@ func checkMediaAssertions(td *types.TestDefinition, ps participants, i int) []Er
 func checkTracked(td *types.TestDefinition, ps participants, i int, mar types.MediaAssertRule) []Error {
 	step := td.Steps[i]
 	var errs []Error
-	for _, tracked := range []string{"rtp_continuous", "ssrc_constant"} {
+	for _, tracked := range []string{"rtp_continuous", "ssrc_constant", "rtp_max_gap"} {
 		bound, ok := mar.Properties[tracked]
 		if !ok && !slices.Contains(mar.Checks, tracked) {
 			continue
@@ -651,6 +713,8 @@ func checkTracked(td *types.TestDefinition, ps participants, i int, mar types.Me
 				}
 			case strings.EqualFold(p.Media, "webrtc"):
 				add("%q has media=webrtc, whose RTP sipmaid's transport does not carry", leg)
+			case p.ICE:
+				add("%q has ice=true, whose RTP sipmaid's transport does not carry", leg)
 			case tracked == "ssrc_constant" && len(inviteDialogs(td, leg)) > 1:
 				add("%q has INVITEs on dialogs %v; it keeps one media stream for all of them", leg, inviteDialogs(td, leg))
 			}
@@ -683,6 +747,10 @@ func checkStepAssertions(td *types.TestDefinition, ps participants, i int) []Err
 		case types.AssertRURI:
 			if step.Type != types.StepTypeSend {
 				errs = append(errs, stepErr(i, lineHint, "assert_ruri_step", "@assert.ruri applies to a request; a response has no Request-URI"))
+			}
+		case types.AssertReason:
+			if step.Type != types.StepTypeResponse {
+				errs = append(errs, stepErr(i, lineHint, "assert_reason_step", "@assert.reason applies to a response; a request has no reason phrase"))
 			}
 		case types.AssertTLS:
 			switch _, known := assertpkg.SupportedOps(a); {
@@ -954,6 +1022,9 @@ func ruleProblems(a types.AssertRule) []ruleProblem {
 		if err := assertpkg.CheckHeaderSubject(a.Domain, a.Subject); err != nil {
 			out = append(out, ruleProblem{"assert_header_subject", err})
 		}
+	}
+	if a.Operator == types.AssertExcludes && !assertpkg.IsToken(a.Value) && !variableRef.MatchString(a.Value) {
+		out = append(out, ruleProblem{"assert_excludes_token", fmt.Errorf("excludes takes one token, got %q", a.Value)})
 	}
 	if err := assertpkg.CheckPattern(a); err != nil && !variableRef.MatchString(a.Value) {
 		out = append(out, ruleProblem{"assert_pattern", err})

@@ -2,7 +2,11 @@ package runner
 
 import (
 	"context"
+	"slices"
 	"time"
+
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
+	"github.com/46labs/sipmaid/pkg/types"
 )
 
 const (
@@ -26,7 +30,42 @@ const (
 	mediaTail = 200 * time.Millisecond
 	// echoPoll is how often the echo check samples the RTP counters.
 	echoPoll = 100 * time.Millisecond
+	// roundTripCeiling bounds, from the step's start, the wait for a report
+	// echoing an SR: three of diago's 5 s intervals.
+	roundTripCeiling = 15 * time.Second
 )
+
+// awaitRoundTrips keeps the step's collectors running until every
+// participant asserting rtcp_round_trip has seen one, start+roundTripCeiling
+// passes, or ctx ends. A step that already saw them returns at once.
+func (r *Runner) awaitRoundTrips(ctx context.Context, step types.Step, start time.Time) {
+	if step.Media == nil {
+		return
+	}
+	var waiting []*mediapkg.Collector
+	for _, n := range r.trackedTargets(step, "rtcp_round_trip") {
+		if c := r.lastMediaCollectors[n]; c != nil {
+			waiting = append(waiting, c)
+		}
+	}
+	deadline := time.NewTimer(time.Until(start.Add(roundTripCeiling)))
+	defer deadline.Stop()
+	tick := time.NewTicker(echoPoll)
+	defer tick.Stop()
+	for {
+		waiting = slices.DeleteFunc(waiting, func(c *mediapkg.Collector) bool { return c.Stats().RTCPRoundTrips > 0 })
+		if len(waiting) == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-tick.C:
+		}
+	}
+}
 
 // awaitQuiet returns once no endpoint has logged a SIP message, sent or
 // received, for window, or when ctx ends. A message logged meanwhile

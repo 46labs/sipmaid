@@ -110,3 +110,53 @@ func TestHeaderOperators(t *testing.T) {
 		assert.Equal(t, tt.pass, res.Passed, "%s %q: %s", tt.op, tt.value, res.Error)
 	}
 }
+
+func TestEvaluateHeaderExcludes(t *testing.T) {
+	headers := map[string]string{
+		"Supported":    "timer, 199,path",
+		"Allow-Events": "talk, hold;x=1, conference",
+		"Require":      "100rel",
+		"X-Rows":       "a\nrefer",
+		"Date":         "Sat, 13 Nov 2010 23:29:00 GMT",
+	}
+	for _, tt := range []struct {
+		subject, token string
+		pass           bool
+	}{
+		{"Supported", "100rel", true},
+		{"supported", "199", false},
+		{"Supported", "path", false},
+		{"Allow-Events", "refer", true},
+		{"Allow-Events", "hold", false},
+		{"Allow-Events", "Hold", true},
+		{"Require", "100rel", false},
+		{"Require", "100", true},
+		{"X-Rows", "refer", false},
+		{"X-Missing", "refer", true},
+		{"Date", "Sat", true},
+	} {
+		rule := types.AssertRule{Domain: types.AssertHeader, Subject: tt.subject, Operator: types.AssertExcludes, Value: tt.token}
+		assert.Equal(t, tt.pass, EvaluateHeader(rule, headers).Passed, "%s excludes %s", tt.subject, tt.token)
+	}
+}
+
+// TestEvaluateHeaderExcludesResolvedList: a value that resolved to a list
+// fails instead of passing on anything.
+func TestEvaluateHeaderExcludesResolvedList(t *testing.T) {
+	rule := types.AssertRule{Domain: types.AssertHeader, Subject: "Supported", Operator: types.AssertExcludes, Value: "100rel, timer"}
+	res := EvaluateHeader(rule, map[string]string{"Supported": "100rel"})
+	assert.False(t, res.Passed)
+	assert.Contains(t, res.Error, "one token")
+	for _, v := range []string{`"100rel"`, "{tag}", "a=b"} {
+		rule.Value = v
+		assert.False(t, EvaluateHeader(rule, map[string]string{"Supported": "100rel"}).Passed, v)
+	}
+}
+
+// TestExcludesTakesNoSelector: excludes reads every value, so a selector is
+// refused rather than passing on an empty header.
+func TestExcludesTakesNoSelector(t *testing.T) {
+	rule := types.AssertRule{Domain: types.AssertHeader, Subject: "Supported[*]", Operator: types.AssertExcludes, Value: "100rel, timer"}
+	assert.False(t, Supported(rule))
+	assert.False(t, EvaluateHeader(rule, map[string]string{}).Passed)
+}

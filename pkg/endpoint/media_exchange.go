@@ -52,9 +52,11 @@ func (x *exchange) answering(ds *dialog.State, cseq uint32, dir dialog.Role) boo
 }
 
 // forkable reports whether a re-INVITE can reach this call's media: RTP is
-// armed, and no DTLS state that Fork would drop. Owner goroutine.
+// armed, and no DTLS state that Fork would drop. A plain ICE leg forks: the
+// fork keeps the session's conns, so RTP stays on the selected pair. Owner
+// goroutine.
 func forkable(c *call, v *mediaView) bool {
-	return v.rtp != nil && v.sess != nil && v.sess.SecureRTP != 2 && c.webrtc == nil
+	return v.rtp != nil && v.sess != nil && v.sess.SecureRTP != 2 && (c.webrtc == nil || c.webrtc.plain)
 }
 
 // startFork forks the running session for re-INVITE cseq, or returns nil
@@ -93,6 +95,9 @@ func (d *Diago) closeExchange(c *call) {
 func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq uint32, dir dialog.Role) (body []byte, opened bool, err error) {
 	if wire, ok := d.keptOffer(c, step, ds, cseq, dir); ok {
 		return wire, true, nil
+	}
+	if err := d.awaitICE(c); err != nil {
+		return nil, false, err
 	}
 	var fork *media.MediaSession
 	var capabilities []media.Codec
@@ -137,7 +142,9 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 				}
 			})
 			if opened {
-				return wire, true, nil
+				// A plain ICE leg repeats its credentials on the re-offer.
+				wire, err = d.decorateWebRTC(c, wire, true, "")
+				return wire, err == nil, err
 			}
 		}
 	}
@@ -149,6 +156,9 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 // takes: a received re-INVITE's (dir RoleUAS), or the 2xx to a bodyless one
 // this side sent (RoleUAC).
 func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role, offer []byte) {
+	if d.awaitICE(c) != nil {
+		return // the leg failed; its error fails the scenario
+	}
 	c.media.do(func() {
 		audio, _, _ := sdp.AudioOnly(offer)
 		if d.keptKey(c, c.media.load()) && peerContinues(audio, c.media.committed, c.media.active, sendingCodec(c.media.load().sess), d.cfg.RTCPMux, false) &&

@@ -137,6 +137,11 @@ type Participant struct {
 	// sends RTCP on the RTP port once the peer agrees (RFC 5761).
 	RTCPMux bool
 
+	// ICE, `ice=true`, runs a full ICE agent (RFC 8445) on a plain RTP call:
+	// credentials and host candidates in the SDP, RTP and RTCP on the
+	// selected pair. Needs rtcp_mux=true (one component).
+	ICE bool
+
 	// CN, `cn=true`, offers RFC 3389 comfort noise (PT 13) and accepts it
 	// in an answer when the offer carries it. Required by @media.send_cn.
 	CN bool
@@ -170,8 +175,8 @@ type Participant struct {
 	AdvertiseMethods []string
 
 	// SendCN, when true, instructs this endpoint to emit RFC 3389
-	// Comfort Noise packets during silence windows. Inherited from
-	// TestDefinition.MediaDefaults.SendCN unless set per-participant.
+	// Comfort Noise packets during silence windows: `send_cn=true` on the
+	// participant, or every controlled one with `@media.send_cn true`.
 	SendCN bool
 
 	// SRTPRekey is TestDefinition.MediaDefaults.SRTPRekey, copied onto
@@ -301,6 +306,9 @@ type Step struct {
 	// scenarios so authors don't silently ship illegal traffic.
 	AllowIllegal bool
 
+	// Actions run in order before the step (`@action NAME [JSON]`).
+	Actions []ActionCall
+
 	// Auto marks a response sipmaid sends without a scenario step (a
 	// session refresh answer). Set by the endpoint, never parsed.
 	Auto bool
@@ -320,6 +328,13 @@ func (s *Step) IsProvisional() bool {
 // IsRequest returns true if this step is a SIP request (not a response).
 func (s *Step) IsRequest() bool {
 	return s.Type == StepTypeSend
+}
+
+// ActionCall is one `@action`: a registered setup.Action and its raw JSON
+// params, empty for none.
+type ActionCall struct {
+	Name   string
+	Params string
 }
 
 // MediaConfig holds media-related configuration for a step.
@@ -363,7 +378,14 @@ const (
 	// AssertRURI checks the Request-URI of the step's request
 	// (`@assert.ruri OP VALUE`), with the header operators.
 	AssertRURI AssertDomain = "ruri"
+	// AssertReason checks the reason phrase of the step's response
+	// (`@assert.reason OP VALUE`).
+	AssertReason AssertDomain = "reason"
 )
+
+// ReasonPhrase is the subject of an @assert.reason rule: the reason phrase,
+// evaluated as a header of that name.
+const ReasonPhrase = "Reason-Phrase"
 
 // AssertsMedia reports a media assertion naming key as a check or a
 // property in any step.
@@ -405,6 +427,9 @@ const (
 	// AssertCount compares a cardinality (currently multipart body
 	// part counts) against a decimal Value.
 	AssertCount AssertOp = "count"
+	// AssertExcludes passes when no comma-separated value of a header,
+	// parameters dropped, equals Value; a missing header passes.
+	AssertExcludes AssertOp = "excludes"
 )
 
 // AssertRule defines a single assertion on a SIP message or media stream.
@@ -574,6 +599,13 @@ func ParseStatusCode(label string) int {
 		return 0
 	}
 	return code
+}
+
+// StatusReason returns the reason phrase a response label carries after its
+// status code ("603 Network Blocked" gives "Network Blocked"), "" for none.
+func StatusReason(label string) string {
+	_, reason, _ := strings.Cut(strings.TrimSpace(label), " ")
+	return strings.TrimSpace(reason)
 }
 
 // SIP transport names a participant's `transport=` may carry.

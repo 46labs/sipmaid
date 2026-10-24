@@ -262,6 +262,21 @@ func (m *rtpTransport) takeContinuity() (mediapkg.ContinuityWindow, bool) {
 	return m.cont.Take(), true
 }
 
+// markGap opens rtp_max_gap's window; takeGap closes it at end. False when
+// the call is not tracked.
+func (m *rtpTransport) markGap() {
+	if m != nil && m.cont != nil {
+		m.cont.MarkGap()
+	}
+}
+
+func (m *rtpTransport) takeGap(end time.Time) (mediapkg.GapWindow, bool) {
+	if m == nil || m.cont == nil {
+		return mediapkg.GapWindow{}, false
+	}
+	return m.cont.TakeGap(end), true
+}
+
 // sources is every SSRC the call received so far; false when not tracked.
 func (m *rtpTransport) sources() ([]mediapkg.SSRCCount, bool) {
 	if m == nil || m.cont == nil {

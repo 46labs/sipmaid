@@ -59,6 +59,11 @@ var checks = map[string]check{
 	"rtcp_sr_present": present(false, func(s Stats) (bool, string) {
 		return s.RTCPRecv.SR > 0, fmt.Sprintf("sr_recv=%d", s.RTCPRecv.SR)
 	}),
+	// The peer received an SR this participant sent and reported on it: RTCP
+	// flowed both ways (RFC 3550 §6.4.1 LSR).
+	"rtcp_round_trip": present(false, func(s Stats) (bool, string) {
+		return s.RTCPRoundTrips > 0, fmt.Sprintf("round_trips=%d sr_sent=%d", s.RTCPRoundTrips, s.RTCPSent.SR)
+	}),
 	"rtcp_rr_present": present(false, func(s Stats) (bool, string) {
 		return s.RTCPRecv.RR > 0, fmt.Sprintf("rr_recv=%d", s.RTCPRecv.RR)
 	}),

@@ -45,6 +45,34 @@ func TestEvaluateRURI(t *testing.T) {
 	}
 }
 
+// TestEvaluateReason: a controlled receiver's last received reason phrase,
+// else the controlled sender's last sent, and none on a request.
+func TestEvaluateReason(t *testing.T) {
+	uac, uas := endpoint.NewMock("UAC"), endpoint.NewMock("UAS")
+	uac.SetLastReason(false, "Network Blocked")
+	uas.SetLastReason(true, "Busy Here")
+	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, variables.New())
+	rule := func(op types.AssertOp, v string) types.AssertRule {
+		return types.AssertRule{Domain: types.AssertReason, Subject: types.ReasonPhrase, Operator: op, Value: v}
+	}
+	tests := []struct {
+		name string
+		step types.Step
+		rule types.AssertRule
+		pass bool
+	}{
+		{"received at a controlled receiver", types.Step{From: "DUT", To: "UAC", StatusCode: 603, Type: types.StepTypeResponse}, rule(types.AssertEquals, "Network Blocked"), true},
+		{"wrong value fails", types.Step{From: "DUT", To: "UAC", StatusCode: 603, Type: types.StepTypeResponse}, rule(types.AssertEquals, "Decline"), false},
+		{"sent toward the DUT", types.Step{From: "UAS", To: "DUT", StatusCode: 486, Type: types.StepTypeResponse}, rule(types.AssertContains, "Busy"), true},
+		{"a request has none", types.Step{From: "UAC", To: "DUT", Method: "INVITE", Type: types.StepTypeSend}, rule(types.AssertContains, ""), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.pass, r.evaluateReason(tc.step, tc.rule).Passed)
+		})
+	}
+}
+
 // TestMediaParticipantsUnscopedBoth: an unscoped `both` (no Note, no active
 // dialog) resolves RTP-reading properties as their evaluation does, so the
 // collectors attach; plain checks keep the scoped resolution.

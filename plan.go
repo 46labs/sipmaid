@@ -83,6 +83,9 @@ func resolvePlanHooks(reg *setup.Registry, p *types.Plan, spliced []types.Splice
 		case e.Kind == types.PlanEntryRun && e.Scenario != nil:
 			need(e.Path+": @setup.run", e.Scenario.Setup)
 			need(e.Path+": @teardown.run", e.Scenario.Teardown)
+			for _, name := range unregisteredActions(reg, e.Scenario) {
+				errs = append(errs, fmt.Sprintf("%s: @action %q not registered", e.Path, name))
+			}
 		case e.Kind == types.PlanEntryCheck:
 			if _, ok := reg.GetCheck(e.Check); !ok {
 				errs = append(errs, fmt.Sprintf("@check %s: check not registered", e.Check))

@@ -43,6 +43,18 @@ func EvaluateSDP(rule types.AssertRule, body []byte) Result {
 		return sdpAttributePresence(rule, body, "a=ice-pwd:")
 	case "candidate":
 		return sdpAttributePresence(rule, body, "a=candidate:")
+	case "ice-lite":
+		// Valueless (RFC 8839 §5.3): the exact line only.
+		switch has := sdp.Has(body, "a=ice-lite"); {
+		case rule.Operator == types.AssertPresent && has:
+			return pass(rule, "a=ice-lite")
+		case rule.Operator == types.AssertAbsent && !has:
+			return pass(rule, "")
+		case has:
+			return fail(rule, "a=ice-lite", "a=ice-lite present but expected absent")
+		default:
+			return fail(rule, "", "a=ice-lite not present")
+		}
 	case "profile":
 		return sdpProfile(rule, body)
 	case "video":

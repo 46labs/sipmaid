@@ -73,6 +73,12 @@ type Collector struct {
 	payloadSent         map[uint8]int
 	cnSent              bool
 
+	// srSent maps the LSR value of each SR this participant sent (the middle
+	// 32 bits of its NTP time, RFC 3550 §6.4.1) to the SR's SSRC.
+	// roundTrips counts received report blocks that echo one of them.
+	srSent     map[uint32]uint32
+	roundTrips int
+
 	// cnTypes are dynamic payload types negotiated for CN, besides 13.
 	cnTypes []uint8
 
@@ -96,6 +102,7 @@ func New(participant string) *Collector {
 		dtmfIndex:           make(map[dtmfEventKey]int),
 		payloadRecv:         make(map[uint8]int),
 		payloadSent:         make(map[uint8]int),
+		srSent:              make(map[uint32]uint32),
 	}
 }
 
@@ -180,6 +187,7 @@ func (c *Collector) Stats() Stats {
 		PacketsRecv:     c.packetsRecv,
 		PacketsSent:     c.packetsSent,
 		RTCPRecv:        c.rtcpRecv,
+		RTCPRoundTrips:  c.roundTrips,
 		RTCPSent:        c.rtcpSent,
 		RTCPSourcesRecv: sourcesRecv,
 		RTCPSourcesSent: sourcesSent,
@@ -363,13 +371,29 @@ func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 func (c *Collector) OnRTCPRead(pkt rtcp.Packet) {
 	c.mu.Lock()
 	bumpRTCPCount(&c.rtcpRecv, c.rtcpSourceSSRCsRecv, pkt)
+	var reports []rtcp.ReceptionReport
+	switch p := pkt.(type) {
+	case *rtcp.SenderReport:
+		reports = p.Reports
+	case *rtcp.ReceiverReport:
+		reports = p.Reports
+	}
+	for _, r := range reports {
+		if ssrc, ok := c.srSent[r.LastSenderReport]; ok && r.LastSenderReport != 0 && ssrc == r.SSRC {
+			c.roundTrips++
+		}
+	}
 	c.mu.Unlock()
 }
 
-// OnRTCPWrite handles an outbound RTCP packet. Symmetric to OnRTCPRead.
+// OnRTCPWrite handles an outbound RTCP packet. Symmetric to OnRTCPRead, and
+// keeps each SR's LSR value for rtcp_round_trip.
 func (c *Collector) OnRTCPWrite(pkt rtcp.Packet) {
 	c.mu.Lock()
 	bumpRTCPCount(&c.rtcpSent, c.rtcpSourceSSRCsSent, pkt)
+	if sr, ok := pkt.(*rtcp.SenderReport); ok {
+		c.srSent[uint32(sr.NTPTime>>16)] = sr.SSRC
+	}
 	c.mu.Unlock()
 }
 

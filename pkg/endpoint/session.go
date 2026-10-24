@@ -151,12 +151,21 @@ func (s *Session) SRTPCounts() mediapkg.SRTPCounts { return s.c.srtpCounts() }
 
 func (s *Session) TakeContinuity() (mediapkg.ContinuityWindow, bool) { return s.c.takeContinuity() }
 
+// MarkGap opens the call's rtp_max_gap window; TakeGap closes it at end.
+func (s *Session) MarkGap() { s.c.markGap() }
+
+func (s *Session) TakeGap(end time.Time) (mediapkg.GapWindow, bool) { return s.c.takeGap(end) }
+
 // SSRCSources returns every SSRC this session's call received.
 func (s *Session) SSRCSources() ([]mediapkg.SSRCCount, bool) { return s.c.ssrcSources() }
 
 // LastRequestURI returns the Request-URI of the last request this session's
 // call sent (sent=true) or received.
 func (s *Session) LastRequestURI(sent bool) string { return s.c.lastRequestURI(sent) }
+
+// LastReason returns the reason phrase of the last response this session's
+// call sent (sent=true) or received.
+func (s *Session) LastReason(sent bool) string { return s.c.lastReason(sent) }
 
 // AutoAnswered lists the call's refreshes answered without a step, once
 // those in flight have their outcome.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/46labs/sipmaid/pkg/rtpmux"
@@ -21,6 +22,8 @@ import (
 // (RFC 5761 §4). STUN never arrives, pion/ice consumes it.
 type demux struct {
 	pair *rtpmux.Pair
+	// rtcp counts the RTCP read: all of it shares the RTP port.
+	rtcp atomic.Int64
 
 	mu   sync.Mutex
 	conn net.Conn
@@ -64,6 +67,7 @@ func (d *demux) readLoop(conn net.Conn) {
 		data := make([]byte, n)
 		copy(data, buf[:n])
 		if rtpmux.IsRTCP(data) {
+			d.rtcp.Add(1)
 			d.pair.DeliverRTCP(data, conn.RemoteAddr())
 		} else {
 			d.pair.DeliverRTP(data, conn.RemoteAddr())

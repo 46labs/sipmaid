@@ -141,6 +141,9 @@ type Endpoint interface {
 	// LastRequestURI is the Request-URI of the last request sent or received
 	// (`@assert.ruri`).
 	LastRequestURI(sent bool) string
+	// LastReason is the reason phrase of the last response sent or received
+	// (`@assert.reason`).
+	LastReason(sent bool) string
 	// CommittedCodecs are the codecs the committed media session negotiated
 	// (`rtp_codec`); nil without one.
 	CommittedCodecs() []mediapkg.CodecPT
@@ -150,6 +153,10 @@ type Endpoint interface {
 	// TakeContinuity returns the rtp_continuous window since the last take,
 	// false when the call's RTP is not tracked.
 	TakeContinuity() (mediapkg.ContinuityWindow, bool)
+	// MarkGap opens the rtp_max_gap window at a step's start; TakeGap closes
+	// it at the step's media end, false when the call's RTP is not tracked.
+	MarkGap()
+	TakeGap(end time.Time) (mediapkg.GapWindow, bool)
 	// SSRCSources is every SSRC the call received from its start, false when
 	// the call's RTP is not tracked (ssrc_constant).
 	SSRCSources() ([]mediapkg.SSRCCount, bool)
@@ -188,6 +195,8 @@ type Mock struct {
 	localNegSDP      []byte // sticky LOCAL-side SDP
 	lastReceivedSTIR *types.STIRResult
 	lastURI          map[bool]string // Request-URI by sent
+	lastReason       map[bool]string // reason phrase by sent
+	webrtc           WebRTCState
 	mu               sync.Mutex
 }
 
@@ -365,7 +374,18 @@ func (m *Mock) SetCapture(_ *capture.Writer) {}
 // RTPSession returns nil for the mock endpoint.
 func (m *Mock) RTPSession() *media.RTPSession { return nil }
 
-func (m *Mock) WebRTCState() WebRTCState { return WebRTCState{} }
+// SetWebRTCState sets the state WebRTCState reports.
+func (m *Mock) SetWebRTCState(st WebRTCState) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.webrtc = st
+}
+
+func (m *Mock) WebRTCState() WebRTCState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.webrtc
+}
 
 func (m *Mock) AwaitMedia(context.Context) error { return nil }
 
@@ -407,6 +427,23 @@ func (m *Mock) LastRequestURI(sent bool) string {
 	return m.lastURI[sent]
 }
 
+// SetLastReason sets the reason phrase LastReason reports.
+func (m *Mock) SetLastReason(sent bool, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastReason == nil {
+		m.lastReason = map[bool]string{}
+	}
+	m.lastReason[sent] = reason
+}
+
+// LastReason returns the reason phrase set with SetLastReason.
+func (m *Mock) LastReason(sent bool) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastReason[sent]
+}
+
 // The mock writes no copies, counts nothing and tracks no media.
 func (m *Mock) AwaitRetransmits() error             { return nil }
 func (m *Mock) CountCopies()                        {}
@@ -416,6 +453,10 @@ func (m *Mock) CommittedCodecs() []mediapkg.CodecPT { return nil }
 func (m *Mock) SRTPCounts() mediapkg.SRTPCounts     { return mediapkg.SRTPCounts{} }
 func (m *Mock) TakeContinuity() (mediapkg.ContinuityWindow, bool) {
 	return mediapkg.ContinuityWindow{}, false
+}
+func (m *Mock) MarkGap() {}
+func (m *Mock) TakeGap(time.Time) (mediapkg.GapWindow, bool) {
+	return mediapkg.GapWindow{}, false
 }
 func (m *Mock) SSRCSources() ([]mediapkg.SSRCCount, bool)     { return nil, false }
 func (m *Mock) RTCPOnRTPPort() int64                          { return 0 }

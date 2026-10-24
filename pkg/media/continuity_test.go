@@ -132,3 +132,62 @@ func TestEvaluateContinuity(t *testing.T) {
 	}
 	assert.True(t, EvaluateCheck("rtp_continuous", Stats{Continuity: ok}).Passed, "the bare check takes the default bound")
 }
+
+// TestContinuityGap: the longest interval between packets in the window, or
+// from the last one to the end, with the lead-in and packets outside the
+// window left out.
+func TestContinuityGap(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	h := func(seq uint16, pt uint8) rtp.Header {
+		return rtp.Header{SSRC: 1, SequenceNumber: seq, PayloadType: pt}
+	}
+	for _, tt := range []struct {
+		name    string
+		arrive  []int // ms after the mark
+		end     int
+		packets int
+		max     time.Duration
+	}{
+		{"steady", []int{300, 320, 340, 360}, 370, 4, 20 * time.Millisecond},
+		{"a pause mid-step", []int{0, 20, 520, 540}, 550, 4, 500 * time.Millisecond},
+		{"stopped before the end", []int{0, 20, 40}, 1040, 3, time.Second},
+		{"lead-in does not count", []int{900, 920}, 930, 2, 20 * time.Millisecond},
+		{"nothing received", nil, 1000, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var c Continuity
+			c.Packet(h(1, 0), at(-500)) // before the mark
+			c.MarkGap()
+			for i, ms := range tt.arrive {
+				pt := uint8(0)
+				if i%2 == 1 {
+					pt = 13 // comfort noise counts
+				}
+				c.Packet(h(uint16(2+i), pt), at(ms))
+			}
+			w := c.TakeGap(at(tt.end))
+			assert.Equal(t, tt.packets, w.Packets)
+			assert.Equal(t, tt.max, w.Max)
+			c.Packet(h(99, 0), at(tt.end+5000))
+			assert.Zero(t, c.TakeGap(at(tt.end+6000)).Packets, "a closed window counts nothing")
+		})
+	}
+}
+
+func TestEvaluateMaxGap(t *testing.T) {
+	for _, tt := range []struct {
+		bound string
+		w     *GapWindow
+		pass  bool
+	}{
+		{"100ms", &GapWindow{Packets: 50, Max: 40 * time.Millisecond}, true},
+		{"100ms", &GapWindow{Packets: 50, Max: 300 * time.Millisecond, Where: "before ssrc=1 seq 9"}, false},
+		{"100ms", &GapWindow{}, false},
+		{"100ms", nil, false},
+		{"0s", &GapWindow{Packets: 1}, false},
+		{"x", &GapWindow{Packets: 1}, false},
+	} {
+		assert.Equal(t, tt.pass, EvaluateMaxGap(tt.bound, tt.w).Passed, "%s %+v", tt.bound, tt.w)
+	}
+}

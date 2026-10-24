@@ -200,6 +200,9 @@ type call struct {
 	// lastSentURI / lastReceivedURI are those requests' Request-URIs.
 	// Guarded by call.mu.
 	lastSentURI, lastReceivedURI string
+	// lastSentReason / lastReceivedReason are the reason phrases of the last
+	// response sent and received. Guarded by call.mu.
+	lastSentReason, lastReceivedReason string
 	// lastReceivedSource / lastSentDest are the peer addresses of the last
 	// received and sent messages. Guarded by call.mu.
 	lastReceivedSource, lastSentDest string
@@ -447,6 +450,19 @@ func (c *call) takeContinuity() (mediapkg.ContinuityWindow, bool) {
 	return c.wire.takeContinuity()
 }
 
+func (c *call) markGap() {
+	if c != nil {
+		c.wire.markGap()
+	}
+}
+
+func (c *call) takeGap(end time.Time) (mediapkg.GapWindow, bool) {
+	if c == nil {
+		return mediapkg.GapWindow{}, false
+	}
+	return c.wire.takeGap(end)
+}
+
 func (c *call) ssrcSources() ([]mediapkg.SSRCCount, bool) {
 	if c == nil {
 		return nil, false
@@ -463,7 +479,12 @@ func (c *call) srtpCounts() mediapkg.SRTPCounts {
 
 // rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
 func (c *call) rtcpOnRTPPort() int64 {
-	if c == nil || c.wire == nil {
+	switch {
+	case c == nil:
+		return 0
+	case c.webrtc != nil && c.webrtc.plain:
+		return c.webrtc.transport.RTCPCount()
+	case c.wire == nil:
 		return 0
 	}
 	return c.wire.onRTPPort.Load()
@@ -507,6 +528,15 @@ func (c *call) lastRequestURI(sent bool) string {
 		return c.lastSentURI
 	}
 	return c.lastReceivedURI
+}
+
+func (c *call) lastReason(sent bool) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sent {
+		return c.lastSentReason
+	}
+	return c.lastReceivedReason
 }
 
 func (c *call) lastRequestCopy(sent bool) RequestCopy {

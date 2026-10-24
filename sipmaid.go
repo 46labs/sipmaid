@@ -23,6 +23,12 @@ func RegisterCheck(name string, c setup.Check) {
 	registry.RegisterCheck(name, c)
 }
 
+// RegisterAction registers a mid-scenario action by name. Call this before
+// Run(). Scenarios run it before a step via the @action annotation.
+func RegisterAction(name string, a setup.Action) {
+	registry.RegisterAction(name, a)
+}
+
 // GetRegistry returns the global setup registry. Use this when you need to
 // inspect or pass the registry directly.
 func GetRegistry() *setup.Registry {

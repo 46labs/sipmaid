@@ -889,6 +889,45 @@ func TestAssertRURIStep(t *testing.T) {
 	}
 }
 
+// TestAssertReasonStep: @assert.reason on a request step is refused, and
+// it takes no presence operator.
+func TestAssertReasonStep(t *testing.T) {
+	rule := func(op types.AssertOp) []types.AssertRule {
+		return []types.AssertRule{{Domain: types.AssertReason, Subject: types.ReasonPhrase, Operator: op, Value: "x"}}
+	}
+	for _, tc := range []struct {
+		step types.Step
+		want string
+	}{
+		{types.Step{From: "UAS", To: "UAC", StatusCode: 603, Type: types.StepTypeResponse, Assertions: rule(types.AssertEquals)}, ""},
+		{types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Assertions: rule(types.AssertEquals)}, "assert_reason_step"},
+		{types.Step{From: "UAS", To: "UAC", StatusCode: 603, Type: types.StepTypeResponse, Assertions: rule(types.AssertAbsent)}, "assert_operator"},
+	} {
+		td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: []types.Step{tc.step}}
+		rules := ruleNames(Validate(td))
+		if tc.want == "" {
+			assert.Empty(t, rules)
+		} else {
+			assert.Contains(t, rules, tc.want)
+		}
+	}
+}
+
+// TestAssertExcludesToken: excludes takes exactly one token.
+func TestAssertExcludesToken(t *testing.T) {
+	for value, ok := range map[string]bool{"100rel": true, "{tag}": true, "": false, "a, b": false, "refer;x=1": false, "a b": false, `"100rel"`: false, "a=b": false} {
+		step := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+			Assertions: []types.AssertRule{{Domain: types.AssertHeader, Subject: "Supported", Operator: types.AssertExcludes, Value: value}}}
+		td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: []types.Step{step}}
+		rules := ruleNames(Validate(td))
+		if ok {
+			assert.NotContains(t, rules, "assert_excludes_token", value)
+		} else {
+			assert.Contains(t, rules, "assert_excludes_token", value)
+		}
+	}
+}
+
 // TestSRTPCheckParticipant: srtp_secure and srtcp_present read the SDES tap,
 // which only an srtp=sdes participant has.
 func TestSRTPCheckParticipant(t *testing.T) {
@@ -1425,4 +1464,118 @@ func TestSessionRefreshRules(t *testing.T) {
 			assert.Equal(t, tt.want, slices.Contains(rules, "session_refresh"), "rules: %v", rules)
 		})
 	}
+}
+
+func TestCheckActions(t *testing.T) {
+	step := func(a ...types.ActionCall) types.Step {
+		return types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Actions: a}
+	}
+	for _, tc := range []struct {
+		name  string
+		step  types.Step
+		bench bool
+		want  string
+	}{
+		{"name and JSON", step(types.ActionCall{Name: "flip", Params: `{"a":1}`}), false, ""},
+		{"no params", step(types.ActionCall{Name: "flip"}), false, ""},
+		{"no name", step(types.ActionCall{}), false, "action_name"},
+		{"params not JSON", step(types.ActionCall{Name: "flip", Params: "{a:1"}), false, "action_params"},
+		{"benchmark", step(types.ActionCall{Name: "flip"}), true, "action_benchmark"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: []types.Step{tc.step}}
+			if tc.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			errs := checkActions(td)
+			if tc.want == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			assert.Contains(t, ruleNames(errs), tc.want)
+		})
+	}
+}
+
+// TestRTPMaxGapRules: rtp_max_gap takes a positive bound, on controlled
+// legs, not media=webrtc and not in a benchmark; it is a property only.
+func TestRTPMaxGapRules(t *testing.T) {
+	parts := []types.Participant{{Name: "UAC"}, {Name: "WEB", Media: "webrtc"}, {Name: "DUT", Type: types.ParticipantTypeDUT}}
+	prop := func(who, bound string) types.MediaAssertRule {
+		return types.MediaAssertRule{Participant: who, Properties: map[string]string{"rtp_max_gap": bound}}
+	}
+	for _, tt := range []struct {
+		name  string
+		ma    types.MediaAssertRule
+		bench bool
+		want  string
+	}{
+		{"bound", prop("UAC", "100ms"), false, ""},
+		{"zero bound", prop("UAC", "0s"), false, "media_rtp_max_gap"},
+		{"bad bound", prop("UAC", "soon"), false, "media_rtp_max_gap"},
+		{"on the DUT", prop("DUT", "100ms"), false, "media_rtp_max_gap"},
+		{"on media=webrtc", prop("WEB", "100ms"), false, "media_rtp_max_gap"},
+		{"in a benchmark", prop("UAC", "100ms"), true, "media_rtp_max_gap"},
+		{"as a check", types.MediaAssertRule{Participant: "UAC", Checks: []string{"rtp_max_gap"}}, false, "media_assert_check"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			step := types.Step{Type: types.StepTypeMedia, From: "UAC", To: "DUT", Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{tt.ma}}}
+			td := &types.TestDefinition{Participants: parts, Steps: []types.Step{step}}
+			if tt.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			rules := ruleNames(Validate(td))
+			if tt.want == "" {
+				assert.NotContains(t, rules, "media_rtp_max_gap")
+				return
+			}
+			assert.Contains(t, rules, tt.want)
+		})
+	}
+}
+
+func TestCheckICE(t *testing.T) {
+	ice := types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", ICE: true, RTCPMux: true}
+	for _, tt := range []struct {
+		name  string
+		p     types.Participant
+		step  types.Step
+		bench bool
+		want  string
+	}{
+		{"plain with rtcp_mux", ice, types.Step{}, false, ""},
+		{"no rtcp_mux", types.Participant{Name: "UAC", ICE: true}, types.Step{}, false, "ice_rtcp_mux"},
+		{"with webrtc", types.Participant{Name: "UAC", ICE: true, RTCPMux: true, Media: "webrtc"}, types.Step{}, false, "ice_webrtc"},
+		{"with srtp", types.Participant{Name: "UAC", ICE: true, RTCPMux: true, SRTP: "sdes"}, types.Step{}, false, "ice_srtp"},
+		{"in a benchmark", ice, types.Step{}, true, "ice_benchmark"},
+		{"delayed offer", ice, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}, false, ""},
+		{"ACK delayed", ice, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend, SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}, false, "ice_sdp_mode"},
+		{"ACK without its answer", ice, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend, SDP: &types.SDPConfig{Mode: types.SDPModeNone}}, false, "ice_sdp_mode"},
+		{"srtp placeholder", types.Participant{Name: "UAC", ICE: true, RTCPMux: true, SRTP: "{media_security}"}, types.Step{}, false, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			td := &types.TestDefinition{Participants: []types.Participant{tt.p, {Name: "UAS"}}}
+			if tt.step.From != "" {
+				td.Steps = []types.Step{tt.step}
+			}
+			if tt.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			errs := checkICE(td, tt.p)
+			if tt.want == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			assert.Contains(t, ruleNames(errs), tt.want)
+		})
+	}
+}
+
+// TestSendCNBenchmark: per-participant send_cn stays out of a benchmark.
+func TestSendCNBenchmark(t *testing.T) {
+	p := types.Participant{Name: "UAS", Bind: "127.0.0.1:15062", CN: true, SendCN: true}
+	td := &types.TestDefinition{Participants: []types.Participant{p}}
+	assert.NotContains(t, ruleNames(Participants(td)), "send_cn_benchmark")
+	td.Benchmark = &types.BenchmarkConfig{}
+	assert.Contains(t, ruleNames(Participants(td)), "send_cn_benchmark")
 }

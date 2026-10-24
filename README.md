@@ -206,6 +206,27 @@ reason. A plan report replaces only an earlier plan report. In `--json`, plans
 appear under `plans`, scenarios they ran carry `plan`, and `totals.checks`
 counts checks.
 
+## Actions
+
+`%% @action NAME [JSON]` runs a registered `setup.Action` before the step
+below it: a change to the DUT in the middle of a call, such as a trunk
+group's REFER policy turned off. It gets the raw JSON params and the
+scenario's variables; a variable it sets resolves in that step and every
+later one. An error fails the step, which stops the scenario as any step
+failure does. A run, and a plan's preflight, reject an unregistered action
+before setup. sipmaid undoes nothing an action changed: that belongs to the
+setup hook's teardown. Not in a benchmark.
+
+```go
+sipmaid.RegisterAction("pee.refer", referPolicy)
+```
+
+```
+%% @action pee.refer {"enabled": false}
+UAS->>DUT: REFER
+DUT->>UAS: 403 Forbidden
+```
+
 ## Features
 
 ### Multi-dialog support
@@ -541,6 +562,17 @@ DUT->>UAS: INVITE
 operators: the receiver's when it is controlled, otherwise the sender's. The
 anonymity hides the From; the Request-URI still addresses the target.
 
+`@assert.reason` checks the reason phrase of the step's response, with
+`equals`, `contains`, `matches` or `format`: the receiver's when it is
+controlled, otherwise the sender's. A controlled endpoint sends the phrase its
+step names (`UAS->>DUT: 603 Network Blocked`), or the standard one when the
+step gives only the code.
+
+```
+DUT->>UAC: 603 Network Blocked
+%% @assert.reason equals Network Blocked
+```
+
 ### Assertion framework
 
 Assert on SIP headers, SDP attributes, TLS transport, and media streams:
@@ -553,7 +585,8 @@ Assert on SIP headers, SDP attributes, TLS transport, and media streams:
 ```
 
 The first word is the operator when it names one (`present`, `absent`,
-`equals`, `contains`, `matches`, `format`, `range`, `count`, `stable`);
+`equals`, `contains`, `matches`, `format`, `range`, `count`, `stable`,
+`excludes`);
 otherwise the whole value is compared with `equals`, as in
 `@assert.sdp.direction sendrecv`. `validate` rejects an operator the
 subject does not take (rule `assert_operator`), so a misspelled one such as
@@ -574,6 +607,15 @@ gives the number of values, counting rows for a non-list header:
 ```
 %% @assert.header Record-Route count 2
 %% @assert.header Via count 1
+```
+
+`excludes TOKEN` passes when no value of the header, its parameters dropped,
+is `TOKEN`, compared exactly; a missing header passes. It takes one token.
+`absent` checks the whole header is missing.
+
+```
+%% @assert.header Supported excludes 100rel
+%% @assert.header Allow-Events excludes refer
 ```
 
 A header subject can name one value and a part of it, `NAME[SEL].PART`.
@@ -772,6 +814,38 @@ cert 11367: the peer's `rtcp_absent` holds, and RTCP the peer still
 receives came from the DUT. `validate` rejects `rtcp_mux=true` with `media=webrtc`, which
 multiplexes already, and with `@sdp.rtcp-mux false` from that participant.
 
+### ICE on plain RTP
+
+`ice=true` with `rtcp_mux=true` runs a full ICE agent (RFC 8445) on a plain
+RTP call: the offer or answer keeps its `RTP/AVP` profile and adds
+`a=ice-ufrag`, `a=ice-pwd` and host candidates beside `a=rtcp-mux`, and RTP
+and RTCP flow over the selected pair, one component. The agent controls when
+it offers, and against an `a=ice-lite` peer whichever side offered (RFC 8445
+§6.1.1); otherwise it is controlled. RTP starts once ICE connects; there is
+no DTLS. A delayed offer works either way: the side that offers in its 2xx
+starts its agent from the ACK's answer. A re-INVITE, a hold included, goes
+through the media exchange, repeats the credentials and keeps the pair. A peer that
+restarts ICE (another ufrag) or drops it in a later description fails the
+call with that reason.
+
+```
+%% @participant.UAC bind=127.0.0.1:15060 transport=udp ice=true rtcp_mux=true
+UAC->>DUT: INVITE
+DUT->>UAC: 200 OK
+%% @assert.sdp.ice-lite present
+%% @assert.sdp.candidate present
+...
+%% @assert.media UAC ice=connected
+```
+
+`validate` rejects `ice=true` without `rtcp_mux=true`, with `media=webrtc`
+(which runs ICE itself), with `srtp`, in a benchmark, and with `@sdp.mode
+none` (or `delayed` on an ACK) from that participant, which leaves the peer
+without its answer. The RTP-tracking checks
+(`rtp_continuous`, `ssrc_constant`, `rtp_max_gap`) do not run on its leg.
+`@assert.sdp.ice-lite present|absent` reads `a=ice-lite` at session or media
+level, beside the `ice-ufrag`, `ice-pwd` and `candidate` subjects.
+
 ### Comfort noise
 
 `cn=true` offers RFC 3389 comfort noise: PT 13 with `a=rtpmap:13 CN/8000`,
@@ -783,7 +857,9 @@ never one of diago's codecs, so it is not picked as the audio codec.
 
 `%% @media.send_cn true` makes controlled participants send CN every 100ms
 while not playing audio, once CN is negotiated on the call, on the
-negotiated payload type. `validate` requires `cn=true` on each of them.
+negotiated payload type; `send_cn=true` on a participant does it for that
+one only, a silent side beside a talking one. `validate` requires `cn=true`
+on each participant that sends CN.
 `cn_generated` passes when the participant sent CN in the step,
 `cn_present` when it received some (`tests/media-cn.md`,
 `e2e/tests/dut-comfort-noise.md`).
@@ -857,7 +933,7 @@ recording with the plays that fit, back to back.
 | `@participant.<name>` | `bind=10.0.0.2:5060 transport=tls` | Endpoint config (see below) |
 | `@media.codec` | `PCMU` | Default codec |
 | `@srtp.rekey` | `true` | New SDES key on every re-INVITE (default: keep the call's key) |
-| `@media.send_cn` | `true` | Send comfort noise in silence once negotiated (needs `cn=true`) |
+| `@media.send_cn` | `true` | Send comfort noise in silence once negotiated (needs `cn=true`); `send_cn=true` on a participant for one only |
 | `@session.refresh` | `answer` | Answer session timer refreshes without a step |
 | `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
 | `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook |
@@ -899,8 +975,10 @@ rather than the scenario file.
 | `@dialog` | `original` | Switch dialog context |
 | `@timeout` | `5s` | Max wait for this step |
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set |
+| `@action` | `pee.refer {"enabled": false}` | Run a registered action before the step |
 | `@assert.header` | `Contact contains example.com`, `Record-Route[*].host equals {msg.Contact.host}` | Assert on a header, or a part of its values (`NAME[SEL].PART`) |
 | `@assert.ruri[.PART]` | `contains anonymous.invalid`, `.user format ^\+1` | Assert on the request's Request-URI or a part of it (request steps only) |
+| `@assert.reason` | `equals Network Blocked` | Assert on the response's reason phrase (response steps only) |
 | `@sdp.preview` | (none) | On an unreliable 18x: carry the answer as an early-media preview and start RTP |
 | `@sdp.mode` | `delayed` | `early` (default), `delayed` (withhold the offer so it rides a later message) or `none` (withhold it with nothing later to carry it) |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80`, `video declined` | Assert on SDP attribute |
@@ -931,11 +1009,13 @@ rather than the scenario file.
 | `bidirectional` | Sound in both directions: G.711 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | No energy spike at call start | single-leg |
 | `rtp_continuous` | Each received SSRC keeps its sequence and timestamps continuous with arrival (`rtp_continuous=<duration>` sets the bound, 200ms by default) | single-leg |
+| `rtp_max_gap=<duration>` | No wall-clock interval between consecutive received RTP packets in the step, or from the last one to the media's end, over the bound | single-leg |
 | `rtcp_present` | RTCP packets received (any type) | single-leg |
 | `rtcp_generated` | RTCP packets sent (any type) | single-leg |
 | `rtcp_absent` | No RTCP packets received | single-leg |
 | `rtcp_sr_present` | At least one inbound Sender Report | single-leg |
 | `rtcp_rr_present` | At least one inbound Receiver Report | single-leg |
+| `rtcp_round_trip` | A received report about this participant's SSRC echoes an SR it sent (LSR, RFC 3550 §6.4.1): RTCP flowed both ways. The collectors keep running after the step until it lands, 15s from the step's start at most | single-leg |
 | `rtcp_pli_present` | At least one inbound Picture Loss Indication (RFC 4585 PSFB) | single-leg |
 | `rtcp_fir_present` | At least one inbound Full Intra Request (RFC 5104 PSFB) | single-leg |
 | `rtcp_nack_present` | At least one inbound Generic NACK (RFC 4585 RTPFB) | single-leg |
@@ -990,6 +1070,18 @@ are not timed; on an SDES call only authenticated packets count. The call
 then runs on sipmaid's own sockets, which stamp each packet on arrival. Not
 on a `media=webrtc` participant or in a benchmark. sipmaid's sender
 advances its timestamp through its own pauses between media steps.
+
+`rtp_max_gap=<duration>` reads the same transport over the step: the
+longest interval between consecutive RTP packets X received, and from the
+last one to the end of the step's media (before the collectors' tail), is at
+most the bound. Every packet counts: comfort noise, telephone-events,
+duplicates, any SSRC. The time from the step's start to its first packet
+does not count, so RTP starting a little after the ACK cannot fail a tight
+bound; no packet at all fails. It catches what `rtp_continuous` cannot: a
+sender that pauses and resumes with continuous sequence numbers and a
+timestamp advanced by the pause keeps the relative transit near zero. A hold
+sends no RTP by design, so assert it on a step that expects media. Rejected
+where `rtp_continuous` is.
 
 `ssrc_constant` reads the same transport, over the whole call rather than a
 window: every SSRC received since the call began, signaling between media

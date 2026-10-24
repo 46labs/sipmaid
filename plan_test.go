@@ -74,6 +74,25 @@ func TestPreflightPlanNamesAndResolves(t *testing.T) {
 	}, errs)
 }
 
+// TestPreflightPlanActions: a scenario's unregistered @action fails the plan's
+// preflight, before its setup.
+func TestPreflightPlanActions(t *testing.T) {
+	scenario := planScenario("a", "smoke")
+	scenario = strings.Replace(scenario, "  UAC->>UAS: BYE\n", "  %% @action flip\n  UAC->>UAS: BYE\n", 1)
+	files := map[string]string{
+		"plan.md": "```mermaid\nflowchart LR\na[\"A\"]\n%% @run a.md\n```\n",
+		"a.md":    scenario,
+	}
+	_, entries, errs := preflightAt(t, &runConfig{registry: setup.NewRegistry()}, files)
+	assert.Nil(t, entries)
+	assert.Equal(t, []string{`a.md: @action "flip" not registered`}, errs)
+
+	reg := setup.NewRegistry()
+	reg.RegisterAction("flip", &phaseAction{})
+	_, _, errs = preflightAt(t, &runConfig{registry: reg}, files)
+	assert.Empty(t, errs)
+}
+
 func TestPreflightPlanErrors(t *testing.T) {
 	reg := setup.NewRegistry()
 	p, entries, errs := preflightAt(t, &runConfig{registry: reg}, map[string]string{

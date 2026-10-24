@@ -1596,6 +1596,20 @@ func TestParseAssertRURI(t *testing.T) {
 	assert.Equal(t, "sip:uas@example.com", td.Steps[0].Assertions[1].Value)
 }
 
+func TestParseAssertReason(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAS->>UAC: 603 Network Blocked
+  %% @assert.reason equals Network Blocked
+  %% @assert.reason format ^Network
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps[0].Assertions, 2)
+	assert.Equal(t, types.AssertRule{Domain: types.AssertReason, Subject: types.ReasonPhrase, Operator: types.AssertEquals, Value: "Network Blocked"}, td.Steps[0].Assertions[0])
+	assert.Equal(t, types.AssertFormat, td.Steps[0].Assertions[1].Operator)
+}
+
 func TestParseRTCPOff(t *testing.T) {
 	for _, v := range []string{"OFF", "{UAS.rtcp}"} {
 		td, err := Parse("sequenceDiagram\n  %% @participant.UAS bind=127.0.0.1:15062 rtcp=" + v + "\n  participant UAC\n  participant UAS\n  UAC->>UAS: INVITE\n")
@@ -1639,4 +1653,85 @@ func TestParse_CommentWithArrow(t *testing.T) {
 	if len(td.Steps) != 1 || td.Steps[0].Method != "BYE" {
 		t.Fatalf("steps = %+v, want only the BYE", td.Steps)
 	}
+}
+
+// TestParseAssertExcludes: excludes is a header operator; elsewhere the word
+// stays part of an equals value.
+func TestParseAssertExcludes(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @assert.header Supported excludes 100rel
+  %% @assert.body excludes this text
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps[0].Assertions, 2)
+	assert.Equal(t, types.AssertRule{Domain: types.AssertHeader, Subject: "Supported", Operator: types.AssertExcludes, Value: "100rel"}, td.Steps[0].Assertions[0])
+	assert.Equal(t, types.AssertRule{Domain: types.AssertBody, Subject: "content", Operator: types.AssertEquals, Value: "excludes this text"}, td.Steps[0].Assertions[1])
+}
+
+// TestParseAction: @action attaches to the step below with its raw params,
+// in order.
+func TestParseAction(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @action pee.refer {"enabled": false}
+  %% @action note
+  UAC->>UAS: REFER
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 2)
+	assert.Empty(t, td.Steps[0].Actions)
+	assert.Equal(t, []types.ActionCall{{Name: "pee.refer", Params: `{"enabled": false}`}, {Name: "note"}}, td.Steps[1].Actions)
+	assert.Empty(t, td.Warnings)
+}
+
+// TestParseActionTrailingMedia: an action before a media block with no
+// closing Note attaches to the media step made for it.
+func TestParseActionTrailingMedia(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @action flip
+  %% @media sendrecv 1s
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 2)
+	assert.Equal(t, []types.ActionCall{{Name: "flip"}}, td.Steps[1].Actions)
+	assert.Empty(t, td.Warnings)
+}
+
+// TestParseActionTrailingAssertions: the media step made for trailing media
+// assertions takes a pending action too.
+func TestParseActionTrailingAssertions(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @action flip
+  %% @assert.media both rtcp_present
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 2)
+	assert.Equal(t, []types.ActionCall{{Name: "flip"}}, td.Steps[1].Actions)
+	assert.Empty(t, td.Warnings)
+}
+
+// TestParseParticipantSendCN: send_cn=true sets CN sending on one
+// participant only.
+func TestParseParticipantSendCN(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 cn=true
+  %% @participant.UAS bind=127.0.0.1:15062 cn=true send_cn=true
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+`)
+	require.NoError(t, err)
+	assert.False(t, td.Participants[0].SendCN)
+	assert.True(t, td.Participants[1].SendCN)
 }

@@ -150,7 +150,8 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 	// local address, so the two spellings of one intent behaved differently.
 	d.mediaIP = bindMediaIP(host)
 	var ms *media.MediaSession
-	if strings.EqualFold(cfg.Media, "webrtc") {
+	switch {
+	case strings.EqualFold(cfg.Media, "webrtc"):
 		// Browser-style media: ICE over one UDP socket, DTLS-SRTP keyed by
 		// diago, RTP and RTCP multiplexed. The MediaSession rides the ICE
 		// transport's conns instead of sockets of its own.
@@ -160,7 +161,16 @@ func (d *Diago) Start(ctx context.Context, cfg types.Participant) error {
 		}
 		ms = mediaSess
 		d.currentCall.webrtc = leg
-	} else {
+	case cfg.ICE:
+		// Plain RTP over ICE: the session rides the ICE transport's conns,
+		// RTP and RTCP multiplexed on the selected pair.
+		mediaSess, leg, err := d.newICEMediaSession(d.mediaIP, d.advMediaIP)
+		if err != nil {
+			return fmt.Errorf("diago %q: create ICE media session: %w", d.name, err)
+		}
+		ms = mediaSess
+		d.currentCall.webrtc = leg
+	default:
 		mediaSess, mux, err := d.newPlainMediaSession()
 		if err != nil {
 			return fmt.Errorf("diago %q: create media session: %w", d.name, err)

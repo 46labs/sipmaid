@@ -52,7 +52,10 @@ type Stats struct {
 	PacketsRecv int
 	PacketsSent int
 	RTCPRecv    RTCPTypeCounts
-	RTCPSent    RTCPTypeCounts
+	// RTCPRoundTrips counts received report blocks about this participant's
+	// SSRC whose LSR echoes an SR it sent in the window.
+	RTCPRoundTrips int
+	RTCPSent       RTCPTypeCounts
 	// RTCPSourcesRecv / Sent record the set of source SSRCs that
 	// originated RTCP packets in each direction (the SSRC field on
 	// SR/RR, the SenderSSRC on feedback packets, or each chunk SSRC
