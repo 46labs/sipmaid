@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/emiago/diago/media"
@@ -38,7 +39,7 @@ func (d *Diago) initRTP(c *call) {
 		c.mu.Lock()
 		obs := d.buildRTPObserverLocked()
 		c.mu.Unlock()
-		v.path = &rtpPath{rtp: v.rtp, obs: obs, stalePT: -1, inbox: &c.media.inbox, arrival: c.lastRTPArrival}
+		v.path = &rtpPath{rtp: v.rtp, obs: obs, stalePT: -1, inbox: &c.media.inbox, arrival: c.lastRTPArrival, unknownPT: func(pt uint8) { d.reportUnknownPT(c, pt) }}
 		v.reader = media.NewRTPPacketReader(v.path, codec)
 		v.writer = media.NewRTPPacketWriter(v.path, codec)
 
@@ -160,4 +161,15 @@ func (d *Diago) recordAudio(ctx context.Context, c *call, file string) error {
 	c.recordCancel = cancel
 	c.recordFile = file
 	return nil
+}
+
+// reportUnknownPT logs RTP on a payload type outside the session's codecs,
+// once per call and type, unless it is the call's negotiated CN, which
+// diago leaves out of its codecs (comfort_noise.go).
+func (d *Diago) reportUnknownPT(c *call, pt uint8) {
+	cn := -1
+	c.media.do(func() { cn = negotiatedCN(c.media.active, c.media.committed) })
+	if int(pt) != cn {
+		log.Printf("diago %q: RTP on payload type %d, outside the session's codecs; diago drops it", d.name, pt)
+	}
 }

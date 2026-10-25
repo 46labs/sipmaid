@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -127,6 +128,7 @@ func (b *rtpInbox) read(buf []byte, pkt *rtp.Packet) (int, error) {
 func (p *rtpPath) pump() {
 	buf := make([]byte, media.RTPBufSize)
 	var pkt rtp.Packet
+	reported := map[uint8]bool{}
 	for {
 		_, sess := p.current()
 		// diago reuses a payload slice that is large enough without
@@ -146,6 +148,12 @@ func (p *rtpPath) pump() {
 		if n == 0 && len(pkt.Payload) == 0 {
 			continue
 		}
+		if pt := pkt.PayloadType; n == 0 && !reported[pt] && !hasPT(sess.Sess.Codecs, pt) {
+			reported[pt] = true
+			if p.unknownPT != nil {
+				p.unknownPT(pt)
+			}
+		}
 		at := p.arrival()
 		p.mu.RLock()
 		obs := p.obs
@@ -155,4 +163,8 @@ func (p *rtpPath) pump() {
 		}
 		p.inbox.deliver(inboxPacket{raw: bytes.Clone(buf[:n]), pkt: pkt.Clone()}, at)
 	}
+}
+
+func hasPT(codecs []media.Codec, pt uint8) bool {
+	return slices.ContainsFunc(codecs, func(c media.Codec) bool { return c.PayloadType == pt })
 }
