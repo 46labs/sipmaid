@@ -103,6 +103,20 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 	return d.respondTo(ctx, c, pt, step)
 }
 
+// respondTx sends res to req on tx. On a reliable transport a final response
+// to a non-INVITE request moves sipgo's transaction to Completed with Timer J
+// at zero (RFC 3261 §17.2.2), fired from its own goroutine; when that
+// goroutine runs first, Respond returns ErrTransactionTerminated for a
+// response it sent. A transport failure wraps ErrTransactionTransport.
+func respondTx(tx sip.ServerTransaction, req *sip.Request, res *sip.Response) error {
+	live := tx.Err() == nil
+	err := tx.Respond(res)
+	if live && errors.Is(err, sip.ErrTransactionTerminated) && sip.IsReliable(req.Transport()) && !req.IsInvite() && !res.IsProvisional() {
+		return nil
+	}
+	return err
+}
+
 // respondTo sends step's response on pt, a transaction already claimed: by
 // waitForPendingTx for a step, or by the handler for a refresh it answers.
 func (d *Diago) respondTo(ctx context.Context, c *call, pt pendingTransaction, step types.Step) error {
@@ -122,7 +136,7 @@ func (d *Diago) respondTo(ctx context.Context, c *call, pt pendingTransaction, s
 	if err := d.awaitObservedFinals(ctx); err != nil {
 		return err
 	}
-	err := pt.tx.Respond(op.res)
+	err := respondTx(pt.tx, pt.req, op.res)
 	if err != nil && op.offerIn2xx {
 		op.respDialog.TakeOfferIn2xx(cseqNo(pt.req))
 	}

@@ -1255,7 +1255,7 @@ func ownsCallID(dialogs *dialog.Manager, callID string) bool {
 func (d *Diago) rejectForeign(c *call, req *sip.Request, tx sip.ServerTransaction) {
 	d.captureSIPMessage(captureDirectionInbound, req)
 	res := sip.NewResponseFromRequest(req, sip.StatusCallTransactionDoesNotExists, "Call/Transaction Does Not Exist", nil)
-	if err := tx.Respond(res); err != nil {
+	if err := respondTx(tx, req, res); err != nil {
 		log.Printf("diago %q: 481 to %s for Call-ID %q: %v", d.name, req.Method, msgCallID(req), err)
 	}
 	in, out := d.inboundLog(req), outboundLog(res)
