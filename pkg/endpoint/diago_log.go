@@ -15,7 +15,17 @@ const unsupportedPT = "Received RTP with unsupported payload_type"
 // noise commonly rides its own SSRC (RFC 3389), so a CN stream floods it.
 // The receive pump reports each such payload type once per call instead,
 // leaving out the call's negotiated CN (rtpPath.unknownPT).
-func init() { media.SetDefaultLogger(slog.New(quietPT{})) }
+func init() { media.SetDefaultLogger(quieten(media.DefaultLogger())) }
+
+// quieten wraps l, diago's current logger, in quietPT. Unset, diago falls
+// back to slog's default, which quietPT then follows.
+// A logger set after init replaces this one, and the warning with it.
+func quieten(l *slog.Logger) *slog.Logger {
+	if l == slog.Default() {
+		return slog.New(quietPT{})
+	}
+	return slog.New(quietPT{l.Handler()})
+}
 
 // quietPT drops diago's unsupported payload type warning and hands
 // everything else to inner, or to slog's default handler when inner is nil,

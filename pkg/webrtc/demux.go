@@ -27,8 +27,8 @@ type demux struct {
 
 	mu   sync.Mutex
 	conn net.Conn
-	// writeDeadline is handed to the ICE conn once attached; both sides
-	// write through that one conn.
+	// writeDeadline is the RTP side's, handed to the ICE conn once
+	// attached. RTCP shares that conn, so its deadline stays in rtpmux.
 	writeDeadline time.Time
 }
 
@@ -97,9 +97,12 @@ func (d *demux) write(p []byte) (int, error) {
 	return conn.Write(p)
 }
 
-// SetWriteDeadline applies to the ICE conn once attached; until then it is
-// kept and applied at attach.
-func (d *demux) SetWriteDeadline(t time.Time) error {
+// SetWriteDeadline applies the RTP side's deadline to the ICE conn once
+// attached; until then it is kept and applied at attach.
+func (d *demux) SetWriteDeadline(rtcp bool, t time.Time) error {
+	if rtcp {
+		return nil
+	}
 	d.mu.Lock()
 	d.writeDeadline = t
 	conn := d.conn

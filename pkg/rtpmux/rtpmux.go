@@ -12,11 +12,14 @@ import (
 	"time"
 )
 
-// Writer sends a side's datagrams and sets their write deadline.
+// Writer sends a side's datagrams. SetWriteDeadline interrupts the writes
+// of one side where that side writes on a socket of its own, and is a
+// no-op where it shares one: a deadline there would stop the other side's
+// writes too.
 type Writer interface {
 	WriteRTP(p []byte, addr net.Addr) (int, error)
 	WriteRTCP(p []byte, addr net.Addr) (int, error)
-	SetWriteDeadline(t time.Time) error
+	SetWriteDeadline(rtcp bool, t time.Time) error
 }
 
 // Pair is the RTP and RTCP PacketConns over one transport.
@@ -36,8 +39,10 @@ type packet struct {
 	at   time.Time
 }
 
-// side is one PacketConn of the pair, with its own read deadline: diago
-// sets RTP and RTCP deadlines independently.
+// side is one PacketConn of the pair, with its own read and write
+// deadlines: diago sets RTP and RTCP deadlines independently, and both
+// sides may share one socket. WriteTo checks the write deadline, and the
+// Writer interrupts a write in progress where it can.
 type side struct {
 	p    *Pair
 	rtcp bool
@@ -48,6 +53,8 @@ type side struct {
 
 	mu       sync.Mutex
 	deadline time.Time
+	// writeBy is the write deadline, checked before each write.
+	writeBy time.Time
 	// changed is closed and replaced whenever the deadline moves, so a
 	// blocked ReadFrom re-arms its timer.
 	changed chan struct{}
@@ -154,6 +161,12 @@ func (s *side) WriteTo(b []byte, addr net.Addr) (int, error) {
 	if s.p.isClosed() {
 		return 0, net.ErrClosed
 	}
+	s.mu.Lock()
+	by := s.writeBy
+	s.mu.Unlock()
+	if !by.IsZero() && !time.Now().Before(by) {
+		return 0, os.ErrDeadlineExceeded
+	}
 	if s.rtcp {
 		return s.p.w.WriteRTCP(b, addr)
 	}
@@ -178,6 +191,11 @@ func (s *side) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
-func (s *side) SetWriteDeadline(t time.Time) error { return s.p.w.SetWriteDeadline(t) }
+func (s *side) SetWriteDeadline(t time.Time) error {
+	s.mu.Lock()
+	s.writeBy = t
+	s.mu.Unlock()
+	return s.p.w.SetWriteDeadline(s.rtcp, t)
+}
 
 var _ net.PacketConn = (*side)(nil)

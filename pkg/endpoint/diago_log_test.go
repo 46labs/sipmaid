@@ -41,6 +41,17 @@ func TestQuietPT(t *testing.T) {
 	}
 }
 
+// A logger set before sipmaid's init, by the embedder or another package,
+// is wrapped, not replaced.
+func TestQuietenKeepsSetLogger(t *testing.T) {
+	var buf bytes.Buffer
+	l := quieten(slog.New(slog.NewTextHandler(&buf, nil)).With("app", "x"))
+	l.Warn(unsupportedPT, "pt", uint8(13))
+	require.Empty(t, buf.String())
+	l.Warn("RTP Source lock")
+	require.Contains(t, buf.String(), "app=x")
+}
+
 // RTP on a type outside the codecs is reported, except the call's
 // negotiated CN.
 func TestReportUnknownPT(t *testing.T) {

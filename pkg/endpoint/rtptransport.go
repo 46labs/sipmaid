@@ -216,8 +216,13 @@ func (m *rtpTransport) WriteRTCP(p []byte, addr net.Addr) (int, error) {
 	return m.rtcp.WriteTo(p, addr)
 }
 
-func (m *rtpTransport) SetWriteDeadline(t time.Time) error {
-	_ = m.rtcp.SetWriteDeadline(t)
+// SetWriteDeadline sets the RTP socket's deadline for RTP, and the RTCP
+// socket's for RTCP. Muxed RTCP writes on the RTP socket, so only the RTCP
+// side's own check (rtpmux side.WriteTo) stops it.
+func (m *rtpTransport) SetWriteDeadline(rtcp bool, t time.Time) error {
+	if rtcp {
+		return m.rtcp.SetWriteDeadline(t)
+	}
 	return m.rtp.SetWriteDeadline(t)
 }
 
