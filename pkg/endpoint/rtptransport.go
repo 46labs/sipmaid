@@ -68,6 +68,13 @@ func newRTPTransport(ip net.IP, cfg transportConfig) (*rtpTransport, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, c := range []*net.UDPConn{rtpConn, rtcpConn} {
+		if err := enableRxStamps(c); err != nil {
+			_ = rtpConn.Close()
+			_ = rtcpConn.Close()
+			return nil, err
+		}
+	}
 	m := &rtpTransport{rtp: rtpConn, rtcp: rtcpConn, mux: cfg.mux, silent: cfg.silent, srtpProfile: cfg.profile}
 	if cfg.track {
 		m.cont = &mediapkg.Continuity{}
@@ -83,16 +90,18 @@ func newRTPTransport(ip net.IP, cfg transportConfig) (*rtpTransport, error) {
 
 func (m *rtpTransport) read(conn *net.UDPConn, rtpPort bool) {
 	buf := make([]byte, 2048)
+	oob := make([]byte, rxStampOOB)
 	for {
-		n, from, err := conn.ReadFrom(buf)
-		at := time.Now()
+		n, from, at, err := readStamped(conn, buf, oob)
 		if err != nil {
 			_ = m.pair.Close()
 			return
 		}
 		data := make([]byte, n)
 		copy(data, buf[:n])
-		isRTCP := !rtpPort || rtpmux.IsRTCP(data)
+		// RTCP shares the RTP port only under rtcp-mux; otherwise an RTP packet
+		// whose marker and payload type read as an RTCP type stays RTP.
+		isRTCP := !rtpPort || (m.mux && rtpmux.IsRTCP(data))
 		var h rtp.Header
 		data, ok := m.check(data, isRTCP)
 		if data == nil {
@@ -105,12 +114,12 @@ func (m *rtpTransport) read(conn *net.UDPConn, rtpPort bool) {
 		}
 		switch {
 		case !rtpPort:
-			m.pair.DeliverRTCP(data, from)
+			m.pair.DeliverRTCP(data, from, at)
 		case isRTCP:
 			m.onRTPPort.Add(1)
-			m.pair.DeliverRTCP(data, from)
+			m.pair.DeliverRTCP(data, from, at)
 		default:
-			m.pair.DeliverRTP(data, from)
+			m.pair.DeliverRTP(data, from, at)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,6 +33,7 @@ type Pair struct {
 type packet struct {
 	data []byte
 	from net.Addr
+	at   time.Time
 }
 
 // side is one PacketConn of the pair, with its own read deadline: diago
@@ -40,6 +42,9 @@ type side struct {
 	p    *Pair
 	rtcp bool
 	pkts chan packet
+
+	// last is when the datagram ReadFrom last returned arrived.
+	last atomic.Pointer[time.Time]
 
 	mu       sync.Mutex
 	deadline time.Time
@@ -64,14 +69,23 @@ func (p *Pair) RTP() net.PacketConn { return p.rtp }
 // RTCP is the RTCP PacketConn.
 func (p *Pair) RTCP() net.PacketConn { return p.rtcp }
 
-// DeliverRTP and DeliverRTCP queue a datagram the caller no longer owns. A
-// full queue drops it, as a socket would.
-func (p *Pair) DeliverRTP(data []byte, from net.Addr)  { p.rtp.deliver(data, from) }
-func (p *Pair) DeliverRTCP(data []byte, from net.Addr) { p.rtcp.deliver(data, from) }
+// DeliverRTP and DeliverRTCP queue a datagram the caller no longer owns,
+// which arrived at at. A full queue drops it, as a socket would.
+func (p *Pair) DeliverRTP(data []byte, from net.Addr, at time.Time)  { p.rtp.deliver(data, from, at) }
+func (p *Pair) DeliverRTCP(data []byte, from net.Addr, at time.Time) { p.rtcp.deliver(data, from, at) }
 
-func (s *side) deliver(data []byte, from net.Addr) {
+// LastRTPArrival is when the datagram the RTP side last returned arrived;
+// zero before the first. Only the RTP side's sole reader may call it.
+func (p *Pair) LastRTPArrival() time.Time {
+	if t := p.rtp.last.Load(); t != nil {
+		return *t
+	}
+	return time.Time{}
+}
+
+func (s *side) deliver(data []byte, from net.Addr, at time.Time) {
 	select {
-	case s.pkts <- packet{data: data, from: from}:
+	case s.pkts <- packet{data: data, from: from, at: at}:
 	default:
 	}
 }
@@ -125,6 +139,7 @@ func (s *side) ReadFrom(b []byte) (int, net.Addr, error) {
 
 		select {
 		case pkt := <-s.pkts:
+			s.last.Store(&pkt.at)
 			return copy(b, pkt.data), pkt.from, nil
 		case <-s.p.closed:
 			return 0, nil, net.ErrClosed

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/emiago/diago/media"
 	"github.com/pion/rtp"
@@ -157,6 +158,8 @@ type rtpPath struct {
 	muted atomic.Bool
 	// inbox feeds ReadRTP; the pump fills it.
 	inbox *rtpInbox
+	// arrival is when the datagram the pump last read arrived.
+	arrival func() time.Time
 }
 
 var _ RTPReaderWriter = (*rtpPath)(nil)

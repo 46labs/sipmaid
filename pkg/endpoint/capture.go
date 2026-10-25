@@ -176,6 +176,20 @@ func (c *captureRTPObserver) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	c.d.captureRTP(captureDirectionOutbound, pkt, ts)
 }
 
+// arrivedSince passes on only the RTP that arrived at or after since: a
+// step's collector installed while the pump still holds earlier packets
+// does not count them. Writes pass through.
+type arrivedSince struct {
+	RTPObserver
+	since time.Time
+}
+
+func (a arrivedSince) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
+	if !ts.Before(a.since) {
+		a.RTPObserver.OnRTPRead(pkt, ts)
+	}
+}
+
 // fanoutRTPObserver dispatches OnRTPRead / OnRTPWrite to every
 // observer in the slice. Used by Diago.initRTP to feed both the
 // user-supplied observer (today: the runner-managed media.Collector)

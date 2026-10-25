@@ -57,6 +57,9 @@ func (d *demux) readLoop(conn net.Conn) {
 	buf := make([]byte, 2048)
 	for {
 		n, err := conn.Read(buf)
+		// pion queues the datagram before this read; its own arrival time
+		// is not exposed.
+		at := time.Now()
 		if err != nil {
 			_ = d.Close()
 			return
@@ -68,9 +71,9 @@ func (d *demux) readLoop(conn net.Conn) {
 		copy(data, buf[:n])
 		if rtpmux.IsRTCP(data) {
 			d.rtcp.Add(1)
-			d.pair.DeliverRTCP(data, conn.RemoteAddr())
+			d.pair.DeliverRTCP(data, conn.RemoteAddr(), at)
 		} else {
-			d.pair.DeliverRTP(data, conn.RemoteAddr())
+			d.pair.DeliverRTP(data, conn.RemoteAddr(), at)
 		}
 	}
 }

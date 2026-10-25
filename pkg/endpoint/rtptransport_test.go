@@ -78,6 +78,25 @@ func TestRTCPMuxTransport(t *testing.T) {
 	nilMux.follow(nil)
 }
 
+// TestRTPPortWithoutMux: without rtcp-mux every datagram on the RTP port
+// is RTP, even one whose marker and payload type (M=1, PT 72) read as an
+// RTCP packet type (RFC 5761 §4 scopes that test to muxed sessions).
+func TestRTPPortWithoutMux(t *testing.T) {
+	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.pair.Close() })
+	peer, err := net.DialUDP("udp", nil, m.rtp.LocalAddr().(*net.UDPAddr))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = peer.Close() })
+
+	marked := []byte{0x80, 0x80 | 72, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1}
+	_, err = peer.Write(marked)
+	require.NoError(t, err)
+	b, _ := readFrom(t, m.pair.RTP())
+	assert.Equal(t, marked, b)
+	assert.Zero(t, m.onRTPPort.Load())
+}
+
 // TestWithRTCPMux: an rtcp_mux participant offers a=rtcp-mux and answers
 // with it only when the offer had it (RFC 5761 §5.1.1); others are untouched.
 func TestWithRTCPMux(t *testing.T) {

@@ -509,16 +509,14 @@ func (d *Diago) serve(ctx context.Context, transport, bind string) {
 }
 
 // newPlainMediaSession builds a plain RTP session, muxed for rtcp_mux=true.
+// Its sockets are always sipmaid's: the transport stamps each datagram on
+// arrival, which the receive pump needs (rtp_inbox.go).
 func (d *Diago) newPlainMediaSession() (*media.MediaSession, *rtpTransport, error) {
 	var profile srtp.ProtectionProfile
 	if d.cfg.SRTP == "sdes" {
 		profile = d.sdesProfile()
 	}
 	cfg := transportConfig{mux: d.cfg.RTCPMux, silent: strings.EqualFold(d.cfg.RTCP, "off"), track: d.trackRTP.Load(), profile: profile}
-	if cfg == (transportConfig{}) {
-		ms, err := media.NewMediaSession(d.mediaIP, 0)
-		return ms, nil, err
-	}
 	if d.mediaIP == nil {
 		return nil, nil, errors.New("media session: local addr must be set") // as NewMediaSession
 	}

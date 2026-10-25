@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/emiago/diago/media"
 	"github.com/pion/rtcp"
@@ -37,7 +38,7 @@ func (d *Diago) initRTP(c *call) {
 		c.mu.Lock()
 		obs := d.buildRTPObserverLocked()
 		c.mu.Unlock()
-		v.path = &rtpPath{rtp: v.rtp, obs: obs, stalePT: -1, inbox: &c.media.inbox}
+		v.path = &rtpPath{rtp: v.rtp, obs: obs, stalePT: -1, inbox: &c.media.inbox, arrival: c.lastRTPArrival}
 		v.reader = media.NewRTPPacketReader(v.path, codec)
 		v.writer = media.NewRTPPacketWriter(v.path, codec)
 
@@ -77,7 +78,7 @@ func (d *Diago) initRTP(c *call) {
 func (d *Diago) buildRTPObserverLocked() RTPObserver {
 	var observers fanoutRTPObserver
 	if d.observer != nil {
-		observers = append(observers, d.observer)
+		observers = append(observers, arrivedSince{RTPObserver: d.observer, since: d.observerSince})
 	}
 	if d.captureWriter.Load() != nil {
 		observers = append(observers, &captureRTPObserver{d: d})
@@ -113,6 +114,7 @@ func (d *Diago) SetRTPObserver(obs RTPObserver) {
 	c := d.currentCall
 	c.mu.Lock()
 	d.observer = obs
+	d.observerSince = time.Now()
 	c.mu.Unlock()
 	d.refreshObserver(c)
 }
