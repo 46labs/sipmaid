@@ -246,3 +246,7 @@ func (t *Transport) release() {
 		_ = t.sock.Close()
 	}
 }
+
+// LastRTPArrival is when the RTP datagram diago last read arrived at the
+// demux; zero before the first.
+func (t *Transport) LastRTPArrival() time.Time { return t.dm.pair.LastRTPArrival() }

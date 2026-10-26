@@ -50,7 +50,7 @@ func (w recordingWriter) WriteRTCP(p []byte, _ net.Addr) (int, error) {
 	return len(p), nil
 }
 
-func (recordingWriter) SetWriteDeadline(time.Time) error { return nil }
+func (recordingWriter) SetWriteDeadline(bool, time.Time) error { return nil }
 
 func newTestPair(t *testing.T) (*Pair, recordingWriter, *int) {
 	t.Helper()
@@ -73,14 +73,18 @@ func read(t *testing.T, c net.PacketConn) ([]byte, net.Addr) {
 func TestPairRoutesEachSide(t *testing.T) {
 	p, w, _ := newTestPair(t)
 	from := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 5000}
-	p.DeliverRTP([]byte{1}, from)
-	p.DeliverRTCP([]byte{2}, from)
+	at := time.Unix(100, 5)
+	p.DeliverRTP([]byte{1}, from, at)
+	p.DeliverRTCP([]byte{2}, from, time.Unix(200, 0))
 
+	assert.True(t, p.LastRTPArrival().IsZero())
 	b, got := read(t, p.RTCP())
 	assert.Equal(t, []byte{2}, b)
 	assert.Equal(t, from, got)
+	assert.True(t, p.LastRTPArrival().IsZero(), "RTCP is not RTP")
 	b, _ = read(t, p.RTP())
 	assert.Equal(t, []byte{1}, b)
+	assert.Equal(t, at, p.LastRTPArrival())
 
 	_, err := p.RTP().WriteTo([]byte{3}, from)
 	require.NoError(t, err)
@@ -98,10 +102,29 @@ func TestPairReadDeadline(t *testing.T) {
 	assert.True(t, errors.Is(err, os.ErrDeadlineExceeded), err)
 }
 
+// diago stops its RTCP monitor with SetDeadline(now) on the RTCP side
+// (RTPSession.MonitorClose); RTP writes on the shared socket go on.
+func TestPairWriteDeadlinePerSide(t *testing.T) {
+	p, w, _ := newTestPair(t)
+	to := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 5000}
+	require.NoError(t, p.RTCP().SetDeadline(time.Now()))
+
+	_, err := p.RTCP().WriteTo([]byte{1}, to)
+	assert.True(t, errors.Is(err, os.ErrDeadlineExceeded), err)
+	_, err = p.RTP().WriteTo([]byte{2}, to)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{2}, <-w.rtp)
+
+	require.NoError(t, p.RTCP().SetDeadline(time.Time{}))
+	_, err = p.RTCP().WriteTo([]byte{3}, to)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{3}, <-w.rtcp)
+}
+
 func TestPairFullQueueDrops(t *testing.T) {
 	p, _, _ := newTestPair(t)
 	for i := range sideBuffer + 1 {
-		p.DeliverRTP([]byte{byte(i)}, nil)
+		p.DeliverRTP([]byte{byte(i)}, nil, time.Time{})
 	}
 	for i := range sideBuffer {
 		b, _ := read(t, p.RTP())

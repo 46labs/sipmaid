@@ -477,7 +477,19 @@ func (c *call) srtpCounts() mediapkg.SRTPCounts {
 	return c.wire.srtpCounts()
 }
 
-// rtcpOnRTPPort counts RTCP that arrived on the RTP port; 0 without rtcp_mux.
+// lastRTPArrival is when the RTP datagram diago last read arrived; zero on
+// a media-less call. Only the receive pump reads RTP.
+func (c *call) lastRTPArrival() time.Time {
+	switch {
+	case c.webrtc != nil:
+		return c.webrtc.transport.LastRTPArrival()
+	case c.wire != nil:
+		return c.wire.pair.LastRTPArrival()
+	}
+	return time.Time{}
+}
+
+// rtcpOnRTPPort counts RTCP that arrived on the RTP port.
 func (c *call) rtcpOnRTPPort() int64 {
 	switch {
 	case c == nil:

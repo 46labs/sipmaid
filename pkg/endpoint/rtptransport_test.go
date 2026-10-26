@@ -1,7 +1,9 @@
 package endpoint
 
 import (
+	"fmt"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -78,8 +80,59 @@ func TestRTCPMuxTransport(t *testing.T) {
 	nilMux.follow(nil)
 }
 
+// TestRTPPortWithoutMux: without rtcp-mux every datagram on the RTP port
+// is RTP, even one whose marker and payload type (M=1, PT 72) read as an
+// RTCP packet type (RFC 5761 §4 scopes that test to muxed sessions).
+func TestRTPPortWithoutMux(t *testing.T) {
+	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.pair.Close() })
+	peer, err := net.DialUDP("udp", nil, m.rtp.LocalAddr().(*net.UDPAddr))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = peer.Close() })
+
+	marked := []byte{0x80, 0x80 | 72, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1}
+	_, err = peer.Write(marked)
+	require.NoError(t, err)
+	b, _ := readFrom(t, m.pair.RTP())
+	assert.Equal(t, marked, b)
+	assert.Zero(t, m.onRTPPort.Load())
+}
+
 // TestWithRTCPMux: an rtcp_mux participant offers a=rtcp-mux and answers
 // with it only when the offer had it (RFC 5761 §5.1.1); others are untouched.
+// Each side's write deadline reaches its own socket, and only its own:
+// diago stops RTCP with SetDeadline(now) while RTP keeps flowing, and stops
+// RTP writes with StopRTP. Muxed RTCP shares the RTP socket, so there its
+// deadline is the pair's check; the RTCP socket takes it for when mux ends.
+func TestWriteDeadlinePerSocket(t *testing.T) {
+	for _, mux := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mux=%v", mux), func(t *testing.T) {
+			m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{mux: mux})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = m.pair.Close() })
+			m.active.Store(mux)
+			peer, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = peer.Close() })
+			to := peer.LocalAddr()
+			past := time.Now().Add(-time.Second)
+
+			require.NoError(t, m.pair.RTCP().SetDeadline(past))
+			_, err = m.pair.RTCP().WriteTo([]byte{0x80, 200}, to)
+			require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+			_, err = m.pair.RTP().WriteTo([]byte{0x80, 0}, to)
+			require.NoError(t, err, "RTCP's deadline stopped RTP")
+			_, err = m.rtcp.WriteTo([]byte{1}, to)
+			require.ErrorIs(t, err, os.ErrDeadlineExceeded, "RTCP socket kept writing")
+
+			require.NoError(t, m.pair.RTP().SetWriteDeadline(past))
+			_, err = m.rtp.WriteTo([]byte{1}, to)
+			require.ErrorIs(t, err, os.ErrDeadlineExceeded, "RTP socket kept writing")
+		})
+	}
+}
+
 func TestWithRTCPMux(t *testing.T) {
 	body := []byte("v=0\r\nm=audio 4000 RTP/AVP 0\r\na=sendrecv\r\n")
 	muxed := []byte("v=0\r\nm=audio 5000 RTP/AVP 0\r\na=rtcp-mux\r\n")

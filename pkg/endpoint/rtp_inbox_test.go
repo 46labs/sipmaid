@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/pion/rtp"
 )
@@ -13,8 +14,8 @@ func inboxPkt(seq uint16) inboxPacket {
 	return inboxPacket{raw: []byte{byte(seq)}, pkt: &rtp.Packet{Header: rtp.Header{SequenceNumber: seq}}}
 }
 
-// deliver hands b a packet read under its current windows.
-func deliver(b *rtpInbox, p inboxPacket) { b.deliver(p, b.generation()) }
+// deliver hands b a packet that arrived now.
+func deliver(b *rtpInbox, p inboxPacket) { b.deliver(p, time.Now()) }
 
 // readSeqs reads until the inbox reports a timeout.
 func readSeqs(t *testing.T, b *rtpInbox) []uint16 {
@@ -69,6 +70,18 @@ func TestRTPInbox(t *testing.T) {
 			want: []uint16{2},
 		},
 		{
+			name: "arrived in an outer window, read after an inner one opened",
+			run: func(b *rtpInbox) {
+				b.window()
+				at := time.Now()
+				release := b.window()
+				b.deliver(inboxPkt(1), at)
+				release()
+				b.deliver(inboxPkt(2), at)
+			},
+			want: []uint16{1, 2},
+		},
+		{
 			name: "open while another window is open",
 			run: func(b *rtpInbox) {
 				release := b.window()
@@ -81,11 +94,23 @@ func TestRTPInbox(t *testing.T) {
 			want: []uint16{1, 2},
 		},
 		{
-			name: "read before a window opened is not queued in it",
+			name: "arrived before a window opened, read in it",
 			run: func(b *rtpInbox) {
-				gen := b.generation()
+				at := time.Now().Add(-time.Millisecond)
 				b.window()
-				b.deliver(inboxPkt(1), gen)
+				b.deliver(inboxPkt(1), at)
+				deliver(b, inboxPkt(2))
+			},
+			want: []uint16{2},
+		},
+		{
+			name: "arrived in a closed window, read in the next",
+			run: func(b *rtpInbox) {
+				release := b.window()
+				at := time.Now()
+				release()
+				b.window()
+				b.deliver(inboxPkt(1), at)
 				deliver(b, inboxPkt(2))
 			},
 			want: []uint16{2},

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/emiago/diago/media"
 	"github.com/pion/rtp"
@@ -157,6 +158,11 @@ type rtpPath struct {
 	muted atomic.Bool
 	// inbox feeds ReadRTP; the pump fills it.
 	inbox *rtpInbox
+	// arrival is when the datagram the pump last read arrived.
+	arrival func() time.Time
+	// unknownPT hears, once per payload type, of RTP on a type the
+	// session's codecs leave out; diago drops such a packet.
+	unknownPT func(pt uint8)
 }
 
 var _ RTPReaderWriter = (*rtpPath)(nil)
@@ -175,11 +181,19 @@ func (p *rtpPath) ReadRTP(buf []byte, pkt *rtp.Packet) (int, error) {
 
 func (p *rtpPath) WriteRTP(pkt *rtp.Packet) error {
 	p.mu.RLock()
-	cur := ObservingRTPSession{inner: p.rtp, observer: p.obs}
+	rtpSess := p.rtp
+	cur := ObservingRTPSession{inner: rtpSess, observer: p.obs}
 	stale := int(pkt.PayloadType) == p.stalePT
 	p.mu.RUnlock()
 	if stale || p.muted.Load() {
 		return nil
+	}
+	// diago's RTPSession.WriteRTP returns holding its RTCP lock when a new
+	// SSRC carries a type outside its codecs (rtp_session.go), stalling RTCP
+	// and Close. Such a packet, an echoed CN stream say, goes out on the
+	// media session, as the CN generator's do (comfort_noise.go).
+	if sess := rtpSess.Sess; !hasPT(sess.Codecs, pkt.PayloadType) {
+		cur.inner = sess
 	}
 	return cur.WriteRTP(pkt)
 }

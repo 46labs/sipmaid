@@ -8,14 +8,18 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// Writer sends a side's datagrams and sets their write deadline.
+// Writer sends a side's datagrams. SetWriteDeadline interrupts the writes
+// of one side where that side writes on a socket of its own, and is a
+// no-op where it shares one: a deadline there would stop the other side's
+// writes too.
 type Writer interface {
 	WriteRTP(p []byte, addr net.Addr) (int, error)
 	WriteRTCP(p []byte, addr net.Addr) (int, error)
-	SetWriteDeadline(t time.Time) error
+	SetWriteDeadline(rtcp bool, t time.Time) error
 }
 
 // Pair is the RTP and RTCP PacketConns over one transport.
@@ -32,17 +36,25 @@ type Pair struct {
 type packet struct {
 	data []byte
 	from net.Addr
+	at   time.Time
 }
 
-// side is one PacketConn of the pair, with its own read deadline: diago
-// sets RTP and RTCP deadlines independently.
+// side is one PacketConn of the pair, with its own read and write
+// deadlines: diago sets RTP and RTCP deadlines independently, and both
+// sides may share one socket. WriteTo checks the write deadline, and the
+// Writer interrupts a write in progress where it can.
 type side struct {
 	p    *Pair
 	rtcp bool
 	pkts chan packet
 
+	// last is when the datagram ReadFrom last returned arrived.
+	last atomic.Pointer[time.Time]
+
 	mu       sync.Mutex
 	deadline time.Time
+	// writeBy is the write deadline, checked before each write.
+	writeBy time.Time
 	// changed is closed and replaced whenever the deadline moves, so a
 	// blocked ReadFrom re-arms its timer.
 	changed chan struct{}
@@ -64,14 +76,23 @@ func (p *Pair) RTP() net.PacketConn { return p.rtp }
 // RTCP is the RTCP PacketConn.
 func (p *Pair) RTCP() net.PacketConn { return p.rtcp }
 
-// DeliverRTP and DeliverRTCP queue a datagram the caller no longer owns. A
-// full queue drops it, as a socket would.
-func (p *Pair) DeliverRTP(data []byte, from net.Addr)  { p.rtp.deliver(data, from) }
-func (p *Pair) DeliverRTCP(data []byte, from net.Addr) { p.rtcp.deliver(data, from) }
+// DeliverRTP and DeliverRTCP queue a datagram the caller no longer owns,
+// which arrived at at. A full queue drops it, as a socket would.
+func (p *Pair) DeliverRTP(data []byte, from net.Addr, at time.Time)  { p.rtp.deliver(data, from, at) }
+func (p *Pair) DeliverRTCP(data []byte, from net.Addr, at time.Time) { p.rtcp.deliver(data, from, at) }
 
-func (s *side) deliver(data []byte, from net.Addr) {
+// LastRTPArrival is when the datagram the RTP side last returned arrived;
+// zero before the first. Only the RTP side's sole reader may call it.
+func (p *Pair) LastRTPArrival() time.Time {
+	if t := p.rtp.last.Load(); t != nil {
+		return *t
+	}
+	return time.Time{}
+}
+
+func (s *side) deliver(data []byte, from net.Addr, at time.Time) {
 	select {
-	case s.pkts <- packet{data: data, from: from}:
+	case s.pkts <- packet{data: data, from: from, at: at}:
 	default:
 	}
 }
@@ -125,6 +146,7 @@ func (s *side) ReadFrom(b []byte) (int, net.Addr, error) {
 
 		select {
 		case pkt := <-s.pkts:
+			s.last.Store(&pkt.at)
 			return copy(b, pkt.data), pkt.from, nil
 		case <-s.p.closed:
 			return 0, nil, net.ErrClosed
@@ -138,6 +160,12 @@ func (s *side) ReadFrom(b []byte) (int, net.Addr, error) {
 func (s *side) WriteTo(b []byte, addr net.Addr) (int, error) {
 	if s.p.isClosed() {
 		return 0, net.ErrClosed
+	}
+	s.mu.Lock()
+	by := s.writeBy
+	s.mu.Unlock()
+	if !by.IsZero() && !time.Now().Before(by) {
+		return 0, os.ErrDeadlineExceeded
 	}
 	if s.rtcp {
 		return s.p.w.WriteRTCP(b, addr)
@@ -163,6 +191,11 @@ func (s *side) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
-func (s *side) SetWriteDeadline(t time.Time) error { return s.p.w.SetWriteDeadline(t) }
+func (s *side) SetWriteDeadline(t time.Time) error {
+	s.mu.Lock()
+	s.writeBy = t
+	s.mu.Unlock()
+	return s.p.w.SetWriteDeadline(s.rtcp, t)
+}
 
 var _ net.PacketConn = (*side)(nil)
