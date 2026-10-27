@@ -197,8 +197,9 @@ func TestPlaybackExpected(t *testing.T) {
 	}{
 		{"zero is one play", Playback{}, 1.5},
 		{"four plays, no window", Playback{Count: 4, Gap: time.Second}, 6},
-		{"window cuts the third", Playback{Count: 4, Gap: time.Second, Window: 6 * time.Second}, 4},
-		{"window inside the first", Playback{Count: 2, Window: time.Second}, 1},
+		// Each send starts a frame (20 ms) in: the third play starts at 5.06 s.
+		{"window cuts the third", Playback{Count: 4, Gap: time.Second, Window: 6 * time.Second}, 3.94},
+		{"window inside the first", Playback{Count: 2, Window: time.Second}, 0.98},
 		{"window ends in a gap", Playback{Count: 3, Gap: time.Second, Window: 2 * time.Second}, 1.5},
 	}
 	for _, tt := range tests {

@@ -918,10 +918,15 @@ lower the score; one shorter than 80% of the tone does. Playing a different
 tone per side, as above, is what proves the DUT bridged the legs rather
 than looping each one back.
 
-`@media.playCount N` plays the file N times, a second apart, within the
-step's duration plus half a second; a play the window closes on is cut, and
-none starts after it. No RTP flows between plays, so verify compares the
-recording with the plays that fit, back to back.
+`@media.playCount N` plays the file N times within the step's duration plus
+half a second; a play the window closes on is cut, and none starts after it.
+`@media.playGap` sets the pause between them, a second by default; no RTP
+flows in it, and each play after a pause starts a talkspurt (marker bit).
+`@media.playGap 0s` plays them back to back as one stream, as a phone keeps
+sending, muted or not. Verify finds each play in the recording on its own,
+near where the previous one ended, and scores it by its lowest 250 ms block,
+so the pause between repeats cannot drift a tone's phase and a play that is
+partly silent or wrong fails; the step scores its lowest play.
 
 ## Test syntax
 
@@ -994,7 +999,8 @@ rather than the scenario file.
 | `@media.play` | `audio/reference.wav`, `UAC=audio/tone-440.wav` | WAV (or Ogg Opus) file to play, optionally per participant |
 | `@media.dtmf` | `UAC=1234*#` | RFC 4733 digits to send after playback |
 | `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both` |
-| `@media.playCount` | `3` | Play the file N times, a second apart |
+| `@media.playCount` | `3` | Play the file N times, `@media.playGap` apart |
+| `@media.playGap` | `0s` | Pause between repeated plays, a Go duration of 0 or more (default `1s`); `0s` plays them back to back |
 | `@media.echoMode` | `true` | The step's To writes back every RTP packet it reads, and From must get at least as many as it sent, less 5. Exclusive with `@media.verify` |
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
 | `@reliable` | | Send this 1xx reliably (RSeq, `Require: 100rel`); needs `reliable100rel=true` on the sender and 100rel in the peer's INVITE |
@@ -1025,6 +1031,7 @@ rather than the scenario file.
 | `rtcp_nack_present` | At least one inbound Generic NACK (RFC 4585 RTPFB) | single-leg |
 | `cn_present` | Comfort noise received (PT 13, or the negotiated CN type) | single-leg |
 | `cn_generated` | Comfort noise sent in the step | single-leg |
+| `cn_only` | Comfort noise received and no audio packet (the negotiated audio codec), as from an SBC that sends CN in place of silent audio | single-leg |
 | `rtcp_mux_negotiated` | Local and remote negotiated SDP both carry `a=rtcp-mux` | single-leg |
 | `rtcp_mux` | `rtcp_mux_negotiated`, and the peer's RTCP arrived on the RTP port; needs `rtcp_mux=true` | single-leg |
 | `srtp_secure` | Every RTP and RTCP datagram received in the step authenticated under the negotiated SDES key, checked independently of diago, and at least one RTP; needs `srtp=sdes` | single-leg |

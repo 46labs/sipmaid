@@ -79,6 +79,9 @@ type Stats struct {
 	// G.711 leg on a dynamic payload type keeps the energy requirement.
 	OpaqueCodec bool
 	CNDetected  bool
+	// CNRecv and AudioRecv count received CN and audio-codec packets.
+	CNRecv    int
+	AudioRecv int
 	// CNSent is true when this endpoint ATTEMPTED to emit at least one
 	// RFC 3389 Comfort Noise (PT 13) RTP packet. It is set by
 	// Collector.OnRTPWrite, which (per endpoint.RTPObserver semantics)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -236,7 +237,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			for _, name := range participants {
 				c := mediapkg.New(name)
 				if ep, ok := r.endpoints[name]; ok {
-					c.SetCNTypes(cnTypes(ep)...)
+					setPayloadTypes(c, ep)
 					ep.SetRTPObserver(c)
 					ep.SetRTCPHandlers(c.OnRTCPRead, c.OnRTCPWrite)
 				}
@@ -1147,66 +1148,30 @@ func (m *mediaOp) playAll(ctx context.Context) error {
 	return nil
 }
 
-// play runs one playback, @media.playCount times with playGap between; an
-// error goes to errCh and cancels the sibling plays.
+// play runs one playback job as one endpoint playback; an error goes to errCh
+// and cancels the sibling plays.
 func (m *mediaOp) play(playCtx context.Context, p playJob, cancelPlays context.CancelFunc, errCh chan<- error) {
-	repeat := uint64(1)
-	if m.mc.PlayCount != 0 {
-		repeat = m.mc.PlayCount
+	playback := audio.Playback{Count: countOf(m.mc), Gap: gapOf(m.mc)}
+	err := p.ep.PlayAudio(playCtx, p.file, playback)
+	// A playback-only endpoint arms RTP when the ACK lands and gets no readiness
+	// wait: retry readiness errors only, before anything was sent.
+	if errors.Is(err, endpoint.ErrRTPNotInitialized) && playCtx.Err() == nil {
+		err = retryUntil(playCtx, mediaArmTimeout, mediaArmPoll, isRTPNotReady, func() error {
+			return p.ep.PlayAudio(playCtx, p.file, playback)
+		})
+	}
+	// After cancellation an error is noise, except a readiness error that never
+	// cleared: that step played nothing.
+	if err != nil && (playCtx.Err() == nil || errors.Is(err, endpoint.ErrRTPNotInitialized)) {
+		errCh <- fmt.Errorf("playback on %q: %w", p.name, err)
+		cancelPlays()
+		return
 	}
 
-plays:
-	for i := range repeat {
-		err := p.ep.PlayAudio(playCtx, p.file)
-		// Same arming race as the recording start: a playback endpoint
-		// arms its RTP session in its own receive handler when the ACK
-		// lands. A playback-only endpoint (e.g. @media.play UAS=... with
-		// @media.verify uac) is not in the recordings, so it gets no
-		// readiness wait there — retry the first attempt here so a valid
-		// one-way media step does not fail on timing alone. Only the first
-		// iteration can race; later repeats follow a successful play.
-		//
-		// Readiness errors ONLY. Retrying a missing WAV or a bad path
-		// cannot help, and would burn the retry window before reporting
-		// the real cause.
-		if i == 0 && errors.Is(err, endpoint.ErrRTPNotInitialized) && playCtx.Err() == nil {
-			err = retryUntil(playCtx, mediaArmTimeout, mediaArmPoll, isRTPNotReady, func() error {
-				return p.ep.PlayAudio(playCtx, p.file)
-			})
-		}
-		// playCtx.Err() != nil normally means a sibling play failed and
-		// cancelPlays fired, so this goroutine's error is noise — as is
-		// the intentional mediaCtx deadline when a WAV outlasts the media
-		// window. A readiness error that never cleared is NOT noise: the
-		// window can expire inside the retry, and swallowing it there
-		// would report a step that played nothing as passed. Gate on the
-		// surviving error, not on whether a retry happened.
-		if err != nil && (playCtx.Err() == nil || errors.Is(err, endpoint.ErrRTPNotInitialized)) {
-			errCh <- fmt.Errorf("playback on %q: %w", p.name, err)
-			cancelPlays()
-			// One error per play job. errCh is sized to the plays and is
-			// not drained until wg.Wait, so a job that reported once and
-			// looped (@media.playCount > 1) would block on its second send
-			// and wedge the run past the test timeout. Readiness errors
-			// make this reachable because they bypass the
-			// cancelled-context suppression above.
-			break
-		}
-
-		// echo mode check is disabled for repeated plays
-		if m.echoModeEP != nil && m.mc.EchoMode && repeat == 1 {
-			if err := waitUasEchoResponse(playCtx, m.echoModeEP); err != nil {
-				errCh <- fmt.Errorf("[echo-test] error %q: %w", p.name, err)
-			}
-		}
-
-		// No play starts once the window closes.
-		if i+1 < repeat {
-			select {
-			case <-playCtx.Done():
-				break plays
-			case <-time.After(playGap):
-			}
+	// echo mode check is disabled for repeated plays
+	if m.echoModeEP != nil && m.mc.EchoMode && m.mc.PlayCount <= 1 {
+		if err := waitUasEchoResponse(playCtx, m.echoModeEP); err != nil {
+			errCh <- fmt.Errorf("[echo-test] error %q: %w", p.name, err)
 		}
 	}
 }
@@ -1259,7 +1224,7 @@ func (m *mediaOp) stopAndVerify() (float64, error) {
 	}
 
 	const threshold = 0.7 // the audio cross-correlation a verify must reach
-	playback := audio.Playback{Count: int(mc.PlayCount), Gap: playGap}
+	playback := audio.Playback{Count: countOf(mc), Gap: gapOf(mc)}
 	if mc.Duration > 0 {
 		playback.Window = mediaWindow(mc.Duration)
 	}
@@ -1876,6 +1841,10 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 	var stats mediapkg.Stats
 	if r.lastMediaCollectors != nil {
 		if c, ok := r.lastMediaCollectors[participant]; ok {
+			// The types the call settled on, a delayed offer's with its ACK.
+			if ep, ok := r.endpoints[participant]; ok {
+				setPayloadTypes(c, ep)
+			}
 			stats = c.Stats()
 		}
 	}
@@ -1904,6 +1873,22 @@ func cnTypes(ep endpoint.Endpoint) []uint8 {
 		}
 	}
 	return pts
+}
+
+// setPayloadTypes gives c the CN and non-audio payload types ep negotiated.
+func setPayloadTypes(c *mediapkg.Collector, ep endpoint.Endpoint) {
+	c.SetCNTypes(cnTypes(ep)...)
+	c.SetNonAudioTypes(nonAudioTypes(ep)...)
+}
+
+// nonAudioTypes are the payload types ep negotiated that are not audio:
+// CN, telephone-event and bundled video; nil before a committed session.
+func nonAudioTypes(ep endpoint.Endpoint) []uint8 {
+	codecs := ep.CommittedCodecs()
+	if codecs == nil {
+		return nil
+	}
+	return mediapkg.TableFromCodecs("", codecs, mediapkg.BundledFormats(ep.LocalNegotiatedSDP())).Skip
 }
 
 // takeContinuity takes, for each participant the step asserts it on, the
@@ -1999,6 +1984,19 @@ func (r *Runner) srtpCounts(participant string) mediapkg.SRTPCounts {
 
 // playGap separates repeated plays (@media.playCount). A var for tests.
 var playGap = time.Second
+
+// countOf is @media.playCount as an int; past MaxInt32 the window ends it anyway.
+func countOf(mc *types.MediaConfig) int {
+	return int(min(mc.PlayCount, math.MaxInt32))
+}
+
+// gapOf is the step's @media.playGap, else playGap.
+func gapOf(mc *types.MediaConfig) time.Duration {
+	if d, ok := mc.PlayGapDuration(); ok {
+		return d
+	}
+	return playGap
+}
 
 // mediaWindow is a media step's duration plus slack for the first packet.
 func mediaWindow(d time.Duration) time.Duration { return d + 500*time.Millisecond }

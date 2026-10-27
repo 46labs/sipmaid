@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	assertpkg "github.com/46labs/sipmaid/pkg/assert"
+	sipaudio "github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -69,7 +70,7 @@ func TestDiagoWebRTCVideoDeclined(t *testing.T) {
 			}
 			recFile := filepath.Join(t.TempDir(), "rec.wav")
 			require.NoError(t, uas.RecordAudio(ctx, recFile))
-			require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav"))
+			require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
 			outFile, err := uas.StopRecording()
 			require.NoError(t, err)
 			info, err := os.Stat(outFile)
@@ -128,7 +129,7 @@ func TestDiagoWebRTCLoopbackCall(t *testing.T) {
 
 	recFile := filepath.Join(t.TempDir(), "rec.wav")
 	require.NoError(t, uas.RecordAudio(ctx, recFile))
-	require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav"))
+	require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
 	outFile, err := uas.StopRecording()
 	require.NoError(t, err)
 	info, err := os.Stat(outFile)

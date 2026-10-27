@@ -128,13 +128,14 @@ type rtpCapture struct{ ts []uint32 }
 func (r *rtpCapture) WriteRTP(p *rtp.Packet) error { r.ts = append(r.ts, p.Timestamp); return nil }
 
 // TestResumeClock: a send after a pause starts that much later on the RTP
-// clock (RFC 3550 §5.1); the first send has no pause to make up.
+// clock (RFC 3550 §5.1), plus the frame every send waits before its first
+// packet; the first send has no pause to make up.
 func TestResumeClock(t *testing.T) {
 	out := &rtpCapture{}
 	w := media.NewRTPPacketWriter(out, media.CodecAudioUlaw)
 	c := &call{}
 	send := func() {
-		done := c.resumeClock(w, 8000)
+		done := c.resumeClock(w, 8000, false)
 		_, err := w.WriteSamples(make([]byte, 160), 160, false, 0)
 		require.NoError(t, err)
 		done()
@@ -144,6 +145,6 @@ func TestResumeClock(t *testing.T) {
 	c.sentAt = c.sentAt.Add(-time.Second)
 	send()
 	require.Len(t, out.ts, 3)
-	assert.InDelta(t, 160, out.ts[1]-out.ts[0], 8, "no pause between the first sends")
-	assert.InDelta(t, 160+8000, out.ts[2]-out.ts[1], 80, "a 1s pause advances 8000 ticks")
+	assert.InDelta(t, 160+160, out.ts[1]-out.ts[0], 8, "no pause between the first sends, but the start frame")
+	assert.InDelta(t, 160+8000+160, out.ts[2]-out.ts[1], 80, "a 1s pause advances 8000 ticks")
 }

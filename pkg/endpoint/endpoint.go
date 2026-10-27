@@ -14,6 +14,7 @@ import (
 	"github.com/emiago/diago/media"
 	"github.com/pion/rtcp"
 
+	"github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/capture"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
@@ -33,7 +34,8 @@ type Endpoint interface {
 	Start(ctx context.Context, cfg types.Participant) error
 	Send(ctx context.Context, step types.Step) error
 	Expect(ctx context.Context, step types.Step, timeout time.Duration) (types.Step, error)
-	PlayAudio(ctx context.Context, file string) error
+	// PlayAudio plays file p.Count times (once for 0), p.Gap apart.
+	PlayAudio(ctx context.Context, file string, p audio.Playback) error
 	RecordAudio(ctx context.Context, file string) error
 	RtpReader() *media.RTPPacketReader
 	// ReceiveRTP opens a receive window: RtpReader reads the RTP that
@@ -243,7 +245,7 @@ func (m *Mock) Expect(ctx context.Context, _ types.Step, timeout time.Duration) 
 }
 
 // PlayAudio is a no-op for the mock endpoint.
-func (m *Mock) PlayAudio(_ context.Context, _ string) error {
+func (m *Mock) PlayAudio(context.Context, string, audio.Playback) error {
 	return nil
 }
 

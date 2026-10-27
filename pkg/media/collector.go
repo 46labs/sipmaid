@@ -59,7 +59,9 @@ type Collector struct {
 	firstSoundRecv      time.Time
 	payloadRecv         map[uint8]int
 	cnDetected          bool
-	clipping            bool
+	// dtmfRecv counts, by payload type, packets shaped as a telephone-event.
+	dtmfRecv map[uint8]int
+	clipping bool
 
 	// outbound tracking
 	ssrcSent            map[uint32]struct{}
@@ -81,6 +83,8 @@ type Collector struct {
 
 	// cnTypes are dynamic payload types negotiated for CN, besides 13.
 	cnTypes []uint8
+	// nonAudio are negotiated non-audio payload types; nil when none were.
+	nonAudio []uint8
 
 	// DTMF (RFC 4733 telephone-event) receive-side aggregation.
 	// dtmfIndex maps (SSRC, RTP timestamp) → position in dtmfEvents so
@@ -101,17 +105,25 @@ func New(participant string) *Collector {
 		rtcpSourceSSRCsSent: make(map[uint32]int),
 		dtmfIndex:           make(map[dtmfEventKey]int),
 		payloadRecv:         make(map[uint8]int),
+		dtmfRecv:            make(map[uint8]int),
 		payloadSent:         make(map[uint8]int),
 		srSent:              make(map[uint32]uint32),
 	}
 }
 
-// SetCNTypes adds payload types negotiated for CN (a dynamic CN/8000) to
-// the static 13. Call before Start.
+// SetCNTypes sets the payload types negotiated for CN (a dynamic CN/8000),
+// besides the static 13.
 func (c *Collector) SetCNTypes(pts ...uint8) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.cnTypes = append(c.cnTypes, pts...)
+	c.cnTypes = append([]uint8(nil), pts...)
+}
+
+// SetNonAudioTypes sets the negotiated non-audio payload types AudioRecv excludes.
+func (c *Collector) SetNonAudioTypes(pts ...uint8) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nonAudio = append([]uint8(nil), pts...)
 }
 
 func (c *Collector) isCN(pt uint8) bool {
@@ -140,6 +152,22 @@ func (c *Collector) Stop() {
 func (c *Collector) Stats() Stats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	// By payload type, with the types as negotiated now: a delayed offer may
+	// settle them after its first packets arrived.
+	var cnRecv, audioRecv int
+	for pt, n := range c.payloadRecv {
+		switch {
+		case c.isCN(pt):
+			cnRecv += n
+		case c.nonAudio != nil:
+			if !slices.Contains(c.nonAudio, pt) {
+				audioRecv += n
+			}
+		default:
+			audioRecv += n - c.dtmfRecv[pt]
+		}
+	}
 
 	// Duration
 	var dur time.Duration
@@ -197,7 +225,9 @@ func (c *Collector) Stats() Stats {
 		VoicedSent:      c.voicedSent,
 		FirstSoundRecv:  c.firstSoundRecv,
 		FirstSoundSent:  c.firstSoundSent,
-		CNDetected:      c.cnDetected,
+		CNDetected:      c.cnDetected || cnRecv > 0,
+		CNRecv:          cnRecv,
+		AudioRecv:       audioRecv,
 		CNSent:          c.cnSent,
 		Clipping:        c.clipping,
 		DTMFEvents:      dtmfEvents,
@@ -271,6 +301,9 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	events := parseDTMFEvents(pkt)
 	for _, ev := range events {
 		c.recordDTMFLocked(ev)
+	}
+	if len(events) > 0 {
+		c.dtmfRecv[pt]++
 	}
 	if isVoicedOpaque(pt, pkt.Payload, len(events) > 0) {
 		c.voicedRecv++

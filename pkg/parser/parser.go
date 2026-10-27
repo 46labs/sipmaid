@@ -779,6 +779,10 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 			step.Media.PlayCount = c
 		}
 	},
+	"media.playGap": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		step.Media.PlayGap = strings.TrimSpace(v)
+	},
 }
 
 // applyStepAttrs applies per-step attributes to a step. An unknown key, or

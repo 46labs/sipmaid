@@ -110,35 +110,17 @@ func bestCorrelation(a, b []float64, maxLag int) (best float64, silentA, silentB
 }
 
 // Playback is how a reference was played: Count times (0 means once), Gap
-// apart, within Window (0 means unbounded). The far end records the plays
-// back to back: no RTP flows in a gap.
+// apart, within Window (0 means unbounded).
 type Playback struct {
 	Count       int
 	Gap, Window time.Duration
 }
 
-// Expected is what the far end records of ref: each play that starts inside
-// the window, the last cut where the window closes.
+// Expected is the plays of ref that fit the window, back to back.
 func (p Playback) Expected(ref []byte, rate int) []byte {
-	samples := time.Duration(len(ref)/2) * time.Second / time.Duration(rate)
 	var out []byte
-	var t time.Duration
-	for i := range max(p.Count, 1) {
-		if i > 0 {
-			t += p.Gap
-		}
-		play := ref
-		if p.Window > 0 {
-			left := p.Window - t
-			if left <= 0 {
-				break
-			}
-			if left < samples {
-				play = ref[:2*int(left*time.Duration(rate)/time.Second)]
-			}
-		}
-		out = append(out, play...)
-		t += samples
+	for _, n := range p.plays(len(ref)/2, rate) {
+		out = append(out, ref[:2*n]...)
 	}
 	return out
 }
@@ -160,6 +142,9 @@ func CompareWAVFiles(referencePath, recordedPath string, p Playback) (float64, e
 		return 0, fmt.Errorf("sample rate mismatch: reference=%d recorded=%d", refRate, recRate)
 	}
 
+	if p.Count > 1 {
+		return ComparePlays(refData, recData, refRate, p)
+	}
 	return ComparePCM(p.Expected(refData, refRate), recData, refRate)
 }
 

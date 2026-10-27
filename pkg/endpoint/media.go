@@ -15,21 +15,15 @@ import (
 	"github.com/pion/rtp"
 )
 
-// playWAVFollowing plays a WAV file as G.711 RTP paced at 20ms until done
-// or cancelled. current is read per frame, so a codec change mid-file
-// moves the next frame to the new writer and codec.
-func playWAVFollowing(ctx context.Context, wavPath string, current func() (*media.RTPPacketWriter, uint8)) error {
+// playWAVFollowing plays a WAV file loops times back to back as G.711 RTP paced
+// at 20ms; current is read per frame, so a codec change moves the next frame.
+func playWAVFollowing(ctx context.Context, wavPath string, loops int, current func() (*media.RTPPacketWriter, uint8)) error {
 	writer, payloadType := current()
-	f, err := os.Open(wavPath)
+	f, wavReader, err := openWAV(wavPath)
 	if err != nil {
-		return fmt.Errorf("open wav file: %w", err)
+		return err
 	}
 	defer func() { _ = f.Close() }()
-
-	wavReader := audio.NewWavReader(f)
-	if err := wavReader.ReadHeaders(); err != nil {
-		return fmt.Errorf("read wav headers: %w", err)
-	}
 
 	// Create PCM encoder that encodes PCM16 → G.711 and writes to RTP.
 	encoder, err := audio.NewPCMEncoderWriter(payloadType, writer)
@@ -44,7 +38,7 @@ func playWAVFollowing(ctx context.Context, wavPath string, current func() (*medi
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 
-	for {
+	for left := max(loops, 1) - 1; ; {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -52,6 +46,18 @@ func playWAVFollowing(ctx context.Context, wavPath string, current func() (*medi
 		}
 
 		n, readErr := wavReader.Read(buf)
+		if errors.Is(readErr, io.EOF) && left > 0 {
+			_ = f.Close()
+			if f, wavReader, err = openWAV(wavPath); err != nil {
+				return err
+			}
+			left--
+			readErr = nil
+			// An empty frame takes the next repeat's first, keeping the 20 ms cadence.
+			if n == 0 {
+				n, readErr = wavReader.Read(buf)
+			}
+		}
 		if w, pt := current(); w != writer || pt != payloadType {
 			if pt != media.CodecAudioUlaw.PayloadType && pt != media.CodecAudioAlaw.PayloadType {
 				return fmt.Errorf("codec changed mid-playback to payload type %d, which is not G.711", pt)
@@ -73,6 +79,20 @@ func playWAVFollowing(ctx context.Context, wavPath string, current func() (*medi
 			return fmt.Errorf("read wav: %w", readErr)
 		}
 	}
+}
+
+// openWAV opens a WAV file positioned at its first sample.
+func openWAV(path string) (*os.File, *audio.WavReader, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open wav file: %w", err)
+	}
+	r := audio.NewWavReader(f)
+	if err := r.ReadHeaders(); err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("read wav headers: %w", err)
+	}
+	return f, r, nil
 }
 
 // startRecordRTP reads incoming RTP packets, decodes G.711 (PCMU or PCMA)

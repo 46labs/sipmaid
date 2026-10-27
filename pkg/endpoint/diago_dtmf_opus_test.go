@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sipaudio "github.com/46labs/sipmaid/pkg/audio"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -46,7 +47,7 @@ func TestDiagoSendDTMF(t *testing.T) {
 	uac, _, collector := codecPair(t, ctx, "")
 
 	// Audio first, then digits, as the runner orders them.
-	require.NoError(t, uac.PlayAudio(ctx, "../../audio/tone-440.wav"))
+	require.NoError(t, uac.PlayAudio(ctx, "../../audio/tone-440.wav", sipaudio.Playback{}))
 	require.NoError(t, uac.SendDTMF(ctx, "1*#D"))
 	require.Eventually(t, func() bool { return len(collector.Stats().DTMFEvents) >= 4 }, 3*time.Second, 20*time.Millisecond,
 		"events seen: %d of 4", len(collector.Stats().DTMFEvents))
@@ -76,7 +77,7 @@ func TestDiagoOpusPlayback(t *testing.T) {
 	assert.True(t, strings.Contains(offer, "m=audio") && strings.Contains(offer, " 96 101"), "opus first, telephone-event second: %s", offer)
 	assert.NotContains(t, offer, "PCMU", "codec=opus narrows the offer")
 
-	require.NoError(t, uac.PlayAudio(ctx, "../../audio/tone-1khz.opus"))
+	require.NoError(t, uac.PlayAudio(ctx, "../../audio/tone-1khz.opus", sipaudio.Playback{}))
 	require.Eventually(t, func() bool { return collector.Stats().PacketsRecv >= 45 }, 3*time.Second, 20*time.Millisecond,
 		"50 Opus packets expected, got %d", collector.Stats().PacketsRecv)
 	assert.Len(t, collector.Stats().SSRCRecv, 1, "one stream")
@@ -88,7 +89,7 @@ func TestDiagoOpusFileNeedsOpus(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	uac, _, _ := codecPair(t, ctx, "pcmu")
-	err := uac.PlayAudio(ctx, "../../audio/tone-1khz.opus")
+	err := uac.PlayAudio(ctx, "../../audio/tone-1khz.opus", sipaudio.Playback{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "opus")
 }

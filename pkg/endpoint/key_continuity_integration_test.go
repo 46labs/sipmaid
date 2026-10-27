@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	sipaudio "github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -132,7 +133,7 @@ func TestKeptKeyFollowsPeerKey(t *testing.T) {
 			}
 			plays := make(chan error, 2)
 			for _, d := range []*Diago{uac, uas} {
-				go func() { plays <- d.PlayAudio(ctx, "../../audio/reference.wav") }()
+				go func() { plays <- d.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}) }()
 			}
 			require.Eventually(t, func() bool {
 				ur, _ := uacPT.counts(0)

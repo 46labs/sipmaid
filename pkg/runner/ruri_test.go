@@ -8,10 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/endpoint"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
 )
@@ -144,30 +147,70 @@ func TestRTPReadingRecordingIsNotVerified(t *testing.T) {
 	assert.Zero(t, sr.AudioScore, "no audio comparison ran")
 }
 
-// countingPlayer counts plays; each returns at once, as a finished file does.
+// countingPlayer counts plays and keeps the last playback; each returns at
+// once, as a finished file does.
 type countingPlayer struct {
 	*endpoint.Mock
 	plays atomic.Int32
+	last  audio.Playback
 }
 
-func (c *countingPlayer) PlayAudio(context.Context, string) error {
+func (c *countingPlayer) PlayAudio(_ context.Context, _ string, p audio.Playback) error {
 	c.plays.Add(1)
+	c.last = p
 	return nil
 }
 
-// TestPlayCountStopsWithWindow: repeated plays end with the media window;
-// none waits out its gap or starts after it closes.
-func TestPlayCountStopsWithWindow(t *testing.T) {
-	gap := playGap
-	playGap = 10 * time.Second
-	t.Cleanup(func() { playGap = gap })
-	uac := &countingPlayer{Mock: endpoint.NewMock("UAC")}
-	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": uac, "UAS": endpoint.NewMock("UAS")}, variables.New())
-	step := types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
-		Direction: types.MediaDirectionSendRecv, Duration: time.Millisecond, PlayCount: 5,
-		PlayFiles: map[string]string{"UAC": "../../audio/tone-440.wav"},
-	}}
-	sr := r.executeMedia(context.Background(), step, time.Now())
-	require.NoError(t, sr.Error)
-	assert.Equal(t, int32(1), uac.plays.Load(), "the window closes in the first gap")
+// The repeats are one endpoint playback, with the step's count and gap, or
+// the default gap.
+func TestPlayCountIsOnePlayback(t *testing.T) {
+	for _, tc := range []struct {
+		gap  string
+		want time.Duration
+	}{
+		{"", playGap},
+		{"0s", 0},
+		{"250ms", 250 * time.Millisecond},
+	} {
+		uac := &countingPlayer{Mock: endpoint.NewMock("UAC")}
+		r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": uac, "UAS": endpoint.NewMock("UAS")}, variables.New())
+		step := types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
+			Direction: types.MediaDirectionSendRecv, Duration: time.Millisecond, PlayCount: 5, PlayGap: tc.gap,
+			PlayFiles: map[string]string{"UAC": "../../audio/tone-440.wav"},
+		}}
+		sr := r.executeMedia(context.Background(), step, time.Now())
+		require.NoError(t, sr.Error)
+		assert.Equal(t, int32(1), uac.plays.Load(), "gap %q", tc.gap)
+		assert.Equal(t, audio.Playback{Count: 5, Gap: tc.want}, uac.last, "gap %q", tc.gap)
+	}
+}
+
+// settlingEndpoint commits its codecs only once settled, as a delayed offer's
+// ACK does.
+type settlingEndpoint struct {
+	*endpoint.Mock
+	settled bool
+}
+
+func (e *settlingEndpoint) CommittedCodecs() []mediapkg.CodecPT {
+	if !e.settled {
+		return nil
+	}
+	return []mediapkg.CodecPT{{Name: "PCMU", PayloadType: 0}, {Name: "CN", PayloadType: 98}}
+}
+
+// A dynamic CN that arrived before the codecs settled counts as CN in the
+// step's stats, not audio.
+func TestCollectorStatsTakeSettledPayloadTypes(t *testing.T) {
+	uac := &settlingEndpoint{Mock: endpoint.NewMock("UAC")}
+	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": uac}, variables.New())
+	c := mediapkg.New("UAC")
+	setPayloadTypes(c, uac)
+	r.lastMediaCollectors = map[string]*mediapkg.Collector{"UAC": c}
+	c.OnRTPRead(&rtp.Packet{Header: rtp.Header{PayloadType: 98}, Payload: []byte{0x40}}, time.Now())
+	uac.settled = true
+	stats := r.getCollectorStats("UAC")
+	assert.Equal(t, 1, stats.CNRecv)
+	assert.Zero(t, stats.AudioRecv)
+	assert.True(t, stats.CNDetected)
 }

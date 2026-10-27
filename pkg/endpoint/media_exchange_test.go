@@ -11,6 +11,7 @@ import (
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/require"
 
+	sipaudio "github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/sdp"
@@ -242,7 +243,7 @@ func TestSwitchMediaRecordsMonitorFailure(t *testing.T) {
 
 	v := c.media.load()
 	require.Error(t, v.err)
-	require.Error(t, d.playAudio(t.Context(), c, "../../audio/reference.wav"), "the next media step reports it")
+	require.Error(t, d.playAudio(t.Context(), c, "../../audio/reference.wav", sipaudio.Playback{}), "the next media step reports it")
 	require.Error(t, d.awaitWebRTC(t.Context(), c), "so does AwaitMedia, which every media step runs first")
 }
 
@@ -303,7 +304,7 @@ func TestOpusPlaybackStopsOnCodecChange(t *testing.T) {
 		}
 		return media.CodecAudioOpus.PayloadType
 	}
-	err := playOpusToRTP(t.Context(), "../../audio/tone-1khz.opus", w, media.CodecAudioOpus.PayloadType, current)
+	err := playOpusToRTP(t.Context(), "../../audio/tone-1khz.opus", 1, w, media.CodecAudioOpus.PayloadType, current)
 	require.ErrorContains(t, err, "codec changed mid-playback")
 }
 

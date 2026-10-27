@@ -15,6 +15,7 @@ import (
 	"github.com/emiago/sipgo/sip"
 	"github.com/stretchr/testify/require"
 
+	sipaudio "github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -482,7 +483,7 @@ func TestDiagoMediaPlayback(t *testing.T) {
 
 	// 5. Play audio from UAC
 	t.Log("UAC playing reference.wav")
-	err = uac.PlayAudio(ctx, "../../audio/reference.wav")
+	err = uac.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{})
 	if err != nil {
 		t.Fatalf("UAC PlayAudio: %v", err)
 	}

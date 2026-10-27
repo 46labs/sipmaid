@@ -433,15 +433,21 @@ func (c *call) requestCopies(key RequestCopy) int {
 	return c.arrivals[key]
 }
 
-// resumeClock runs the writer's RTP clock through the pause since the
-// call's last send (RFC 3550 §5.1), and marks this send's end when the
-// returned func runs. Caller holds sendMu.
-func (c *call) resumeClock(w *media.RTPPacketWriter, rate int) func() {
-	if !c.sentAt.IsZero() {
-		w.DelayTimestamp(uint32(time.Since(c.sentAt).Seconds() * float64(rate)))
+// resumeClock runs the writer's RTP clock through the pause before this send's
+// first packet (RFC 3550 §5.1); talkspurt also marks it. Caller holds sendMu.
+func (c *call) resumeClock(w *media.RTPPacketWriter, rate int, talkspurt bool) func() {
+	switch {
+	case talkspurt:
+		// The writer times the pause from a frame after its last packet.
+		w.ResetTimestamp()
+	case !c.sentAt.IsZero():
+		w.DelayTimestamp(uint32((time.Since(c.sentAt) + sendWait).Seconds() * float64(rate)))
 	}
 	return func() { c.sentAt = time.Now() }
 }
+
+// sendWait is the 20 ms frame every send waits before its first packet.
+const sendWait = 20 * time.Millisecond
 
 func (c *call) takeContinuity() (mediapkg.ContinuityWindow, bool) {
 	if c == nil {

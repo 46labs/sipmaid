@@ -10,6 +10,7 @@ import (
 	"github.com/emiago/sipgo/sip"
 	"github.com/pion/rtcp"
 
+	"github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/capture"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
@@ -281,8 +282,8 @@ func (s *Session) ReceiveRTP() func() { return s.c.media.inbox.window() }
 
 func (s *Session) RtpWriter() *media.RTPPacketWriter { return s.c.media.load().writer }
 
-func (s *Session) PlayAudio(ctx context.Context, file string) error {
-	return s.d.playAudio(ctx, s.c, file)
+func (s *Session) PlayAudio(ctx context.Context, file string, p audio.Playback) error {
+	return s.d.playAudio(ctx, s.c, file, p)
 }
 
 func (s *Session) NegotiatedCodec() string { return negotiatedCodec(s.c) }

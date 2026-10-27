@@ -84,6 +84,10 @@ var checks = map[string]check{
 	"cn_present": present(true, func(s Stats) (bool, string) {
 		return s.CNDetected, fmt.Sprintf("cn_detected=%v", s.CNDetected)
 	}),
+	// CN in place of audio, as from an SBC that turns silence into CN.
+	"cn_only": present(true, func(s Stats) (bool, string) {
+		return s.CNRecv > 0 && s.AudioRecv == 0, fmt.Sprintf("cn_recv=%d audio_recv=%d", s.CNRecv, s.AudioRecv)
+	}),
 	// This endpoint emitted at least one CN (PT 13) packet, whatever the
 	// peer received.
 	"cn_generated": present(false, func(s Stats) (bool, string) {

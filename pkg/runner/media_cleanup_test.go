@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -39,7 +40,9 @@ func (e *recordingEndpoint) StopRecording() (string, error) {
 	return e.file, nil
 }
 
-func (e *recordingEndpoint) PlayAudio(context.Context, string) error { return e.playErr }
+func (e *recordingEndpoint) PlayAudio(context.Context, string, audio.Playback) error {
+	return e.playErr
+}
 
 func (e *recordingEndpoint) SendDTMF(context.Context, string) error { return e.dtmfErr }
 
