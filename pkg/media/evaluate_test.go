@@ -79,6 +79,9 @@ func TestEvaluateCheck(t *testing.T) {
 
 		{"cn_present pass", "cn_present", func(s *media.Stats) { s.CNDetected = true }, true, false, ""},
 		{"cn_present fails", "cn_present", func(s *media.Stats) { s.CNDetected = false }, false, false, ""},
+		{"cn_only pass", "cn_only", func(s *media.Stats) { s.CNRecv, s.AudioRecv = 5, 0 }, true, false, "cn_recv=5 audio_recv=0"},
+		{"cn_only fails on audio", "cn_only", func(s *media.Stats) { s.CNRecv, s.AudioRecv = 5, 1 }, false, false, "cn_recv=5 audio_recv=1"},
+		{"cn_only fails without CN", "cn_only", func(s *media.Stats) { s.CNRecv, s.AudioRecv = 0, 0 }, false, false, "cn_recv=0 audio_recv=0"},
 		{"cn_generated pass", "cn_generated", func(s *media.Stats) { s.CNSent = true }, true, false, "cn_sent=true"},
 		{"cn_generated fails", "cn_generated", func(s *media.Stats) { s.CNSent = false }, false, false, "cn_sent=false"},
 

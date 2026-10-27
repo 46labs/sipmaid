@@ -1181,6 +1181,7 @@ func TestReadsRTPAgreesWithEvaluators(t *testing.T) {
 	received.EnergyRecv = 9000
 	received.VoicedRecv = 40
 	received.CNDetected = true
+	received.CNRecv = 3
 	received.Clipping = true
 	received.PayloadRecv = map[uint8]int{0: 50}
 	received.DTMFEvents = []mediapkg.DTMFEvent{{Event: 1, EndOfEvent: true}}
@@ -1613,4 +1614,26 @@ func TestSendCNBenchmark(t *testing.T) {
 	assert.NotContains(t, ruleNames(Participants(td)), "send_cn_benchmark")
 	td.Benchmark = &types.BenchmarkConfig{}
 	assert.Contains(t, ruleNames(Participants(td)), "send_cn_benchmark")
+}
+
+func TestMediaPlayGap(t *testing.T) {
+	for _, tc := range []struct {
+		gap  string
+		fail bool
+	}{
+		{"", false},
+		{"0s", false},
+		{"250ms", false},
+		{"-1s", true},
+		{"soon", true},
+	} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060"}, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+			Steps: []types.Step{
+				{From: "UAC", To: "UAS", Method: "INVITE"},
+				{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, PlayGap: tc.gap}},
+			},
+		}
+		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "media_play_gap"), "playGap %q", tc.gap)
+	}
 }

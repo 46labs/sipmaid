@@ -176,6 +176,32 @@ func TestOnRTPRead_CNDetection(t *testing.T) {
 	}
 }
 
+// CN and audio packets are counted apart; a telephone-event is neither.
+func TestOnRTPRead_CNAndAudioCounts(t *testing.T) {
+	c := media.New("alice")
+	c.OnRTPRead(makeRTPPacket(1, 13, []byte{0x40}), time.Now())
+	c.OnRTPRead(makeRTPPacket(2, 13, []byte{0x40}), time.Now())
+	c.OnRTPRead(makeRTPPacket(3, 0, ulawSilence(160)), time.Now())
+	c.OnRTPRead(makeRTPPacket(4, 101, []byte{0x01, 0x8a, 0x03, 0x20}), time.Now())
+	s := c.Stats()
+	assert.Equal(t, 2, s.CNRecv)
+	assert.Equal(t, 1, s.AudioRecv)
+}
+
+// With the negotiated non-audio types set, only other payload types count as
+// audio: bundled video and a telephone-event of any shape do not.
+func TestOnRTPRead_AudioByNegotiatedTypes(t *testing.T) {
+	c := media.New("alice")
+	c.SetNonAudioTypes(13, 101, 96)
+	c.OnRTPRead(makeRTPPacket(1, 0, ulawSilence(160)), time.Now())
+	c.OnRTPRead(makeRTPPacket(2, 101, []byte{0x01}), time.Now())
+	c.OnRTPRead(makeRTPPacket(3, 96, make([]byte, 900)), time.Now())
+	c.OnRTPRead(makeRTPPacket(4, 13, []byte{0x40}), time.Now())
+	s := c.Stats()
+	assert.Equal(t, 1, s.AudioRecv)
+	assert.Equal(t, 1, s.CNRecv)
+}
+
 // TestClipping: clipping is checked on packets in the first 200 ms after Start.
 // At 8 kHz that is 1600 samples; one max-amplitude packet (0x00) in the window
 // sets it. Later packets, a normal tone, and a collector never started do not.

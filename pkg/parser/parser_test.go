@@ -242,6 +242,39 @@ func TestParseMediaStep(t *testing.T) {
 	if float64(mediaStep.Media.PlayCount) != 5 {
 		t.Errorf("media playCount: got %d", mediaStep.Media.PlayCount)
 	}
+	if mediaStep.Media.PlayGap != "" {
+		t.Errorf("media playGap: got %q, want unset", mediaStep.Media.PlayGap)
+	}
+}
+
+func TestParseMediaPlayGap(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		gap   time.Duration
+		ok    bool
+	}{
+		{"0s", 0, true},
+		{"250ms", 250 * time.Millisecond, true},
+		{"-1s", 0, false},
+		{"soon", 0, false},
+	} {
+		td, err := Parse("sequenceDiagram\n  participant UAC\n  participant UAS\n  UAC->>UAS: INVITE\n  UAS->>UAC: 200 OK\n  UAC->>UAS: ACK\n  %% @media sendrecv 2s\n  %% @media.play audio/reference.wav\n  %% @media.playCount 2\n  %% @media.playGap " + tc.value + "\n  Note over UAC,UAS: media\n")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.value, err)
+		}
+		var mc *types.MediaConfig
+		for _, s := range td.Steps {
+			if s.Media != nil {
+				mc = s.Media
+			}
+		}
+		if mc == nil || mc.PlayGap != tc.value {
+			t.Fatalf("%s: raw value not kept: %+v", tc.value, mc)
+		}
+		if gap, ok := mc.PlayGapDuration(); gap != tc.gap || ok != tc.ok {
+			t.Errorf("playGap %q: got %v %v, want %v %v", tc.value, gap, ok, tc.gap, tc.ok)
+		}
+	}
 }
 
 func TestParseNoteAttribute(t *testing.T) {

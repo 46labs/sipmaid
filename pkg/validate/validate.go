@@ -67,6 +67,7 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkEvery(td)...)
 	errs = append(errs, checkTransports(td)...)
 	errs = append(errs, checkMediaDTMF(td, ps)...)
+	errs = append(errs, checkMediaPlayGap(td)...)
 	errs = append(errs, checkBindConflicts(td)...)
 	errs = append(errs, checkAdvertiseAddrs(td)...)
 	errs = append(errs, checkPatterns(td)...)
@@ -335,6 +336,20 @@ func checkMediaDTMF(td *types.TestDefinition, ps participants) []Error {
 			if digits == "" || strings.Trim(digits, mediapkg.DTMFDigits) != "" {
 				errs = append(errs, stepErr(i, step.Index, "media_dtmf_digits", "@media.dtmf %s=%q: digits are 0-9, *, # and A-D", name, digits))
 			}
+		}
+	}
+	return errs
+}
+
+// checkMediaPlayGap rejects a @media.playGap that is not a Go duration of 0 or more.
+func checkMediaPlayGap(td *types.TestDefinition) []Error {
+	var errs []Error
+	for i, step := range td.Steps {
+		if step.Media == nil || step.Media.PlayGap == "" {
+			continue
+		}
+		if _, ok := step.Media.PlayGapDuration(); !ok {
+			errs = append(errs, stepErr(i, step.Index, "media_play_gap", "@media.playGap %q: a duration of 0 or more, such as 0s or 250ms", step.Media.PlayGap))
 		}
 	}
 	return errs

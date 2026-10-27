@@ -353,6 +353,8 @@ type MediaConfig struct {
 	Assertions []MediaAssertRule
 	EchoMode   bool
 	PlayCount  uint64
+	// PlayGap is @media.playGap as written; empty is the default second.
+	PlayGap string
 	// DTMF maps participant name → digits sent as RFC 4733 telephone-events
 	// after that participant's playback, via `@media.dtmf <participant>=<digits>`.
 	DTMF map[string]string
@@ -636,4 +638,16 @@ func QuoteDisplayName(v string) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// PlayGapDuration parses PlayGap; ok is false when unset, malformed or negative.
+func (mc *MediaConfig) PlayGapDuration() (d time.Duration, ok bool) {
+	if mc == nil || mc.PlayGap == "" {
+		return 0, false
+	}
+	d, err := time.ParseDuration(mc.PlayGap)
+	if err != nil || d < 0 {
+		return 0, false
+	}
+	return d, true
 }

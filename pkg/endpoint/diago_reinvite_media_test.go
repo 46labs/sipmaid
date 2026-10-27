@@ -17,6 +17,7 @@ import (
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/require"
 
+	sipaudio "github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 )
@@ -90,7 +91,7 @@ func TestReInviteCodecChangeDuringPlayback(t *testing.T) {
 	}
 	plays := make(chan error, 2)
 	for _, d := range []*Diago{uac, uas} {
-		go func() { plays <- d.PlayAudio(ctx, "../../audio/reference.wav") }()
+		go func() { plays <- d.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}) }()
 	}
 	require.Eventually(t, func() bool {
 		_, a := uacPT.counts(0)
@@ -150,7 +151,7 @@ func TestReInviteMovesRemoteAddress(t *testing.T) {
 	require.NoError(t, uac.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
 	t.Cleanup(func() { _, _ = uac.StopRecording() })
 	before, _ := uacPT.counts(0)
-	require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav"))
+	require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
 	after, _ := uacPT.counts(0)
 	require.Greater(t, relayed.Load(), int64(0), "the UAS sends to the re-INVITE's address")
 	require.Greater(t, after, before, "and the audio reaches the UAC through it")
@@ -173,7 +174,7 @@ func TestReInviteRejectedKeepsMedia(t *testing.T) {
 	require.Same(t, uasBefore, uas.currentCall.media.load())
 	require.Equal(t, "PCMU", uac.NegotiatedCodec())
 	require.Equal(t, "PCMU", uas.NegotiatedCodec())
-	require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav"))
+	require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
 }
 
 // TestComfortNoiseAcrossCommit: the CN generator writes to whichever
@@ -192,7 +193,7 @@ func TestComfortNoiseAcrossCommit(t *testing.T) {
 	_, atCommit := uasPT.counts(cnPayloadType)
 	require.Eventually(t, func() bool { _, w := uasPT.counts(cnPayloadType); return w > atCommit }, 5*time.Second, 5*time.Millisecond,
 		"CN continues on the new session")
-	require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav"))
+	require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
 }
 
 // TestReInviteRightAfterACK: the initial ACK and a re-INVITE sent back to
@@ -313,8 +314,8 @@ func TestBodylessReInviteChangesCodec(t *testing.T) {
 				require.NoError(t, d.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
 				t.Cleanup(func() { _, _ = d.StopRecording() })
 			}
-			require.NoError(t, from.PlayAudio(ctx, "../../audio/reference.wav"))
-			require.NoError(t, to.PlayAudio(ctx, "../../audio/reference.wav"))
+			require.NoError(t, from.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+			require.NoError(t, to.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
 			fr, fw := fromPT.counts(8)
 			tr, tw := toPT.counts(8)
 			require.Positive(t, fr)
@@ -385,7 +386,7 @@ func TestBodylessReInviteMovesRemoteAddress(t *testing.T) {
 	require.NoError(t, uas.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
 	t.Cleanup(func() { _, _ = uas.StopRecording() })
 	before, _ := uasPT.counts(0)
-	require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav"))
+	require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
 	after, _ := uasPT.counts(0)
 	require.Greater(t, relayed.Load(), int64(0), "the UAC sends to the 2xx offer's address")
 	require.Greater(t, after, before, "and the audio reaches the UAS through it")
