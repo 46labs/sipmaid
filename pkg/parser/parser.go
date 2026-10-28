@@ -644,14 +644,20 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 			step.Timeout = d
 		}
 	},
-	// "Name: value"
+	// "Name: value". A repeated name adds a row after the earlier ones.
 	"header": func(step *types.Step, v string, _ *[]string) {
 		if step.Headers == nil {
 			step.Headers = make(map[string]string)
 		}
-		if name, val, ok := strings.Cut(v, ":"); ok {
-			step.Headers[strings.TrimSpace(name)] = strings.TrimSpace(val)
+		name, val, ok := strings.Cut(v, ":")
+		if !ok {
+			return
 		}
+		name, val = strings.TrimSpace(name), strings.TrimSpace(val)
+		if prev, seen := step.Headers[name]; seen && !types.IsPseudoHeader(name) {
+			val = prev + types.HeaderRowSep + val
+		}
+		step.Headers[name] = val
 	},
 	// "NAME [JSON]": a registered action run before the step.
 	"action": func(step *types.Step, v string, _ *[]string) {

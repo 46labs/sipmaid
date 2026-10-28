@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -200,6 +201,29 @@ func TestApplySDPCodecFilterWithRtcpFb(t *testing.T) {
 func payloadRequest(step types.Step, generated []byte) (*sip.Request, error) {
 	req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "x", Host: "127.0.0.1"})
 	return req, applyStepPayload(step, generated, req)
+}
+
+func TestApplyStepPayloadRepeatedHeaderRows(t *testing.T) {
+	step := types.Step{Headers: map[string]string{
+		"Diversion": "<sip:a@a.example>;reason=unconditional" + types.HeaderRowSep + "<sip:b@b.example>;reason=user-busy",
+		"From-User": "+15551234567",
+	}}
+	req, err := payloadRequest(step, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	hs := req.GetHeaders("Diversion")
+	rows := make([]string, 0, len(hs))
+	for _, h := range hs {
+		rows = append(rows, h.Value())
+	}
+	want := []string{"<sip:a@a.example>;reason=unconditional", "<sip:b@b.example>;reason=user-busy"}
+	if !slices.Equal(rows, want) {
+		t.Errorf("Diversion rows = %q, want %q", rows, want)
+	}
+	if h := req.GetHeader("From-User"); h != nil {
+		t.Errorf("pseudo-header written as a row: %v", h)
+	}
 }
 
 func TestApplyStepPayloadDoesNotTouchBody(t *testing.T) {

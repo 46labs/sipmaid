@@ -619,6 +619,21 @@ const (
 	TransportWSS = "wss"
 )
 
+// HeaderRowSep joins the rows of a repeated @header in Step.Headers, in
+// the order written; a pseudo-header keeps its last value instead. A
+// Mermaid line cannot contain it, so no value carries one.
+const HeaderRowSep = "\n"
+
+// IsPseudoHeader reports whether an @header name sets a field of the
+// request (From user, host and display name, To user) rather than a row.
+func IsPseudoHeader(name string) bool {
+	switch name {
+	case "From-User", "From-Host", "From-Display", "To-User":
+		return true
+	}
+	return false
+}
+
 // QuoteDisplayName escapes a display name for the quoted-string form sipgo
 // writes it in (RFC 3261 §25.1: backslash and double quote become
 // quoted-pairs). Control characters other than tab cannot appear there.
