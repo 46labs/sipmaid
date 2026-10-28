@@ -240,8 +240,9 @@ type sendOp struct {
 	role         SDPRole
 	generatedSDP []byte
 	ackFromFork  bool
-	// offerOnFork marks a re-INVITE offer built on a fork of the media
-	// session (buildForkOffer); it is dropped unless the transaction starts.
+	// offerOnFork marks a re-INVITE offer, or an initial INVITE's on a
+	// call with RTP armed, built on a fork of the media session
+	// (buildForkOffer); it is dropped unless the transaction starts.
 	offerOnFork bool
 	// endOffer ends the hold on auto-answered refreshes, once (refresh.go).
 	endOffer  func()
@@ -593,9 +594,11 @@ func (op *sendOp) attachOffer() error {
 		}
 		if op.c.mediaSession() != nil && wantSDP {
 			switch {
-			case op.method == sip.INVITE && op.inDialog && op.role == SDPRoleOffer:
-				// A re-INVITE's offer may open an exchange; any return
-				// before the transaction exists drops it (cleanup).
+			case op.method == sip.INVITE && (op.inDialog || op.c.media.load().rtp != nil) && op.role == SDPRoleOffer:
+				// A re-INVITE's offer may open an exchange, as may a new
+				// dialog's on a call with media: its answer moves the
+				// call's one stream. Any return before the transaction
+				// exists drops it (cleanup).
 				op.generatedSDP, _, err = op.d.buildForkOffer(op.c, op.step, op.ds, op.cseq, dialog.RoleUAC)
 				op.offerOnFork = true
 			case op.method == sip.ACK && op.role == SDPRoleAnswer:
@@ -813,7 +816,7 @@ func (op *sendOp) startTransaction(ctx context.Context) error {
 	}
 
 	// The exchange holds only while the fork's offer is what goes out.
-	if wire := sdpFromMessage(op.req.ContentType(), op.req.Body()); op.method == sip.INVITE && op.inDialog && op.generatedSDP != nil &&
+	if wire := sdpFromMessage(op.req.ContentType(), op.req.Body()); op.method == sip.INVITE && (op.inDialog || op.offerOnFork) && op.generatedSDP != nil &&
 		op.role == SDPRoleOffer && (len(wire) == 0 || !sameAudio(op.generatedSDP, wire)) {
 		op.d.dropExchange(op.c, op.ds, op.cseq, dialog.RoleUAC)
 	}
@@ -949,7 +952,7 @@ func (op *sendOp) drainResponses() {
 func (op *sendOp) drainObserver(ctx context.Context) {
 	// A transaction that ended without a final, or a cancelled run,
 	// leaves no exchange open; after a final this is a no-op.
-	if op.method == sip.INVITE && op.inDialog {
+	if op.method == sip.INVITE && (op.inDialog || op.offerOnFork) {
 		defer op.d.dropOwnOffer(op.c, op.ds, op.cseq)
 	}
 	defer func() {
@@ -1118,10 +1121,11 @@ func (op *sendOp) onResponse(res *sip.Response) {
 	// transaction is complete and no further CANCEL is meaningful.
 	// Keyed by the parent pointer captured at send time; multiple
 	// branch finals make this a (safe) repeated no-op delete.
-	// A re-INVITE's final settles its exchange before the step sees
-	// it: a 2xx answer commits, a 2xx offer (to a bodyless one)
-	// opens the exchange its ACK answers, anything else drops ours.
-	if op.method == sip.INVITE && op.inDialog && res.StatusCode >= 200 {
+	// A re-INVITE's final, or a new dialog's that offered on a fork,
+	// settles its exchange before the step sees it: a 2xx answer
+	// commits, a 2xx offer (to a bodyless one) opens the exchange its
+	// ACK answers, anything else drops ours.
+	if op.method == sip.INVITE && (op.inDialog || op.offerOnFork) && res.StatusCode >= 200 {
 		switch {
 		case success && len(resSDP) > 0 && respRole == SDPRoleAnswer:
 			op.d.commitOnAnswer(op.c, op.ds, cseqNo(res), dialog.RoleUAC, resSDP)

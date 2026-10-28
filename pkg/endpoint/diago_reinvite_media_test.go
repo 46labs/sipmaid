@@ -652,3 +652,99 @@ func TestReInviteUnansweredOfferNotNegotiated(t *testing.T) {
 	require.Equal(t, string(before), string(uac.LocalNegotiatedSDP()), "an unanswered offer is not negotiated")
 	require.Equal(t, "PCMU", uac.NegotiatedCodec())
 }
+
+// newDialogInvite runs INVITE, 200 and ACK from the UAC to the UAS on a new
+// dialog, "transfer", of the established call, carrying step.
+func (p *pair) newDialogInvite(step types.Step) {
+	t, ctx := p.t, p.ctx
+	t.Helper()
+	p.UAC.SetDialog("transfer")
+	p.UAS.SetDialog("transfer")
+	step.From, step.To, step.Method, step.Type = "UAC", "UAS", "INVITE", types.StepTypeSend
+	require.NoError(t, p.UAC.Send(ctx, step))
+	_, err := p.UAS.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, p.UAS.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE"}))
+	_, err = p.UAC.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, p.UAC.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
+	_, err = p.UAS.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+}
+
+// TestNewDialogMovesRemoteAddress: a new dialog's INVITE on a call with RTP
+// armed, offering a new address (a transfer's INVITE from another leg). The
+// UAS moves the call's stream to it at its commit point: its audio then
+// arrives through the new address.
+func TestNewDialogMovesRemoteAddress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
+	uacPT := newPTCounter()
+	uac.SetRTPObserver(uacPT)
+
+	uacRTP := uac.currentCall.mediaSession().Laddr
+	relay, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = relay.Close() }()
+	var relayed atomic.Int64
+	go func() {
+		buf := make([]byte, 1500)
+		dst := &net.UDPAddr{IP: uacRTP.IP, Port: uacRTP.Port}
+		for {
+			n, _, err := relay.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			relayed.Add(1)
+			_, _ = relay.WriteTo(buf[:n], dst)
+		}
+	}()
+	relayPort := relay.LocalAddr().(*net.UDPAddr).Port
+
+	// An explicit body: the UAC sends it as signaling only, the UAS applies it.
+	offer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(localSDP(t, uac), "m=audio "+strconv.Itoa(relayPort))
+	p.newDialogInvite(types.Step{StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: offer}})
+	require.Equal(t, relayPort, uas.currentCall.mediaSession().Raddr.Port)
+
+	require.NoError(t, uac.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
+	t.Cleanup(func() { _, _ = uac.StopRecording() })
+	before, _ := uacPT.counts(0)
+	require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+	after, _ := uacPT.counts(0)
+	require.Greater(t, relayed.Load(), int64(0), "the UAS sends to the new dialog's address")
+	require.Greater(t, after, before, "and the audio reaches the UAC through it")
+}
+
+// TestNewDialogCodecChange: a new dialog's INVITE narrowing to PCMA on a
+// call with RTP armed. The UAC offers from a fork and commits on the 2xx,
+// the UAS answers from a fork and commits once the 2xx is sent; PCMA then
+// flows both ways.
+func TestNewDialogCodecChange(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
+	uacPT, uasPT := newPTCounter(), newPTCounter()
+	uac.SetRTPObserver(uacPT)
+	uas.SetRTPObserver(uasPT)
+
+	p.newDialogInvite(types.Step{SDP: onlyPCMA})
+	require.Equal(t, "PCMA", uac.NegotiatedCodec())
+	require.Equal(t, "PCMA", uas.NegotiatedCodec())
+
+	for _, d := range []*Diago{uac, uas} {
+		require.NoError(t, d.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
+		t.Cleanup(func() { _, _ = d.StopRecording() })
+	}
+	require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+	require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+	_, uacWrote := uacPT.counts(8)
+	uasRead, uasWrote := uasPT.counts(8)
+	uacRead, _ := uacPT.counts(8)
+	require.Positive(t, uacWrote)
+	require.Positive(t, uasWrote)
+	require.Positive(t, uasRead, "the UAS receives PCMA")
+	require.Positive(t, uacRead, "the UAC receives PCMA")
+}
