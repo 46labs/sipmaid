@@ -918,6 +918,25 @@ func TestParseAnnotationLifetime(t *testing.T) {
 	assert.False(t, hasFromUser, "From-User header should not carry forward to BYE")
 }
 
+func TestParseRepeatedHeader(t *testing.T) {
+	input := `sequenceDiagram
+  participant UAC
+  participant UAS
+
+  %% @header From-User: +15551234567
+  %% @header From-User: +15559876543
+  %% @header Diversion: <sip:+12125550100@a.example>;reason=unconditional
+  %% @header Diversion: <sip:+12125550101@b.example>;reason=user-busy
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	h := td.Steps[0].Headers
+	assert.Equal(t, "+15559876543", h["From-User"], "a pseudo-header keeps its last value")
+	assert.Equal(t, "<sip:+12125550100@a.example>;reason=unconditional"+types.HeaderRowSep+
+		"<sip:+12125550101@b.example>;reason=user-busy", h["Diversion"])
+}
+
 func TestBackwardCompatibility(t *testing.T) {
 	input := "# Basic Call\n\n```mermaid\nsequenceDiagram\n" +
 		"  %% @name basic-call\n" +

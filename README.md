@@ -988,7 +988,7 @@ rather than the scenario file.
 |---------|---------|-------------|
 | `@dialog` | `original` | Switch dialog context |
 | `@timeout` | `5s` | Max wait for this step |
-| `@header` | `From: <sip:alice@example.com>` | SIP header to set |
+| `@header` | `From: <sip:alice@example.com>` | SIP header to set; a repeated name adds a row after the earlier ones (`From-User`, `From-Host`, `From-Display`, `To-User` keep the last) |
 | `@action` | `pee.refer {"enabled": false}` | Run a registered action before the step |
 | `@assert.header` | `Contact contains example.com`, `Record-Route[*].host equals {msg.Contact.host}` | Assert on a header, or a part of its values (`NAME[SEL].PART`) |
 | `@assert.ruri[.PART]` | `contains anonymous.invalid`, `.user format ^\+1` | Assert on the request's Request-URI or a part of it (request steps only) |

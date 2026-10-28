@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo/sip"
@@ -181,12 +182,14 @@ func applyStepPayload(step types.Step, generatedSDP []byte, m interface {
 		m.RemoveHeader(name)
 		m.AppendHeader(sip.NewHeader(name, val))
 	}
-	// Apply custom headers (skip pseudo-headers).
+	// Apply custom headers (skip pseudo-headers), one row per value.
 	for name, value := range step.Headers {
-		if name == "From-User" || name == "From-Host" || name == "From-Display" || name == "To-User" {
+		if types.IsPseudoHeader(name) {
 			continue
 		}
-		m.AppendHeader(sip.NewHeader(name, value))
+		for row := range strings.SplitSeq(value, types.HeaderRowSep) {
+			m.AppendHeader(sip.NewHeader(name, row))
+		}
 	}
 
 	// Multipart construction replaces the whole body, so it takes
