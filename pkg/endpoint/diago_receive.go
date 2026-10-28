@@ -118,8 +118,12 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 			d.noteInboundSDP(c, originDialog, sdpFromMessage(req.ContentType(), req.Body()))
 		}
 		d.checkICERestart(c, inboundRole, sdpFromMessage(req.ContentType(), req.Body()))
-		// A re-INVITE's offer negotiates on a fork (see exchange).
-		if body := sdpFromMessage(req.ContentType(), req.Body()); reinvite && inboundRole == SDPRoleOffer && len(body) > 0 {
+		// A re-INVITE's offer negotiates on a fork (see exchange), as does
+		// an initial INVITE's once RTP is armed: a new dialog on a call
+		// with media (a transfer's INVITE) moves the call's one stream to
+		// it.
+		newDialog := req.IsInvite() && !reinvite && c.media.load().rtp != nil
+		if body := sdpFromMessage(req.ContentType(), req.Body()); (reinvite || newDialog) && inboundRole == SDPRoleOffer && len(body) > 0 {
 			d.openAnswerExchange(c, originDialog, cseqNo(req), dialog.RoleUAS, body)
 		}
 	}

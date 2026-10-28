@@ -241,6 +241,12 @@ UAC->>DUT: INVITE
 UAC->>DUT: REFER
 ```
 
+A participant has one media stream, shared by its dialogs. An INVITE that
+opens a new dialog once RTP runs (a transferee's INVITE reaching the
+transfer target) moves that stream to the new dialog's remote address and
+codec when its offer/answer completes, as a re-INVITE does; a media step
+after it reads the new dialog's audio.
+
 ### Transfer (REFER + NOTIFY + REPLACES)
 
 Blind and consultative transfers per RFC 5589. NOTIFY-driven subscription
