@@ -296,6 +296,10 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 	var extra []sdp.Section
 	var kept bool
 	var rendered uint64
+	var asked string
+	if step.SDP != nil {
+		asked = step.SDP.Direction
+	}
 	local := func(b []byte) []byte { return d.localEdits(b, role, offer) }
 	generate := func(useFork bool) bool {
 		return c.media.do(func() {
@@ -308,7 +312,7 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 				_, mid, extra = sdp.AudioOnly(offer)
 			}
 			if useFork && role == SDPRoleAnswer && xds != nil {
-				body, fromFork = answerExchange(c, xds, xcseq, xdir)
+				body, fromFork = answerExchange(c, xds, xcseq, xdir, asked)
 				kept = fromFork && c.media.pending.kept
 			}
 			if !fromFork {

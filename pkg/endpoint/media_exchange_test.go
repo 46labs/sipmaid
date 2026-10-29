@@ -340,7 +340,7 @@ func TestExchangeKeyedByDirection(t *testing.T) {
 	d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer, false)
 
 	var fromFork bool
-	c.media.do(func() { _, fromFork = answerExchange(c, ds, 5, dialog.RoleUAC) })
+	c.media.do(func() { _, fromFork = answerExchange(c, ds, 5, dialog.RoleUAC, "") })
 	require.False(t, fromFork)
 	d.commitAnswerSent(c, ds, 5, dialog.RoleUAC)
 	d.dropExchange(c, ds, 5, dialog.RoleUAC)

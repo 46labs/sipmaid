@@ -866,3 +866,60 @@ func TestNewDialogSDESKeptKey(t *testing.T) {
 	require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}), "no media error on the UAS")
 	require.Greater(t, relayed.Load(), int64(0), "the UAS sends to the new dialog's address")
 }
+
+// TestNewDialogAnswerDirection: the answerer of a new dialog's INVITE asks
+// for a direction in its 200. The fork answers it, so media moves to the new
+// dialog's address, and the direction stays the answerer's wish: a later
+// re-INVITE is answered with it.
+func TestNewDialogAnswerDirection(t *testing.T) {
+	for _, offered := range []string{"sendrecv", "recvonly"} {
+		t.Run(offered, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			p := newMediaPair(t, ctx)
+			uac, uas := p.UAC, p.UAS
+
+			relay, err := net.ListenPacket("udp", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer func() { _ = relay.Close() }()
+			var relayed atomic.Int64
+			go func() {
+				buf := make([]byte, 1500)
+				for {
+					if _, _, err := relay.ReadFrom(buf); err != nil {
+						return
+					}
+					relayed.Add(1)
+				}
+			}()
+			relayPort := relay.LocalAddr().(*net.UDPAddr).Port
+
+			// The new dialog's offer comes from another address, as an SBC
+			// anchoring it on another media socket offers.
+			offer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(string(uac.LocalNegotiatedSDP()), "m=audio "+strconv.Itoa(relayPort))
+			offer = string(applySDP([]byte(offer), &types.SDPConfig{Direction: offered}))
+
+			uac.SetDialog("transfer")
+			uas.SetDialog("transfer")
+			require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+				StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: offer}}))
+			_, err = uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+			require.NoError(t, err)
+			require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE",
+				SDP: &types.SDPConfig{Direction: "sendonly"}}))
+			_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+			require.NoError(t, err)
+			require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
+			_, err = uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
+			require.NoError(t, err)
+
+			require.Contains(t, string(uas.LocalNegotiatedSDP()), "a=sendonly", "the new dialog's answer")
+			require.Equal(t, relayPort, uas.currentCall.mediaSession().Raddr.Port, "media moves to the new dialog")
+			require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+			require.Positive(t, relayed.Load(), "the UAS sends to the new dialog's address")
+
+			p.reInviteFrom(uac, uas, nil)
+			require.Contains(t, string(uas.LocalNegotiatedSDP()), "a=sendonly", "the answerer's wish on the new dialog")
+		})
+	}
+}

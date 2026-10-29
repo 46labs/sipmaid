@@ -236,16 +236,25 @@ func (d *Diago) narrowExchange(c *call, ds *dialog.State, cseq uint32, dir dialo
 }
 
 // answerExchange is the exchange's answer for (ds, cseq, dir), if that
-// exchange is open: from the kept description, or the fork's render.
-// Owner goroutine.
-func answerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role) ([]byte, bool) {
+// exchange is open: from the kept description, or the fork's render. A new
+// dialog's fork answers the direction asked for, the answer step's
+// @sdp.direction. Owner goroutine.
+func answerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role, asked string) ([]byte, bool) {
 	x := c.media.pending
 	if !x.answering(ds, cseq, dir) {
 		return nil, false
 	}
+	audio, _, _ := sdp.AudioOnly(x.offer)
 	if x.kept {
-		audio, _, _ := sdp.AudioOnly(x.offer)
 		return c.media.keptRender(c.media.replyDir(sdp.Direction(audio))), true
+	}
+	if x.newDialog && asked != "" && x.fork.Mode != asked {
+		// diago settles the answer's direction when it takes the offer.
+		x.fork.Mode = asked
+		if remoteSDP(x.fork, audio) != nil {
+			return nil, false
+		}
+		x.wish = asked
 	}
 	x.forkRender = x.fork.LocalSDP()
 	return x.forkRender, true
