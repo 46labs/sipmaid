@@ -245,7 +245,9 @@ A participant has one media stream, shared by its dialogs. An INVITE that
 opens a new dialog once RTP runs (a transferee's INVITE reaching the
 transfer target) moves that stream to the new dialog's remote address and
 codec when its offer/answer completes, as a re-INVITE does; a media step
-after it reads the new dialog's audio.
+after it reads the new dialog's audio. A hold (`@sdp.direction`) on one
+dialog does not carry into the new one, which negotiates sendrecv unless
+its own step asks otherwise.
 
 ### Transfer (REFER + NOTIFY + REPLACES)
 

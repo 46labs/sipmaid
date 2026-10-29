@@ -1477,6 +1477,38 @@ func TestResolveStep_ResolvesAssertionValues(t *testing.T) {
 	}
 }
 
+// dialogEndpoint is a Mock with the dialog manager a Session has.
+type dialogEndpoint struct {
+	*endpoint.Mock
+	dm *dialog.Manager
+}
+
+func (e dialogEndpoint) DialogManager() *dialog.Manager { return e.dm }
+
+// A {dialog.name.field} reference resolves against the sending participant's
+// dialogs, which hold the Call-ID and tags: a consultative transfer's
+// Replaces names the consultation dialog the sender has with the SBC.
+func TestResolveStep_DialogRefsFromSender(t *testing.T) {
+	dm := dialog.NewManager()
+	dm.Set("consult")
+	dm.Track("cid-1", "local-1", "remote-1", "", nil)
+	dm.Set("replace")
+
+	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{
+		"TEAMS": dialogEndpoint{Mock: endpoint.NewMock("TEAMS"), dm: dm},
+		"UAC":   endpoint.NewMock("UAC"),
+	}, nil)
+	r.dm.Set("consult")
+
+	got := r.resolveStep(types.Step{From: "TEAMS", Headers: map[string]string{"Replaces": "{dialog.consult.replaces}"}})
+	assert.Equal(t, "cid-1;to-tag=remote-1;from-tag=local-1", got.Headers["Replaces"])
+
+	// A participant without dialog state resolves against the runner's,
+	// which knows the dialog by name only.
+	got = r.resolveStep(types.Step{From: "UAC", Headers: map[string]string{"Replaces": "{dialog.consult.replaces}"}})
+	assert.Empty(t, got.Headers["Replaces"])
+}
+
 // Regex quantifiers are brace-delimited too. Variables.Resolve is
 // whitelist-based (it replaces only keys present in the map), so a quantifier
 // must survive untouched — otherwise every `{2,}` in an assertion would be

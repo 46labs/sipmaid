@@ -599,7 +599,7 @@ func (op *sendOp) attachOffer() error {
 				// dialog's on a call with media: its answer moves the
 				// call's one stream. Any return before the transaction
 				// exists drops it (cleanup).
-				op.generatedSDP, _, err = op.d.buildForkOffer(op.c, op.step, op.ds, op.cseq, dialog.RoleUAC)
+				op.generatedSDP, _, err = op.d.buildForkOffer(op.c, op.step, op.ds, op.cseq, dialog.RoleUAC, !op.inDialog)
 				op.offerOnFork = true
 			case op.method == sip.ACK && op.role == SDPRoleAnswer:
 				// A bodyless re-INVITE's 2xx offer is answered from its
@@ -1131,7 +1131,7 @@ func (op *sendOp) onResponse(res *sip.Response) {
 			op.d.commitOnAnswer(op.c, op.ds, cseqNo(res), dialog.RoleUAC, resSDP)
 		case success && len(resSDP) > 0 && respRole == SDPRoleOffer:
 			op.d.dropOwnOffer(op.c, op.ds, cseqNo(res))
-			op.d.openAnswerExchange(op.c, op.ds, cseqNo(res), dialog.RoleUAC, resSDP)
+			op.d.openAnswerExchange(op.c, op.ds, cseqNo(res), dialog.RoleUAC, resSDP, false)
 		default:
 			op.d.dropOwnOffer(op.c, op.ds, cseqNo(res))
 		}

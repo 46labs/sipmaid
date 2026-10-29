@@ -124,7 +124,7 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 		// it.
 		newDialog := req.IsInvite() && !reinvite && c.media.load().rtp != nil
 		if body := sdpFromMessage(req.ContentType(), req.Body()); (reinvite || newDialog) && inboundRole == SDPRoleOffer && len(body) > 0 {
-			d.openAnswerExchange(c, originDialog, cseqNo(req), dialog.RoleUAS, body)
+			d.openAnswerExchange(c, originDialog, cseqNo(req), dialog.RoleUAS, body, newDialog)
 		}
 	}
 
