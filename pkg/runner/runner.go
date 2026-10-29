@@ -1543,26 +1543,27 @@ func (r *Runner) resolveStep(step types.Step) types.Step {
 		resolved.Assertions = rules
 	}
 
-	if r.dm == nil {
+	dm := r.dialogsOf(step.From)
+	if dm == nil {
 		return resolved
 	}
 	if len(step.Headers) > 0 {
 		resolved.Headers = make(map[string]string, len(step.Headers))
 		for k, v := range step.Headers {
-			resolved.Headers[k] = r.resolveDialogRefs(v)
+			resolved.Headers[k] = r.resolveDialogRefs(dm, v)
 		}
 	}
 	if step.StructuredBody != nil && (step.StructuredBody.Content != "" || len(step.StructuredBody.Parts) > 0) {
 		sb := *step.StructuredBody
-		sb.Content = r.resolveDialogRefs(sb.Content)
+		sb.Content = r.resolveDialogRefs(dm, sb.Content)
 		if len(sb.Parts) > 0 {
 			parts := make([]types.BodyPart, len(sb.Parts))
 			for i, p := range sb.Parts {
-				p.Content = r.resolveDialogRefs(p.Content)
-				p.CID = r.resolveDialogRefs(p.CID)
-				p.File = r.resolveDialogRefs(p.File)
-				p.ContentType = r.resolveDialogRefs(p.ContentType)
-				p.Disposition = r.resolveDialogRefs(p.Disposition)
+				p.Content = r.resolveDialogRefs(dm, p.Content)
+				p.CID = r.resolveDialogRefs(dm, p.CID)
+				p.File = r.resolveDialogRefs(dm, p.File)
+				p.ContentType = r.resolveDialogRefs(dm, p.ContentType)
+				p.Disposition = r.resolveDialogRefs(dm, p.Disposition)
 				parts[i] = p
 			}
 			sb.Parts = parts
@@ -1572,18 +1573,30 @@ func (r *Runner) resolveStep(step types.Step) types.Step {
 	return resolved
 }
 
+// dialogsOf is the dialog manager a step's {dialog.name.field} references
+// resolve against: the sending participant's, which holds its dialogs'
+// Call-IDs and tags, else the runner's, which tracks the names only.
+func (r *Runner) dialogsOf(participant string) *dialog.Manager {
+	if ep, ok := r.endpoints[participant]; ok {
+		if dm := ep.DialogManager(); dm != nil {
+			return dm
+		}
+	}
+	return r.dm
+}
+
 // resolveDialogRefs replaces {var} and {dialog.name.field} patterns in a
-// string: the setup variables first, then the dialog fields. A reference
-// neither resolves is logged, except a {msg.…} one, which resolves per
-// message.
-func (r *Runner) resolveDialogRefs(s string) string {
+// string: the setup variables first, then the dialog fields from dm. A
+// reference neither resolves is logged, except a {msg.…} one, which resolves
+// per message.
+func (r *Runner) resolveDialogRefs(dm *dialog.Manager, s string) string {
 	if r.vars != nil {
 		s = r.vars.Resolve(s)
 	}
 	return variables.Substitute(s, func(name string) (string, bool) {
 		switch {
 		case strings.HasPrefix(name, "dialog."):
-			return r.dm.Resolve(name), true
+			return dm.Resolve(name), true
 		case !strings.HasPrefix(name, "msg."):
 			log.Printf("warning: unresolved variable {%s}", name)
 		}
