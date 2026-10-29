@@ -1151,7 +1151,7 @@ func (m *mediaOp) playAll(ctx context.Context) error {
 // play runs one playback job as one endpoint playback; an error goes to errCh
 // and cancels the sibling plays.
 func (m *mediaOp) play(playCtx context.Context, p playJob, cancelPlays context.CancelFunc, errCh chan<- error) {
-	playback := audio.Playback{Count: countOf(m.mc), Gap: gapOf(m.mc)}
+	playback := playbackOf(m.mc)
 	err := p.ep.PlayAudio(playCtx, p.file, playback)
 	// A playback-only endpoint arms RTP when the ACK lands and gets no readiness
 	// wait: retry readiness errors only, before anything was sent.
@@ -1223,8 +1223,8 @@ func (m *mediaOp) stopAndVerify() (float64, error) {
 		verifies = append(verifies, verifyJob{name: rj.name, recorded: recPath, reference: reference})
 	}
 
-	const threshold = 0.7 // the audio cross-correlation a verify must reach
-	playback := audio.Playback{Count: countOf(mc), Gap: gapOf(mc)}
+	threshold := verifyMinOf(mc)
+	playback := playbackOf(mc)
 	if mc.Duration > 0 {
 		playback.Window = mediaWindow(mc.Duration)
 	}
@@ -2009,6 +2009,24 @@ func gapOf(mc *types.MediaConfig) time.Duration {
 		return d
 	}
 	return playGap
+}
+
+// playbackOf is how a media step plays its files.
+func playbackOf(mc *types.MediaConfig) audio.Playback {
+	burst, _ := mc.PlayBurstFrames()
+	return audio.Playback{Count: countOf(mc), Gap: gapOf(mc), Burst: burst}
+}
+
+// defaultVerifyMin is the audio cross-correlation a verify must reach
+// without @media.verifyMin.
+const defaultVerifyMin = 0.7
+
+// verifyMinOf is the step's @media.verifyMin, else defaultVerifyMin.
+func verifyMinOf(mc *types.MediaConfig) float64 {
+	if s, ok := mc.VerifyMinScore(); ok {
+		return s
+	}
+	return defaultVerifyMin
 }
 
 // mediaWindow is a media step's duration plus slack for the first packet.

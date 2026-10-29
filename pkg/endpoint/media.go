@@ -17,7 +17,11 @@ import (
 
 // playWAVFollowing plays a WAV file loops times back to back as G.711 RTP paced
 // at 20ms; current is read per frame, so a codec change moves the next frame.
-func playWAVFollowing(ctx context.Context, wavPath string, loops int, current func() (*media.RTPPacketWriter, uint8)) error {
+// The first burst frames are held until the last of them is due, then sent
+// back to back, marker on the first, each with the timestamp and sequence
+// number it would have had paced, as network jitter delivers them; the
+// frames after keep the 20 ms cadence.
+func playWAVFollowing(ctx context.Context, wavPath string, loops int, burst int, current func() (*media.RTPPacketWriter, uint8)) error {
 	writer, payloadType := current()
 	f, wavReader, err := openWAV(wavPath)
 	if err != nil {
@@ -34,6 +38,8 @@ func playWAVFollowing(ctx context.Context, wavPath string, loops int, current fu
 	// 320 bytes = 160 samples * 2 bytes/sample = 20ms at 8kHz mono PCM16.
 	const frameSize = 320
 	buf := make([]byte, frameSize)
+
+	held := burstFrames{left: burst}
 
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
@@ -67,7 +73,19 @@ func playWAVFollowing(ctx context.Context, wavPath string, loops int, current fu
 			}
 			writer, payloadType = w, pt
 		}
-		if n > 0 {
+		switch {
+		case held.left > 0:
+			if n > 0 {
+				if err := held.hold(payloadType, buf[:n]); err != nil {
+					return err
+				}
+			}
+			if held.left == 0 || errors.Is(readErr, io.EOF) {
+				if err := held.flush(writer); err != nil {
+					return err
+				}
+			}
+		case n > 0:
 			if _, err := encoder.Write(buf[:n]); err != nil {
 				return fmt.Errorf("encode/write RTP: %w", err)
 			}
@@ -79,6 +97,47 @@ func playWAVFollowing(ctx context.Context, wavPath string, loops int, current fu
 			return fmt.Errorf("read wav: %w", readErr)
 		}
 	}
+}
+
+// burstFrames holds a talkspurt's first frames, G.711 encoded, until the last
+// of them is due.
+type burstFrames struct {
+	left   int // frames still to hold
+	frames []heldFrame
+}
+
+type heldFrame struct {
+	payload     []byte
+	payloadType uint8
+}
+
+// hold encodes one PCM16 frame with payloadType and keeps it.
+func (b *burstFrames) hold(payloadType uint8, pcm []byte) error {
+	enc, err := audio.NewPCMEncoder(payloadType)
+	if err != nil {
+		return fmt.Errorf("create burst encoder: %w", err)
+	}
+	encoded := make([]byte, len(pcm)) // G.711 is a byte per 2-byte sample
+	n, err := enc.EncoderTo(encoded, pcm)
+	if err != nil {
+		return fmt.Errorf("encode burst frame: %w", err)
+	}
+	b.frames = append(b.frames, heldFrame{payload: encoded[:n], payloadType: payloadType})
+	b.left--
+	return nil
+}
+
+// flush sends the held frames back to back, marker on the first. WriteSamples
+// does not wait on the writer's clock, and advances the timestamp a frame's
+// samples (one byte each in G.711) per packet.
+func (b *burstFrames) flush(w *media.RTPPacketWriter) error {
+	for i, f := range b.frames {
+		if _, err := w.WriteSamples(f.payload, uint32(len(f.payload)), i == 0, f.payloadType); err != nil {
+			return fmt.Errorf("write burst frame: %w", err)
+		}
+	}
+	b.frames, b.left = nil, 0
+	return nil
 }
 
 // openWAV opens a WAV file positioned at its first sample.
