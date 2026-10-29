@@ -276,7 +276,7 @@ func (op *respondOp) responseSDP() error {
 			if xcseq != 0 && op.role == SDPRoleOffer && !pt.overlap && op.respDialog.CurrentPhase() == dialog.PhaseUpdating {
 				// The 2xx to a bodyless re-INVITE offers from a fork; the
 				// ACK's answer settles it.
-				op.sdpBody, op.offeredFromFork, derr = d.buildForkOffer(c, step, pt.dialog, xcseq, dialog.RoleUAS)
+				op.sdpBody, op.offeredFromFork, derr = d.buildForkOffer(c, step, pt.dialog, xcseq, dialog.RoleUAS, false)
 			} else {
 				op.sdpBody, op.answeredFromFork, derr = d.buildLocalSDPFor(c, step, op.role, op.respDialog, pt.dialog, xcseq, dialog.RoleUAS)
 			}

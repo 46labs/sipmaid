@@ -52,7 +52,7 @@ func armedCallWith(t *testing.T, peerCodecs []media.Codec) (*Diago, *call, *medi
 // offer runs buildForkOffer for a re-INVITE with step's @sdp edits.
 func offer(t *testing.T, d *Diago, c *call, ds *dialog.State, cseq uint32, cfg *types.SDPConfig) []byte {
 	t.Helper()
-	wire, _, err := d.buildForkOffer(c, types.Step{SDP: cfg}, ds, cseq, dialog.RoleUAC)
+	wire, _, err := d.buildForkOffer(c, types.Step{SDP: cfg}, ds, cseq, dialog.RoleUAC, false)
 	require.NoError(t, err)
 	return wire
 }
@@ -181,7 +181,7 @@ func TestInboundExchange(t *testing.T) {
 		before := c.media.load()
 		offer := applySDP(peer.Fork().LocalSDP(), &types.SDPConfig{Codecs: []string{"PCMA"}})
 		d.noteInboundSDP(c, ds, offer)
-		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer)
+		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer, false)
 		require.NotNil(t, pending(c))
 
 		answer, fromFork, err := d.buildLocalSDPFor(c, types.Step{}, SDPRoleAnswer, ds, ds, 5, dialog.RoleUAS)
@@ -198,7 +198,7 @@ func TestInboundExchange(t *testing.T) {
 		d, c, peer := armedCall(t)
 		offer := peer.Fork().LocalSDP() // PCMU and PCMA
 		d.noteInboundSDP(c, ds, offer)
-		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer)
+		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer, false)
 		answer, fromFork, err := d.buildLocalSDPFor(c, types.Step{SDP: onlyPCMA}, SDPRoleAnswer, ds, ds, 5, dialog.RoleUAS)
 		require.NoError(t, err)
 		require.True(t, fromFork, "a codec narrowing keeps the update")
@@ -213,7 +213,7 @@ func TestInboundExchange(t *testing.T) {
 		before := c.media.load()
 		offer := peer.Fork().LocalSDP()
 		d.noteInboundSDP(c, ds, offer)
-		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer)
+		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer, false)
 		_, fromFork, err := d.buildLocalSDPFor(c, types.Step{SDP: &types.SDPConfig{Direction: "recvonly"}}, SDPRoleAnswer, ds, ds, 5, dialog.RoleUAS)
 		require.NoError(t, err)
 		require.False(t, fromFork)
@@ -223,7 +223,7 @@ func TestInboundExchange(t *testing.T) {
 
 	t.Run("an offer the fork refuses opens nothing", func(t *testing.T) {
 		d, c, _ := armedCall(t)
-		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 18\r\n"))
+		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 18\r\n"), false)
 		require.Nil(t, pending(c))
 	})
 }
@@ -337,7 +337,7 @@ func TestExchangeKeyedByDirection(t *testing.T) {
 	d, c, peer := armedCall(t)
 	before := c.media.load()
 	offer := applySDP(peer.Fork().LocalSDP(), onlyPCMA)
-	d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer)
+	d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer, false)
 
 	var fromFork bool
 	c.media.do(func() { _, fromFork = answerExchange(c, ds, 5, dialog.RoleUAC) })

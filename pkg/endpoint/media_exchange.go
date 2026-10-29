@@ -39,6 +39,11 @@ type exchange struct {
 	// forkRender is the fork's last LocalSDP, the key it encrypts with, which
 	// becomes the call's active description when media switches to it.
 	forkRender []byte
+	// newDialog: the exchange opens a dialog on a call with media. The
+	// direction this side asked for on its other dialog does not apply; at
+	// the commit the call's wish becomes wish, what this one asked for.
+	newDialog bool
+	wish      string
 }
 
 func (x *exchange) is(ds *dialog.State, cseq uint32, dir dialog.Role) bool {
@@ -90,11 +95,14 @@ func (d *Diago) closeExchange(c *call) {
 }
 
 // buildForkOffer renders an offer from a fork and opens its exchange, for a
-// re-INVITE (dir RoleUAC) or the 2xx to a bodyless one (RoleUAS). Otherwise
-// the offer comes from the running session and opened is false.
-func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq uint32, dir dialog.Role) (body []byte, opened bool, err error) {
-	if wire, ok := d.keptOffer(c, step, ds, cseq, dir); ok {
-		return wire, true, nil
+// re-INVITE (dir RoleUAC), the 2xx to a bodyless one (RoleUAS), or a new
+// dialog's INVITE (newDialog). Otherwise the offer comes from the running
+// session and opened is false.
+func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq uint32, dir dialog.Role, newDialog bool) (body []byte, opened bool, err error) {
+	if !newDialog {
+		if wire, ok := d.keptOffer(c, step, ds, cseq, dir); ok {
+			return wire, true, nil
+		}
 	}
 	if err := d.awaitICE(c); err != nil {
 		return nil, false, err
@@ -104,9 +112,16 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 	if !c.media.do(func() {
 		if fork = d.startFork(c, cseq); fork != nil {
 			// The fork renders the direction asked for (a hold), or the one
-			// last asked for, so its render can be the wire.
-			if step.SDP != nil && step.SDP.Direction != "" || c.media.wish != "" {
-				fork.Mode = c.media.asked(step)
+			// last asked for, so its render can be the wire. A new dialog
+			// starts from sendrecv: the fork copies the running session's
+			// mode, which is the other dialog's.
+			switch {
+			case step.SDP != nil && step.SDP.Direction != "":
+				fork.Mode = step.SDP.Direction
+			case newDialog:
+				fork.Mode = dirSendrecv
+			case c.media.wish != "":
+				fork.Mode = c.media.wish
 			}
 			capabilities = slices.Clone(fork.Codecs)
 			body = fork.LocalSDP()
@@ -134,7 +149,10 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 		if len(fork.Codecs) > 0 && sameAudio(withoutCrypto(wire), withoutCrypto(again)) {
 			c.media.do(func() {
 				if c.media.pending == nil {
-					c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, fork: fork, capabilities: capabilities, forkRender: wire}
+					c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, fork: fork, capabilities: capabilities, forkRender: wire, newDialog: newDialog}
+					if newDialog && step.SDP != nil {
+						c.media.pending.wish = step.SDP.Direction
+					}
 					opened = true
 					if d.sdes() {
 						wire = c.media.stampOrigin(wire)
@@ -153,15 +171,16 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 }
 
 // openAnswerExchange starts an exchange on the peer's offer, which the fork
-// takes: a received re-INVITE's (dir RoleUAS), or the 2xx to a bodyless one
-// this side sent (RoleUAC).
-func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role, offer []byte) {
+// takes: a received re-INVITE's (dir RoleUAS), the 2xx to a bodyless one
+// this side sent (RoleUAC), or a new dialog's INVITE (newDialog), which
+// always forks and answers without the wish another dialog left.
+func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role, offer []byte, newDialog bool) {
 	if d.awaitICE(c) != nil {
 		return // the leg failed; its error fails the scenario
 	}
 	c.media.do(func() {
 		audio, _, _ := sdp.AudioOnly(offer)
-		if d.keptKey(c, c.media.load()) && peerContinues(audio, c.media.committed, c.media.active, sendingCodec(c.media.load().sess), d.cfg.RTCPMux, false) &&
+		if !newDialog && d.keptKey(c, c.media.load()) && peerContinues(audio, c.media.committed, c.media.active, sendingCodec(c.media.load().sess), d.cfg.RTCPMux, false) &&
 			within(c.media.replyDir(sdp.Direction(audio)), c.media.sessionDir()) {
 			c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, offer: offer, remoteOffer: true, kept: true, answerCN: sdpCNPT(c.media.active)}
 			return
@@ -171,7 +190,12 @@ func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir d
 			return
 		}
 		// diago answers from the fork's mode: a hold this side asked for holds.
-		if c.media.wish != "" {
+		// A new dialog's answer starts from sendrecv, not the running
+		// session's mode, which the fork copies.
+		switch {
+		case newDialog:
+			fork.Mode = dirSendrecv
+		case c.media.wish != "":
 			fork.Mode = c.media.wish
 		}
 		if err := remoteSDP(fork, audio); err != nil {
@@ -179,7 +203,7 @@ func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir d
 			return
 		}
 		addPeerTelephoneEvent(fork, audio)
-		c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, fork: fork, offer: offer, remoteOffer: true}
+		c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, fork: fork, offer: offer, remoteOffer: true, newDialog: newDialog}
 	})
 }
 
@@ -282,6 +306,9 @@ func (d *Diago) commitOnAnswer(c *call, ds *dialog.State, cseq uint32, dir dialo
 		c.media.active, c.media.committed = x.forkRender, audio
 		local, _ := settledDirection(sdp.Direction(x.forkRender), sdp.Direction(audio))
 		c.media.setSessionDir(local)
+		if x.newDialog {
+			c.media.wish = x.wish
+		}
 		committed = true
 	})
 	return open, committed
@@ -305,6 +332,9 @@ func (d *Diago) commitAnswerSent(c *call, ds *dialog.State, cseq uint32, dir dia
 			c.wire.follow(audio)
 			c.media.active, c.media.committed = x.forkRender, audio
 			c.media.setSessionDir(sdp.Direction(x.forkRender))
+			if x.newDialog {
+				c.media.wish = x.wish
+			}
 		}
 	})
 }

@@ -656,19 +656,25 @@ func TestReInviteUnansweredOfferNotNegotiated(t *testing.T) {
 // newDialogInvite runs INVITE, 200 and ACK from the UAC to the UAS on a new
 // dialog, "transfer", of the established call, carrying step.
 func (p *pair) newDialogInvite(step types.Step) {
+	p.t.Helper()
+	p.newDialogInviteFrom(p.UAC, p.UAS, step)
+}
+
+// newDialogInviteFrom is newDialogInvite from either side.
+func (p *pair) newDialogInviteFrom(from, to *Diago, step types.Step) {
 	t, ctx := p.t, p.ctx
 	t.Helper()
-	p.UAC.SetDialog("transfer")
-	p.UAS.SetDialog("transfer")
-	step.From, step.To, step.Method, step.Type = "UAC", "UAS", "INVITE", types.StepTypeSend
-	require.NoError(t, p.UAC.Send(ctx, step))
-	_, err := p.UAS.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+	from.SetDialog("transfer")
+	to.SetDialog("transfer")
+	step.From, step.To, step.Method, step.Type = from.name, to.name, "INVITE", types.StepTypeSend
+	require.NoError(t, from.Send(ctx, step))
+	_, err := to.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
 	require.NoError(t, err)
-	require.NoError(t, p.UAS.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE"}))
-	_, err = p.UAC.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, to.Send(ctx, types.Step{From: to.name, To: from.name, StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE"}))
+	_, err = from.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
 	require.NoError(t, err)
-	require.NoError(t, p.UAC.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
-	_, err = p.UAS.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, from.Send(ctx, types.Step{From: from.name, To: to.name, Method: "ACK", Type: types.StepTypeSend}))
+	_, err = to.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
 	require.NoError(t, err)
 }
 
@@ -747,4 +753,116 @@ func TestNewDialogCodecChange(t *testing.T) {
 	require.Positive(t, uasWrote)
 	require.Positive(t, uasRead, "the UAS receives PCMA")
 	require.Positive(t, uacRead, "the UAC receives PCMA")
+}
+
+// TestNewDialogAfterHold: one side held the first dialog (a=inactive), then
+// a new dialog's INVITE moves the call to it, as a transfer does after the
+// transferor's hold. The hold was the first dialog's; the new dialog
+// negotiates sendrecv and audio flows both ways, whichever side held, and a
+// later re-INVITE on it is answered sendrecv.
+func TestNewDialogAfterHold(t *testing.T) {
+	inactive := &types.SDPConfig{Direction: "inactive"}
+	for _, tc := range []struct {
+		name   string
+		holder func(p *pair) (from, to *Diago)
+	}{
+		{"the answerer held", func(p *pair) (*Diago, *Diago) { return p.UAS, p.UAC }},
+		{"the offerer held", func(p *pair) (*Diago, *Diago) { return p.UAC, p.UAS }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			p := newMediaPair(t, ctx)
+			uac, uas := p.UAC, p.UAS
+			uacPT, uasPT := newPTCounter(), newPTCounter()
+			uac.SetRTPObserver(uacPT)
+			uas.SetRTPObserver(uasPT)
+
+			from, to := tc.holder(p)
+			p.reInviteFrom(from, to, inactive)
+			require.Contains(t, string(from.LocalNegotiatedSDP()), "a=inactive")
+
+			p.newDialogInvite(types.Step{})
+			require.Contains(t, string(uac.LocalNegotiatedSDP()), "a=sendrecv", "the new dialog's offer")
+			require.Contains(t, string(uas.LocalNegotiatedSDP()), "a=sendrecv", "the new dialog's answer")
+
+			for _, d := range []*Diago{uac, uas} {
+				require.NoError(t, d.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
+				t.Cleanup(func() { _, _ = d.StopRecording() })
+			}
+			uacRead, _ := uacPT.totals()
+			uasRead, _ := uasPT.totals()
+			require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+			require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+			uacAfter, _ := uacPT.totals()
+			uasAfter, _ := uasPT.totals()
+			require.Greater(t, uasAfter, uasRead, "the UAS receives on the new dialog")
+			require.Greater(t, uacAfter, uacRead, "the UAC receives on the new dialog")
+
+			// The holder's wish is the new dialog's now: a re-INVITE on it is
+			// answered sendrecv, not with the first dialog's hold.
+			p.reInviteFrom(to, from, nil)
+			require.Contains(t, string(from.LocalNegotiatedSDP()), "a=sendrecv", "the holder's answer on the new dialog")
+		})
+	}
+}
+
+// TestNewDialogSDESKeptKey: an SDES call that keeps its key, where the side
+// that answered the first dialog opens a new one and the answer comes from
+// another address, as an SBC anchoring the new dialog on another media
+// socket answers. The offer comes from a fork: the kept-key path settles
+// direction against the other dialog's session and refuses an answer with
+// another address. The offerer then sends to the new address with no media
+// error. The UAC's hand-written answer keeps its view of the UAS's old key,
+// so only the UAS side is checked.
+func TestNewDialogSDESKeptKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p := newMediaPair(t, ctx, sdesSides(false, false)...)
+	uac, uas := p.UAC, p.UAS
+
+	uacRTP := uac.currentCall.mediaSession().Laddr
+	relay, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = relay.Close() }()
+	var relayed atomic.Int64
+	go func() {
+		buf := make([]byte, 1500)
+		dst := &net.UDPAddr{IP: uacRTP.IP, Port: uacRTP.Port}
+		for {
+			n, _, err := relay.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			relayed.Add(1)
+			_, _ = relay.WriteTo(buf[:n], dst)
+		}
+	}()
+	relayPort := relay.LocalAddr().(*net.UDPAddr).Port
+
+	// The UAS answered the first dialog and refreshes it, as Microsoft does
+	// right after the answer, then opens the new dialog.
+	p.reInviteFrom(uas, uac, &types.SDPConfig{Direction: "sendrecv"})
+
+	// The UAC answers from its kept description at the relay's port.
+	var kept string
+	require.True(t, uac.currentCall.media.do(func() { kept = string(uac.currentCall.media.active) }))
+	answer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(kept, "m=audio "+strconv.Itoa(relayPort))
+
+	uas.SetDialog("transfer")
+	uac.SetDialog("transfer")
+	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "INVITE", Type: types.StepTypeSend}))
+	_, err = uac.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE",
+		StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: answer}}))
+	_, err = uas.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "ACK", Type: types.StepTypeSend}))
+	_, err = uac.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, relayPort, uas.currentCall.mediaSession().Raddr.Port)
+
+	require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}), "no media error on the UAS")
+	require.Greater(t, relayed.Load(), int64(0), "the UAS sends to the new dialog's address")
 }
