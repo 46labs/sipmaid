@@ -68,6 +68,8 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkTransports(td)...)
 	errs = append(errs, checkMediaDTMF(td, ps)...)
 	errs = append(errs, checkMediaPlayGap(td)...)
+	errs = append(errs, checkMediaPlayBurst(td)...)
+	errs = append(errs, checkMediaVerifyMin(td)...)
 	errs = append(errs, checkBindConflicts(td)...)
 	errs = append(errs, checkAdvertiseAddrs(td)...)
 	errs = append(errs, checkPatterns(td)...)
@@ -350,6 +352,53 @@ func checkMediaPlayGap(td *types.TestDefinition) []Error {
 		}
 		if _, ok := step.Media.PlayGapDuration(); !ok {
 			errs = append(errs, stepErr(i, step.Index, "media_play_gap", "@media.playGap %q: a duration of 0 or more, such as 0s or 250ms", step.Media.PlayGap))
+		}
+	}
+	return errs
+}
+
+// checkMediaPlayBurst rejects a @media.playBurst that is not a count of 0 or
+// more, and one on a step with no talkspurt to burst (fewer than two plays,
+// or plays back to back).
+func checkMediaPlayBurst(td *types.TestDefinition) []Error {
+	var errs []Error
+	for i, step := range td.Steps {
+		mc := step.Media
+		if mc == nil || mc.PlayBurst == "" {
+			continue
+		}
+		n, ok := mc.PlayBurstFrames()
+		if !ok {
+			errs = append(errs, stepErr(i, step.Index, "media_play_burst", "@media.playBurst %q: a frame count of 0 or more", mc.PlayBurst))
+			continue
+		}
+		if n == 0 {
+			continue
+		}
+		if mc.PlayCount < 2 {
+			errs = append(errs, stepErr(i, step.Index, "media_play_burst", "@media.playBurst needs @media.playCount 2 or more: only a play after a pause starts a talkspurt"))
+		}
+		if gap, ok := mc.PlayGapDuration(); ok && gap == 0 {
+			errs = append(errs, stepErr(i, step.Index, "media_play_burst", "@media.playBurst needs a @media.playGap above 0s: back-to-back plays have no talkspurt"))
+		}
+	}
+	return errs
+}
+
+// checkMediaVerifyMin rejects a @media.verifyMin outside (0, 1], and one on a
+// step that does not verify audio.
+func checkMediaVerifyMin(td *types.TestDefinition) []Error {
+	var errs []Error
+	for i, step := range td.Steps {
+		mc := step.Media
+		if mc == nil || mc.VerifyMin == "" {
+			continue
+		}
+		if _, ok := mc.VerifyMinScore(); !ok {
+			errs = append(errs, stepErr(i, step.Index, "media_verify_min", "@media.verifyMin %q: a score above 0 and at most 1, such as 0.95", mc.VerifyMin))
+		}
+		if mc.Verify == "" || mc.Verify == types.MediaVerifyNone {
+			errs = append(errs, stepErr(i, step.Index, "media_verify_min", "@media.verifyMin needs @media.verify on the step"))
 		}
 	}
 	return errs

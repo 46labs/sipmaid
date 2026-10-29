@@ -934,6 +934,26 @@ near where the previous one ended, and scores it by its lowest 250 ms block,
 so the pause between repeats cannot drift a tone's phase and a play that is
 partly silent or wrong fails; the step scores its lowest play.
 
+`@media.playBurst N` holds the first N frames of each talkspurt until the
+last of them is due, then sends them back to back, marker on the first, each
+with the RTP timestamp and sequence number it has when paced, as network
+jitter delivers them. The frames after keep the 20 ms cadence. It needs
+`@media.playCount` 2 or more and a `@media.playGap` above `0s`, and applies
+to G.711 WAV plays only: an Opus file is sent as filed.
+
+A verify passes at a score of 0.7. `@media.verifyMin X` sets that minimum
+for the step, above 0 and at most 1, and needs `@media.verify`:
+
+```
+%% @media sendrecv 10s
+%% @media.play UAC=audio/reference.wav
+%% @media.playCount 4
+%% @media.playGap 500ms
+%% @media.playBurst 3
+%% @media.verify uas
+%% @media.verifyMin 0.97
+```
+
 ## Test syntax
 
 ### Test-level annotations
@@ -1007,6 +1027,8 @@ rather than the scenario file.
 | `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both` |
 | `@media.playCount` | `3` | Play the file N times, `@media.playGap` apart |
 | `@media.playGap` | `0s` | Pause between repeated plays, a Go duration of 0 or more (default `1s`); `0s` plays them back to back |
+| `@media.playBurst` | `3` | Send the first N frames of each talkspurt back to back once the last is due; needs `@media.playCount` 2 or more and a `@media.playGap` above `0s`; G.711 only |
+| `@media.verifyMin` | `0.97` | Minimum `@media.verify` score for the step, above 0 and at most 1 (default `0.7`) |
 | `@media.echoMode` | `true` | The step's To writes back every RTP packet it reads, and From must get at least as many as it sent, less 5. Exclusive with `@media.verify` |
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
 | `@reliable` | | Send this 1xx reliably (RSeq, `Require: 100rel`); needs `reliable100rel=true` on the sender and 100rel in the peer's INVITE |

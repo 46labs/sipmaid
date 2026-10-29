@@ -1637,3 +1637,62 @@ func TestMediaPlayGap(t *testing.T) {
 		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "media_play_gap"), "playGap %q", tc.gap)
 	}
 }
+
+func TestMediaPlayBurst(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		media types.MediaConfig
+		fail  bool
+	}{
+		{"unset", types.MediaConfig{}, false},
+		{"three on gapped plays", types.MediaConfig{PlayBurst: "3", PlayCount: 4}, false},
+		{"explicit gap", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayGap: "250ms"}, false},
+		{"zero on one play", types.MediaConfig{PlayBurst: "0"}, false},
+		{"negative", types.MediaConfig{PlayBurst: "-1", PlayCount: 4}, true},
+		{"not a number", types.MediaConfig{PlayBurst: "some", PlayCount: 4}, true},
+		{"one play", types.MediaConfig{PlayBurst: "3", PlayCount: 1}, true},
+		{"no playCount", types.MediaConfig{PlayBurst: "3"}, true},
+		{"back to back", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayGap: "0s"}, true},
+		{"wav file", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayFiles: map[string]string{"UAC": "audio/tone-440.wav"}}, false},
+	} {
+		mc := tc.media
+		mc.Direction = types.MediaDirectionSendRecv
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060"}, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+			Steps: []types.Step{
+				{From: "UAC", To: "UAS", Method: "INVITE"},
+				{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &mc},
+			},
+		}
+		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "media_play_burst"), tc.name)
+	}
+}
+
+func TestMediaVerifyMin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		min    string
+		verify types.MediaVerify
+		fail   bool
+	}{
+		{"unset", "", "", false},
+		{"in range", "0.95", types.MediaVerifyUAS, false},
+		{"one", "1", types.MediaVerifyBoth, false},
+		{"zero", "0", types.MediaVerifyUAS, true},
+		{"above one", "1.01", types.MediaVerifyUAS, true},
+		{"negative", "-0.5", types.MediaVerifyUAS, true},
+		{"not a number", "high", types.MediaVerifyUAS, true},
+		{"NaN", "NaN", types.MediaVerifyUAS, true},
+		{"without verify", "0.9", "", true},
+		{"verify none", "0.9", types.MediaVerifyNone, true},
+	} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060"}, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+			Steps: []types.Step{
+				{From: "UAC", To: "UAS", Method: "INVITE"},
+				{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, Verify: tc.verify, VerifyMin: tc.min}},
+			},
+		}
+		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "media_verify_min"), tc.name)
+	}
+}

@@ -789,6 +789,14 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 		ensureMedia(step)
 		step.Media.PlayGap = strings.TrimSpace(v)
 	},
+	"media.playBurst": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		step.Media.PlayBurst = strings.TrimSpace(v)
+	},
+	"media.verifyMin": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		step.Media.VerifyMin = strings.TrimSpace(v)
+	},
 }
 
 // applyStepAttrs applies per-step attributes to a step. An unknown key, or

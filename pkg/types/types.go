@@ -355,6 +355,10 @@ type MediaConfig struct {
 	PlayCount  uint64
 	// PlayGap is @media.playGap as written; empty is the default second.
 	PlayGap string
+	// PlayBurst is @media.playBurst as written; empty is no burst.
+	PlayBurst string
+	// VerifyMin is @media.verifyMin as written; empty is the default 0.7.
+	VerifyMin string
 	// DTMF maps participant name → digits sent as RFC 4733 telephone-events
 	// after that participant's playback, via `@media.dtmf <participant>=<digits>`.
 	DTMF map[string]string
@@ -665,4 +669,29 @@ func (mc *MediaConfig) PlayGapDuration() (d time.Duration, ok bool) {
 		return 0, false
 	}
 	return d, true
+}
+
+// PlayBurstFrames parses PlayBurst; ok is false when unset, malformed or negative.
+func (mc *MediaConfig) PlayBurstFrames() (n int, ok bool) {
+	if mc == nil || mc.PlayBurst == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(mc.PlayBurst)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// VerifyMinScore parses VerifyMin; ok is false when unset, malformed or
+// outside (0, 1].
+func (mc *MediaConfig) VerifyMinScore() (score float64, ok bool) {
+	if mc == nil || mc.VerifyMin == "" {
+		return 0, false
+	}
+	score, err := strconv.ParseFloat(mc.VerifyMin, 64)
+	if err != nil || !(score > 0 && score <= 1) {
+		return 0, false
+	}
+	return score, true
 }

@@ -110,10 +110,13 @@ func bestCorrelation(a, b []float64, maxLag int) (best float64, silentA, silentB
 }
 
 // Playback is how a reference was played: Count times (0 means once), Gap
-// apart, within Window (0 means unbounded).
+// apart, within Window (0 means unbounded). Burst is the number of frames
+// that start each play after a gap and are sent back to back once that many
+// frame times have passed; the comparison ignores it.
 type Playback struct {
 	Count       int
 	Gap, Window time.Duration
+	Burst       int
 }
 
 // Expected is the plays of ref that fit the window, back to back.

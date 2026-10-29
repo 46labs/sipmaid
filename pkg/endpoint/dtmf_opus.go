@@ -51,7 +51,7 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 	count := max(p.Count, 1)
 	// Back to back the plays are one send; with a gap each is its own, leaving the call free for comfort noise.
 	if p.Gap <= 0 {
-		return d.send(ctx, c, file, count, false)
+		return d.send(ctx, c, file, count, false, 0)
 	}
 	for i := range count {
 		if i > 0 {
@@ -61,7 +61,7 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 			case <-time.After(p.Gap):
 			}
 		}
-		if err := d.send(ctx, c, file, 1, i > 0); err != nil {
+		if err := d.send(ctx, c, file, 1, i > 0, p.Burst); err != nil {
 			return err
 		}
 	}
@@ -70,7 +70,9 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 
 // send plays file loops times on the current writer, which a re-INVITE may have
 // replaced; talkspurt marks the first packet after a pause (RFC 3551 §4.1).
-func (d *Diago) send(ctx context.Context, c *call, file string, loops int, talkspurt bool) error {
+// On G.711 a talkspurt's first burst frames are held burst frame times, then
+// sent back to back.
+func (d *Diago) send(ctx context.Context, c *call, file string, loops int, talkspurt bool, burst int) error {
 	v := c.media.load()
 	switch {
 	case v.err != nil:
@@ -98,7 +100,10 @@ func (d *Diago) send(ctx context.Context, c *call, file string, loops int, talks
 	case isOpusFile:
 		return fmt.Errorf("diago %q: %s needs a negotiated opus codec, got %s", d.name, file, codec.Name)
 	case codec.PayloadType == media.CodecAudioUlaw.PayloadType, codec.PayloadType == media.CodecAudioAlaw.PayloadType:
-		return playWAVFollowing(ctx, file, loops, func() (*media.RTPPacketWriter, uint8) {
+		if !talkspurt {
+			burst = 0
+		}
+		return playWAVFollowing(ctx, file, loops, burst, func() (*media.RTPPacketWriter, uint8) {
 			v := c.media.load()
 			return v.writer, media.CodecAudioFromSession(v.sess).PayloadType
 		})

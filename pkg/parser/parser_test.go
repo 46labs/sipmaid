@@ -277,6 +277,40 @@ func TestParseMediaPlayGap(t *testing.T) {
 	}
 }
 
+func TestParseMediaPlayBurstVerifyMin(t *testing.T) {
+	for _, tc := range []struct {
+		burst, min string
+		frames     int
+		burstOK    bool
+		score      float64
+		minOK      bool
+	}{
+		{"3", "0.95", 3, true, 0.95, true},
+		{"0", "1", 0, true, 1, true},
+		{"-1", "0", 0, false, 0, false},
+		{"many", "1.5", 0, false, 0, false},
+		{"2.5", "high", 0, false, 0, false},
+	} {
+		td, err := Parse("sequenceDiagram\n  participant UAC\n  participant UAS\n  UAC->>UAS: INVITE\n  UAS->>UAC: 200 OK\n  UAC->>UAS: ACK\n  %% @media sendrecv 2s\n  %% @media.play audio/reference.wav\n  %% @media.verify uas\n  %% @media.playCount 2\n  %% @media.playBurst " + tc.burst + "\n  %% @media.verifyMin " + tc.min + "\n  Note over UAC,UAS: media\n")
+		require.NoError(t, err, "%s %s", tc.burst, tc.min)
+		var mc *types.MediaConfig
+		for _, s := range td.Steps {
+			if s.Media != nil {
+				mc = s.Media
+			}
+		}
+		require.NotNil(t, mc)
+		assert.Equal(t, tc.burst, mc.PlayBurst, "raw playBurst kept")
+		assert.Equal(t, tc.min, mc.VerifyMin, "raw verifyMin kept")
+		frames, ok := mc.PlayBurstFrames()
+		assert.Equal(t, tc.frames, frames, "playBurst %q", tc.burst)
+		assert.Equal(t, tc.burstOK, ok, "playBurst %q", tc.burst)
+		score, ok := mc.VerifyMinScore()
+		assert.InDelta(t, tc.score, score, 1e-9, "verifyMin %q", tc.min)
+		assert.Equal(t, tc.minOK, ok, "verifyMin %q", tc.min)
+	}
+}
+
 func TestParseNoteAttribute(t *testing.T) {
 	input := `sequenceDiagram
   participant UAC
