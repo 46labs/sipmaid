@@ -10,6 +10,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/stretchr/testify/require"
 )
 
 // TestDiagoForkEmitTwoEarlyDialogsOneAnswers exercises the emit side:
@@ -406,5 +407,48 @@ func TestDiagoOutOfOrderStatusExpectsRetainsInsteadOfDropping(t *testing.T) {
 	}
 	if _, err := uac.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 5*time.Second); err != nil {
 		t.Fatalf("UAC expect 180 (retained from earlier wire delivery): %v", err)
+	}
+}
+
+// TestForkedCallReInvite: the call's INVITE forks (a 180 on branch A, the
+// 200 on branch B), then either side re-INVITEs narrowing to PCMA. The
+// response to a re-INVITE carries the peer's tag, not a fork branch's, so
+// it settles the answered dialog: both sides commit PCMA, no exchange stays
+// open, and each side's dialog stays on branch B.
+func TestForkedCallReInvite(t *testing.T) {
+	for _, sender := range []string{"UAC", "UAS"} {
+		t.Run(sender, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			p := newPair(t, ctx)
+			uac, uas := p.UAC, p.UAS
+			require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
+			_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+			require.NoError(t, err)
+			require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 180, Type: types.StepTypeResponse, Branch: "A"}))
+			_, err = uac.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 5*time.Second)
+			require.NoError(t, err)
+			require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Branch: "B"}))
+			_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+			require.NoError(t, err)
+			require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
+			_, err = uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
+			require.NoError(t, err)
+			require.Eventually(t, func() bool { return uac.RTPReady() && uas.RTPReady() }, 5*time.Second, 5*time.Millisecond)
+			tagB, ok := uas.DialogManager().BranchTagForLabel("default", "B")
+			require.True(t, ok)
+
+			from, to := uac, uas
+			if sender == "UAS" {
+				from, to = uas, uac
+			}
+			p.reInviteFrom(from, to, onlyPCMA)
+			require.Equal(t, "PCMA", uac.NegotiatedCodec())
+			require.Equal(t, "PCMA", uas.NegotiatedCodec())
+			require.Nil(t, pending(uac.currentCall))
+			require.Nil(t, pending(uas.currentCall))
+			require.Equal(t, tagB, uac.DialogManager().Get("default").BranchTag)
+			require.Equal(t, tagB, uas.DialogManager().Get("default").BranchTag)
+		})
 	}
 }
