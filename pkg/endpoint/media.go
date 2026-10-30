@@ -64,6 +64,12 @@ func playWAVFollowing(ctx context.Context, wavPath string, loops int, burst int,
 				n, readErr = wavReader.Read(buf)
 			}
 		}
+		// A file that ends inside a frame sends it padded with silence, as a
+		// fixed-ptime sender does: every packet advances the timestamp 20 ms.
+		if n > 0 && n < frameSize {
+			clear(buf[n:])
+			n = frameSize
+		}
 		if w, pt := current(); w != writer || pt != payloadType {
 			if pt != media.CodecAudioUlaw.PayloadType && pt != media.CodecAudioAlaw.PayloadType {
 				return fmt.Errorf("codec changed mid-playback to payload type %d, which is not G.711", pt)
@@ -129,10 +135,21 @@ func (b *burstFrames) hold(payloadType uint8, pcm []byte) error {
 
 // flush sends the held frames back to back, marker on the first. WriteSamples
 // does not wait on the writer's clock, and advances the timestamp a frame's
-// samples (one byte each in G.711) per packet.
+// samples (one byte each in G.711) per packet. The last goes through Write,
+// which sends it at once and records the writer's clock a frame later, as a
+// paced frame does: the next talkspurt's ResetTimestamp times its pause from
+// that, and would otherwise count this burst again. ClockEnable resets the
+// ticker first, so Write reads a fresh tick, not one left from the hold.
 func (b *burstFrames) flush(w *media.RTPPacketWriter) error {
 	for i, f := range b.frames {
-		if _, err := w.WriteSamples(f.payload, uint32(len(f.payload)), i == 0, f.payloadType); err != nil {
+		var err error
+		if i == len(b.frames)-1 {
+			w.ClockEnable()
+			_, err = w.Write(f.payload)
+		} else {
+			_, err = w.WriteSamples(f.payload, uint32(len(f.payload)), i == 0, f.payloadType)
+		}
+		if err != nil {
 			return fmt.Errorf("write burst frame: %w", err)
 		}
 	}

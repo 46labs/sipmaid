@@ -1645,15 +1645,19 @@ func TestMediaPlayBurst(t *testing.T) {
 		fail  bool
 	}{
 		{"unset", types.MediaConfig{}, false},
-		{"three on gapped plays", types.MediaConfig{PlayBurst: "3", PlayCount: 4}, false},
-		{"explicit gap", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayGap: "250ms"}, false},
+		{"three on gapped plays", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayFile: "audio/tone-440.wav"}, false},
+		{"explicit gap", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayGap: "250ms", PlayFile: "audio/tone-440.wav"}, false},
 		{"zero on one play", types.MediaConfig{PlayBurst: "0"}, false},
-		{"negative", types.MediaConfig{PlayBurst: "-1", PlayCount: 4}, true},
-		{"not a number", types.MediaConfig{PlayBurst: "some", PlayCount: 4}, true},
-		{"one play", types.MediaConfig{PlayBurst: "3", PlayCount: 1}, true},
-		{"no playCount", types.MediaConfig{PlayBurst: "3"}, true},
-		{"back to back", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayGap: "0s"}, true},
+		{"negative", types.MediaConfig{PlayBurst: "-1", PlayCount: 4, PlayFile: "audio/tone-440.wav"}, true},
+		{"not a number", types.MediaConfig{PlayBurst: "some", PlayCount: 4, PlayFile: "audio/tone-440.wav"}, true},
+		{"one play", types.MediaConfig{PlayBurst: "3", PlayCount: 1, PlayFile: "audio/tone-440.wav"}, true},
+		{"no playCount", types.MediaConfig{PlayBurst: "3", PlayFile: "audio/tone-440.wav"}, true},
+		{"back to back", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayGap: "0s", PlayFile: "audio/tone-440.wav"}, true},
 		{"wav file", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayFiles: map[string]string{"UAC": "audio/tone-440.wav"}}, false},
+		{"nothing played", types.MediaConfig{PlayBurst: "3", PlayCount: 4}, true},
+		{"opus file", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayFile: "audio/tone-1khz.opus"}, true},
+		{"opus on one side", types.MediaConfig{PlayBurst: "3", PlayCount: 4, PlayFiles: map[string]string{"UAC": "audio/tone-440.wav", "UAS": "audio/TONE.OPUS"}}, true},
+		{"zero on opus", types.MediaConfig{PlayBurst: "0", PlayFile: "audio/tone-1khz.opus"}, false},
 	} {
 		mc := tc.media
 		mc.Direction = types.MediaDirectionSendRecv
@@ -1665,6 +1669,31 @@ func TestMediaPlayBurst(t *testing.T) {
 			},
 		}
 		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "media_play_burst"), tc.name)
+	}
+}
+
+func TestMediaVerify(t *testing.T) {
+	for _, tc := range []struct {
+		verify types.MediaVerify
+		fail   bool
+	}{
+		{"", false},
+		{types.MediaVerifyNone, false},
+		{types.MediaVerifyUAC, false},
+		{types.MediaVerifyUAS, false},
+		{types.MediaVerifyBoth, false},
+		{"boht", true},
+		{"UAC", true},
+		{"all", true},
+	} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060"}, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+			Steps: []types.Step{
+				{From: "UAC", To: "UAS", Method: "INVITE"},
+				{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, Verify: tc.verify}},
+			},
+		}
+		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "media_verify"), "verify %q", tc.verify)
 	}
 }
 
