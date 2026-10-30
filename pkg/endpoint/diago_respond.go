@@ -187,6 +187,9 @@ type respondOp struct {
 	role                              SDPRole
 	sdpBody                           []byte
 	answeredFromFork, offeredFromFork bool
+	// offerDialog keys a 2xx offer's exchange: the answering branch on a new
+	// dialog, else the transaction's dialog.
+	offerDialog *dialog.State
 	preview                           bool
 
 	res          *sip.Response
@@ -273,10 +276,18 @@ func (op *respondOp) responseSDP() error {
 			if pt.req.Method == sip.INVITE && step.StatusCode >= 200 && step.StatusCode < 300 {
 				xcseq = cseqNo(pt.req)
 			}
-			if xcseq != 0 && op.role == SDPRoleOffer && !pt.overlap && op.respDialog.CurrentPhase() == dialog.PhaseUpdating {
-				// The 2xx to a bodyless re-INVITE offers from a fork; the
-				// ACK's answer settles it.
-				op.sdpBody, op.offeredFromFork, derr = d.buildForkOffer(c, step, pt.dialog, xcseq, dialog.RoleUAS, false)
+			// A new dialog's INVITE on a call with RTP armed (a delayed-offer
+			// transfer INVITE) moves the call's one stream, as a re-INVITE does.
+			// Its exchange is the answering branch's, which the ACK reaches.
+			newDialog := !hasToTag(pt.req) && c.media.load().rtp != nil
+			op.offerDialog = pt.dialog
+			if newDialog {
+				op.offerDialog = op.respDialog
+			}
+			if xcseq != 0 && op.role == SDPRoleOffer && !pt.overlap && (newDialog || op.respDialog.CurrentPhase() == dialog.PhaseUpdating) {
+				// The 2xx to a bodyless re-INVITE, or a new dialog's, offers
+				// from a fork; the ACK's answer settles it.
+				op.sdpBody, op.offeredFromFork, derr = d.buildForkOffer(c, step, op.offerDialog, xcseq, dialog.RoleUAS, newDialog)
 			} else {
 				op.sdpBody, op.answeredFromFork, derr = d.buildLocalSDPFor(c, step, op.role, op.respDialog, pt.dialog, xcseq, dialog.RoleUAS)
 			}
@@ -470,7 +481,7 @@ func (op *respondOp) beforeRespond() {
 	// The fork's offer must be what goes out before the ACK can answer
 	// it, which on loopback may be before Respond returns.
 	if op.offeredFromFork && !sameAudio(op.sdpBody, op.attachedSDP) {
-		d.dropExchange(c, pt.dialog, cseqNo(pt.req), dialog.RoleUAS)
+		d.dropExchange(c, op.offerDialog, cseqNo(pt.req), dialog.RoleUAS)
 		op.offeredFromFork = false
 	}
 	op.offerIn2xx = op.respDialog != nil && !pt.overlap && pt.req.Method == sip.INVITE &&
@@ -500,6 +511,8 @@ func (op *respondOp) settleExchange(err error) {
 	case err == nil && step.StatusCode < 300 && op.answeredFromFork && len(op.attachedSDP) > 0 && sameAudio(op.sdpBody, op.attachedSDP):
 		d.commitAnswerSent(c, pt.dialog, cseqNo(pt.req), dialog.RoleUAS)
 	case err == nil && step.StatusCode < 300 && op.offeredFromFork:
+	case op.offeredFromFork:
+		d.dropExchange(c, op.offerDialog, cseqNo(pt.req), dialog.RoleUAS)
 	default:
 		d.dropExchange(c, pt.dialog, cseqNo(pt.req), dialog.RoleUAS)
 	}
