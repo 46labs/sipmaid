@@ -244,6 +244,10 @@ type sendOp struct {
 	// call with RTP armed, built on a fork of the media session
 	// (buildForkOffer); it is dropped unless the transaction starts.
 	offerOnFork bool
+	// newDialogMedia marks a new dialog's INVITE on a call with RTP armed:
+	// a 2xx offer to it, when it went bodyless, opens an exchange as a
+	// re-INVITE's does.
+	newDialogMedia bool
 	// endOffer ends the hold on auto-answered refreshes, once (refresh.go).
 	endOffer  func()
 	txStarted bool
@@ -592,6 +596,7 @@ func (op *sendOp) attachOffer() error {
 		if op.step.SDP.SuppressSDP() {
 			wantSDP = false
 		}
+		op.newDialogMedia = op.method == sip.INVITE && !op.inDialog && op.c.media.load().rtp != nil
 		if op.c.mediaSession() != nil && wantSDP {
 			switch {
 			case op.method == sip.INVITE && (op.inDialog || op.c.media.load().rtp != nil) && op.role == SDPRoleOffer:
@@ -1125,13 +1130,19 @@ func (op *sendOp) onResponse(res *sip.Response) {
 	// settles its exchange before the step sees it: a 2xx answer
 	// commits, a 2xx offer (to a bodyless one) opens the exchange its
 	// ACK answers, anything else drops ours.
-	if op.method == sip.INVITE && (op.inDialog || op.offerOnFork) && res.StatusCode >= 200 {
+	if op.method == sip.INVITE && (op.inDialog || op.offerOnFork || op.newDialogMedia) && res.StatusCode >= 200 {
 		switch {
 		case success && len(resSDP) > 0 && respRole == SDPRoleAnswer:
 			op.d.commitOnAnswer(op.c, op.ds, cseqNo(res), dialog.RoleUAC, resSDP)
 		case success && len(resSDP) > 0 && respRole == SDPRoleOffer:
 			op.d.dropOwnOffer(op.c, op.ds, cseqNo(res))
-			op.d.openAnswerExchange(op.c, op.ds, cseqNo(res), dialog.RoleUAC, resSDP, false)
+			// A new dialog's exchange is the answered branch's, which the
+			// ACK is built on once promoted.
+			xds := op.ds
+			if op.newDialogMedia {
+				xds = respDialog
+			}
+			op.d.openAnswerExchange(op.c, xds, cseqNo(res), dialog.RoleUAC, resSDP, op.newDialogMedia)
 		default:
 			op.d.dropOwnOffer(op.c, op.ds, cseqNo(res))
 		}

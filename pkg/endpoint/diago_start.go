@@ -499,6 +499,8 @@ func (d *Diago) serve(ctx context.Context, transport, bind string) {
 		err = d.server.ListenAndServeTLS(ctx, types.TransportWS, bind, d.inboundTLSConfig)
 	case isSecureTransport(transport):
 		err = d.server.ListenAndServeTLS(ctx, types.TransportTCP, bind, d.inboundTLSConfig)
+	case transport == types.TransportUDP:
+		err = d.serveUDP(ctx, bind)
 	default:
 		err = d.server.ListenAndServe(ctx, transport, bind)
 	}
@@ -506,6 +508,33 @@ func (d *Diago) serve(ctx context.Context, transport, bind string) {
 		log.Printf("diago %q: %s listener: %v", d.name, transport, err)
 	}
 	d.listenErr = err
+}
+
+// serveUDP is sipgo's UDP ListenAndServe, returning only once the socket is
+// closed: sipgo closes it from a goroutine nothing waits for, so the next
+// endpoint on the port could still find it bound. The one Close of a conn
+// returns after the kernel releases the socket.
+func (d *Diago) serveUDP(ctx context.Context, bind string) error {
+	laddr, err := net.ResolveUDPAddr("udp", bind)
+	if err != nil {
+		return fmt.Errorf("fail to resolve address. err=%w", err)
+	}
+	conn, err := net.ListenUDP("udp", laddr)
+	if err != nil {
+		return fmt.Errorf("listen udp error. err=%w", err)
+	}
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close(); close(closed) })
+	if ready, ok := ctx.Value(sipgo.ListenReadyCtxKey).(sipgo.ListenReadyFuncCtxValue); ok {
+		ready("udp", conn.LocalAddr().String())
+	}
+	err = d.server.ServeUDP(conn)
+	if stop() {
+		_ = conn.Close()
+	} else {
+		<-closed
+	}
+	return err
 }
 
 // newPlainMediaSession builds a plain RTP session, muxed for rtcp_mux=true.

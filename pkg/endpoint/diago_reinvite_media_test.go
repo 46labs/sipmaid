@@ -923,3 +923,180 @@ func TestNewDialogAnswerDirection(t *testing.T) {
 		})
 	}
 }
+
+// TestNewDialogDelayedOffer: a new dialog's INVITE without SDP on a call with
+// RTP armed (a delayed-offer transfer INVITE). The 2xx offers PCMA only and
+// the ACK answers it; the call's stream moves to the new dialog, so PCMA
+// flows both ways and no exchange stays open. Either side may send.
+func TestNewDialogDelayedOffer(t *testing.T) {
+	for _, sender := range []string{"UAC", "UAS"} {
+		t.Run(sender, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			p := newMediaPair(t, ctx)
+			from, to := p.UAC, p.UAS
+			if sender == "UAS" {
+				from, to = p.UAS, p.UAC
+			}
+			fromPT, toPT := newPTCounter(), newPTCounter()
+			from.SetRTPObserver(fromPT)
+			to.SetRTPObserver(toPT)
+
+			from.SetDialog("transfer")
+			to.SetDialog("transfer")
+			p.bodylessReInvite(from, to, types.Step{SDP: onlyPCMA}, types.Step{})
+			require.Equal(t, "PCMA", from.NegotiatedCodec())
+			require.Equal(t, "PCMA", to.NegotiatedCodec())
+			require.Nil(t, pending(from.currentCall))
+			require.Nil(t, pending(to.currentCall))
+
+			for _, d := range []*Diago{from, to} {
+				require.NoError(t, d.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
+				t.Cleanup(func() { _, _ = d.StopRecording() })
+			}
+			require.NoError(t, from.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+			require.NoError(t, to.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+			fr, fw := fromPT.counts(8)
+			tr, tw := toPT.counts(8)
+			require.Positive(t, fr)
+			require.Positive(t, fw)
+			require.Positive(t, tr)
+			require.Positive(t, tw)
+		})
+	}
+}
+
+// TestNewDialogDelayedOfferMovesRemoteAddress: the 2xx to a new dialog's
+// bodyless INVITE offers a new address (a relay in front of the UAS). The UAC
+// answers it in the ACK and switches RTP to the relay.
+func TestNewDialogDelayedOfferMovesRemoteAddress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
+	uasPT := newPTCounter()
+	uas.SetRTPObserver(uasPT)
+
+	uasRTP := uas.currentCall.mediaSession().Laddr
+	relay, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = relay.Close() }()
+	var relayed atomic.Int64
+	go func() {
+		buf := make([]byte, 1500)
+		dst := &net.UDPAddr{IP: uasRTP.IP, Port: uasRTP.Port}
+		for {
+			n, _, err := relay.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			relayed.Add(1)
+			_, _ = relay.WriteTo(buf[:n], dst)
+		}
+	}()
+	relayPort := relay.LocalAddr().(*net.UDPAddr).Port
+
+	offer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(localSDP(t, uas), "m=audio "+strconv.Itoa(relayPort))
+	uac.SetDialog("transfer")
+	uas.SetDialog("transfer")
+	p.bodylessReInvite(uac, uas, types.Step{StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: offer}}, types.Step{})
+	require.Equal(t, relayPort, uac.currentCall.mediaSession().Raddr.Port)
+
+	require.NoError(t, uas.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
+	t.Cleanup(func() { _, _ = uas.StopRecording() })
+	before, _ := uasPT.counts(0)
+	require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+	after, _ := uasPT.counts(0)
+	require.Greater(t, relayed.Load(), int64(0), "the UAC sends to the 2xx offer's address")
+	require.Greater(t, after, before, "and the audio reaches the UAS through it")
+}
+
+// TestNewDialogDelayedOfferForked: the bodyless new-dialog INVITE forks: a
+// 180 opens early dialog A, then branch B's 200 offers PCMA only. Both sides
+// key the exchange to branch B, which the ACK is built on and reaches, so
+// the ACK's answer commits and PCMA flows both ways.
+func TestNewDialogDelayedOfferForked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
+	uacPT, uasPT := newPTCounter(), newPTCounter()
+	uac.SetRTPObserver(uacPT)
+	uas.SetRTPObserver(uasPT)
+
+	uac.SetDialog("transfer")
+	uas.SetDialog("transfer")
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+		SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}))
+	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 180, Type: types.StepTypeResponse, Branch: "A"}))
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE",
+		Branch: "B", SDP: onlyPCMA}))
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
+	_, err = uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+
+	require.Equal(t, "PCMA", uac.NegotiatedCodec())
+	require.Equal(t, "PCMA", uas.NegotiatedCodec())
+	require.Nil(t, pending(uac.currentCall))
+	require.Nil(t, pending(uas.currentCall))
+
+	for _, d := range []*Diago{uac, uas} {
+		require.NoError(t, d.RecordAudio(ctx, t.TempDir()+"/rec.wav"))
+		t.Cleanup(func() { _, _ = d.StopRecording() })
+	}
+	require.NoError(t, uac.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+	require.NoError(t, uas.PlayAudio(ctx, "../../audio/reference.wav", sipaudio.Playback{}))
+	uacRead, uacWrote := uacPT.counts(8)
+	uasRead, uasWrote := uasPT.counts(8)
+	require.Positive(t, uacRead)
+	require.Positive(t, uacWrote)
+	require.Positive(t, uasRead)
+	require.Positive(t, uasWrote)
+}
+
+// TestNewDialogDelayedOfferForkedExplicitBody: branch B's 200 to the forked
+// bodyless new-dialog INVITE carries an explicit body in place of the fork's
+// offer. The UAS drops the fork's exchange, which is keyed to branch B, so
+// none stays open to block the next renegotiation.
+func TestNewDialogDelayedOfferForkedExplicitBody(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p := newMediaPair(t, ctx)
+	uac, uas := p.UAC, p.UAS
+
+	// Another port than the fork's: the body is not the fork's offer.
+	port := uas.currentCall.mediaSession().Laddr.Port + 2
+	offer := regexp.MustCompile(`m=audio \d+`).ReplaceAllString(localSDP(t, uas), "m=audio "+strconv.Itoa(port))
+	uac.SetDialog("transfer")
+	uas.SetDialog("transfer")
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+		SDP: &types.SDPConfig{Mode: types.SDPModeDelayed}}))
+	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 180, Type: types.StepTypeResponse, Branch: "A"}))
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE",
+		Branch: "B", StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: offer}}))
+	require.Nil(t, pending(uas.currentCall), "the fork's exchange is dropped with the explicit body")
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}))
+	_, err = uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.Nil(t, pending(uac.currentCall))
+	require.Nil(t, pending(uas.currentCall))
+
+	require.Equal(t, port, uac.currentCall.mediaSession().Raddr.Port, "the UAC answers the explicit offer")
+
+	// The next re-INVITE on the new dialog still reaches media.
+	p.reInviteFrom(uac, uas, onlyPCMA)
+	require.Equal(t, "PCMA", uac.NegotiatedCodec())
+	require.Equal(t, "PCMA", uas.NegotiatedCodec())
+}
