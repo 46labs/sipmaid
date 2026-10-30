@@ -62,6 +62,19 @@ func freeUDPPort(t *testing.T) string {
 	})
 }
 
+// freeTCPPort returns a free TCP "127.0.0.1:port". Same guarantees as
+// freeUDPPort.
+func freeTCPPort(t *testing.T) string {
+	t.Helper()
+	return freePort(t, func(addr string) error {
+		l, err := net.Listen("tcp", addr)
+		if err == nil {
+			_ = l.Close()
+		}
+		return err
+	})
+}
+
 func freePort(t *testing.T, probe func(addr string) error) string {
 	t.Helper()
 	const maxAttempts = 256

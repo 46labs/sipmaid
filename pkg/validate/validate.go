@@ -69,6 +69,7 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkMediaDTMF(td, ps)...)
 	errs = append(errs, checkMediaPlayGap(td)...)
 	errs = append(errs, checkMediaPlayBurst(td)...)
+	errs = append(errs, checkMediaVerify(td)...)
 	errs = append(errs, checkMediaVerifyMin(td)...)
 	errs = append(errs, checkBindConflicts(td)...)
 	errs = append(errs, checkAdvertiseAddrs(td)...)
@@ -358,8 +359,9 @@ func checkMediaPlayGap(td *types.TestDefinition) []Error {
 }
 
 // checkMediaPlayBurst rejects a @media.playBurst that is not a count of 0 or
-// more, and one on a step with no talkspurt to burst (fewer than two plays,
-// or plays back to back).
+// more, and one on a step with no talkspurt to burst: nothing played, fewer
+// than two plays, or plays back to back. Only G.711 frames are held, so an
+// Opus file would play unburst.
 func checkMediaPlayBurst(td *types.TestDefinition) []Error {
 	var errs []Error
 	for i, step := range td.Steps {
@@ -375,11 +377,41 @@ func checkMediaPlayBurst(td *types.TestDefinition) []Error {
 		if n == 0 {
 			continue
 		}
+		files := slices.Collect(maps.Values(mc.PlayFiles))
+		if mc.PlayFile != "" {
+			files = append(files, mc.PlayFile)
+		}
+		if len(files) == 0 {
+			errs = append(errs, stepErr(i, step.Index, "media_play_burst", "@media.playBurst needs @media.play on the step: nothing is played to burst"))
+		}
+		for _, f := range files {
+			if strings.HasSuffix(strings.ToLower(f), ".opus") {
+				errs = append(errs, stepErr(i, step.Index, "media_play_burst", "@media.playBurst holds G.711 frames only: %s is Opus", f))
+			}
+		}
 		if mc.PlayCount < 2 {
 			errs = append(errs, stepErr(i, step.Index, "media_play_burst", "@media.playBurst needs @media.playCount 2 or more: only a play after a pause starts a talkspurt"))
 		}
 		if gap, ok := mc.PlayGapDuration(); ok && gap == 0 {
 			errs = append(errs, stepErr(i, step.Index, "media_play_burst", "@media.playBurst needs a @media.playGap above 0s: back-to-back plays have no talkspurt"))
+		}
+	}
+	return errs
+}
+
+// checkMediaVerify rejects a @media.verify other than none, uac, uas or both,
+// which would verify nothing.
+func checkMediaVerify(td *types.TestDefinition) []Error {
+	var errs []Error
+	for i, step := range td.Steps {
+		mc := step.Media
+		if mc == nil {
+			continue
+		}
+		switch mc.Verify {
+		case "", types.MediaVerifyNone, types.MediaVerifyUAC, types.MediaVerifyUAS, types.MediaVerifyBoth:
+		default:
+			errs = append(errs, stepErr(i, step.Index, "media_verify", "@media.verify %q: none, uac, uas or both", mc.Verify))
 		}
 	}
 	return errs

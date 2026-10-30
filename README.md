@@ -940,8 +940,9 @@ partly silent or wrong fails; the step scores its lowest play.
 last of them is due, then sends them back to back, marker on the first, each
 with the RTP timestamp and sequence number it has when paced, as network
 jitter delivers them. The frames after keep the 20 ms cadence. It needs
-`@media.playCount` 2 or more and a `@media.playGap` above `0s`, and applies
-to G.711 WAV plays only: an Opus file is sent as filed.
+`@media.play`, `@media.playCount` 2 or more and a `@media.playGap` above
+`0s`, and applies to G.711 WAV plays only: validation rejects it on an Opus
+file.
 
 A verify passes at a score of 0.7. `@media.verifyMin X` sets that minimum
 for the step, above 0 and at most 1, and needs `@media.verify`:
@@ -1026,10 +1027,10 @@ rather than the scenario file.
 | `@media` | `sendrecv 3s` | RTP direction and duration |
 | `@media.play` | `audio/reference.wav`, `UAC=audio/tone-440.wav` | WAV (or Ogg Opus) file to play, optionally per participant |
 | `@media.dtmf` | `UAC=1234*#` | RFC 4733 digits to send after playback |
-| `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both` |
+| `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both`, or `none`; any other value fails validation |
 | `@media.playCount` | `3` | Play the file N times, `@media.playGap` apart |
 | `@media.playGap` | `0s` | Pause between repeated plays, a Go duration of 0 or more (default `1s`); `0s` plays them back to back |
-| `@media.playBurst` | `3` | Send the first N frames of each talkspurt back to back once the last is due; needs `@media.playCount` 2 or more and a `@media.playGap` above `0s`; G.711 only |
+| `@media.playBurst` | `3` | Send the first N frames of each talkspurt back to back once the last is due; needs `@media.play`, `@media.playCount` 2 or more and a `@media.playGap` above `0s`; G.711 WAV only |
 | `@media.verifyMin` | `0.97` | Minimum `@media.verify` score for the step, above 0 and at most 1 (default `0.7`) |
 | `@media.echoMode` | `true` | The step's To writes back every RTP packet it reads, and From must get at least as many as it sent, less 5. Exclusive with `@media.verify` |
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |

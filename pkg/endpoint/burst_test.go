@@ -2,27 +2,33 @@ package endpoint
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/emiago/diago/audio"
 	"github.com/emiago/diago/media"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// writeCapture keeps the header and write time of each RTP packet.
+// writeCapture keeps the header, payload size and write time of each RTP
+// packet.
 type writeCapture struct {
-	mu   sync.Mutex
-	hdrs []rtp.Header
-	at   []time.Time
+	mu    sync.Mutex
+	hdrs  []rtp.Header
+	sizes []int
+	at    []time.Time
 }
 
 func (w *writeCapture) WriteRTP(p *rtp.Packet) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.hdrs = append(w.hdrs, p.Header)
+	w.sizes = append(w.sizes, len(p.Payload))
 	w.at = append(w.at, time.Now())
 	return nil
 }
@@ -67,5 +73,59 @@ func TestPlayWAVBurst(t *testing.T) {
 			next := max(tc.burst, 1)
 			assert.GreaterOrEqual(t, sink.at[next].Sub(sink.at[next-1]), 10*time.Millisecond, "packet %d", next)
 		})
+	}
+}
+
+// TestBurstKeepsWriterClock: a play that is all burst leaves the writer's
+// clock at its last frame, so the next talkspurt's timestamp follows it by
+// the pause in between, not by the burst counted twice.
+func TestBurstKeepsWriterClock(t *testing.T) {
+	t.Parallel()
+	const frames, frame = 50, 160 // tone-1khz.wav: 1 s of 20 ms frames at 8 kHz
+	sink := &writeCapture{}
+	w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
+	_, err := w.Write(make([]byte, frame))
+	require.NoError(t, err)
+
+	w.ResetTimestamp()
+	require.NoError(t, playWAVFollowing(context.Background(), "../../audio/tone-1khz.wav", 1, frames, func() (*media.RTPPacketWriter, uint8) {
+		return w, media.CodecAudioUlaw.PayloadType
+	}))
+	w.ResetTimestamp()
+	_, err = w.Write(make([]byte, frame))
+	require.NoError(t, err)
+
+	require.Len(t, sink.hdrs, frames+2)
+	last, next := sink.hdrs[frames], sink.hdrs[frames+1]
+	pause := next.Timestamp - last.Timestamp - frame
+	elapsed := uint32(sink.at[frames+1].Sub(sink.at[frames]).Seconds()*8000) + 2*frame
+	assert.LessOrEqual(t, pause, elapsed, "timestamp pause after the burst, in samples")
+	assert.True(t, next.Marker, "the talkspurt's first packet")
+}
+
+// TestPlayWAVPadsShortFrame: a WAV that ends inside a frame sends its last
+// frame padded with silence to 20 ms, paced or burst, so every packet's
+// timestamp advance matches its payload.
+func TestPlayWAVPadsShortFrame(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "short.wav")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	ww := audio.NewWavWriter(f)
+	ww.NumChans = 1
+	_, err = ww.Write(make([]byte, 480)) // a frame and a half of PCM16
+	require.NoError(t, err)
+	require.NoError(t, ww.Close())
+	require.NoError(t, f.Close())
+
+	for _, burst := range []int{0, 2} {
+		sink := &writeCapture{}
+		w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
+		require.NoError(t, playWAVFollowing(context.Background(), path, 1, burst, func() (*media.RTPPacketWriter, uint8) {
+			return w, media.CodecAudioUlaw.PayloadType
+		}))
+		assert.Equal(t, []int{160, 160}, sink.sizes, "burst %d", burst)
+		require.Len(t, sink.hdrs, 2)
+		assert.Equal(t, sink.hdrs[0].Timestamp+160, sink.hdrs[1].Timestamp, "burst %d", burst)
 	}
 }
