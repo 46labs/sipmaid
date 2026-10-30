@@ -25,6 +25,10 @@ type Local struct {
 	Mid string
 }
 
+// iceOptions declares RFC 8445 compliance, which an agent MUST send
+// (RFC 8445 §10, RFC 8839 §5.6).
+const iceOptions = "a=ice-options:ice2"
+
 // VideoPayloadType is the VP8 payload type of the video offer, outside
 // 64..95 like the audio types (RFC 5761 §4).
 const VideoPayloadType = 97
@@ -101,7 +105,7 @@ func Decorate(body []byte, l Local) ([]byte, error) {
 	if i := slices.IndexFunc(session, func(l string) bool { return strings.HasPrefix(l, "t=") }); i >= 0 {
 		session = slices.Insert(session, i+1, bundle)
 	}
-	ice := []string{"a=rtcp-mux", "a=ice-ufrag:" + l.Ufrag, "a=ice-pwd:" + l.Pwd}
+	ice := []string{"a=rtcp-mux", "a=ice-ufrag:" + l.Ufrag, "a=ice-pwd:" + l.Pwd, iceOptions}
 	for _, c := range l.Candidates {
 		ice = append(ice, "a=candidate:"+strings.TrimPrefix(c, "candidate:"))
 	}
@@ -207,7 +211,7 @@ func DecorateICE(body []byte, l Local) ([]byte, error) {
 	if _, ok := sdp.Audio(sections); !ok {
 		return nil, errors.New("ice: no audio media section")
 	}
-	attrs := []string{"a=ice-ufrag:" + l.Ufrag, "a=ice-pwd:" + l.Pwd}
+	attrs := []string{"a=ice-ufrag:" + l.Ufrag, "a=ice-pwd:" + l.Pwd, iceOptions}
 	for _, c := range l.Candidates {
 		attrs = append(attrs, "a=candidate:"+strings.TrimPrefix(c, "candidate:"))
 	}
