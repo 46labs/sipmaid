@@ -388,12 +388,11 @@ func (d *Diago) Stop() error {
 	if d.ua != nil {
 		_ = d.ua.Close()
 	}
-	// Wait for the ListenAndServe goroutine to actually return.
-	// sipgo closes the UDP socket on ctx-done, but the close + pool
-	// cleanup are async. Callers (especially integration tests that
-	// immediately rebind the same port range) must synchronize on
-	// "socket truly released" — without this, the next Diago.Start
-	// can hit EADDRINUSE.
+	// Wait for the listener goroutine to return: for UDP that is once
+	// the socket is closed (serveUDP). Callers (especially integration
+	// tests that immediately rebind the same port range) must
+	// synchronize on "socket truly released" — without this, the next
+	// Diago.Start can hit EADDRINUSE.
 	if d.listenDone != nil {
 		<-d.listenDone
 	}
