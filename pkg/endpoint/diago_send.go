@@ -1045,10 +1045,12 @@ func (op *sendOp) onResponse(res *sip.Response) {
 	recordChallenge(op.ds, op.method, res)
 
 	// Resolve which branch State this response belongs to.
-	// Tagless responses (e.g. 100 Trying) route to the parent.
+	// Tagless responses (e.g. 100 Trying) route to the parent. Only an
+	// INVITE outside a dialog forks: a re-INVITE's To-tag is the peer's,
+	// which names no branch when this side answered the call.
 	respDialog := op.ds
 	var toTag string
-	if op.method == sip.INVITE {
+	if op.method == sip.INVITE && !op.inDialog {
 		toTag = tagOf(res.To())
 		if toTag != "" {
 			op.c.mu.Lock()
