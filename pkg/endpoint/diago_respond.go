@@ -190,7 +190,7 @@ type respondOp struct {
 	// offerDialog keys a 2xx offer's exchange: the answering branch on a new
 	// dialog, else the transaction's dialog.
 	offerDialog *dialog.State
-	preview                           bool
+	preview     bool
 
 	res          *sip.Response
 	attachedSDP  []byte // the SDP actually on the wire
