@@ -176,15 +176,12 @@ type Diago struct {
 
 	// countCopies enables arrival counting (see CountCopies).
 	countCopies atomic.Bool
-	// listenDone is closed by the ListenAndServe goroutine when it
-	// returns (i.e., after the underlying UDP/TCP/TLS socket is fully
-	// closed). Stop() waits on it so callers (especially integration
-	// tests recycling bind ports back-to-back) can synchronize on
-	// "this endpoint has truly released its port" rather than just
-	// "Stop has been called."
+	// listenDone is closed by the serve goroutine once the listener's
+	// socket is closed. Stop() waits on it so callers (especially
+	// integration tests recycling bind ports back-to-back) can
+	// synchronize on "this endpoint has truly released its port" rather
+	// than just "Stop has been called."
 	listenDone chan struct{}
-	// listenErr is why the listener returned, set before listenDone closes.
-	listenErr error
 
 	// cnDone is closed by the CN goroutine when it returns; Stop()
 	// waits on it before closing the RTP session so no CN write fires
@@ -388,11 +385,10 @@ func (d *Diago) Stop() error {
 	if d.ua != nil {
 		_ = d.ua.Close()
 	}
-	// Wait for the listener goroutine to return: for UDP that is once
-	// the socket is closed (serveUDP). Callers (especially integration
-	// tests that immediately rebind the same port range) must
-	// synchronize on "socket truly released" — without this, the next
-	// Diago.Start can hit EADDRINUSE.
+	// Wait for the serve goroutine to close the listener's socket.
+	// Callers (especially integration tests that immediately rebind the
+	// same port range) must synchronize on "socket truly released" —
+	// without this, the next Diago.Start can hit EADDRINUSE.
 	if d.listenDone != nil {
 		<-d.listenDone
 	}

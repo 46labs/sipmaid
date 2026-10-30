@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"net"
@@ -16,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -336,67 +336,22 @@ func (d *Diago) newUA(cfg types.Participant, transport string) error {
 	return nil
 }
 
-// listen starts the SIP listener on cfg.Bind, waits for it to be up and for
-// sipgo's transport pool to hold it, and returns the address the pool
-// registered it under. An ephemeral bind port becomes the advertised port.
+// listen binds the SIP listener on cfg.Bind, serves it until the endpoint's
+// context ends, waits for sipgo's transport pool to hold it, and returns the
+// address the pool registered it under. An ephemeral bind port becomes the
+// advertised port.
 func (d *Diago) listen(ctx context.Context, cfg types.Participant, transport string) (string, error) {
-	// Start listening in a goroutine. Use a ready channel to know when the
-	// listener is up before returning.
+	l, poolAddr, serveFn, err := d.openListener(transport, cfg.Bind)
+	if err != nil {
+		return "", fmt.Errorf("diago %q: %s listener: %w", d.name, transport, err)
+	}
 	srvCtx, cancel := context.WithCancel(ctx)
 	d.cancel = cancel
 	d.ctx = srvCtx
 	d.listenDone = make(chan struct{})
-
-	// listenAddr captures the address the listener reported, which is the key
-	// sipgo's transport pool registers it under. It is NOT always cfg.Bind: a
-	// wildcard bind opens a dual-stack socket whose local address reads
-	// "[::]:port", so a pool lookup on the literal "0.0.0.0:port" never
-	// matches. Written by the ready callback (sipgo's goroutine), read after
-	// listenReady closes.
-	listenReady := make(chan struct{})
-	var listenAddr atomic.Pointer[string]
-	srvCtx = context.WithValue(srvCtx, sipgo.ListenReadyCtxKey, //nolint:staticcheck // sipgo defines key as string
-		sipgo.ListenReadyFuncCtxValue(func(network string, addr string) {
-			select {
-			case <-listenReady:
-			default:
-				listenAddr.Store(&addr)
-				close(listenReady)
-			}
-		}),
-	)
-
 	// Every endpoint listens, whichever role it plays: in SIP a "UAC" still
 	// receives in-dialog requests (BYE, re-INVITE) on its bind port.
-	go d.serve(srvCtx, transport, cfg.Bind)
-
-	// Wait for the server to be ready, to fail, or the context to be cancelled.
-	select {
-	case <-listenReady:
-	case <-d.listenDone:
-		cancel()
-		return "", fmt.Errorf("diago %q: %s listener: %w", d.name, transport, d.listenErr)
-	case <-time.After(5 * time.Second):
-		cancel()
-		return "", fmt.Errorf("diago %q: timeout waiting for server to start", d.name)
-	case <-ctx.Done():
-		cancel()
-		return "", ctx.Err()
-	}
-
-	// sipgo race: listenReadyCtx fires AFTER net.ListenUDP succeeds
-	// but BEFORE srv.tp.ServeUDP() calls pool.Add() (sipgo
-	// server.go, transport_udp.go). If the client (created
-	// below) opens TransactionRequest before pool.Add() runs,
-	// sipgo's createConnection misses the pool and ListenPackets on
-	// the same laddr → kernel EADDRINUSE. Wait deterministically by
-	// polling TransportLayer().GetConnection until the listener
-	// appears in the pool; yield the scheduler between attempts so
-	// the ServeUDP goroutine gets to run.
-	poolAddr := cfg.Bind
-	if a := listenAddr.Load(); a != nil && *a != "" {
-		poolAddr = *a
-	}
+	go d.serve(srvCtx, transport, l, serveFn)
 
 	// An ephemeral bind ("host:0", which run.go defaults benchmark endpoints
 	// to) leaves advPort at 0, and sipgo omits a zero port when it serializes
@@ -412,15 +367,20 @@ func (d *Diago) listen(ctx context.Context, cfg types.Participant, transport str
 			}
 		}
 	}
-	// Only the UDP and TCP listeners register themselves in the pool. The TLS
-	// and WebSocket transports add entries on Accept (sipgo transport_ws.go
-	// initConnection), so an endpoint that has accepted nothing would wait
-	// out the deadline and fail Start.
-	if !isSecureTransport(transport) && !isWebSocketTransport(transport) {
+	// sipgo adds the UDP listener to its pool from the serve goroutine. A
+	// client request before that misses the pool, and sipgo binds a second
+	// socket on the same address: EADDRINUSE. The stream transports add
+	// entries on Accept only (sipgo transport_tcp.go initConnection), so an
+	// endpoint that has accepted nothing would wait out the deadline.
+	if transport == types.TransportUDP {
 		waitDeadline := time.Now().Add(2 * time.Second)
 		for {
 			if _, gerr := d.server.TransportLayer().GetConnection(transport, poolAddr); gerr == nil {
 				break
+			}
+			if err := ctx.Err(); err != nil {
+				cancel()
+				return "", err
 			}
 			if time.Now().After(waitDeadline) {
 				cancel()
@@ -429,25 +389,30 @@ func (d *Diago) listen(ctx context.Context, cfg types.Participant, transport str
 			runtime.Gosched()
 		}
 	}
+	// A context that ended meanwhile has closed the listener (serve).
+	if err := ctx.Err(); err != nil {
+		cancel()
+		return "", err
+	}
 	return poolAddr, nil
 }
 
-// newClient creates the client this endpoint sends from, bound to the
-// listener's address, or for TLS and WebSocket to an ephemeral port of host.
+// newClient creates the client this endpoint sends from, bound to the UDP
+// listener's address, or for a stream transport to an ephemeral port of host.
 func (d *Diago) newClient(host, transport, poolAddr string) error {
 	// Create Client bound to the correct source IP.
 	//
-	// For TLS, two ports are at play:
+	// For TCP, TLS and WebSocket, two ports are at play:
 	// - The transport SOCKET source port (WithClientConnectionAddr) must be
-	//   ephemeral because cfg.Bind is owned by the TLS listener; binding the
+	//   ephemeral because cfg.Bind is owned by the listener; binding the
 	//   same port for outbound would conflict.
 	// - The SIP Via/Contact port advertised to peers (WithClientPort(portInt))
 	//   stays at cfg.Bind so the peer knows where to reach this endpoint for
 	//   in-dialog requests (BYE, re-INVITE). The DUT uses the 'n' flag
 	//   (ignore port) for TLS trunk identification.
 	clientAddr := poolAddr
-	if isSecureTransport(transport) || isWebSocketTransport(transport) {
-		clientAddr = host + ":0"
+	if transport != types.TransportUDP {
+		clientAddr = net.JoinHostPort(host, "0")
 	}
 	clientOpts := []sipgo.ClientOption{
 		sipgo.WithClientHostname(d.advHost),
@@ -488,53 +453,59 @@ func isSecureTransport(transport string) bool {
 	return transport == types.TransportTLS || transport == types.TransportWSS
 }
 
-// serve runs the SIP listener for the transport until ctx ends, then records
-// its error and closes listenDone. TLS and wss listeners take the inbound TLS config; sipgo names
-// the wss listener "ws" plus that config.
-func (d *Diago) serve(ctx context.Context, transport, bind string) {
+// openListener binds the transport's listener on bind and returns it with
+// its address, the key sipgo's pool registers it under, and the sipgo call
+// that serves it. The address is not always bind: a wildcard bind opens a
+// dual-stack socket that reads "[::]:port". tls and wss take the inbound TLS
+// config. sipmaid binds rather than sipgo's ListenAndServe, which closes its
+// listener from a goroutine nothing waits for (see serve).
+func (d *Diago) openListener(transport, bind string) (io.Closer, string, func() error, error) {
+	switch transport {
+	case types.TransportUDP:
+		conn, err := net.ListenPacket("udp", bind)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		return conn, conn.LocalAddr().String(), func() error { return d.server.ServeUDP(conn) }, nil
+	case types.TransportTCP, types.TransportWS, types.TransportTLS, types.TransportWSS:
+		var l net.Listener
+		var err error
+		if isSecureTransport(transport) {
+			l, err = tls.Listen("tcp", bind, d.inboundTLSConfig)
+		} else {
+			l, err = net.Listen("tcp", bind)
+		}
+		if err != nil {
+			return nil, "", nil, err
+		}
+		serve := map[string]func(net.Listener) error{
+			types.TransportTCP: d.server.ServeTCP,
+			types.TransportWS:  d.server.ServeWS,
+			types.TransportTLS: d.server.ServeTLS,
+			types.TransportWSS: d.server.ServeWSS,
+		}[transport]
+		return l, l.Addr().String(), func() error { return serve(l) }, nil
+	}
+	return nil, "", nil, sip.ErrTransportNotSuported
+}
+
+// serve runs serveFn until ctx ends, closes l, and closes listenDone once
+// the kernel has released the socket: the one Close of a socket returns
+// only after that, so Stop returns with the port free for the next
+// endpoint.
+func (d *Diago) serve(ctx context.Context, transport string, l io.Closer, serveFn func() error) {
 	defer close(d.listenDone)
-	var err error
-	switch {
-	case transport == types.TransportWSS:
-		err = d.server.ListenAndServeTLS(ctx, types.TransportWS, bind, d.inboundTLSConfig)
-	case isSecureTransport(transport):
-		err = d.server.ListenAndServeTLS(ctx, types.TransportTCP, bind, d.inboundTLSConfig)
-	case transport == types.TransportUDP:
-		err = d.serveUDP(ctx, bind)
-	default:
-		err = d.server.ListenAndServe(ctx, transport, bind)
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { _ = l.Close(); close(closed) })
+	err := serveFn()
+	if stop() {
+		_ = l.Close()
+	} else {
+		<-closed
 	}
 	if err != nil && ctx.Err() == nil {
 		log.Printf("diago %q: %s listener: %v", d.name, transport, err)
 	}
-	d.listenErr = err
-}
-
-// serveUDP is sipgo's UDP ListenAndServe, returning only once the socket is
-// closed: sipgo closes it from a goroutine nothing waits for, so the next
-// endpoint on the port could still find it bound. The one Close of a conn
-// returns after the kernel releases the socket.
-func (d *Diago) serveUDP(ctx context.Context, bind string) error {
-	laddr, err := net.ResolveUDPAddr("udp", bind)
-	if err != nil {
-		return fmt.Errorf("fail to resolve address. err=%w", err)
-	}
-	conn, err := net.ListenUDP("udp", laddr)
-	if err != nil {
-		return fmt.Errorf("listen udp error. err=%w", err)
-	}
-	closed := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close(); close(closed) })
-	if ready, ok := ctx.Value(sipgo.ListenReadyCtxKey).(sipgo.ListenReadyFuncCtxValue); ok {
-		ready("udp", conn.LocalAddr().String())
-	}
-	err = d.server.ServeUDP(conn)
-	if stop() {
-		_ = conn.Close()
-	} else {
-		<-closed
-	}
-	return err
 }
 
 // newPlainMediaSession builds a plain RTP session, muxed for rtcp_mux=true.
