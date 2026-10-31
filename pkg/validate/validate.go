@@ -578,6 +578,13 @@ func checkBenchmark(td *types.TestDefinition) []Error {
 	b := td.Benchmark
 	var errs []Error
 
+	// A server call has media only when its INVITE offers it, and an
+	// unsampled call's INVITE carries no SDP: a delayed offer would make every
+	// sampled call look unsampled.
+	if i := slices.IndexFunc(td.Steps, func(s types.Step) bool { return s.Type == types.StepTypeSend && strings.EqualFold(s.Method, "INVITE") }); i >= 0 && td.Steps[i].SDP.DelayedSDP() {
+		errs = append(errs, stepErr(i, td.Steps[i].Index, "sdp_delayed_benchmark", "@sdp.mode delayed on the initial INVITE: a benchmark tells a sampled call by its offer"))
+	}
+
 	// Required numeric fields. Ramp mode takes CPS/concurrency from each tier,
 	// so the base fields are not required then — but every tier must be valid.
 	if len(b.Tiers) == 0 {
@@ -758,6 +765,9 @@ func checkMediaAssertions(td *types.TestDefinition, ps participants, i int) []Er
 					errs = append(errs, stepErr(i, lineHint, "media_onset", "onset compares both legs' collectors; %q is not a controlled participant", leg))
 				}
 			}
+			if td.Benchmark != nil {
+				errs = append(errs, stepErr(i, lineHint, "media_onset", "onset compares both legs' collectors, and a benchmark runs each participant in its own role"))
+			}
 		}
 		errs = append(errs, checkTracked(td, ps, i, mar)...)
 		if c, ok := mar.Properties["rtp_codec"]; ok && (c == "" || strings.EqualFold(c, "telephone-event") || strings.EqualFold(c, "CN")) {
@@ -775,6 +785,10 @@ func checkMediaAssertions(td *types.TestDefinition, ps participants, i int) []Er
 			if mediapkg.IsCrossLegCheck(check) && mar.Participant != "both" {
 				errs = append(errs, stepErr(i, lineHint, "media_assert_crossleg_arity",
 					"cross-leg check %q requires '@assert.media both %s', not a single participant (%s)", check, check, mar.Participant))
+			}
+			if mediapkg.IsCrossLegCheck(check) && td.Benchmark != nil {
+				errs = append(errs, stepErr(i, lineHint, "media_assert_crossleg_benchmark",
+					"cross-leg check %q compares two participants' collectors, and a benchmark runs each participant in its own role", check))
 			}
 		}
 	}

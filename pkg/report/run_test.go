@@ -215,6 +215,29 @@ func TestSummarizeBenchmarkReason(t *testing.T) {
 	assert.Empty(t, SummarizeBenchmark("bench/ramp-udp.md", br).Reason)
 }
 
+// TestSummarizeBenchmarkServer: a server role below the threshold is the
+// reason a benchmark whose client calls all passed failed.
+func TestSummarizeBenchmarkServer(t *testing.T) {
+	br := BenchmarkResult{
+		TotalCalls: 3, Successful: 3, PassPercent: 100, Threshold: 100,
+		Server: &BenchmarkResult{
+			TotalCalls: 3, Failed: 3, Threshold: 100,
+			Failures:       map[FailCategory]int{FailCategoryAssert: 3},
+			FailureDetails: map[FailCategory][]FailDetail{FailCategoryAssert: {{Detail: "X-Never-Sent not present", Count: 3}}},
+		},
+	}
+	s := SummarizeBenchmark("bench/x.md", br)
+	assert.Equal(t, "server role: pass rate 0.0% below threshold 100.0% (3/3 calls failed); assertion: 3 — X-Never-Sent not present", s.Reason)
+	require.NotNil(t, s.Benchmark.Server)
+	assert.Equal(t, 3, s.Benchmark.Server.Failed)
+	assert.Equal(t, 3, s.Benchmark.Server.Failures["assertion"])
+
+	md := RenderBenchmark(br)
+	assert.Contains(t, md, "## Server role")
+	assert.Contains(t, md, "**Calls answered:** 3 (success: 0, failed: 3)")
+	assert.Contains(t, md, "| assertion | 3 | 3 × X-Never-Sent not present |")
+}
+
 // Equal counts must not render in map order, or the same run produces a
 // different message each time and a diff of two runs is unreadable.
 func TestBenchmarkReasonIsDeterministic(t *testing.T) {

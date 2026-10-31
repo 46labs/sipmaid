@@ -191,6 +191,9 @@ func (s *Session) InitialInviteUsers() (from, to string) {
 	return s.c.initialFromUser, s.c.initialToUser
 }
 
+// HasMedia reports whether the call has a media session (ErrMediaDisabled).
+func (s *Session) HasMedia() bool { return s.c.mediaSession() != nil }
+
 // Start is a no-op: the shared endpoint is already started and the session's
 // call was created by OpenCall.
 func (s *Session) Start(ctx context.Context, cfg types.Participant) error { return nil }

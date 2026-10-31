@@ -144,6 +144,17 @@ type BenchmarkSummary struct {
 	LatencyP95  int64          `json:"latency_p95_ms"`
 	LatencyP99  int64          `json:"latency_p99_ms"`
 	Failures    map[string]int `json:"failures,omitempty"`
+	Server      *ServerSummary `json:"server,omitempty"`
+}
+
+// ServerSummary is a benchmark's server role: the calls its server
+// participants answered, judged against the same threshold.
+type ServerSummary struct {
+	TotalCalls  int            `json:"total_calls"`
+	Successful  int            `json:"successful"`
+	Failed      int            `json:"failed"`
+	PassPercent float64        `json:"pass_percent"`
+	Failures    map[string]int `json:"failures,omitempty"`
 }
 
 // AddSetupError records a setup failure. Only the first is kept: a hook that
@@ -380,18 +391,45 @@ func SummarizeBenchmark(file string, br BenchmarkResult) ScenarioReport {
 			CPSAchieved: br.CPSAchieved,
 			LatencyP95:  br.Latency.P95.Milliseconds(),
 			LatencyP99:  br.Latency.P99.Milliseconds(),
+			Failures:    failureCounts(br),
 		},
 	}
-	if len(br.Failures) > 0 {
-		s.Benchmark.Failures = make(map[string]int, len(br.Failures))
-		for cat, n := range br.Failures {
-			s.Benchmark.Failures[string(cat)] = n
+	if srv := br.Server; srv != nil {
+		s.Benchmark.Server = &ServerSummary{
+			TotalCalls:  srv.TotalCalls,
+			Successful:  srv.Successful,
+			Failed:      srv.Failed,
+			PassPercent: srv.PassPercent,
+			Failures:    failureCounts(*srv),
 		}
 	}
 	if !br.Passed {
-		s.Reason = benchmarkReason(br)
+		var reasons []string
+		if br.PassPercent < br.Threshold {
+			reasons = append(reasons, benchmarkReason(br))
+		}
+		if srv := br.Server; srv != nil && !srv.Passed {
+			reasons = append(reasons, "server role: "+benchmarkReason(*srv))
+		}
+		// A ramp tier that under-drove its load fails above the threshold.
+		if len(reasons) == 0 {
+			reasons = append(reasons, benchmarkReason(br))
+		}
+		s.Reason = strings.Join(reasons, "; ")
 	}
 	return s
+}
+
+// failureCounts is br's failure categories keyed by name, nil when none.
+func failureCounts(br BenchmarkResult) map[string]int {
+	if len(br.Failures) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(br.Failures))
+	for cat, n := range br.Failures {
+		out[string(cat)] = n
+	}
+	return out
 }
 
 // benchmarkReason renders the pass rate against its threshold, plus the failure

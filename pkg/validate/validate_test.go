@@ -114,6 +114,11 @@ func TestMediaAssertCrossLegArity(t *testing.T) {
 		{"rejects an empty participant", mediaStepTD("UAC", "UAS", rule("", "rtcp_terminated"), controlled("UAC", "UAS")...), []string{arity}, nil},
 		{"accepts both", mediaStepTD("UAC", "UAS", rule("both", "rtcp_terminated"), controlled("UAC", "UAS")...), nil, []string{arity}},
 	})
+	// A benchmark runs each participant in its own role, so no runner holds
+	// both collectors.
+	bench := mediaStepTD("UAC", "UAS", rule("both", "rtcp_passthrough"), controlled("UAC", "UAS")...)
+	bench.Benchmark = &types.BenchmarkConfig{}
+	assert.Contains(t, ruleNames(Validate(bench)), "media_assert_crossleg_benchmark")
 }
 
 func TestUndeclaredParticipant(t *testing.T) {
@@ -1246,6 +1251,25 @@ func TestOnsetAndPreviewRules(t *testing.T) {
 	assert.NotContains(t, rules(media("100ms", "UAS")), "media_onset")
 	assert.Contains(t, rules(media("soon", "UAS")), "media_onset")
 	assert.Contains(t, rules(media("100ms", "DUT")), "media_onset", "the peer must be controlled")
+	bench := &types.TestDefinition{Participants: parts, Steps: []types.Step{media("100ms", "UAS")}, Benchmark: &types.BenchmarkConfig{}}
+	assert.Contains(t, ruleNames(Validate(bench)), "media_onset", "a benchmark runs each leg in its own role")
+}
+
+// TestBenchmarkDelayedOffer: a benchmark tells a sampled call by its initial
+// INVITE's offer, so that INVITE cannot withhold it; a re-INVITE may.
+func TestBenchmarkDelayedOffer(t *testing.T) {
+	invite := func(mode string) types.Step {
+		return types.Step{Type: types.StepTypeSend, Method: "INVITE", From: "UAC", To: "UAS", SDP: &types.SDPConfig{Mode: mode}}
+	}
+	rules := func(steps ...types.Step) []string {
+		td := benchmarkTD(&types.BenchmarkConfig{CPS: 1, Concurrency: 1, Calls: 1})
+		td.Participants = append(td.Participants, controlled("UAC", "UAS")...)
+		td.Steps = steps
+		return ruleNames(Validate(td))
+	}
+	assert.Contains(t, rules(invite(types.SDPModeDelayed)), "sdp_delayed_benchmark")
+	assert.NotContains(t, rules(invite(types.SDPModeEarly)), "sdp_delayed_benchmark")
+	assert.NotContains(t, rules(invite(types.SDPModeEarly), invite(types.SDPModeDelayed)), "sdp_delayed_benchmark")
 
 	preview := func(code int, reliable bool) types.Step {
 		return types.Step{Type: types.StepTypeResponse, From: "UAS", To: "UAC", StatusCode: code, Reliable: reliable, SDP: &types.SDPConfig{Preview: true}}

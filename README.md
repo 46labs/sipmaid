@@ -685,6 +685,17 @@ High-throughput parallel load testing with CPS rate control:
 
 Produces markdown reports with latency percentiles, failure categories, and media sampling results.
 
+Each server participant runs its side of every call it answers, judged
+against the same threshold and reported in its own section, since no server
+call is matched to a client call. A call's latency is its steps: the message
+audit after them runs off the clock, and the call frees its concurrency slot
+once its dialogs end. Media on a sampled call is diagnostic: a failed media
+step is counted as a failed sample, and the signaling after it still runs and
+is judged. Checks that compare two legs (`rtcp_passthrough`,
+`rtcp_terminated`, `onset`) are rejected, as each participant runs in its own
+role, and so is `@sdp.mode delayed` on the initial INVITE: an unsampled call's
+INVITE carries no SDP, so the server role tells a sampled call by its offer.
+
 ### TLS assertions
 
 Verify TLS version, cipher suite, and SNI on both client and server paths:

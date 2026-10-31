@@ -46,7 +46,8 @@ func tierHeld(res report.BenchmarkResult, targetCPS int, dur time.Duration) bool
 // durationOverride, when > 0, replaces every tier's own duration — it carries
 // the CLI --duration / WithBenchmarkDuration override ONLY, so a top-level
 // @duration annotation in a ramp file does not clobber the per-tier schedules.
-func RunRamp(ctx context.Context, td *types.TestDefinition, factory CallFactory, gen NumberGenerator, tiers []types.RampTier, durationOverride time.Duration) []report.BenchmarkResult {
+// Each tier records the server calls responders answer during it.
+func RunRamp(ctx context.Context, td *types.TestDefinition, factory CallFactory, gen NumberGenerator, tiers []types.RampTier, durationOverride time.Duration, responders ...*Responder) []report.BenchmarkResult {
 	results := make([]report.BenchmarkResult, 0, len(tiers))
 	for i, tier := range tiers {
 		if ctx.Err() != nil {
@@ -67,7 +68,7 @@ func RunRamp(ctx context.Context, td *types.TestDefinition, factory CallFactory,
 		tierTD := *td
 		tierTD.Benchmark = &tierBC
 
-		res := NewBenchmarkRunner(&tierTD, factory, gen).Run(ctx)
+		res := NewBenchmarkRunner(&tierTD, factory, gen).WithResponders(responders...).Run(ctx)
 		// Fold the load check into Passed so the report shows a tier that
 		// under-drove its target as FAIL (a wall), not a false success.
 		res.Passed = tierHeld(res, tier.CPS, tierBC.Duration)

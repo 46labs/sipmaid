@@ -394,6 +394,7 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 
 	clientName := firstInviteSender(td)
 	sharedEps := make(map[string]*endpoint.Diago)
+	var responders []*runner.Responder
 	// Every exit stops the shared endpoints and tears setup down.
 	defer func() {
 		for _, ep := range sharedEps {
@@ -416,30 +417,11 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 			ep.SetHostOverrides(overrides)
 		}
 		if p.Name != clientName {
-			// A server participant: an autonomous responder running its side
-			// of the test on each server-created call.
-			serverName := p.Name
-			ep.OnNewCall(func(s *endpoint.Session) {
-				// Stop the server-created call when its side completes so it
-				// is deregistered and its RTP port is released — otherwise
-				// server calls accumulate for the endpoint's lifetime and a
-				// long run exhausts ports. The shared socket stays up.
-				defer func() { _ = s.Stop() }()
-				// {from}/{to} come from the INVITE this call was created by, not
-				// from the UAC that placed it: the benchmark tracks no UAC<->UAS
-				// correlation, and a DUT may rewrite the numbers in between. A URI
-				// with no user part is left unset, so it still warns rather than
-				// resolving to "" as if the value were known.
-				vars := variables.New()
-				from, to := s.InitialInviteUsers()
-				if from != "" {
-					vars.Set("from", from)
-				}
-				if to != "" {
-					vars.Set("to", to)
-				}
-				runner.New(td, map[string]endpoint.Endpoint{serverName: s}, vars).SkipForeignSteps().Run(ctx)
-			})
+			// A server participant: it runs its side of the test on each
+			// call its endpoint creates for an inbound INVITE.
+			rs := runner.NewResponder(td, p.Name)
+			responders = append(responders, rs)
+			ep.OnNewCall(func(s *endpoint.Session) { rs.Serve(ctx, s) })
 		}
 		pCfg := p
 		if pCfg.Bind == "" {
@@ -479,7 +461,7 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 	if len(td.Benchmark.Tiers) > 0 {
 		// Ramp mode: run each tier in sequence over the shared
 		// endpoints, stopping at the first that fails.
-		results = runner.RunRamp(ctx, td, callFactory, gen, td.Benchmark.Tiers, cfg.benchDuration)
+		results = runner.RunRamp(ctx, td, callFactory, gen, td.Benchmark.Tiers, cfg.benchDuration, responders...)
 		_, _ = fmt.Fprint(cfg.output, report.RenderRamp(results, len(td.Benchmark.Tiers), ctx.Err() != nil))
 		// An incomplete ramp is a failure: it either hit a wall (a
 		// failing tier stops the loop) or was aborted. ctx.Err() also
@@ -496,7 +478,7 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 				path, len(results), len(td.Benchmark.Tiers))
 		}
 	} else {
-		br := runner.NewBenchmarkRunner(td, callFactory, gen)
+		br := runner.NewBenchmarkRunner(td, callFactory, gen).WithResponders(responders...)
 		benchResult := br.Run(ctx)
 
 		md := report.RenderBenchmark(benchResult)

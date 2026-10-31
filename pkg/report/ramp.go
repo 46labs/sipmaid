@@ -16,8 +16,8 @@ func RenderRamp(results []BenchmarkResult, plannedTiers int, aborted bool) strin
 	b.WriteString("# Benchmark ramp\n\n")
 	fmt.Fprintf(&b, "Ran %d of %d tiers.\n\n", len(results), plannedTiers)
 
-	b.WriteString("| Tier | Target CPS | Achieved | Peak concurrent | Pass % | Peak udp-drop/s | Result |\n")
-	b.WriteString("|------|-----------|----------|-----------------|--------|-----------------|--------|\n")
+	b.WriteString("| Tier | Target CPS | Achieved | Peak concurrent | Pass % | Server pass % | Peak udp-drop/s | Result |\n")
+	b.WriteString("|------|-----------|----------|-----------------|--------|---------------|-----------------|--------|\n")
 	wall := -1
 	for i, r := range results {
 		verdict := "PASS"
@@ -27,13 +27,17 @@ func RenderRamp(results []BenchmarkResult, plannedTiers int, aborted bool) strin
 				wall = i
 			}
 		}
-		fmt.Fprintf(&b, "| %d | %d | %.0f | %d | %.1f%% | %.0f | %s |\n",
-			i+1, r.CPSTarget, r.CPSAchieved, r.PeakConc, r.PassPercent, peakUDPDropRate(r.TimeSeries), verdict)
+		server := "—"
+		if r.Server != nil {
+			server = fmt.Sprintf("%.1f%%", r.Server.PassPercent)
+		}
+		fmt.Fprintf(&b, "| %d | %d | %.0f | %d | %.1f%% | %s | %.0f | %s |\n",
+			i+1, r.CPSTarget, r.CPSAchieved, r.PeakConc, r.PassPercent, server, peakUDPDropRate(r.TimeSeries), verdict)
 	}
 
 	switch {
 	case wall >= 0:
-		fmt.Fprintf(&b, "\n**Wall: tier %d** (target %d CPS, %d peak concurrent) — first tier below the pass threshold; ramp stopped here.\n",
+		fmt.Fprintf(&b, "\n**Wall: tier %d** (target %d CPS, %d peak concurrent) — first tier that failed: a role below the pass threshold, or the load not driven; ramp stopped here.\n",
 			wall+1, results[wall].CPSTarget, results[wall].PeakConc)
 	case aborted:
 		b.WriteString("\n**Ramp aborted before completing** (context canceled or timed out) — results are partial.\n")

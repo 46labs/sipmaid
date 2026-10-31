@@ -61,38 +61,7 @@ func RenderBenchmark(r BenchmarkResult) string {
 
 	if len(r.Failures) > 0 {
 		b.WriteString("\n## Failures\n\n")
-		b.WriteString("| Category | Count | Detail |\n")
-		b.WriteString("|----------|-------|--------|\n")
-
-		// Sort categories for deterministic output.
-		cats := make([]string, 0, len(r.Failures))
-		for cat := range r.Failures {
-			cats = append(cats, string(cat))
-		}
-		slices.Sort(cats)
-
-		for _, cat := range cats {
-			c := FailCategory(cat)
-			details := r.FailureDetails[c]
-			if len(details) == 0 {
-				fmt.Fprintf(&b, "| %s | %d | — |\n", cat, r.Failures[c])
-				continue
-			}
-			// One row per distinct message, most frequent first. The category
-			// and its total appear once; continuation rows leave them blank so
-			// the grouping reads at a glance.
-			for i, d := range details {
-				if i >= maxRenderedDetails {
-					fmt.Fprintf(&b, "|  |  | …and %d more distinct |\n", len(details)-i)
-					break
-				}
-				if i == 0 {
-					fmt.Fprintf(&b, "| %s | %d | %d × %s |\n", cat, r.Failures[c], d.Count, escapeCell(d.Detail))
-					continue
-				}
-				fmt.Fprintf(&b, "|  |  | %d × %s |\n", d.Count, escapeCell(d.Detail))
-			}
-		}
+		writeFailures(&b, r)
 	}
 
 	if r.MediaSampled > 0 {
@@ -101,6 +70,19 @@ func RenderBenchmark(r BenchmarkResult) string {
 		fmt.Fprintf(&b, "**Passed:** %d\n", r.MediaPassed)
 		fmt.Fprintf(&b, "**Failed:** %d\n", r.MediaFailed)
 		b.WriteString("\n*Media sampling is diagnostic — failures do not affect the overall pass/fail threshold.*\n")
+	}
+
+	if srv := r.Server; srv != nil {
+		b.WriteString("\n## Server role\n\n")
+		fmt.Fprintf(&b, "**Pass Rate:** %.1f%% (threshold: %.1f%%)\n", srv.PassPercent, srv.Threshold)
+		fmt.Fprintf(&b, "**Calls answered:** %d (success: %d, failed: %d)\n", srv.TotalCalls, srv.Successful, srv.Failed)
+		if srv.MediaSampled > 0 {
+			fmt.Fprintf(&b, "**Media sampled:** %d (passed: %d, failed: %d)\n", srv.MediaSampled, srv.MediaPassed, srv.MediaFailed)
+		}
+		if len(srv.Failures) > 0 {
+			b.WriteString("\n### Failures\n\n")
+			writeFailures(&b, *srv)
+		}
 	}
 
 	if len(r.TimeSeries) > 1 {
@@ -139,4 +121,41 @@ func RenderBenchmark(r BenchmarkResult) string {
 	}
 
 	return b.String()
+}
+
+// writeFailures renders r's failure categories as a table, one row per
+// distinct message, most frequent first.
+func writeFailures(b *strings.Builder, r BenchmarkResult) {
+	b.WriteString("| Category | Count | Detail |\n")
+	b.WriteString("|----------|-------|--------|\n")
+
+	// Sort categories for deterministic output.
+	cats := make([]string, 0, len(r.Failures))
+	for cat := range r.Failures {
+		cats = append(cats, string(cat))
+	}
+	slices.Sort(cats)
+
+	for _, cat := range cats {
+		c := FailCategory(cat)
+		details := r.FailureDetails[c]
+		if len(details) == 0 {
+			fmt.Fprintf(b, "| %s | %d | — |\n", cat, r.Failures[c])
+			continue
+		}
+		// One row per distinct message, most frequent first. The category
+		// and its total appear once; continuation rows leave them blank so
+		// the grouping reads at a glance.
+		for i, d := range details {
+			if i >= maxRenderedDetails {
+				fmt.Fprintf(b, "|  |  | …and %d more distinct |\n", len(details)-i)
+				break
+			}
+			if i == 0 {
+				fmt.Fprintf(b, "| %s | %d | %d × %s |\n", cat, r.Failures[c], d.Count, escapeCell(d.Detail))
+				continue
+			}
+			fmt.Fprintf(b, "|  |  | %d × %s |\n", d.Count, escapeCell(d.Detail))
+		}
+	}
 }

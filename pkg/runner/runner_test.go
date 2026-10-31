@@ -5,12 +5,14 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/report"
@@ -223,6 +225,66 @@ func TestRunnerSkippedForeignSend_IgnoresAssertions(t *testing.T) {
 	require.True(t, result.Passed, "foreign response with assertion must not fail the role")
 	assert.True(t, result.Steps[0].Skipped, "foreign response should be skipped")
 	assert.Empty(t, result.Assertions, "skipped foreign response assertions must not be evaluated")
+}
+
+// playRecorder is a Mock that keeps the files it was told to play.
+type playRecorder struct {
+	*endpoint.Mock
+	mu    sync.Mutex
+	plays []string
+}
+
+func (p *playRecorder) PlayAudio(_ context.Context, file string, _ audio.Playback) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.plays = append(p.plays, file)
+	return nil
+}
+
+// TestRunnerRoleScopedMedia: a role-scoped runner leaves another role's plays
+// and media assertions to that role, and plays a DUT's file itself, as no
+// role controls a DUT.
+func TestRunnerRoleScopedMedia(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		from, to string
+		media    types.MediaConfig
+		plays    []string
+	}{
+		{"the sender's file is the sender's", "UAC", "UAS", types.MediaConfig{PlayFile: "a.wav"}, nil},
+		{"a named play is its role's", "UAC", "UAS", types.MediaConfig{PlayFiles: map[string]string{"UAC": "a.wav", "UAS": "b.wav"}}, []string{"b.wav"}},
+		{"a DUT's file plays here", "DUT", "UAS", types.MediaConfig{PlayFile: "a.wav"}, []string{"a.wav"}},
+		{"another role's assertion is its own", "UAC", "UAS", types.MediaConfig{Assertions: []types.MediaAssertRule{
+			{Participant: "UAC", Properties: map[string]string{"codec": "PCMU"}, Checks: []string{"bidirectional"}},
+		}}, nil},
+		{"another role's digits are not awaited", "UAC", "UAS", types.MediaConfig{DTMF: map[string]string{"UAS": "123"}, Assertions: []types.MediaAssertRule{
+			{Participant: "UAC", Properties: map[string]string{"dtmf": "123"}},
+		}}, nil},
+		{"both on another role's leg is its own", "UAC", "DUT", types.MediaConfig{Assertions: []types.MediaAssertRule{
+			{Participant: "both", Checks: []string{"bidirectional"}},
+		}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mc := tc.media
+			mc.Direction, mc.Duration = "sendrecv", 10*time.Millisecond
+			td := &types.TestDefinition{
+				Name:    "role-media",
+				Timeout: 5 * time.Second,
+				Participants: []types.Participant{
+					{Name: "UAC", Type: types.ParticipantTypeSIP},
+					{Name: "DUT", Type: types.ParticipantTypeDUT},
+					{Name: "UAS", Type: types.ParticipantTypeSIP},
+				},
+				Steps: []types.Step{{Index: 0, From: tc.from, To: tc.to, Type: types.StepTypeMedia, Media: &mc}},
+			}
+			uas := &playRecorder{Mock: endpoint.NewMock("UAS")}
+			result := New(td, map[string]endpoint.Endpoint{"UAS": uas}, nil).SkipForeignSteps().Run(context.Background())
+			require.True(t, result.Passed, "%v %v", result.Steps[0].Error, result.Assertions)
+			assert.Equal(t, tc.plays, uas.plays)
+			assert.Empty(t, result.Assertions)
+			assert.Less(t, result.StepsDuration, mediaTail, "nothing waits on another role's media")
+		})
+	}
 }
 
 func TestRunnerStepFailure(t *testing.T) {
