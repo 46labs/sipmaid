@@ -52,9 +52,10 @@ func TestPlayWAVBurst(t *testing.T) {
 			sink := &writeCapture{}
 			w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
 			start := time.Now()
-			require.NoError(t, playWAVFollowing(context.Background(), "../../audio/tone-440.wav", 1, tc.burst, func() (*media.RTPPacketWriter, uint8) {
+			_, err := playWAVFollowing(context.Background(), start, "../../audio/tone-440.wav", 1, tc.burst, func() (*media.RTPPacketWriter, uint8) {
 				return w, media.CodecAudioUlaw.PayloadType
-			}))
+			})
+			require.NoError(t, err)
 			require.Len(t, sink.hdrs, frames)
 			assert.True(t, sink.hdrs[0].Marker, "the first packet starts the talkspurt")
 			for i := 1; i < frames; i++ {
@@ -76,31 +77,71 @@ func TestPlayWAVBurst(t *testing.T) {
 	}
 }
 
-// TestBurstKeepsWriterClock: a play that is all burst leaves the writer's
-// clock at its last frame, so the next talkspurt's timestamp follows it by
-// the pause in between, not by the burst counted twice.
+// TestBurstKeepsWriterClock: after a play that is all burst, the next send's
+// timestamp follows its last frame by the wall time between them, not by
+// the burst counted twice.
 func TestBurstKeepsWriterClock(t *testing.T) {
 	t.Parallel()
-	const frames, frame = 50, 160 // tone-1khz.wav: 1 s of 20 ms frames at 8 kHz
+	const frames = 50 // tone-1khz.wav: 1 s of 20 ms frames at 8 kHz
 	sink := &writeCapture{}
 	w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
-	_, err := w.Write(make([]byte, frame))
-	require.NoError(t, err)
+	c := &call{}
+	play := func(burst int) {
+		at := time.Now()
+		c.resumeClock(w, 8000, at)
+		end, err := playWAVFollowing(context.Background(), at, "../../audio/tone-1khz.wav", 1, burst, func() (*media.RTPPacketWriter, uint8) {
+			return w, media.CodecAudioUlaw.PayloadType
+		})
+		require.NoError(t, err)
+		c.sentAt = end
+	}
+	play(frames)
+	play(0)
 
-	w.ResetTimestamp()
-	require.NoError(t, playWAVFollowing(context.Background(), "../../audio/tone-1khz.wav", 1, frames, func() (*media.RTPPacketWriter, uint8) {
+	require.Len(t, sink.hdrs, 2*frames)
+	last, next := sink.hdrs[frames-1], sink.hdrs[frames]
+	wall := sink.at[frames].Sub(sink.at[frames-1])
+	assert.InDelta(t, wall.Seconds()*8000, float64(next.Timestamp-last.Timestamp), 80, "the RTP clock follows the wall clock within 10 ms")
+	assert.True(t, next.Marker, "the next send's first packet")
+}
+
+// stallingCapture is a writeCapture whose write of packet stallAt blocks for
+// stall, as a process that stops running for that long does.
+type stallingCapture struct {
+	writeCapture
+	stallAt int
+	stall   time.Duration
+}
+
+func (s *stallingCapture) WriteRTP(p *rtp.Packet) error {
+	if len(s.hdrs) == s.stallAt {
+		time.Sleep(s.stall)
+	}
+	return s.writeCapture.WriteRTP(p)
+}
+
+// TestPlayWAVKeepsTimeThroughStall: frames due while the sender is stalled go
+// out when it runs again, so the play ends when it would have without the
+// stall. A sender that waits a frame after each write instead loses the stall
+// from every play after it, and a window cuts the last one short. The stall
+// is the stimulus; the bound leaves 400 ms of scheduling slack below it.
+func TestPlayWAVKeepsTimeThroughStall(t *testing.T) {
+	t.Parallel()
+	const frames, frame = 75, 160 // tone-440.wav: 1.5 s of 20 ms frames at 8 kHz
+	sink := &stallingCapture{stallAt: 10, stall: 600 * time.Millisecond}
+	w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
+	start := time.Now()
+	end, err := playWAVFollowing(context.Background(), start, "../../audio/tone-440.wav", 1, 0, func() (*media.RTPPacketWriter, uint8) {
 		return w, media.CodecAudioUlaw.PayloadType
-	}))
-	w.ResetTimestamp()
-	_, err = w.Write(make([]byte, frame))
+	})
 	require.NoError(t, err)
+	assert.Equal(t, start.Add(time.Duration(frames+1)*sendWait), end, "the play is due to end a frame after its last frame is due")
 
-	require.Len(t, sink.hdrs, frames+2)
-	last, next := sink.hdrs[frames], sink.hdrs[frames+1]
-	pause := next.Timestamp - last.Timestamp - frame
-	elapsed := uint32(sink.at[frames+1].Sub(sink.at[frames]).Seconds()*8000) + 2*frame
-	assert.LessOrEqual(t, pause, elapsed, "timestamp pause after the burst, in samples")
-	assert.True(t, next.Marker, "the talkspurt's first packet")
+	require.Len(t, sink.hdrs, frames)
+	for i := 1; i < frames; i++ {
+		assert.Equal(t, sink.hdrs[i-1].Timestamp+frame, sink.hdrs[i].Timestamp, "packet %d", i)
+	}
+	assert.Less(t, sink.at[frames-1].Sub(start), 1900*time.Millisecond, "the last frame is due at 1.5 s; the stall is made up")
 }
 
 // TestPlayWAVPadsShortFrame: a WAV that ends inside a frame sends its last
@@ -121,11 +162,48 @@ func TestPlayWAVPadsShortFrame(t *testing.T) {
 	for _, burst := range []int{0, 2} {
 		sink := &writeCapture{}
 		w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
-		require.NoError(t, playWAVFollowing(context.Background(), path, 1, burst, func() (*media.RTPPacketWriter, uint8) {
+		_, err := playWAVFollowing(context.Background(), time.Now(), path, 1, burst, func() (*media.RTPPacketWriter, uint8) {
 			return w, media.CodecAudioUlaw.PayloadType
-		}))
+		})
+		require.NoError(t, err)
 		assert.Equal(t, []int{160, 160}, sink.sizes, "burst %d", burst)
 		require.Len(t, sink.hdrs, 2)
 		assert.Equal(t, sink.hdrs[0].Timestamp+160, sink.hdrs[1].Timestamp, "burst %d", burst)
+	}
+}
+
+// TestPlayWAVOverdueAtWindow: frames a stall left overdue go out when they
+// were due before the window closed, and only those, as unstalled they would
+// have; a cancel sends none.
+func TestPlayWAVOverdueAtWindow(t *testing.T) {
+	t.Parallel()
+	at := time.Now().Add(-time.Second)
+	for _, tc := range []struct {
+		name string
+		ctx  func() (context.Context, context.CancelFunc)
+		want int
+		err  error
+	}{
+		{"window closed 500 ms in", func() (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), at.Add(500*time.Millisecond))
+		}, 24, context.DeadlineExceeded},
+		{"cancelled", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, cancel
+		}, 0, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := tc.ctx()
+			defer cancel()
+			sink := &writeCapture{}
+			w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
+			_, err := playWAVFollowing(ctx, at, "../../audio/tone-440.wav", 1, 0, func() (*media.RTPPacketWriter, uint8) {
+				return w, media.CodecAudioUlaw.PayloadType
+			})
+			require.ErrorIs(t, err, tc.err)
+			assert.Len(t, sink.hdrs, tc.want, "frame k is due 20 ms after the one before, the first 20 ms after the start")
+		})
 	}
 }

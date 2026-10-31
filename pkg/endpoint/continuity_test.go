@@ -135,10 +135,10 @@ func TestResumeClock(t *testing.T) {
 	w := media.NewRTPPacketWriter(out, media.CodecAudioUlaw)
 	c := &call{}
 	send := func() {
-		done := c.resumeClock(w, 8000, false)
+		c.resumeClock(w, 8000, time.Now())
 		_, err := w.WriteSamples(make([]byte, 160), 160, false, 0)
 		require.NoError(t, err)
-		done()
+		c.sentAt = time.Now()
 	}
 	send()
 	send()
