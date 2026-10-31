@@ -144,6 +144,13 @@ type call struct {
 	// rtcpMux is set for a plain RTP call with rtcp_mux=true.
 	wire *rtpTransport
 
+	// observer is notified for every RTP packet of this call read or
+	// written, if set (the runner's media.Collector); observerSince is when
+	// it was installed: RTP that arrived before it is not its step's
+	// (arrivedSince). Guarded by mu.
+	observer      RTPObserver
+	observerSince time.Time
+
 	// externalRTCPRead / externalRTCPWrite are the runner-provided RTCP
 	// handlers from SetRTCPHandlers. Diago internally owns the
 	// rtpSess.OnReadRTCP / OnWriteRTCP registration so the capture

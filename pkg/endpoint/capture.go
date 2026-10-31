@@ -238,9 +238,9 @@ func (r *rtcpDispatcher) onWrite(pkt rtcp.Packet) {
 func (r *rtcpDispatcher) dispatch(direction string, pkt rtcp.Packet) {
 	r.d.captureRTCP(direction, pkt, time.Now())
 	r.d.mu.Lock()
-	fn := r.d.currentCall.externalRTCPRead
+	fn := r.c.externalRTCPRead
 	if direction == captureDirectionOutbound {
-		fn = r.d.currentCall.externalRTCPWrite
+		fn = r.c.externalRTCPWrite
 	}
 	r.d.mu.Unlock()
 	if fn != nil {
@@ -257,8 +257,13 @@ func (r *rtcpDispatcher) dispatch(direction string, pkt rtcp.Packet) {
 // registration so the capture hook fires alongside any handler the
 // runner sets.
 func (d *Diago) SetRTCPHandlers(onRead, onWrite func(rtcp.Packet)) {
+	d.setRTCPHandlers(d.currentCall, onRead, onWrite)
+}
+
+// setRTCPHandlers installs c's RTCP handlers, which its dispatcher reads.
+func (d *Diago) setRTCPHandlers(c *call, onRead, onWrite func(rtcp.Packet)) {
 	d.mu.Lock()
-	d.currentCall.externalRTCPRead = onRead
-	d.currentCall.externalRTCPWrite = onWrite
+	c.externalRTCPRead = onRead
+	c.externalRTCPWrite = onWrite
 	d.mu.Unlock()
 }

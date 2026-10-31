@@ -342,3 +342,39 @@ func TestBenchmarkRunner_AuditOffTheClock(t *testing.T) {
 	// Holding the slot through the wait spaces calls auditQuiet apart.
 	assert.Less(t, result.Duration, calls*auditQuiet/2, "calls run back to back")
 }
+
+// TestBenchmarkRunner_SampledMediaChecks: each role's media checks read its
+// own call's RTP, however many calls share the endpoint.
+func TestBenchmarkRunner_SampledMediaChecks(t *testing.T) {
+	result, _ := loopbackBench(t, `sequenceDiagram
+  %%%% @name bench-media-checks
+  %%%% @timeout 10s
+  %%%% @cps 5
+  %%%% @calls 3
+  %%%% @concurrency 3
+  %%%% @media.sample 100
+  %%%% @pass.threshold 100
+  %%%% @participant.UAC bind=%s transport=udp
+  %%%% @participant.UAS bind=%s transport=udp
+
+  participant UAC
+  participant UAS
+
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  UAC->>UAS: ACK
+
+  %%%% @media sendrecv 1s
+  %%%% @media.play UAC=../../audio/tone-440.wav
+  %%%% @media.play UAS=../../audio/tone-440.wav
+  %%%% @assert.media both bidirectional
+  Note over UAC,UAS: RTP Media
+
+  UAC->>UAS: BYE
+  UAS->>UAC: 200 OK
+`)
+	assert.Equal(t, 3, result.Successful, "failures: %v", result.FailureDetails)
+	assert.Equal(t, 3, result.MediaPassed, "the client's checks see its call's RTP")
+	server := serverCalls(t, result, 3)
+	assert.Equal(t, 3, server.MediaPassed, "the server's checks see its call's RTP")
+}

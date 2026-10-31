@@ -308,11 +308,11 @@ func (s *Session) StopRecording() (string, error) {
 	return s.c.recordFile, nil
 }
 
-// Media observer/RTCP/capture setters operate on the shared endpoint slots for
-// now (see type doc). They are not exercised in the signaling-only benchmark.
-func (s *Session) SetRTPObserver(obs RTPObserver) { s.d.SetRTPObserver(obs) }
+// The RTP observer and RTCP handlers are this call's; the capture writer is
+// the endpoint's.
+func (s *Session) SetRTPObserver(obs RTPObserver) { s.d.setRTPObserver(s.c, obs) }
 func (s *Session) SetRTCPHandlers(onRead, onWrite func(rtcp.Packet)) {
-	s.d.SetRTCPHandlers(onRead, onWrite)
+	s.d.setRTCPHandlers(s.c, onRead, onWrite)
 }
 func (s *Session) SetCapture(w *capture.Writer)  { s.d.SetCapture(w) }
 func (s *Session) RTPSession() *media.RTPSession { return s.c.media.load().rtp }

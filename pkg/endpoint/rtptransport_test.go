@@ -196,9 +196,12 @@ func TestRTCPOff(t *testing.T) {
 
 	d := NewDiago("UAS")
 	var sent int
-	d.SetRTCPHandlers(nil, func(rtcp.Packet) { sent++ })
-	(&rtcpDispatcher{d: d, c: &call{wire: m}}).onWrite(&rtcp.ReceiverReport{})
+	silent, sends := &call{wire: m}, &call{}
+	for _, c := range []*call{silent, sends} {
+		d.setRTCPHandlers(c, nil, func(rtcp.Packet) { sent++ })
+	}
+	(&rtcpDispatcher{d: d, c: silent}).onWrite(&rtcp.ReceiverReport{})
 	assert.Zero(t, sent, "silent")
-	(&rtcpDispatcher{d: d, c: &call{}}).onWrite(&rtcp.ReceiverReport{})
+	(&rtcpDispatcher{d: d, c: sends}).onWrite(&rtcp.ReceiverReport{})
 	assert.Equal(t, 1, sent, "a call that sends RTCP reports it")
 }
