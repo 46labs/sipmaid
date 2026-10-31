@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/parser"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
 )
@@ -150,6 +152,43 @@ func TestCleanupWaitsForByeFinal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAuditBeforeCleanup: a scenario that leaves its call up passes the
+// audit, and cleanup still sends its BYE once the audit has run (#6).
+func TestAuditBeforeCleanup(t *testing.T) {
+	uacAddr, uasAddr := loopbackAddr(t), loopbackAddr(t)
+	td, err := parser.Parse(fmt.Sprintf(`sequenceDiagram
+  %%%% @name no-bye
+  %%%% @timeout 10s
+  %%%% @participant.UAC bind=%s transport=udp
+  %%%% @participant.UAS bind=%s transport=udp
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  UAS->>UAC: 200 OK
+  UAC->>UAS: ACK
+`, uacAddr, uasAddr))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	addrs := map[string]string{"UAC": uacAddr, "UAS": uasAddr}
+	eps := map[string]endpoint.Endpoint{}
+	for _, p := range td.Participants {
+		ep := endpoint.NewDiago(p.Name)
+		ep.SetTargetResolver(func(name string) string { return addrs[name] })
+		require.NoError(t, ep.Start(ctx, p), p.Name)
+		t.Cleanup(func() { _ = ep.Stop() })
+		eps[p.Name] = ep
+	}
+
+	res := New(td, eps, variables.New()).Run(ctx)
+	require.True(t, res.Passed, describeFailure(res))
+	logged := eps["UAC"].MessageLog()
+	require.NotEmpty(t, logged)
+	last := logged[len(logged)-1]
+	assert.Equal(t, "outbound BYE", last.Direction+" "+last.Method, "cleanup's BYE follows the audit")
 }
 
 func TestWaitForSubscriptionTermination(t *testing.T) {

@@ -56,7 +56,7 @@ type call struct {
 	// their own media session without serializing on one lock. PlayAudio holds
 	// it across the whole play loop; CN acquires it per emit.
 	sendMu sync.Mutex
-	// sentAt is when the call's last send ended. Guarded by sendMu.
+	// sentAt is when the call's last send was due to end. Guarded by sendMu.
 	sentAt time.Time
 
 	// media owns the media and RTP sessions, packet path and received
@@ -433,17 +433,13 @@ func (c *call) requestCopies(key RequestCopy) int {
 	return c.arrivals[key]
 }
 
-// resumeClock runs the writer's RTP clock through the pause before this send's
-// first packet (RFC 3550 §5.1); talkspurt also marks it. Caller holds sendMu.
-func (c *call) resumeClock(w *media.RTPPacketWriter, rate int, talkspurt bool) func() {
-	switch {
-	case talkspurt:
-		// The writer times the pause from a frame after its last packet.
-		w.ResetTimestamp()
-	case !c.sentAt.IsZero():
-		w.DelayTimestamp(uint32((time.Since(c.sentAt) + sendWait).Seconds() * float64(rate)))
+// resumeClock runs the writer's RTP clock through the pause from the last
+// send's end to the first packet of a send starting at at (RFC 3550 §5.1).
+// The caller holds sendMu and sets sentAt when the send ends.
+func (c *call) resumeClock(w *media.RTPPacketWriter, rate int, at time.Time) {
+	if !c.sentAt.IsZero() {
+		w.DelayTimestamp(uint32((max(at.Sub(c.sentAt), 0) + sendWait).Seconds() * float64(rate)))
 	}
-	return func() { c.sentAt = time.Now() }
 }
 
 // sendWait is the 20 ms frame every send waits before its first packet.

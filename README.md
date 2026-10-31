@@ -928,6 +928,8 @@ than looping each one back.
 
 `@media.playCount N` plays the file N times within the step's duration plus
 half a second; a play the window closes on is cut, and none starts after it.
+Frames keep a 20 ms schedule from the play's start: frames due while
+sipmaid was stalled go out as soon as it runs, so a stall delays no later play.
 `@media.playGap` sets the pause between them, a second by default; no RTP
 flows in it, and each play after a pause starts a talkspurt (marker bit).
 `@media.playGap 0s` plays them back to back as one stream, as a phone keeps

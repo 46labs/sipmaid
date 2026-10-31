@@ -43,7 +43,8 @@ func negotiatedCodec(c *call) string {
 // playAudio sends a file as RTP in the negotiated codec: a WAV encoded to
 // the G.711 variant in use, an Ogg Opus file as Opus. The mismatches a
 // peer would reject are refused here instead: a WAV on an Opus call, or
-// an Opus file on a G.711 call.
+// an Opus file on a G.711 call. The plays keep one schedule: each starts
+// p.Gap after the one before was due to end, so a stall delays no later play.
 func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Playback) error {
 	if err := d.awaitWebRTC(ctx, c); err != nil {
 		return err
@@ -51,117 +52,122 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 	count := max(p.Count, 1)
 	// Back to back the plays are one send; with a gap each is its own, leaving the call free for comfort noise.
 	if p.Gap <= 0 {
-		return d.send(ctx, c, file, count, false, 0)
+		_, err := d.send(ctx, c, file, count, time.Time{}, 0)
+		return err
 	}
+	var at time.Time
 	for i := range count {
+		burst := 0
 		if i > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(p.Gap):
+			at, burst = at.Add(p.Gap), p.Burst
+			timer := time.NewTimer(time.Until(at))
+			err := waitDue(ctx, timer, at)
+			timer.Stop()
+			if err != nil {
+				return err
 			}
 		}
-		if err := d.send(ctx, c, file, 1, i > 0, p.Burst); err != nil {
+		end, err := d.send(ctx, c, file, 1, at, burst)
+		if err != nil {
 			return err
 		}
+		at = end
 	}
 	return nil
 }
 
 // send plays file loops times on the current writer, which a re-INVITE may have
-// replaced; talkspurt marks the first packet after a pause (RFC 3551 §4.1).
-// On G.711 a talkspurt's first burst frames are held burst frame times, then
-// sent back to back.
-func (d *Diago) send(ctx context.Context, c *call, file string, loops int, talkspurt bool, burst int) error {
+// replaced, from at (now when zero), marker on the first packet (RFC 3551
+// §4.1), and returns when the stream it sent was due to end. On G.711 the
+// first burst frames are held burst frame times, then sent back to back.
+func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at time.Time, burst int) (time.Time, error) {
 	v := c.media.load()
 	switch {
 	case v.err != nil:
-		return v.err
+		return time.Time{}, v.err
 	case v.sess == nil:
-		return fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
+		return time.Time{}, fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
 	case v.writer == nil:
-		return fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
+		return time.Time{}, fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
 	}
 	w, codec := v.writer, media.CodecAudioFromSession(v.sess)
 	isOpusFile := strings.HasSuffix(strings.ToLower(file), ".opus")
 	opus := strings.EqualFold(codec.Name, "opus")
+	switch {
+	case opus && !isOpusFile:
+		return time.Time{}, fmt.Errorf("diago %q: %s on an opus call: Opus is not encoded here, play an .opus file", d.name, file)
+	case !opus && isOpusFile:
+		return time.Time{}, fmt.Errorf("diago %q: %s needs a negotiated opus codec, got %s", d.name, file, codec.Name)
+	case !opus && codec.PayloadType != media.CodecAudioUlaw.PayloadType && codec.PayloadType != media.CodecAudioAlaw.PayloadType:
+		return time.Time{}, fmt.Errorf("diago %q: cannot play %s as %s", d.name, file, codec.Name)
+	}
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	defer c.resumeClock(w, int(codec.SampleRate), talkspurt && !opus)()
-	switch {
-	case opus:
-		if !isOpusFile {
-			return fmt.Errorf("diago %q: %s on an opus call: Opus is not encoded here, play an .opus file", d.name, file)
-		}
-		return playOpusToRTP(ctx, file, loops, w, codec.PayloadType, func() uint8 {
+	// A send held past its start by another one starts once it has the call.
+	if at.IsZero() || at.Before(c.sentAt) {
+		at = time.Now()
+	}
+	c.resumeClock(w, int(codec.SampleRate), at)
+	var end time.Time
+	var err error
+	if opus {
+		end, err = playOpusToRTP(ctx, at, file, loops, w, codec.PayloadType, func() uint8 {
 			return media.CodecAudioFromSession(c.media.load().sess).PayloadType
 		})
-	case isOpusFile:
-		return fmt.Errorf("diago %q: %s needs a negotiated opus codec, got %s", d.name, file, codec.Name)
-	case codec.PayloadType == media.CodecAudioUlaw.PayloadType, codec.PayloadType == media.CodecAudioAlaw.PayloadType:
-		if !talkspurt {
-			burst = 0
-		}
-		return playWAVFollowing(ctx, file, loops, burst, func() (*media.RTPPacketWriter, uint8) {
+	} else {
+		end, err = playWAVFollowing(ctx, at, file, loops, burst, func() (*media.RTPPacketWriter, uint8) {
 			v := c.media.load()
 			return v.writer, media.CodecAudioFromSession(v.sess).PayloadType
 		})
-	default:
-		return fmt.Errorf("diago %q: cannot play %s as %s", d.name, file, codec.Name)
 	}
+	c.sentAt = end
+	return end, err
 }
 
 // playOpusToRTP sends the packets of an Ogg Opus file loops times as RTP
 // with the negotiated Opus payload type, each paced and timestamped by its
 // own duration from the TOC byte (RFC 6716 §3.1; 48 kHz clock, RFC 7587
-// §4.1), marker on the first. Opus is not encoded here; the file is
-// pre-encoded.
-func playOpusToRTP(ctx context.Context, path string, loops int, w *media.RTPPacketWriter, payloadType uint8, currentPT func() uint8) error {
+// §4.1), marker on the first, from at. Opus is not encoded here; the file is
+// pre-encoded. It returns when the last packet sent was due to end.
+func playOpusToRTP(ctx context.Context, at time.Time, path string, loops int, w *media.RTPPacketWriter, payloadType uint8, currentPT func() uint8) (time.Time, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("open opus file: %w", err)
+		return at, fmt.Errorf("open opus file: %w", err)
 	}
 	packets, err := audio.OpusPackets(f)
 	_ = f.Close()
 	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return at, fmt.Errorf("%s: %w", path, err)
 	}
 	// The first packet waits a frame, as a WAV send's does, so repeats share one timeline.
-	next := time.Now().Add(20 * time.Millisecond)
-	timer := time.NewTimer(20 * time.Millisecond)
+	next := at.Add(sendWait)
+	timer := time.NewTimer(time.Until(next))
 	defer timer.Stop()
 	for n := range max(loops, 1) * len(packets) {
 		i, pkt := n%len(packets), packets[n%len(packets)]
 		dur, err := audio.OpusPacketDuration(pkt)
 		if err != nil {
-			return fmt.Errorf("%s packet %d: %w", path, i, err)
+			return next, fmt.Errorf("%s packet %d: %w", path, i, err)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
+		if err := waitDue(ctx, timer, next); err != nil {
+			return next, err
 		}
 		// Opus is not re-encoded here: a re-INVITE that moved the call
 		// off this codec ends the playback rather than mislabel it.
 		if pt := currentPT(); pt != payloadType {
-			return fmt.Errorf("%s: codec changed mid-playback to payload type %d", path, pt)
+			return next, fmt.Errorf("%s: codec changed mid-playback to payload type %d", path, pt)
 		}
 		step := uint32(dur.Seconds() * float64(media.CodecAudioOpus.SampleRate))
 		if _, err := w.WriteSamples(pkt, step, n == 0, payloadType); err != nil {
-			return fmt.Errorf("write opus RTP: %w", err)
+			return next, fmt.Errorf("write opus RTP: %w", err)
 		}
 		next = next.Add(dur)
 		timer.Reset(time.Until(next))
 	}
 	// The last packet's duration belongs to the playback too: whatever
 	// follows (DTMF, the next play) starts after it.
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-	}
-	return nil
+	return next, waitDue(ctx, timer, next)
 }
 
 // addPeerTelephoneEvent adds the peer's telephone-event payload type to
@@ -240,7 +246,8 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	defer c.resumeClock(w, int(audioRate), false)()
+	c.resumeClock(w, int(audioRate), time.Now())
+	defer func() { c.sentAt = time.Now() }()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	for _, ch := range digits {

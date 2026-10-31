@@ -441,8 +441,8 @@ func (r *Runner) evaluateMediaAssertions(step types.Step, record func(assertpkg.
 }
 
 // finish runs what follows the last step: outstanding @retransmit copies,
-// refresh answers still in flight, @assert.every, dialog cleanup, the
-// message audit and the copies counts.
+// refresh answers still in flight, @assert.every, the message audit, the
+// copies counts and dialog cleanup.
 func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCheck) {
 	// @retransmit copies go out in the background; every one must be on
 	// the wire before copies are counted and the audit runs.
@@ -472,10 +472,6 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 		}
 	}
 
-	// Send BYE to clean up established dialogs regardless of test result.
-	// Without this, failed tests leave calls open in the SBC until timeout.
-	r.cleanupDialogs()
-
 	// Post-test audit, once no endpoint has logged a SIP message for
 	// auditQuiet: every message in each log must be accounted for by a step.
 	if result.Passed {
@@ -503,6 +499,11 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 			result.Passed = false
 		}
 	}
+
+	// Send BYE to clean up established dialogs regardless of test result.
+	// Without this, failed tests leave calls open in the SBC until timeout.
+	// After the audit and copy counts: its BYEs are not the scenario's.
+	r.cleanupDialogs()
 
 	result.Dialogs = r.dm.Names()
 	transitions := r.dm.Transitions()

@@ -304,7 +304,7 @@ func TestOpusPlaybackStopsOnCodecChange(t *testing.T) {
 		}
 		return media.CodecAudioOpus.PayloadType
 	}
-	err := playOpusToRTP(t.Context(), "../../audio/tone-1khz.opus", 1, w, media.CodecAudioOpus.PayloadType, current)
+	_, err := playOpusToRTP(t.Context(), time.Now(), "../../audio/tone-1khz.opus", 1, w, media.CodecAudioOpus.PayloadType, current)
 	require.ErrorContains(t, err, "codec changed mid-playback")
 }
 

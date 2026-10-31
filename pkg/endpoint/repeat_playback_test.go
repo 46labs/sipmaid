@@ -32,6 +32,24 @@ func (s *sentRTP) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	s.at = append(s.at, ts)
 }
 
+// stallingSent is a sentRTP whose write of packet stallAt blocks for stall,
+// as a process that stops running for that long does.
+type stallingSent struct {
+	sentRTP
+	stallAt int
+	stall   time.Duration
+}
+
+func (s *stallingSent) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
+	s.mu.Lock()
+	n := len(s.hdrs)
+	s.mu.Unlock()
+	if n == s.stallAt {
+		time.Sleep(s.stall)
+	}
+	s.sentRTP.OnRTPWrite(pkt, ts)
+}
+
 // TestPlayRepeats: back to back the repeats are one talkspurt, timestamps
 // advancing a frame a packet and packets 20 ms apart; with a gap each repeat
 // starts a talkspurt whose timestamp jumps by the pause.
@@ -67,6 +85,21 @@ func TestPlayRepeats(t *testing.T) {
 		wall := sent.at[frames].Sub(sent.at[frames-1])
 		assert.GreaterOrEqual(t, wall, gap)
 		assert.InDelta(t, wall.Seconds()*8000, float64(jump), 64, "the RTP clock follows the wall clock within 8 ms")
+	})
+	t.Run("a stall into a gap", func(t *testing.T) {
+		const gap = 300 * time.Millisecond
+		p := newMediaPair(t, ctx)
+		sent := &stallingSent{stallAt: frames - 1, stall: 300 * time.Millisecond}
+		p.UAC.SetRTPObserver(sent)
+		require.NoError(t, p.UAC.PlayAudio(ctx, "../../audio/tone-440.wav", sipaudio.Playback{Count: 2, Gap: gap}))
+		sent.mu.Lock()
+		defer sent.mu.Unlock()
+		require.Len(t, sent.hdrs, 2*frames)
+		// The second play is due the first play, its last frame's 20 ms and
+		// the gap after the first: its RTP timestamp follows the schedule,
+		// not the wall clock the stall ran over.
+		slot := time.Duration(frames+1)*20*time.Millisecond + gap
+		assert.InDelta(t, slot.Seconds()*8000, float64(sent.hdrs[frames].Timestamp-sent.hdrs[0].Timestamp), 1, "the second play keeps its slot")
 	})
 	t.Run("a re-INVITE in a gap", func(t *testing.T) {
 		p := newMediaPair(t, ctx)
