@@ -1057,10 +1057,10 @@ rather than the scenario file.
 | Check | Pass condition | Scope |
 |-------|---------------|-------|
 | `ssrc_stable` | Single inbound SSRC observed | single-leg |
-| `ssrc_nonzero` | All SSRCs are non-zero | single-leg |
+| `ssrc_nonzero` | At least one SSRC observed, and none zero | single-leg |
 | `ssrc_constant` | Every RTP packet the call received, from its start to the end of the step, carried one non-zero SSRC | single-leg |
 | `bidirectional` | Sound in both directions: G.711 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
-| `no_clipping` | No energy spike at call start | single-leg |
+| `no_clipping` | G.711 audio received, with no sample saturated in the step's first 200 ms | single-leg |
 | `rtp_continuous` | Each received SSRC keeps its sequence and timestamps continuous with arrival (`rtp_continuous=<duration>` sets the bound, 200ms by default) | single-leg |
 | `rtp_max_gap=<duration>` | No wall-clock interval between consecutive received RTP packets in the step, or from the last one to the media's end, over the bound | single-leg |
 | `rtp_absent` | No RTP packet received in the step, as through a hold the peer must not fill with comfort noise or silence | single-leg |
