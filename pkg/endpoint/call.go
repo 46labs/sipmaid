@@ -144,10 +144,8 @@ type call struct {
 	// rtcpMux is set for a plain RTP call with rtcp_mux=true.
 	wire *rtpTransport
 
-	// observer is notified for every RTP packet of this call read or
-	// written, if set (the runner's media.Collector); observerSince is when
-	// it was installed: RTP that arrived before it is not its step's
-	// (arrivedSince). Guarded by mu.
+	// observer is the runner's, installed at observerSince: RTP that arrived
+	// earlier is not its step's (arrivedSince). Guarded by mu.
 	observer      RTPObserver
 	observerSince time.Time
 

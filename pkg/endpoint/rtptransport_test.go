@@ -198,7 +198,7 @@ func TestRTCPOff(t *testing.T) {
 	var sent int
 	silent, sends := &call{wire: m}, &call{}
 	for _, c := range []*call{silent, sends} {
-		d.setRTCPHandlers(c, nil, func(rtcp.Packet) { sent++ })
+		(&Session{d: d, c: c}).SetRTCPHandlers(nil, func(rtcp.Packet) { sent++ })
 	}
 	(&rtcpDispatcher{d: d, c: silent}).onWrite(&rtcp.ReceiverReport{})
 	assert.Zero(t, sent, "silent")

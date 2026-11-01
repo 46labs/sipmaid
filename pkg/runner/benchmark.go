@@ -134,7 +134,7 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	// edge even if the last ticker was coalesced/dropped.
 	s.series = append(s.series, s.snap())
 
-	run.drain()
+	run.workers.Wait()
 	// A server call is recorded on the run current when its INVITE arrived;
 	// its role ends after its client's last step.
 	for _, rs := range br.responders {
@@ -226,11 +226,6 @@ func (run *benchRun) dispatch(ctx, runCtx context.Context) {
 	}
 }
 
-// drain waits for every call goroutine to finish.
-func (run *benchRun) drain() {
-	run.workers.Wait()
-}
-
 // sampler snapshots the run's counters every second, so the report exposes
 // the steady-state window (achieved and successful CPS, in-flight, transport
 // failures) rather than only an aggregate that may spike then collapse.
@@ -303,12 +298,9 @@ func (s *sampler) stop() {
 	<-s.ended
 }
 
-// executeCall creates ephemeral endpoints via the factory, runs the test
-// definition once, stops all endpoints, and returns a categorized CallResult.
-// ended runs once the call is over (Runner.OnCallEnd).
-//
-// If sampleMedia is false, media work is stripped from the TD before running.
-// If sampleMedia is true, it runs, and its outcome is a sample on agg (judge).
+// executeCall creates ephemeral endpoints via the factory, runs the client
+// role once, stops all endpoints, and returns the call judged on agg. ended
+// runs once the call is over (Runner.OnCallEnd).
 func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sampleMedia bool, agg *StatsAggregator, ended func()) report.CallResult {
 	start := time.Now()
 
@@ -329,7 +321,14 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 		}
 	}()
 
-	// Inject per-call variables: generated numbers and call duration.
+	return judge(runRole(ctx, br.td, eps, from, to, sampleMedia, ended), sampleMedia, agg)
+}
+
+// runRole runs the steps of td that eps' participants own, for one call
+// placed from from to to. A call without media runs no media work, but
+// keeps its hold (stripMediaWork).
+func runRole(ctx context.Context, td *types.TestDefinition, eps map[string]endpoint.Endpoint, from, to string, media bool, ended func()) report.FunctionalResult {
+	// A number left unset still warns, rather than resolving to "".
 	vars := variables.New()
 	if from != "" {
 		vars.Set("from", from)
@@ -337,16 +336,10 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 	if to != "" {
 		vars.Set("to", to)
 	}
-
-	// Build a TD copy with media RTP work stripped (hold preserved) for
-	// unsampled calls; sampled calls run the full media step.
-	td := br.td
-	if !sampleMedia {
+	if !media {
 		td = stripMediaWork(td)
 	}
-
-	result := New(td, eps, vars).SkipForeignSteps().MediaDiagnostic().OnCallEnd(ended).Run(ctx)
-	return judge(result, sampleMedia, agg)
+	return New(td, eps, vars).SkipForeignSteps().MediaDiagnostic().OnCallEnd(ended).Run(ctx)
 }
 
 // judge turns one role's run of a call into its CallResult, timed by its

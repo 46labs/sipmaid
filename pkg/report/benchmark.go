@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -129,30 +130,21 @@ func writeFailures(b *strings.Builder, r BenchmarkResult) {
 	b.WriteString("| Category | Count | Detail |\n")
 	b.WriteString("|----------|-------|--------|\n")
 
-	// Sort categories for deterministic output.
-	cats := make([]string, 0, len(r.Failures))
-	for cat := range r.Failures {
-		cats = append(cats, string(cat))
-	}
-	slices.Sort(cats)
-
-	for _, cat := range cats {
-		c := FailCategory(cat)
+	for _, c := range slices.Sorted(maps.Keys(r.Failures)) {
 		details := r.FailureDetails[c]
 		if len(details) == 0 {
-			fmt.Fprintf(b, "| %s | %d | — |\n", cat, r.Failures[c])
+			fmt.Fprintf(b, "| %s | %d | — |\n", c, r.Failures[c])
 			continue
 		}
-		// One row per distinct message, most frequent first. The category
-		// and its total appear once; continuation rows leave them blank so
-		// the grouping reads at a glance.
+		// The category and its total appear once; continuation rows leave
+		// them blank.
 		for i, d := range details {
 			if i >= maxRenderedDetails {
 				fmt.Fprintf(b, "|  |  | …and %d more distinct |\n", len(details)-i)
 				break
 			}
 			if i == 0 {
-				fmt.Fprintf(b, "| %s | %d | %d × %s |\n", cat, r.Failures[c], d.Count, escapeCell(d.Detail))
+				fmt.Fprintf(b, "| %s | %d | %d × %s |\n", c, r.Failures[c], d.Count, escapeCell(d.Detail))
 				continue
 			}
 			fmt.Fprintf(b, "|  |  | %d × %s |\n", d.Count, escapeCell(d.Detail))

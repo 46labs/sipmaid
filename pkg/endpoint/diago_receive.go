@@ -209,35 +209,17 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 		c.offerMu.Unlock()
 	}
 
-	// For INVITE, register an OnCancel callback so sipmaid can observe
-	// CANCEL even though sipgo's transaction layer absorbs it (auto-200
-	// to CANCEL, never invokes server.OnCancel for matched-INVITE
-	// CANCELs — see sipgo sip/transaction_layer.go handleRequest). Without
-	// this hook, tests cannot match `DUT->>UAS: CANCEL` steps because the
-	// message never reaches sipmaid's incoming channel.
-	//
-	// Same shape applies to ACKs to non-2xx responses (e.g., ACK to 487
-	// after CANCEL): sipgo's INVITE server tx consumes them at the
-	// transaction layer (server_input_ack → inviteStateConfirmed) and
-	// does NOT call server.OnAck. The d.server.OnAck handler only fires
-	// for in-dialog ACKs to 2xx. Drain tx.Acks() to surface non-2xx
-	// ACKs so tests can match them.
+	// sipgo's INVITE server transaction answers a CANCEL and takes a non-2xx
+	// ACK itself, passing neither to the server handlers: the OnCancel hook
+	// and drainFailureAcks surface them to steps. The hook goes on before the
+	// transaction is published, as a step's provisional lets the peer CANCEL
+	// and sipgo reads the hook when the CANCEL arrives.
 	if req.IsInvite() {
-		// Before the transaction is published: a step's provisional lets the
-		// peer CANCEL, and sipgo reads the hook when the CANCEL arrives; with
-		// none set it answers the CANCEL itself, unseen.
 		if !tx.OnCancel(func(cancelReq *sip.Request) { d.onCancel(c, originDialog, cancelReq) }) {
 			log.Printf("diago %q: %s CSeq %d was cancelled before its CANCEL could be observed", d.name, method, cseqNo(req))
 		}
-
-		// Failure-mode note: if the peer never sends a non-2xx ACK,
-		// the blocking INVITE handler waits until ctx is cancelled
-		// (test/scenario timeout). That is RFC-correct — the UAS
-		// must keep the server tx alive until ACK or timer_h fires —
-		// but it changes the user-visible failure mode for malformed
-		// scenarios from immediate "handler returned" to
-		// timeout-driven failure. Tests should set @timeout
-		// generously enough to cover the full ACK round-trip.
+		// With no non-2xx ACK the handler waits for ctx: the UAS keeps the
+		// transaction until the ACK or Timer H.
 		go d.drainFailureAcks(ctx, tx, done)
 	}
 

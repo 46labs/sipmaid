@@ -6,7 +6,6 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/types"
-	"github.com/46labs/sipmaid/pkg/variables"
 )
 
 // Responder runs a benchmark's server role: each call a server participant's
@@ -50,25 +49,11 @@ func (rs *Responder) Serve(ctx context.Context, s *endpoint.Session) {
 	rs.mu.Unlock()
 	defer func() { _ = s.Stop() }()
 
-	// {from}/{to} come from the INVITE this call was created by, not from the
-	// UAC that placed it: a DUT may rewrite the numbers in between. A URI with
-	// no user part is left unset, so it still warns rather than resolving to
-	// "" as if the value were known.
-	vars := variables.New()
+	// {from}/{to} are the INVITE's, not the UAC's: a DUT may rewrite them.
+	// An INVITE without SDP is an unsampled call.
 	from, to := s.InitialInviteUsers()
-	if from != "" {
-		vars.Set("from", from)
-	}
-	if to != "" {
-		vars.Set("to", to)
-	}
-	// An INVITE without SDP is an unsampled call: no media work, as on the
-	// client.
-	td, withMedia := rs.td, s.HasMedia()
-	if !withMedia {
-		td = stripMediaWork(td)
-	}
-	result := New(td, map[string]endpoint.Endpoint{rs.name: s}, vars).SkipForeignSteps().MediaDiagnostic().Run(ctx)
+	withMedia := s.HasMedia()
+	result := runRole(ctx, rs.td, map[string]endpoint.Endpoint{rs.name: s}, from, to, withMedia, nil)
 	if run != nil {
 		run.server.Record(judge(result, withMedia, run.server))
 	}

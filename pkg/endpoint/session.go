@@ -308,12 +308,25 @@ func (s *Session) StopRecording() (string, error) {
 	return s.c.recordFile, nil
 }
 
-// The RTP observer and RTCP handlers are this call's; the capture writer is
-// the endpoint's.
-func (s *Session) SetRTPObserver(obs RTPObserver) { s.d.setRTPObserver(s.c, obs) }
-func (s *Session) SetRTCPHandlers(onRead, onWrite func(rtcp.Packet)) {
-	s.d.setRTCPHandlers(s.c, onRead, onWrite)
+// SetRTPObserver installs obs as this call's RTP observer, alongside the
+// endpoint's capture, and swaps it into an armed packet path. Nil removes it.
+func (s *Session) SetRTPObserver(obs RTPObserver) {
+	s.c.mu.Lock()
+	s.c.observer = obs
+	s.c.observerSince = time.Now()
+	s.c.mu.Unlock()
+	s.d.refreshObserver(s.c)
 }
+
+// SetRTCPHandlers installs this call's RTCP handlers, alongside the
+// endpoint's capture. Nil clears one.
+func (s *Session) SetRTCPHandlers(onRead, onWrite func(rtcp.Packet)) {
+	s.d.mu.Lock()
+	s.c.externalRTCPRead = onRead
+	s.c.externalRTCPWrite = onWrite
+	s.d.mu.Unlock()
+}
+
 func (s *Session) SetCapture(w *capture.Writer)  { s.d.SetCapture(w) }
 func (s *Session) RTPSession() *media.RTPSession { return s.c.media.load().rtp }
 

@@ -247,23 +247,3 @@ func (r *rtcpDispatcher) dispatch(direction string, pkt rtcp.Packet) {
 		fn(pkt)
 	}
 }
-
-// SetRTCPHandlers installs callbacks called for every inbound/outbound
-// RTCP packet on this endpoint. Either argument may be nil to clear a
-// slot. Replaces the previous handlers — runners that need fan-out
-// must compose their callbacks themselves.
-//
-// Internally, Diago always owns the rtpSess.OnReadRTCP / OnWriteRTCP
-// registration so the capture hook fires alongside any handler the
-// runner sets.
-func (d *Diago) SetRTCPHandlers(onRead, onWrite func(rtcp.Packet)) {
-	d.setRTCPHandlers(d.currentCall, onRead, onWrite)
-}
-
-// setRTCPHandlers installs c's RTCP handlers, which its dispatcher reads.
-func (d *Diago) setRTCPHandlers(c *call, onRead, onWrite func(rtcp.Packet)) {
-	d.mu.Lock()
-	c.externalRTCPRead = onRead
-	c.externalRTCPWrite = onWrite
-	d.mu.Unlock()
-}

@@ -100,9 +100,8 @@ func (r *Runner) SkipForeignSteps() *Runner {
 	return r
 }
 
-// MediaDiagnostic keeps media failures out of the verdict: the benchmark
-// judges media on a sample, apart from the signaling, which still runs to
-// the end and is audited.
+// MediaDiagnostic marks this runner's media as diagnostic (see
+// mediaDiagnostic). The benchmark judges media on a sample.
 func (r *Runner) MediaDiagnostic() *Runner {
 	r.mediaDiagnostic = true
 	return r
@@ -2152,10 +2151,9 @@ func (r *Runner) assertionTargets(step types.Step, ma types.MediaAssertRule) []s
 	return nil
 }
 
-// roleMedia is step's media as this runner judges it: in a role-scoped
-// runner, without the assertions on another role's participant, or a `both`
-// on a step scoped to another role's leg. Plays are filtered where they
-// start: another role's file is still this role's verify reference.
+// roleMedia is step's media without the assertions another role judges:
+// one on its participant, or a `both` on its leg. Plays are filtered where
+// they start, as another role's file is this role's verify reference.
 func (r *Runner) roleMedia(step types.Step) *types.MediaConfig {
 	others := func(ma types.MediaAssertRule) bool {
 		if ma.Participant == "both" {

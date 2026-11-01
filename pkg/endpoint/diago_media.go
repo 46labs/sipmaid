@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/emiago/diago/media"
 	"github.com/pion/rtcp"
@@ -92,25 +91,6 @@ func (d *Diago) buildRTPObserverLocked(c *call) RTPObserver {
 	default:
 		return observers
 	}
-}
-
-// SetRTPObserver installs an observer that is notified for every RTP packet
-// read or written. If the RTP session is already initialized, rebuilds the
-// reader/writer pair to wrap (or unwrap) the observer. Pass nil to remove.
-//
-// The capture observer (set via SetCapture) is independent of this slot —
-// both fire in parallel when both are configured.
-func (d *Diago) SetRTPObserver(obs RTPObserver) { d.setRTPObserver(d.currentCall, obs) }
-
-// setRTPObserver installs obs as c's observer, under c's lock as initRTP
-// reads it, and swaps it into c's packet path. The CN lifecycle (d.cnDone)
-// is still the endpoint's: send_cn is refused in a benchmark.
-func (d *Diago) setRTPObserver(c *call, obs RTPObserver) {
-	c.mu.Lock()
-	c.observer = obs
-	c.observerSince = time.Now()
-	c.mu.Unlock()
-	d.refreshObserver(c)
 }
 
 // refreshObserver installs the current observer composite on the call's
