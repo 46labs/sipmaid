@@ -81,7 +81,7 @@ func (d *Diago) emitCN(ssrc, seq uint32, ts func() uint32, payload []byte) bool 
 		return true // held by a kept-key exchange; the generator keeps running
 	}
 	d.currentCall.mu.Lock()
-	composite := d.buildRTPObserverLocked()
+	composite := d.buildRTPObserverLocked(d.currentCall)
 	d.currentCall.mu.Unlock()
 	if rtpSess == nil || rtpSess.Sess == nil {
 		return false

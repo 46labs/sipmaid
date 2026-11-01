@@ -85,6 +85,11 @@ type Runner struct {
 	// which then signals an omitted endpoint or a scenario error — still
 	// surfaces as a failure rather than a silent pass.
 	skipForeignSteps bool
+	// mediaDiagnostic: a failed media step or media assertion is recorded but
+	// neither stops the steps after it nor fails the result.
+	mediaDiagnostic bool
+	// onCallEnd, when set, runs once the call is over (see finish).
+	onCallEnd func()
 }
 
 // SkipForeignSteps marks this runner as role-scoped (see skipForeignSteps) and
@@ -92,6 +97,20 @@ type Runner struct {
 // leg's runner only controls its own participant.
 func (r *Runner) SkipForeignSteps() *Runner {
 	r.skipForeignSteps = true
+	return r
+}
+
+// MediaDiagnostic marks this runner's media as diagnostic (see
+// mediaDiagnostic). The benchmark judges media on a sample.
+func (r *Runner) MediaDiagnostic() *Runner {
+	r.mediaDiagnostic = true
+	return r
+}
+
+// OnCallEnd sets fn to run once the call is over: when the steps end with
+// every dialog ended, else after cleanup's BYEs.
+func (r *Runner) OnCallEnd(fn func()) *Runner {
+	r.onCallEnd = fn
 	return r
 }
 
@@ -188,6 +207,10 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			continue
 		}
 
+		if step.Type == types.StepTypeMedia && step.Media != nil {
+			step.Media = r.roleMedia(step)
+		}
+
 		// Dialog context
 		if step.Dialog != "" {
 			r.dm.Set(step.Dialog)
@@ -200,7 +223,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		// the remaining steps.
 		record := func(ar assertpkg.Result) {
 			result.Assertions = append(result.Assertions, report.AssertionResult{StepIndex: step.Index, Dialog: r.dm.ActiveName(), Result: ar})
-			if !ar.Passed {
+			if !ar.Passed && (!r.mediaDiagnostic || ar.Rule.Domain != types.AssertMedia) {
 				failed = true
 				result.Passed = false
 			}
@@ -287,7 +310,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			}
 		}
 
-		if !sr.Passed {
+		if !sr.Passed && (!r.mediaDiagnostic || !sr.IsMedia) {
 			failed = true
 			result.Passed = false
 		}
@@ -308,6 +331,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		}
 	}
 
+	result.StepsDuration = time.Since(start)
 	r.finish(&result, copiesChecks)
 	result.Duration = time.Since(start)
 	return result
@@ -464,6 +488,13 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 		}
 	}
 
+	// With every dialog ended the call is over before the audit's quiet
+	// wait; one left up ends with cleanup's BYE.
+	if r.dialogsEnded() {
+		r.endCall()
+	}
+	defer r.endCall()
+
 	// Before cleanup: its BYEs are not the scenario's messages.
 	for _, ar := range r.evaluateEvery() {
 		result.Assertions = append(result.Assertions, ar)
@@ -511,6 +542,33 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 		if trans, ok := transitions[name]; ok {
 			result.DialogTransitions = append(result.DialogTransitions, report.DialogTransition{Name: name, Transitions: trans})
 		}
+	}
+}
+
+// dialogsEnded reports whether every dialog of every controlled endpoint has
+// ended or never began.
+func (r *Runner) dialogsEnded() bool {
+	for _, ep := range r.endpoints {
+		dm := ep.DialogManager()
+		if dm == nil {
+			continue
+		}
+		for _, ds := range dm.AllDialogs() {
+			switch ds.CurrentPhase() {
+			case dialog.PhaseInit, dialog.PhaseCancelled, dialog.PhaseTerminated:
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// endCall runs the OnCallEnd hook, once.
+func (r *Runner) endCall() {
+	if fn := r.onCallEnd; fn != nil {
+		r.onCallEnd = nil
+		fn()
 	}
 }
 
@@ -839,12 +897,13 @@ type mediaOp struct {
 
 // recordJob is one recorder of a media step.
 type recordJob struct {
-	ep        endpoint.Endpoint
-	name      string
-	file      string
-	isPrimary bool
-	// verify compares the recording; otherwise it only drives RTP reads.
-	verify bool
+	ep   endpoint.Endpoint
+	name string
+	file string
+	// verify compares the recording with reference; otherwise it only
+	// drives RTP reads.
+	verify    bool
+	reference string
 }
 
 // playJob is one playback of a media step.
@@ -1010,26 +1069,14 @@ func (m *mediaOp) startEcho(ctx context.Context) (stop func()) {
 // Validation comes first so the error path starts no recorder.
 func (m *mediaOp) planRecordings() error {
 	for name := range m.mc.PlayFiles {
-		if _, ok := m.r.endpoints[name]; !ok {
+		if _, ok := m.r.endpoints[name]; !ok && !m.r.otherRole(name) {
 			return fmt.Errorf("playback: unknown participant %q in @media.play", name)
 		}
 	}
 	step, mc := m.step, m.mc
-	switch mc.Verify {
-	case types.MediaVerifyUAC:
-		if ep, ok := m.r.endpoints[step.From]; ok {
-			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.From, isPrimary: true, verify: true})
-		}
-	case types.MediaVerifyUAS:
-		if ep, ok := m.r.endpoints[step.To]; ok {
-			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.To, isPrimary: true, verify: true})
-		}
-	case types.MediaVerifyBoth:
-		if ep, ok := m.r.endpoints[step.To]; ok {
-			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.To, isPrimary: true, verify: true})
-		}
-		if ep, ok := m.r.endpoints[step.From]; ok {
-			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.From, isPrimary: false, verify: true})
+	for _, side := range mediapkg.VerifySides(step) {
+		if ep, ok := m.r.endpoints[side.Name]; ok {
+			m.recordings = append(m.recordings, recordJob{ep: ep, name: side.Name, verify: true, reference: mediapkg.Reference(mc, side)})
 		}
 	}
 	for _, ma := range mc.Assertions {
@@ -1102,7 +1149,7 @@ func (m *mediaOp) playAll(ctx context.Context) error {
 	var plays []playJob
 	if mc.PlayFile != "" {
 		playEP, ok := m.r.endpoints[step.From]
-		if !ok {
+		if !ok && !m.r.otherRole(step.From) {
 			for _, ep := range m.r.endpoints {
 				playEP = ep
 				break
@@ -1113,8 +1160,10 @@ func (m *mediaOp) playAll(ctx context.Context) error {
 		}
 	}
 	for participantName, file := range mc.PlayFiles {
-		// Participants were validated by planRecordings; this lookup is safe.
-		plays = append(plays, playJob{ep: m.r.endpoints[participantName], file: file, name: participantName})
+		// planRecordings validated the names: a missing one is another role's.
+		if ep, ok := m.r.endpoints[participantName]; ok {
+			plays = append(plays, playJob{ep: ep, file: file, name: participantName})
+		}
 	}
 
 	if len(plays) == 0 {
@@ -1178,17 +1227,16 @@ func (m *mediaOp) play(playCtx context.Context, p playJob, cancelPlays context.C
 }
 
 // stopAndVerify stops the recorders and compares each verified recording
-// with what the other side played: the peer's `@media.play <peer>=<file>`,
-// else the legacy PlayFile for the primary recording (step.To). An Opus
-// reference compares through the WAV beside it (tone-1khz.opus →
-// tone-1khz.wav), as Opus is not decoded here; a recording with no reference,
-// or on a leg that negotiated Opus (the recorder decodes G.711 only), only
-// drove the observer-read path and is discarded. Every recording is scored
-// and every file removed before judging, so a failing first comparison
-// leaves nothing behind. It returns the lowest score.
+// with its reference (media.Reference). An Opus reference compares
+// through the WAV beside it (tone-1khz.opus → tone-1khz.wav), as Opus is not
+// decoded here; a verified recording with no reference, or on a leg that
+// negotiated Opus (the recorder decodes G.711 only), fails. Every recording
+// is scored and every file removed before judging, so a failing first
+// comparison leaves nothing behind. It returns the lowest score.
 func (m *mediaOp) stopAndVerify() (float64, error) {
-	step, mc := m.step, m.mc
+	mc := m.mc
 	var verifies []verifyJob
+	var verifyErr error
 	for _, rj := range m.recordings {
 		recPath, err := rj.ep.StopRecording()
 		if err != nil {
@@ -1201,24 +1249,12 @@ func (m *mediaOp) stopAndVerify() (float64, error) {
 			_ = os.Remove(recPath)
 			continue
 		}
-		peer := step.From
-		if rj.name == step.From {
-			peer = step.To
-		}
-		reference := mc.PlayFiles[peer]
-		if reference == "" && rj.isPrimary {
-			reference = mc.PlayFile
-		}
-		if strings.HasSuffix(strings.ToLower(reference), ".opus") {
-			wav := reference[:len(reference)-len(".opus")] + ".wav"
-			if _, err := os.Stat(wav); err == nil {
-				reference = wav
-			} else {
-				reference = ""
-			}
-		}
-		if reference == "" || !isG711(rj.ep.NegotiatedCodec()) {
+		reference, err := comparable(rj)
+		if err != nil {
 			_ = os.Remove(recPath)
+			if verifyErr == nil {
+				verifyErr = err
+			}
 			continue
 		}
 		verifies = append(verifies, verifyJob{name: rj.name, recorded: recPath, reference: reference})
@@ -1230,7 +1266,6 @@ func (m *mediaOp) stopAndVerify() (float64, error) {
 		playback.Window = mediaWindow(mc.Duration)
 	}
 	var score float64
-	var verifyErr error
 	for _, vj := range verifies {
 		s, err := audio.CompareWAVFiles(vj.reference, vj.recorded, playback)
 		switch {
@@ -1248,6 +1283,25 @@ func (m *mediaOp) stopAndVerify() (float64, error) {
 		_ = os.Remove(vj.recorded)
 	}
 	return score, verifyErr
+}
+
+// comparable is the G.711 WAV rj's recording compares with, or why there
+// is none.
+func comparable(rj recordJob) (string, error) {
+	reference := rj.reference
+	if reference == "" {
+		return "", fmt.Errorf("verify %q: nothing to compare with: no participant plays it a file; name what it hears with @media.expect %s=<file>", rj.name, rj.name)
+	}
+	if strings.HasSuffix(strings.ToLower(reference), ".opus") {
+		reference = reference[:len(reference)-len(".opus")] + ".wav"
+		if _, err := os.Stat(reference); err != nil {
+			return "", fmt.Errorf("verify %q: %s has no WAV beside it to compare with", rj.name, rj.reference)
+		}
+	}
+	if codec := rj.ep.NegotiatedCodec(); !isG711(codec) {
+		return "", fmt.Errorf("verify %q: the leg negotiated %s, and the recorder decodes G.711 only", rj.name, codec)
+	}
+	return reference, nil
 }
 
 // bothTargets resolves "both" on a media step into controlled endpoint
@@ -2089,6 +2143,41 @@ func (r *Runner) assertionTargets(step types.Step, ma types.MediaAssertRule) []s
 		return []string{ma.Participant}
 	}
 	return nil
+}
+
+// roleMedia is step's media without the assertions another role judges:
+// one on its participant, or a `both` on its leg. Plays are filtered where
+// they start, as another role's file is this role's verify reference.
+func (r *Runner) roleMedia(step types.Step) *types.MediaConfig {
+	others := func(ma types.MediaAssertRule) bool {
+		if ma.Participant == "both" {
+			_, from := r.endpoints[step.From]
+			_, to := r.endpoints[step.To]
+			return !from && !to && (r.otherRole(step.From) || r.otherRole(step.To))
+		}
+		return r.otherRole(ma.Participant)
+	}
+	mc := step.Media
+	if !slices.ContainsFunc(mc.Assertions, others) {
+		return mc
+	}
+	cp := *mc
+	cp.Assertions = slices.DeleteFunc(slices.Clone(mc.Assertions), others)
+	return &cp
+}
+
+// otherRole reports whether a role-scoped runner leaves name to another
+// role: a participant with an endpoint, not this runner's. A DUT is no
+// role's.
+func (r *Runner) otherRole(name string) bool {
+	if !r.skipForeignSteps {
+		return false
+	}
+	if _, ok := r.endpoints[name]; ok {
+		return false
+	}
+	i := slices.IndexFunc(r.td.Participants, func(p types.Participant) bool { return p.Name == name })
+	return i >= 0 && r.td.Participants[i].Type != types.ParticipantTypeDUT
 }
 
 // rtpCodecTables maps codec for rtp_codec, receive and send: from the

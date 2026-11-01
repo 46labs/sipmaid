@@ -114,6 +114,11 @@ func TestMediaAssertCrossLegArity(t *testing.T) {
 		{"rejects an empty participant", mediaStepTD("UAC", "UAS", rule("", "rtcp_terminated"), controlled("UAC", "UAS")...), []string{arity}, nil},
 		{"accepts both", mediaStepTD("UAC", "UAS", rule("both", "rtcp_terminated"), controlled("UAC", "UAS")...), nil, []string{arity}},
 	})
+	// A benchmark runs each participant in its own role, so no runner holds
+	// both collectors.
+	bench := mediaStepTD("UAC", "UAS", rule("both", "rtcp_passthrough"), controlled("UAC", "UAS")...)
+	bench.Benchmark = &types.BenchmarkConfig{}
+	assert.Contains(t, ruleNames(Validate(bench)), "media_assert_crossleg_benchmark")
 }
 
 func TestUndeclaredParticipant(t *testing.T) {
@@ -1246,6 +1251,25 @@ func TestOnsetAndPreviewRules(t *testing.T) {
 	assert.NotContains(t, rules(media("100ms", "UAS")), "media_onset")
 	assert.Contains(t, rules(media("soon", "UAS")), "media_onset")
 	assert.Contains(t, rules(media("100ms", "DUT")), "media_onset", "the peer must be controlled")
+	bench := &types.TestDefinition{Participants: parts, Steps: []types.Step{media("100ms", "UAS")}, Benchmark: &types.BenchmarkConfig{}}
+	assert.Contains(t, ruleNames(Validate(bench)), "media_onset", "a benchmark runs each leg in its own role")
+}
+
+// TestBenchmarkDelayedOffer: a benchmark tells a sampled call by its initial
+// INVITE's offer, so that INVITE cannot withhold it; a re-INVITE may.
+func TestBenchmarkDelayedOffer(t *testing.T) {
+	invite := func(mode string) types.Step {
+		return types.Step{Type: types.StepTypeSend, Method: "INVITE", From: "UAC", To: "UAS", SDP: &types.SDPConfig{Mode: mode}}
+	}
+	rules := func(steps ...types.Step) []string {
+		td := benchmarkTD(&types.BenchmarkConfig{CPS: 1, Concurrency: 1, Calls: 1})
+		td.Participants = append(td.Participants, controlled("UAC", "UAS")...)
+		td.Steps = steps
+		return ruleNames(Validate(td))
+	}
+	assert.Contains(t, rules(invite(types.SDPModeDelayed)), "sdp_delayed_benchmark")
+	assert.NotContains(t, rules(invite(types.SDPModeEarly)), "sdp_delayed_benchmark")
+	assert.NotContains(t, rules(invite(types.SDPModeEarly), invite(types.SDPModeDelayed)), "sdp_delayed_benchmark")
 
 	preview := func(code int, reliable bool) types.Step {
 		return types.Step{Type: types.StepTypeResponse, From: "UAS", To: "UAC", StatusCode: code, Reliable: reliable, SDP: &types.SDPConfig{Preview: true}}
@@ -1695,6 +1719,74 @@ func TestMediaVerify(t *testing.T) {
 		}
 		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "media_verify"), "verify %q", tc.verify)
 	}
+}
+
+// TestMediaVerifySides: a verify must compare something on every side it
+// records, and an @media.expect must name one of them.
+func TestMediaVerifySides(t *testing.T) {
+	const wav = "audio/reference.wav"
+	uac, uas := types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, types.Participant{Name: "UAS", Bind: "127.0.0.1:15062"}
+	dut := types.Participant{Name: "DUT", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}
+	opus := uac
+	opus.Codec = "opus"
+	for _, tc := range []struct {
+		name     string
+		ps       []types.Participant
+		from, to string
+		mc       types.MediaConfig
+		want     string // the rule reported, "" for none
+	}{
+		{"peer plays", []types.Participant{uac, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyBoth, PlayFiles: map[string]string{"UAC": wav, "UAS": wav}}, ""},
+		{"single play to the primary side", []types.Participant{uac, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyUAS, PlayFile: wav}, ""},
+		{"single play, both sides", []types.Participant{uac, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyBoth, PlayFile: wav}, "media_verify_reference"},
+		{"a DUT's prompt", []types.Participant{uac, dut}, "UAC", "", types.MediaConfig{Verify: types.MediaVerifyUAC, PlayFiles: map[string]string{"UAC": wav}}, "media_verify_reference"},
+		{"a DUT's prompt, expected", []types.Participant{uac, dut}, "UAC", "", types.MediaConfig{Verify: types.MediaVerifyUAC, ExpectFiles: map[string]string{"UAC": wav}}, ""},
+		{"only a DUT side", []types.Participant{uac, dut}, "UAC", "DUT", types.MediaConfig{Verify: types.MediaVerifyUAS, PlayFiles: map[string]string{"UAC": wav}}, "media_verify_side"},
+		{"an Opus side", []types.Participant{opus, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyBoth, PlayFiles: map[string]string{"UAC": wav, "UAS": wav}}, "media_verify_opus"},
+		{"the G.711 side of an Opus call", []types.Participant{opus, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyUAS, PlayFiles: map[string]string{"UAC": wav}}, ""},
+		{"expect on a side not recorded", []types.Participant{uac, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyUAS, PlayFiles: map[string]string{"UAC": wav}, ExpectFiles: map[string]string{"UAC": wav}}, "media_expect"},
+		{"expect without a file", []types.Participant{uac, dut}, "UAC", "", types.MediaConfig{Verify: types.MediaVerifyUAC, PlayFiles: map[string]string{"UAC": wav}, ExpectFiles: map[string]string{"UAC": ""}}, "media_expect"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mc := tc.mc
+			mc.Direction = types.MediaDirectionSendRecv
+			td := &types.TestDefinition{
+				Participants: tc.ps,
+				Steps: []types.Step{
+					{From: "UAC", To: tc.ps[1].Name, Method: "INVITE"},
+					{From: tc.from, To: tc.to, Type: types.StepTypeMedia, Media: &mc},
+				},
+			}
+			var got []string
+			for _, r := range ruleNames(Validate(td)) {
+				if strings.HasPrefix(r, "media_verify_") || r == "media_expect" {
+					got = append(got, r)
+				}
+			}
+			if tc.want == "" {
+				assert.Empty(t, got)
+				return
+			}
+			assert.Contains(t, got, tc.want)
+		})
+	}
+}
+
+// TestMediaVerifyOpusResolved: a {var} codec is checked once setup resolves
+// it to opus.
+func TestMediaVerifyOpusResolved(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "{codec}"}, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+		Steps: []types.Step{
+			{From: "UAC", To: "UAS", Method: "INVITE"},
+			{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
+				Direction: types.MediaDirectionSendRecv, Verify: types.MediaVerifyUAC, PlayFiles: map[string]string{"UAS": "audio/reference.wav"},
+			}},
+		},
+	}
+	assert.NotContains(t, ruleNames(Validate(td)), "media_verify_opus", "unresolved")
+	td.Participants[0].Codec = "opus"
+	assert.Contains(t, ruleNames(Participants(td)), "media_verify_opus", "resolved")
 }
 
 func TestMediaVerifyMin(t *testing.T) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/emiago/diago/media"
 	"github.com/pion/rtcp"
@@ -37,7 +36,7 @@ func (d *Diago) initRTP(c *call) {
 		// later swaps into it instead of rebuilding them.
 		codec := media.CodecAudioFromSession(v.sess)
 		c.mu.Lock()
-		obs := d.buildRTPObserverLocked()
+		obs := d.buildRTPObserverLocked(c)
 		c.mu.Unlock()
 		v.path = &rtpPath{rtp: v.rtp, obs: obs, stalePT: -1, inbox: &c.media.inbox, arrival: c.lastRTPArrival, unknownPT: func(pt uint8) { d.reportUnknownPT(c, pt) }}
 		v.reader = media.NewRTPPacketReader(v.path, codec)
@@ -76,10 +75,10 @@ func (d *Diago) initRTP(c *call) {
 // bypass the wrapping path.
 //
 // Caller must hold c.mu.
-func (d *Diago) buildRTPObserverLocked() RTPObserver {
+func (d *Diago) buildRTPObserverLocked(c *call) RTPObserver {
 	var observers fanoutRTPObserver
-	if d.observer != nil {
-		observers = append(observers, arrivedSince{RTPObserver: d.observer, since: d.observerSince})
+	if c.observer != nil {
+		observers = append(observers, arrivedSince{RTPObserver: c.observer, since: c.observerSince})
 	}
 	if d.captureWriter.Load() != nil {
 		observers = append(observers, &captureRTPObserver{d: d})
@@ -94,32 +93,6 @@ func (d *Diago) buildRTPObserverLocked() RTPObserver {
 	}
 }
 
-// SetRTPObserver installs an observer that is notified for every RTP packet
-// read or written. If the RTP session is already initialized, rebuilds the
-// reader/writer pair to wrap (or unwrap) the observer. Pass nil to remove.
-//
-// The capture observer (set via SetCapture) is independent of this slot —
-// both fire in parallel when both are configured.
-func (d *Diago) SetRTPObserver(obs RTPObserver) {
-	// buildRTPObserverLocked and initRTP touch d.observer and the current
-	// call's RTP handles under the call lock; match that here so the observer
-	// slot and the reader/writer rebuild are consistent with initRTP.
-	//
-	// FOLLOW-UP (per-call media isolation): d.observer, the CN lifecycle
-	// (d.cnDone), and the RTCP handlers are endpoint-singleton slots keyed to
-	// currentCall. Under concurrent SAMPLED media they are guarded by
-	// per-call locks that differ per OpenCall session, so they can race. The
-	// signaling-only benchmark never exercises them (media stripped, SendCN
-	// off). The correct fix is moving these slots into the call — deferred to
-	// the media-isolation cycle, not patched piecemeal here.
-	c := d.currentCall
-	c.mu.Lock()
-	d.observer = obs
-	d.observerSince = time.Now()
-	c.mu.Unlock()
-	d.refreshObserver(c)
-}
-
 // refreshObserver installs the current observer composite on the call's
 // packet path, when RTP is armed. Built on the owner, so overlapping
 // updates end on the latest slots rather than whichever finished last.
@@ -130,7 +103,7 @@ func (d *Diago) refreshObserver(c *call) {
 			return
 		}
 		c.mu.Lock()
-		obs := d.buildRTPObserverLocked()
+		obs := d.buildRTPObserverLocked(c)
 		c.mu.Unlock()
 		p.setObserver(obs)
 	})

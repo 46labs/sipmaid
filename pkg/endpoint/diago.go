@@ -8,7 +8,6 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
@@ -126,13 +125,6 @@ type Diago struct {
 	// invokes this handler (in a goroutine) with its Session. The benchmark
 	// UAS sets it to run an autonomous responder.
 	onNewCall func(*Session)
-
-	// observer is notified for every RTP packet read/written, if set
-	// (the runner-managed media.Collector slot).
-	observer RTPObserver
-	// observerSince is when observer was installed: RTP that arrived
-	// before it is not its step's (arrivedSince).
-	observerSince time.Time
 
 	// captureWriter is the per-endpoint pcap writer set by SetCapture.
 	// atomic.Pointer for lock-free hot-path reads (SIP, RTP, RTCP all

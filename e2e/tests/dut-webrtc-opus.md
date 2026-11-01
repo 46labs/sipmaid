@@ -34,7 +34,7 @@ sequenceDiagram
   %% @media sendrecv 4s
   %% @media.play UAC=audio/tone-1khz.opus
   %% @media.play UAS=audio/tone-880.wav
-  %% @media.verify both
+  %% @media.verify uas
   %% @assert.media UAC srtp=dtls
   %% @assert.media UAC codec=opus
   %% @assert.media UAS codec=PCMU

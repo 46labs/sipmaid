@@ -24,6 +24,18 @@ func TestRenderRamp_WallCalledOut(t *testing.T) {
 	}
 }
 
+// TestRenderRamp_ServerRole: a tier failed by its server role shows that
+// role's pass rate beside the client's.
+func TestRenderRamp_ServerRole(t *testing.T) {
+	results := []BenchmarkResult{
+		{CPSTarget: 1000, PassPercent: 100, Passed: false, Server: &BenchmarkResult{PassPercent: 40}},
+	}
+	out := RenderRamp(results, 2, false)
+	if !strings.Contains(out, "| 100.0% | 40.0% |") {
+		t.Errorf("the tier row should carry the server pass rate:\n%s", out)
+	}
+}
+
 func TestRenderRamp_AllHeld(t *testing.T) {
 	results := []BenchmarkResult{
 		{CPSTarget: 1000, PassPercent: 100, Passed: true},

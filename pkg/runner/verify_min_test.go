@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,14 +19,16 @@ import (
 	"github.com/46labs/sipmaid/pkg/variables"
 )
 
-// recordedEndpoint hands back a fixed recording on a G.711 call.
+// recordedEndpoint hands back a fixed recording on a call that negotiated
+// codec, PCMU if unset.
 type recordedEndpoint struct {
 	*endpoint.Mock
-	path string
+	path  string
+	codec string
 }
 
 func (e *recordedEndpoint) StopRecording() (string, error) { return e.path, nil }
-func (e *recordedEndpoint) NegotiatedCodec() string        { return "PCMU" }
+func (e *recordedEndpoint) NegotiatedCodec() string        { return cmp.Or(e.codec, "PCMU") }
 
 // degradedRecording writes the reference with every fourth 20 ms frame
 // silenced, as a recording that lost frames, and returns its path.
@@ -56,7 +59,7 @@ func TestVerifyMin(t *testing.T) {
 		r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAS": uas}, variables.New())
 		mc := &types.MediaConfig{PlayFiles: map[string]string{"UAC": reference}, Verify: types.MediaVerifyUAS, VerifyMin: floor}
 		m := &mediaOp{r: r, step: types.Step{From: "UAC", To: "UAS", Media: mc}, mc: mc,
-			recordings: []recordJob{{ep: uas, name: "UAS", isPrimary: true, verify: true}}}
+			recordings: []recordJob{{ep: uas, name: "UAS", verify: true, reference: reference}}}
 		return m.stopAndVerify()
 	}
 	score, err := verify("")
@@ -82,4 +85,42 @@ func TestVerifyMin(t *testing.T) {
 		require.Error(t, err, tc.name)
 		assert.Contains(t, err.Error(), fmt.Sprintf("below threshold %.2f", tc.min), tc.name)
 	}
+}
+
+// TestVerifyNothingToCompare: a verified recording with no reference, an Opus
+// reference with no WAV beside it, or one on an Opus leg fails the step and
+// leaves no recording behind.
+func TestVerifyNothingToCompare(t *testing.T) {
+	for _, tc := range []struct {
+		name, reference, codec, want string
+	}{
+		{"no reference", "", "", "nothing to compare with"},
+		{"Opus reference without a WAV", "../../audio/missing.opus", "", "no WAV beside it"},
+		{"Opus leg", "../../audio/tone-440.wav", "opus", "negotiated opus"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := degradedRecording(t, "../../audio/tone-440.wav")
+			uac := &recordedEndpoint{Mock: endpoint.NewMock("UAC"), path: rec, codec: tc.codec}
+			mc := &types.MediaConfig{Verify: types.MediaVerifyUAC}
+			m := &mediaOp{r: New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": uac}, variables.New()),
+				step: types.Step{From: "UAC", Media: mc}, mc: mc,
+				recordings: []recordJob{{ep: uac, name: "UAC", verify: true, reference: tc.reference}}}
+			_, err := m.stopAndVerify()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.NoFileExists(t, rec)
+		})
+	}
+}
+
+// TestPlanRecordingsReference: each verified side records against its
+// reference, a DUT's prompt by @media.expect.
+func TestPlanRecordingsReference(t *testing.T) {
+	td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "DUT", Type: types.ParticipantTypeDUT}}}
+	mc := &types.MediaConfig{Verify: types.MediaVerifyUAC, PlayFiles: map[string]string{"UAC": "uac.wav"}, ExpectFiles: map[string]string{"UAC": "prompt.wav"}}
+	uac := endpoint.NewMock("UAC")
+	m := &mediaOp{r: New(td, map[string]endpoint.Endpoint{"UAC": uac}, variables.New()), step: types.Step{From: "UAC", Media: mc}, mc: mc}
+	require.NoError(t, m.planRecordings())
+	require.Len(t, m.recordings, 1)
+	assert.Equal(t, recordJob{ep: uac, name: "UAC", verify: true, reference: "prompt.wav"}, m.recordings[0])
 }

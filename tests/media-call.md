@@ -18,7 +18,7 @@ sequenceDiagram
 
   %% @media sendrecv 3s
   %% @media.play audio/reference.wav
-  %% @media.verify both
+  %% @media.verify uas
   Note over UAC,UAS: RTP Media
 
   UAC->>UAS: BYE

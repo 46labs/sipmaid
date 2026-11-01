@@ -142,3 +142,19 @@ func TestRTPInbox(t *testing.T) {
 		})
 	}
 }
+
+// TestRTPInboxCopiesForAWindowOnly: the pump reuses its buffers, so a queued
+// packet is a copy, and a packet no window takes costs no copy.
+func TestRTPInboxCopiesForAWindowOnly(t *testing.T) {
+	var b rtpInbox
+	raw, pkt := []byte{1}, &rtp.Packet{Header: rtp.Header{SequenceNumber: 1}}
+	if allocs := testing.AllocsPerRun(100, func() { deliver(&b, inboxPacket{raw: raw, pkt: pkt}) }); allocs != 0 {
+		t.Fatalf("no window: %v allocations per packet", allocs)
+	}
+	b.window()
+	deliver(&b, inboxPacket{raw: raw, pkt: pkt})
+	raw[0], pkt.SequenceNumber = 2, 2 // the pump's next read
+	if got := readSeqs(t, &b); !slices.Equal(got, []uint16{1}) {
+		t.Fatalf("got %v, want the packet as delivered", got)
+	}
+}

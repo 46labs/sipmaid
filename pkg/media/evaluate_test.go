@@ -15,6 +15,7 @@ func makeStats(participant string) media.Stats {
 		SSRCRecv:    []uint32{0xABCD1234},
 		SSRCSent:    []uint32{0x12345678},
 		PacketsRecv: 100,
+		AudioRecv:   100,
 		PacketsSent: 100,
 		RTCPRecv:    media.RTCPTypeCounts{SR: 3, RR: 2},
 		RTCPSent:    media.RTCPTypeCounts{SR: 5},
@@ -47,8 +48,7 @@ func TestEvaluateCheck(t *testing.T) {
 		{"ssrc_nonzero pass", "ssrc_nonzero", func(s *media.Stats) { s.SSRCRecv, s.SSRCSent = []uint32{0x1234}, []uint32{0x5678} }, true, false, ""},
 		{"ssrc_nonzero fails on a zero recv", "ssrc_nonzero", func(s *media.Stats) { s.SSRCRecv = []uint32{0} }, false, false, ""},
 		{"ssrc_nonzero fails on a zero sent", "ssrc_nonzero", func(s *media.Stats) { s.SSRCSent = []uint32{0} }, false, false, ""},
-		// No SSRCs at all: vacuously all non-zero (pass).
-		{"ssrc_nonzero passes with none", "ssrc_nonzero", func(s *media.Stats) { s.SSRCRecv, s.SSRCSent = nil, nil }, true, false, ""},
+		{"ssrc_nonzero fails with none", "ssrc_nonzero", func(s *media.Stats) { s.SSRCRecv, s.SSRCSent = nil, nil }, false, false, ""},
 
 		{"bidirectional pass", "bidirectional", func(*media.Stats) {}, true, false, ""},
 		{"bidirectional fails without recv", "bidirectional", func(s *media.Stats) { s.PacketsRecv, s.EnergyRecv = 0, 0 }, false, false, ""},
@@ -59,6 +59,8 @@ func TestEvaluateCheck(t *testing.T) {
 
 		{"no_clipping pass", "no_clipping", func(s *media.Stats) { s.Clipping = false }, true, false, ""},
 		{"no_clipping fails", "no_clipping", func(s *media.Stats) { s.Clipping = true }, false, false, ""},
+		{"no_clipping fails without audio", "no_clipping", func(s *media.Stats) { s.AudioRecv, s.CNRecv = 0, 40 }, false, false, ""},
+		{"no_clipping fails on an opaque codec", "no_clipping", func(s *media.Stats) { s.OpaqueCodec = true }, false, false, ""},
 
 		{"rtcp_present pass", "rtcp_present", rtcpRecv(media.RTCPTypeCounts{SR: 2, RR: 1}), true, false, ""},
 		{"rtcp_present fails", "rtcp_present", rtcpRecv(media.RTCPTypeCounts{}), false, false, ""},

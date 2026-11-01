@@ -10,9 +10,11 @@ import (
 // FunctionalResult is the outcome of one functional scenario run: what the
 // runner records and the console, markdown and JSON reports render.
 type FunctionalResult struct {
-	Name              string
-	Passed            bool
-	Duration          time.Duration
+	Name     string
+	Passed   bool
+	Duration time.Duration
+	// StepsDuration is the steps alone, before the audit and cleanup.
+	StepsDuration     time.Duration
 	Dialogs           []string // dialog names in declaration order
 	Steps             []StepResult
 	Assertions        []AssertionResult
@@ -186,6 +188,11 @@ type BenchmarkResult struct {
 	MediaSampled int
 	MediaPassed  int
 	MediaFailed  int
+
+	// Server is the calls the server participants answered, judged against
+	// the same threshold. No call is matched to a client call, so they are
+	// counted apart. Nil when no server call ran.
+	Server *BenchmarkResult
 }
 
 // TimeSample is a ~1-second snapshot of the benchmark's cumulative counters.

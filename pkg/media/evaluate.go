@@ -32,8 +32,9 @@ var checks = map[string]check{
 	"ssrc_stable": present(true, func(s Stats) (bool, string) {
 		return len(s.SSRCRecv) == 1, fmt.Sprintf("ssrc_count=%d", len(s.SSRCRecv))
 	}),
+	// An SSRC must have been seen: none at all proves nothing.
 	"ssrc_nonzero": present(true, func(s Stats) (bool, string) {
-		return !slices.Contains(s.SSRCRecv, 0) && !slices.Contains(s.SSRCSent, 0),
+		return len(s.SSRCRecv)+len(s.SSRCSent) > 0 && !slices.Contains(s.SSRCRecv, 0) && !slices.Contains(s.SSRCSent, 0),
 			fmt.Sprintf("recv_ssrcs=%v sent_ssrcs=%v", s.SSRCRecv, s.SSRCSent)
 	}),
 	// Sound in a direction is G.711 energy, or on a leg that negotiated a
@@ -47,8 +48,11 @@ var checks = map[string]check{
 		return passed, fmt.Sprintf("recv_pkts=%d recv_energy=%.2f recv_voiced=%d sent_pkts=%d sent_energy=%.2f sent_voiced=%d",
 			s.PacketsRecv, s.EnergyRecv, s.VoicedRecv, s.PacketsSent, s.EnergySent, s.VoicedSent)
 	}),
+	// Clipping is judged on received G.711 audio: none, only CN or DTMF, or
+	// a codec the collector cannot decode, judges nothing.
 	"no_clipping": present(true, func(s Stats) (bool, string) {
-		return !s.Clipping, fmt.Sprintf("clipping=%v", s.Clipping)
+		return s.AudioRecv > 0 && !s.OpaqueCodec && !s.Clipping,
+			fmt.Sprintf("audio_recv=%d opaque_codec=%v clipping=%v", s.AudioRecv, s.OpaqueCodec, s.Clipping)
 	}),
 	"rtcp_present": present(false, func(s Stats) (bool, string) {
 		return s.RTCPRecv.Total() > 0, fmt.Sprintf("rtcp_recv=%d", s.RTCPRecv.Total())

@@ -85,15 +85,16 @@ func (b *rtpInbox) drain() {
 	}
 }
 
-// deliver queues a packet that arrived at at for an open window, dropping
-// the oldest when full. It discards the packet when no window is open or
-// it arrived before the open windows began.
+// deliver queues a copy of a packet that arrived at at for an open window,
+// dropping the oldest when full, and discards it when no window is open or it
+// arrived before the windows began. The pump reuses p's buffers.
 func (b *rtpInbox) deliver(p inboxPacket, at time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.open == 0 || at.Before(b.since) {
 		return
 	}
+	p = inboxPacket{raw: bytes.Clone(p.raw), pkt: p.pkt.Clone()}
 	q := b.queue()
 	for {
 		select {
@@ -161,7 +162,7 @@ func (p *rtpPath) pump() {
 		if obs != nil {
 			obs.OnRTPRead(pkt.Clone(), at)
 		}
-		p.inbox.deliver(inboxPacket{raw: bytes.Clone(buf[:n]), pkt: pkt.Clone()}, at)
+		p.inbox.deliver(inboxPacket{raw: buf[:n], pkt: &pkt}, at)
 	}
 }
 

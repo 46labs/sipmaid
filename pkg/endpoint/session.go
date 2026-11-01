@@ -191,6 +191,9 @@ func (s *Session) InitialInviteUsers() (from, to string) {
 	return s.c.initialFromUser, s.c.initialToUser
 }
 
+// HasMedia reports whether the call has a media session (ErrMediaDisabled).
+func (s *Session) HasMedia() bool { return s.c.mediaSession() != nil }
+
 // Start is a no-op: the shared endpoint is already started and the session's
 // call was created by OpenCall.
 func (s *Session) Start(ctx context.Context, cfg types.Participant) error { return nil }
@@ -305,12 +308,25 @@ func (s *Session) StopRecording() (string, error) {
 	return s.c.recordFile, nil
 }
 
-// Media observer/RTCP/capture setters operate on the shared endpoint slots for
-// now (see type doc). They are not exercised in the signaling-only benchmark.
-func (s *Session) SetRTPObserver(obs RTPObserver) { s.d.SetRTPObserver(obs) }
-func (s *Session) SetRTCPHandlers(onRead, onWrite func(rtcp.Packet)) {
-	s.d.SetRTCPHandlers(onRead, onWrite)
+// SetRTPObserver installs obs as this call's RTP observer, alongside the
+// endpoint's capture, and swaps it into an armed packet path. Nil removes it.
+func (s *Session) SetRTPObserver(obs RTPObserver) {
+	s.c.mu.Lock()
+	s.c.observer = obs
+	s.c.observerSince = time.Now()
+	s.c.mu.Unlock()
+	s.d.refreshObserver(s.c)
 }
+
+// SetRTCPHandlers installs this call's RTCP handlers, alongside the
+// endpoint's capture. Nil clears one.
+func (s *Session) SetRTCPHandlers(onRead, onWrite func(rtcp.Packet)) {
+	s.d.mu.Lock()
+	s.c.externalRTCPRead = onRead
+	s.c.externalRTCPWrite = onWrite
+	s.d.mu.Unlock()
+}
+
 func (s *Session) SetCapture(w *capture.Writer)  { s.d.SetCapture(w) }
 func (s *Session) RTPSession() *media.RTPSession { return s.c.media.load().rtp }
 

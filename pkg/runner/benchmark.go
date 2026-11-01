@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,6 +36,7 @@ type BenchmarkRunner struct {
 	td          *types.TestDefinition
 	callFactory CallFactory
 	generator   NumberGenerator
+	responders  []*Responder
 }
 
 // NewBenchmarkRunner creates a BenchmarkRunner that runs td at the scale
@@ -46,6 +48,13 @@ func NewBenchmarkRunner(td *types.TestDefinition, factory CallFactory, gen Numbe
 		callFactory: factory,
 		generator:   gen,
 	}
+}
+
+// WithResponders records the server calls rs answer during each Run as the
+// result's Server.
+func (br *BenchmarkRunner) WithResponders(rs ...*Responder) *BenchmarkRunner {
+	br.responders = rs
+	return br
 }
 
 // Run executes the benchmark until the configured duration elapses or ctx is
@@ -88,10 +97,14 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	run := &benchRun{
 		br:             br,
 		agg:            NewStatsAggregator(threshold),
+		server:         NewStatsAggregator(threshold),
 		limiter:        rate.NewLimiter(rate.Limit(cps), cps),
 		sem:            make(chan struct{}, concurrency),
 		mediaSamplePct: mediaSamplePct,
 		maxCalls:       bc.Calls,
+	}
+	for _, rs := range br.responders {
+		rs.attach(run)
 	}
 
 	start := time.Now()
@@ -121,7 +134,13 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	// edge even if the last ticker was coalesced/dropped.
 	s.series = append(s.series, s.snap())
 
-	run.drain()
+	run.workers.Wait()
+	// A server call is recorded on the run current when its INVITE arrived;
+	// its role ends after its client's last step.
+	for _, rs := range br.responders {
+		rs.detach()
+	}
+	run.served.Wait()
 
 	// Post-drain sample: calls that completed during the drain finish after the
 	// last tick, so without this the series tail (and the aggregate-vs-series
@@ -130,18 +149,30 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 
 	res := run.agg.Result(br.td.Name, cps, concurrency, time.Since(start))
 	res.TimeSeries = s.series
+	if total, _, _, _ := run.server.Snapshot(); total > 0 {
+		server := run.server.Result(br.td.Name, cps, concurrency, res.Duration)
+		res.Server = &server
+		res.Passed = res.Passed && server.Passed
+	}
 	return res
 }
 
 // benchRun is one BenchmarkRunner.Run in flight: the limits and counters its
 // dispatch loop, workers and sampler share.
 type benchRun struct {
-	br      *BenchmarkRunner
-	agg     *StatsAggregator
+	br  *BenchmarkRunner
+	agg *StatsAggregator
+	// server tallies the server calls answered during the run; served
+	// counts those still running.
+	server  *StatsAggregator
+	served  sync.WaitGroup
 	limiter *rate.Limiter
 	// sem limits in-flight calls to the concurrency: acquiring a slot sends
 	// one in, releasing drains one out. It is the authoritative in-flight gate.
-	sem            chan struct{}
+	sem chan struct{}
+	// workers counts the call goroutines, which outlive their slot by the
+	// audit.
+	workers        sync.WaitGroup
 	mediaSamplePct float64
 	// maxCalls caps dispatch; 0 means unbounded (duration-gated).
 	maxCalls int
@@ -182,22 +213,16 @@ func (run *benchRun) dispatch(ctx, runCtx context.Context) {
 		// Determine if this call should be media-sampled.
 		sampleMedia := run.mediaSamplePct > 0 && rand.Float64()*100 < run.mediaSamplePct
 
-		go func() {
-			defer func() {
+		run.workers.Go(func() {
+			// The slot frees when the call is over, not after the audit's
+			// quiet wait, which would otherwise cap the CPS.
+			release := sync.OnceFunc(func() {
 				run.inFlight.Add(-1)
 				<-run.sem
-			}()
-
-			cr := run.br.executeCall(ctx, from, to, sampleMedia, run.agg)
-			run.agg.Record(cr)
-		}()
-	}
-}
-
-// drain waits for every in-flight worker by filling the semaphore.
-func (run *benchRun) drain() {
-	for range cap(run.sem) {
-		run.sem <- struct{}{}
+			})
+			defer release()
+			run.agg.Record(run.br.executeCall(ctx, from, to, sampleMedia, run.agg, release))
+		})
 	}
 }
 
@@ -273,13 +298,10 @@ func (s *sampler) stop() {
 	<-s.ended
 }
 
-// executeCall creates ephemeral endpoints via the factory, runs the test
-// definition once, stops all endpoints, and returns a categorized CallResult.
-//
-// If sampleMedia is false, media assertions are stripped from the TD before
-// running (they don't execute at all). If sampleMedia is true, media assertions
-// run but their failures are non-gating — they're tracked separately via agg.
-func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sampleMedia bool, agg *StatsAggregator) report.CallResult {
+// executeCall creates ephemeral endpoints via the factory, runs the client
+// role once, stops all endpoints, and returns the call judged on agg. ended
+// runs once the call is over (Runner.OnCallEnd).
+func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sampleMedia bool, agg *StatsAggregator, ended func()) report.CallResult {
 	start := time.Now()
 
 	eps, err := br.callFactory(from, to, sampleMedia)
@@ -299,7 +321,14 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 		}
 	}()
 
-	// Inject per-call variables: generated numbers and call duration.
+	return judge(runRole(ctx, br.td, eps, from, to, sampleMedia, ended), sampleMedia, agg)
+}
+
+// runRole runs the steps of td that eps' participants own, for one call
+// placed from from to to. A call without media runs no media work, but
+// keeps its hold (stripMediaWork).
+func runRole(ctx context.Context, td *types.TestDefinition, eps map[string]endpoint.Endpoint, from, to string, media bool, ended func()) report.FunctionalResult {
+	// A number left unset still warns, rather than resolving to "".
 	vars := variables.New()
 	if from != "" {
 		vars.Set("from", from)
@@ -307,60 +336,44 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 	if to != "" {
 		vars.Set("to", to)
 	}
-
-	// Build a TD copy with media RTP work stripped (hold preserved) for
-	// unsampled calls; sampled calls run the full media step.
-	td := br.td
-	if !sampleMedia {
-		td = br.stripMediaWork(td)
+	if !media {
+		td = stripMediaWork(td)
 	}
+	return New(td, eps, vars).SkipForeignSteps().MediaDiagnostic().OnCallEnd(ended).Run(ctx)
+}
 
-	result := New(td, eps, vars).SkipForeignSteps().Run(ctx)
-
-	duration := time.Since(start)
-
-	// If this call was media-sampled, check all media outcomes (step + assertions).
-	if sampleMedia {
-		mediaAllPassed := true
-		for _, s := range result.Steps {
-			if s.IsMedia && !s.Passed {
-				mediaAllPassed = false
-				break
-			}
-		}
-		if mediaAllPassed {
-			for _, a := range result.Assertions {
-				if a.Result.Rule.Domain == types.AssertMedia && !a.Result.Passed {
-					mediaAllPassed = false
-					break
-				}
-			}
-		}
-		agg.RecordMediaSample(mediaAllPassed)
-
-		// Re-evaluate pass/fail excluding media assertions (non-gating).
-		result = br.excludeMediaFromResult(result)
+// judge turns one role's run of a call into its CallResult, timed by its
+// steps. On a call with media the media outcome is a sample on agg; it does
+// not decide the verdict (Runner.MediaDiagnostic).
+func judge(result report.FunctionalResult, withMedia bool, agg *StatsAggregator) report.CallResult {
+	if withMedia {
+		agg.RecordMediaSample(mediaPassed(result))
 	}
+	cr := report.CallResult{Passed: result.Passed, Duration: result.StepsDuration}
+	if !cr.Passed {
+		cr.Category, cr.Detail = categorizeFailure(result)
+	}
+	return cr
+}
 
-	if result.Passed {
-		return report.CallResult{
-			Passed:   true,
-			Duration: duration,
+// mediaPassed reports whether every media step and media assertion passed.
+func mediaPassed(result report.FunctionalResult) bool {
+	for _, s := range result.Steps {
+		if s.IsMedia && !s.Passed {
+			return false
 		}
 	}
-
-	// Categorize the failure.
-	category, detail := categorizeFailure(result)
-	return report.CallResult{
-		Passed:   false,
-		Duration: duration,
-		Category: category,
-		Detail:   detail,
+	for _, a := range result.Assertions {
+		if a.Result.Rule.Domain == types.AssertMedia && !a.Result.Passed {
+			return false
+		}
 	}
+	return true
 }
 
 // categorizeFailure inspects a runner Result and returns the most appropriate
-// FailCategory and a short description.
+// FailCategory and a short description. Media outcomes are left out: they
+// are samples, not the verdict.
 func categorizeFailure(result report.FunctionalResult) (report.FailCategory, string) {
 	if result.Error != nil {
 		errStr := result.Error.Error()
@@ -372,7 +385,7 @@ func categorizeFailure(result report.FunctionalResult) (report.FailCategory, str
 
 	// Check step errors for transport indicators.
 	for _, sr := range result.Steps {
-		if sr.Error != nil {
+		if sr.Error != nil && !sr.IsMedia {
 			errStr := sr.Error.Error()
 			if containsAny(errStr, "connection refused", "timeout", "dial") {
 				return report.FailCategoryTransport, errStr
@@ -382,14 +395,14 @@ func categorizeFailure(result report.FunctionalResult) (report.FailCategory, str
 
 	// Check assertion failures.
 	for _, ar := range result.Assertions {
-		if !ar.Result.Passed {
+		if !ar.Result.Passed && ar.Result.Rule.Domain != types.AssertMedia {
 			return report.FailCategoryAssert, ar.Result.Error
 		}
 	}
 
 	// Step failure without a recognized error — treat as SIP-level failure.
 	for _, sr := range result.Steps {
-		if !sr.Passed && sr.Error != nil {
+		if !sr.Passed && sr.Error != nil && !sr.IsMedia {
 			return report.FailCategorySIP, sr.Error.Error()
 		}
 	}
@@ -415,7 +428,7 @@ func containsAny(s string, subs ...string) bool {
 // branch). Deleting the step entirely would collapse the call's hold, so
 // steady-state concurrency (= CPS × hold) would never build. A media step with
 // no duration has nothing to hold and is dropped.
-func (br *BenchmarkRunner) stripMediaWork(td *types.TestDefinition) *types.TestDefinition {
+func stripMediaWork(td *types.TestDefinition) *types.TestDefinition {
 	cp := *td
 	cp.Steps = make([]types.Step, 0, len(td.Steps))
 	for _, step := range td.Steps {
@@ -434,34 +447,4 @@ func (br *BenchmarkRunner) stripMediaWork(td *types.TestDefinition) *types.TestD
 		cp.Steps = append(cp.Steps, step)
 	}
 	return &cp
-}
-
-// excludeMediaFromResult re-evaluates the runner Result treating all media
-// failures (step execution + assertions) as non-gating. Returns a modified
-// Result where Passed reflects only non-media outcomes.
-func (br *BenchmarkRunner) excludeMediaFromResult(r report.FunctionalResult) report.FunctionalResult {
-	if r.Passed {
-		return r
-	}
-
-	hasNonMediaFailure := r.Error != nil
-	for _, s := range r.Steps {
-		if !s.Passed && !s.IsMedia && !s.Skipped {
-			hasNonMediaFailure = true
-			break
-		}
-	}
-	if !hasNonMediaFailure {
-		for _, a := range r.Assertions {
-			if !a.Result.Passed && a.Result.Rule.Domain != types.AssertMedia {
-				hasNonMediaFailure = true
-				break
-			}
-		}
-	}
-
-	if !hasNonMediaFailure {
-		r.Passed = true
-	}
-	return r
 }
