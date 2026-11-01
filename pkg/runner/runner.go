@@ -897,12 +897,13 @@ type mediaOp struct {
 
 // recordJob is one recorder of a media step.
 type recordJob struct {
-	ep        endpoint.Endpoint
-	name      string
-	file      string
-	isPrimary bool
-	// verify compares the recording; otherwise it only drives RTP reads.
-	verify bool
+	ep   endpoint.Endpoint
+	name string
+	file string
+	// verify compares the recording with reference; otherwise it only
+	// drives RTP reads.
+	verify    bool
+	reference string
 }
 
 // playJob is one playback of a media step.
@@ -1073,21 +1074,9 @@ func (m *mediaOp) planRecordings() error {
 		}
 	}
 	step, mc := m.step, m.mc
-	switch mc.Verify {
-	case types.MediaVerifyUAC:
-		if ep, ok := m.r.endpoints[step.From]; ok {
-			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.From, isPrimary: true, verify: true})
-		}
-	case types.MediaVerifyUAS:
-		if ep, ok := m.r.endpoints[step.To]; ok {
-			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.To, isPrimary: true, verify: true})
-		}
-	case types.MediaVerifyBoth:
-		if ep, ok := m.r.endpoints[step.To]; ok {
-			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.To, isPrimary: true, verify: true})
-		}
-		if ep, ok := m.r.endpoints[step.From]; ok {
-			m.recordings = append(m.recordings, recordJob{ep: ep, name: step.From, isPrimary: false, verify: true})
+	for _, side := range mediapkg.VerifySides(step) {
+		if ep, ok := m.r.endpoints[side.Name]; ok {
+			m.recordings = append(m.recordings, recordJob{ep: ep, name: side.Name, verify: true, reference: mediapkg.Reference(mc, side)})
 		}
 	}
 	for _, ma := range mc.Assertions {
@@ -1238,17 +1227,16 @@ func (m *mediaOp) play(playCtx context.Context, p playJob, cancelPlays context.C
 }
 
 // stopAndVerify stops the recorders and compares each verified recording
-// with what the other side played: the peer's `@media.play <peer>=<file>`,
-// else the legacy PlayFile for the primary recording (step.To). An Opus
-// reference compares through the WAV beside it (tone-1khz.opus →
-// tone-1khz.wav), as Opus is not decoded here; a recording with no reference,
-// or on a leg that negotiated Opus (the recorder decodes G.711 only), only
-// drove the observer-read path and is discarded. Every recording is scored
-// and every file removed before judging, so a failing first comparison
-// leaves nothing behind. It returns the lowest score.
+// with its reference (media.Reference). An Opus reference compares
+// through the WAV beside it (tone-1khz.opus → tone-1khz.wav), as Opus is not
+// decoded here; a verified recording with no reference, or on a leg that
+// negotiated Opus (the recorder decodes G.711 only), fails. Every recording
+// is scored and every file removed before judging, so a failing first
+// comparison leaves nothing behind. It returns the lowest score.
 func (m *mediaOp) stopAndVerify() (float64, error) {
-	step, mc := m.step, m.mc
+	mc := m.mc
 	var verifies []verifyJob
+	var verifyErr error
 	for _, rj := range m.recordings {
 		recPath, err := rj.ep.StopRecording()
 		if err != nil {
@@ -1261,24 +1249,12 @@ func (m *mediaOp) stopAndVerify() (float64, error) {
 			_ = os.Remove(recPath)
 			continue
 		}
-		peer := step.From
-		if rj.name == step.From {
-			peer = step.To
-		}
-		reference := mc.PlayFiles[peer]
-		if reference == "" && rj.isPrimary {
-			reference = mc.PlayFile
-		}
-		if strings.HasSuffix(strings.ToLower(reference), ".opus") {
-			wav := reference[:len(reference)-len(".opus")] + ".wav"
-			if _, err := os.Stat(wav); err == nil {
-				reference = wav
-			} else {
-				reference = ""
-			}
-		}
-		if reference == "" || !isG711(rj.ep.NegotiatedCodec()) {
+		reference, err := comparable(rj)
+		if err != nil {
 			_ = os.Remove(recPath)
+			if verifyErr == nil {
+				verifyErr = err
+			}
 			continue
 		}
 		verifies = append(verifies, verifyJob{name: rj.name, recorded: recPath, reference: reference})
@@ -1290,7 +1266,6 @@ func (m *mediaOp) stopAndVerify() (float64, error) {
 		playback.Window = mediaWindow(mc.Duration)
 	}
 	var score float64
-	var verifyErr error
 	for _, vj := range verifies {
 		s, err := audio.CompareWAVFiles(vj.reference, vj.recorded, playback)
 		switch {
@@ -1308,6 +1283,25 @@ func (m *mediaOp) stopAndVerify() (float64, error) {
 		_ = os.Remove(vj.recorded)
 	}
 	return score, verifyErr
+}
+
+// comparable is the G.711 WAV rj's recording compares with, or why there
+// is none.
+func comparable(rj recordJob) (string, error) {
+	reference := rj.reference
+	if reference == "" {
+		return "", fmt.Errorf("verify %q: nothing to compare with: no participant plays it a file; name what it hears with @media.expect %s=<file>", rj.name, rj.name)
+	}
+	if strings.HasSuffix(strings.ToLower(reference), ".opus") {
+		reference = reference[:len(reference)-len(".opus")] + ".wav"
+		if _, err := os.Stat(reference); err != nil {
+			return "", fmt.Errorf("verify %q: %s has no WAV beside it to compare with", rj.name, rj.reference)
+		}
+	}
+	if codec := rj.ep.NegotiatedCodec(); !isG711(codec) {
+		return "", fmt.Errorf("verify %q: the leg negotiated %s, and the recorder decodes G.711 only", rj.name, codec)
+	}
+	return reference, nil
 }
 
 // bothTargets resolves "both" on a media step into controlled endpoint

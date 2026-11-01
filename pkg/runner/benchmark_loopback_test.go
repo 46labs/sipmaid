@@ -163,7 +163,7 @@ func TestBenchmarkRunner_Loopback(t *testing.T) {
 
 // TestBenchmarkRunner_LoopbackMedia: every call is media-sampled, so the
 // client session opens an RTP socket and the UAS session answers the offer;
-// the UAC plays a tone and both sides verify the audio.
+// each side plays a tone and verifies the other's.
 func TestBenchmarkRunner_LoopbackMedia(t *testing.T) {
 	result, opened := loopbackBench(t, `sequenceDiagram
   %%%% @name bench-loopback-media
@@ -186,7 +186,8 @@ func TestBenchmarkRunner_LoopbackMedia(t *testing.T) {
   UAC->>UAS: ACK
 
   %%%% @media sendrecv 1s
-  %%%% @media.play ../../audio/tone-440.wav
+  %%%% @media.play UAC=../../audio/tone-440.wav
+  %%%% @media.play UAS=../../audio/tone-880.wav
   %%%% @media.verify both
   Note over UAC,UAS: RTP Media
 

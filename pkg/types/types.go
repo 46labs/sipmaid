@@ -348,11 +348,15 @@ type MediaConfig struct {
 	// playback via `@media.play <participant>=<file>`. Multiple entries
 	// drive bidirectional media: each side gets its own play goroutine.
 	// PlayFile and PlayFiles coexist — both fire if both are set.
-	PlayFiles  map[string]string
-	Verify     MediaVerify
-	Assertions []MediaAssertRule
-	EchoMode   bool
-	PlayCount  uint64
+	PlayFiles map[string]string
+	// ExpectFiles maps participant name → the audio it should hear, via
+	// `@media.expect <participant>=<file>`, for a peer sipmaid does not
+	// drive, such as a DUT's prompt.
+	ExpectFiles map[string]string
+	Verify      MediaVerify
+	Assertions  []MediaAssertRule
+	EchoMode    bool
+	PlayCount   uint64
 	// PlayGap is @media.playGap as written; empty is the default second.
 	PlayGap string
 	// PlayBurst is @media.playBurst as written; empty is no burst.

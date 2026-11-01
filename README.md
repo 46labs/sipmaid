@@ -901,10 +901,11 @@ pre-encoded Ogg Opus file once (`@media.play UAC=audio/tone-1khz.opus`,
 each packet paced by its own duration, payload type from the answer;
 `@media.playCount` repeats it). A WAV on an Opus call or an Opus file on
 a G.711 call is refused. What arrives as Opus is counted, not decoded: on
-that leg only packet-based checks such as `ssrc_stable` apply, and its
-recording is not compared. The far end's G.711 recording is compared with
-the WAV rendition beside the Opus file (`audio/tone-1khz.wav`), so the tone
-still has to arrive.
+that leg only packet-based checks such as `ssrc_stable` apply, and a
+`@media.verify` on it fails: validation rejects one on a `codec=opus`
+participant. The far end's G.711 recording is compared with the WAV
+rendition beside the Opus file (`audio/tone-1khz.wav`), so the tone still
+has to arrive.
 
 `@media.dtmf <participant>=<digits>` sends the digits as RFC 4733
 telephone-events after that side's playback (five updates and three end
@@ -936,6 +937,19 @@ during the step, and RTP after the tone (a DUT's comfort noise) does not
 lower the score; one shorter than 80% of the tone does. Playing a different
 tone per side, as above, is what proves the DUT bridged the legs rather
 than looping each one back.
+
+Every side a verify records needs something to compare with: its peer's
+`@media.play` file, or, when the audio comes from a DUT (an IVR prompt),
+`@media.expect <participant>=<file>`, which wins over a peer's play. A
+verify with nothing to compare, or that records no controlled side, fails
+validation:
+
+```
+%% @media sendrecv 3s
+%% @media.expect UAC=audio/reference.wav
+%% @media.verify uac
+Note over UAC: The application's greeting
+```
 
 `@media.playCount N` plays the file N times within the step's duration plus
 half a second; a play the window closes on is cut, and none starts after it.
@@ -1040,7 +1054,8 @@ rather than the scenario file.
 | `@media` | `sendrecv 3s` | RTP direction and duration |
 | `@media.play` | `audio/reference.wav`, `UAC=audio/tone-440.wav` | WAV (or Ogg Opus) file to play, optionally per participant |
 | `@media.dtmf` | `UAC=1234*#` | RFC 4733 digits to send after playback |
-| `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both`, or `none`; any other value fails validation |
+| `@media.verify` | `both` | Verify audio: `uac`, `uas`, `both`, or `none`; any other value fails validation. Each recorded side needs a reference and a G.711 leg |
+| `@media.expect` | `UAC=audio/reference.wav` | The audio a verified side should hear, for a peer sipmaid does not drive; wins over the peer's `@media.play` |
 | `@media.playCount` | `3` | Play the file N times, `@media.playGap` apart |
 | `@media.playGap` | `0s` | Pause between repeated plays, a Go duration of 0 or more (default `1s`); `0s` plays them back to back |
 | `@media.playBurst` | `3` | Send the first N frames of each talkspurt back to back once the last is due; needs `@media.play`, `@media.playCount` 2 or more and a `@media.playGap` above `0s`; G.711 WAV only |

@@ -67,6 +67,8 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkEvery(td)...)
 	errs = append(errs, checkTransports(td)...)
 	errs = append(errs, checkMediaDTMF(td, ps)...)
+	errs = append(errs, checkMediaVerifySides(td, ps)...)
+	errs = append(errs, checkMediaVerifyOpus(td)...)
 	errs = append(errs, checkMediaPlayGap(td)...)
 	errs = append(errs, checkMediaPlayBurst(td)...)
 	errs = append(errs, checkMediaVerify(td)...)
@@ -191,6 +193,7 @@ func isTLSTransport(transport string) bool {
 func Participants(td *types.TestDefinition) []Error {
 	errs := append(checkTransports(td), checkMediaNeeds(td)...)
 	errs = append(errs, checkSRTPRekey(td)...)
+	errs = append(errs, checkMediaVerifyOpus(td)...)
 	errs = append(errs, checkTrackedResolved(td)...)
 	for i := range td.Participants {
 		p := &td.Participants[i]
@@ -394,6 +397,54 @@ func checkMediaPlayBurst(td *types.TestDefinition) []Error {
 		}
 		if gap, ok := mc.PlayGapDuration(); ok && gap == 0 {
 			errs = append(errs, stepErr(i, step.Index, "media_play_burst", "@media.playBurst needs a @media.playGap above 0s: back-to-back plays have no talkspurt"))
+		}
+	}
+	return errs
+}
+
+// checkMediaVerifySides rejects a @media.verify that would compare nothing:
+// one that records no controlled side, or a side with no reference
+// (media.Reference). And a @media.expect that names no recorded side.
+func checkMediaVerifySides(td *types.TestDefinition, ps participants) []Error {
+	var errs []Error
+	for i, step := range td.Steps {
+		mc := step.Media
+		if mc == nil {
+			continue
+		}
+		all := mediapkg.VerifySides(step)
+		sides := slices.DeleteFunc(slices.Clone(all), func(s mediapkg.VerifySide) bool { return !ps.controlled(s.Name) })
+		if len(all) > 0 && len(sides) == 0 {
+			errs = append(errs, stepErr(i, step.Index, "media_verify_side", "@media.verify %s records nothing: %q is not a controlled participant of the step", mc.Verify, all[0].Name))
+		}
+		for _, s := range sides {
+			if mediapkg.Reference(mc, s) == "" {
+				errs = append(errs, stepErr(i, step.Index, "media_verify_reference", "@media.verify has nothing to compare %s's audio with: no participant plays it a file; name what it hears with @media.expect %s=<file>", s.Name, s.Name))
+			}
+		}
+		for name, file := range mc.ExpectFiles {
+			switch {
+			case name == "" || file == "":
+				errs = append(errs, stepErr(i, step.Index, "media_expect", "@media.expect %q: <participant>=<file>", name+"="+file))
+			case !slices.ContainsFunc(sides, func(s mediapkg.VerifySide) bool { return s.Name == name }):
+				errs = append(errs, stepErr(i, step.Index, "media_expect", "@media.expect names %q, which @media.verify does not record", name))
+			}
+		}
+	}
+	return errs
+}
+
+// checkMediaVerifyOpus rejects a @media.verify side on a codec=opus
+// participant, as the recorder decodes G.711 only. Participants reruns it
+// once setup resolves a {var} codec.
+func checkMediaVerifyOpus(td *types.TestDefinition) []Error {
+	ps := participantsOf(td)
+	var errs []Error
+	for i, step := range td.Steps {
+		for _, s := range mediapkg.VerifySides(step) {
+			if ps.controlled(s.Name) && strings.EqualFold(ps[s.Name].Codec, "opus") {
+				errs = append(errs, stepErr(i, step.Index, "media_verify_opus", "@media.verify cannot compare %s's audio: it is an Opus leg, and the recorder decodes G.711 only", s.Name))
+			}
 		}
 	}
 	return errs

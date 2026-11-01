@@ -1821,3 +1821,22 @@ func TestParseParticipantSendCN(t *testing.T) {
 	assert.False(t, td.Participants[0].SendCN)
 	assert.True(t, td.Participants[1].SendCN)
 }
+
+// TestParseMediaExpect: `@media.expect <participant>=<file>` names what that
+// side hears; a value without "=" keeps no file, for the validator to report.
+func TestParseMediaExpect(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant DUT
+  UAC->>DUT: INVITE
+  %% @media sendrecv 3s
+  %% @media.expect UAC = audio/reference.wav
+  %% @media.expect UAS
+  %% @media.verify uac
+  Note over UAC: media
+`)
+	require.NoError(t, err)
+	mc := td.Steps[1].Media
+	require.NotNil(t, mc)
+	assert.Equal(t, map[string]string{"UAC": "audio/reference.wav", "UAS": ""}, mc.ExpectFiles)
+}

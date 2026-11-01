@@ -1721,6 +1721,74 @@ func TestMediaVerify(t *testing.T) {
 	}
 }
 
+// TestMediaVerifySides: a verify must compare something on every side it
+// records, and an @media.expect must name one of them.
+func TestMediaVerifySides(t *testing.T) {
+	const wav = "audio/reference.wav"
+	uac, uas := types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, types.Participant{Name: "UAS", Bind: "127.0.0.1:15062"}
+	dut := types.Participant{Name: "DUT", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}
+	opus := uac
+	opus.Codec = "opus"
+	for _, tc := range []struct {
+		name     string
+		ps       []types.Participant
+		from, to string
+		mc       types.MediaConfig
+		want     string // the rule reported, "" for none
+	}{
+		{"peer plays", []types.Participant{uac, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyBoth, PlayFiles: map[string]string{"UAC": wav, "UAS": wav}}, ""},
+		{"single play to the primary side", []types.Participant{uac, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyUAS, PlayFile: wav}, ""},
+		{"single play, both sides", []types.Participant{uac, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyBoth, PlayFile: wav}, "media_verify_reference"},
+		{"a DUT's prompt", []types.Participant{uac, dut}, "UAC", "", types.MediaConfig{Verify: types.MediaVerifyUAC, PlayFiles: map[string]string{"UAC": wav}}, "media_verify_reference"},
+		{"a DUT's prompt, expected", []types.Participant{uac, dut}, "UAC", "", types.MediaConfig{Verify: types.MediaVerifyUAC, ExpectFiles: map[string]string{"UAC": wav}}, ""},
+		{"only a DUT side", []types.Participant{uac, dut}, "UAC", "DUT", types.MediaConfig{Verify: types.MediaVerifyUAS, PlayFiles: map[string]string{"UAC": wav}}, "media_verify_side"},
+		{"an Opus side", []types.Participant{opus, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyBoth, PlayFiles: map[string]string{"UAC": wav, "UAS": wav}}, "media_verify_opus"},
+		{"the G.711 side of an Opus call", []types.Participant{opus, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyUAS, PlayFiles: map[string]string{"UAC": wav}}, ""},
+		{"expect on a side not recorded", []types.Participant{uac, uas}, "UAC", "UAS", types.MediaConfig{Verify: types.MediaVerifyUAS, PlayFiles: map[string]string{"UAC": wav}, ExpectFiles: map[string]string{"UAC": wav}}, "media_expect"},
+		{"expect without a file", []types.Participant{uac, dut}, "UAC", "", types.MediaConfig{Verify: types.MediaVerifyUAC, PlayFiles: map[string]string{"UAC": wav}, ExpectFiles: map[string]string{"UAC": ""}}, "media_expect"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mc := tc.mc
+			mc.Direction = types.MediaDirectionSendRecv
+			td := &types.TestDefinition{
+				Participants: tc.ps,
+				Steps: []types.Step{
+					{From: "UAC", To: tc.ps[1].Name, Method: "INVITE"},
+					{From: tc.from, To: tc.to, Type: types.StepTypeMedia, Media: &mc},
+				},
+			}
+			var got []string
+			for _, r := range ruleNames(Validate(td)) {
+				if strings.HasPrefix(r, "media_verify_") || r == "media_expect" {
+					got = append(got, r)
+				}
+			}
+			if tc.want == "" {
+				assert.Empty(t, got)
+				return
+			}
+			assert.Contains(t, got, tc.want)
+		})
+	}
+}
+
+// TestMediaVerifyOpusResolved: a {var} codec is checked once setup resolves
+// it to opus.
+func TestMediaVerifyOpusResolved(t *testing.T) {
+	td := &types.TestDefinition{
+		Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "{codec}"}, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+		Steps: []types.Step{
+			{From: "UAC", To: "UAS", Method: "INVITE"},
+			{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{
+				Direction: types.MediaDirectionSendRecv, Verify: types.MediaVerifyUAC, PlayFiles: map[string]string{"UAS": "audio/reference.wav"},
+			}},
+		},
+	}
+	assert.NotContains(t, ruleNames(Validate(td)), "media_verify_opus", "unresolved")
+	td.Participants[0].Codec = "opus"
+	assert.Contains(t, ruleNames(Participants(td)), "media_verify_opus", "resolved")
+}
+
 func TestMediaVerifyMin(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

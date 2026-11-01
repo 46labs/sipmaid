@@ -756,6 +756,16 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 			step.Media.PlayFile = v
 		}
 	},
+	// `@media.expect <participant>=<file>`; a value without "=" keeps no
+	// file, which the validator reports.
+	"media.expect": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		who, file, _ := strings.Cut(v, "=")
+		if step.Media.ExpectFiles == nil {
+			step.Media.ExpectFiles = make(map[string]string)
+		}
+		step.Media.ExpectFiles[strings.TrimSpace(who)] = strings.TrimSpace(file)
+	},
 	// `@media.dtmf <participant>=<digits>`, sent after that side's playback;
 	// a value without "=" names no participant and is dropped.
 	"media.dtmf": func(step *types.Step, v string, _ *[]string) {
