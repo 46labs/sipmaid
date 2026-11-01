@@ -62,7 +62,10 @@ func RenderFunctional(r FunctionalResult) string {
 	b.WriteString("|---|--------|------|----------|--------|\n")
 	for _, s := range r.Steps {
 		result := "pass"
-		if !s.Passed {
+		switch {
+		case s.Skipped:
+			result = "skipped"
+		case !s.Passed:
 			result = "FAIL: " + errString(s.Error)
 		}
 		fmt.Fprintf(&b, "| %d | %s | %s | %s | %s |\n", s.Index, cell(s.Dialog), cell(s.Label), s.Duration, cell(result))

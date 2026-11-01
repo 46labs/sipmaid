@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -350,6 +351,25 @@ func TestRun_JSONReport_ScenarioFailure(t *testing.T) {
 	}
 	if rep.Totals.Ran != 1 || rep.Totals.Failed != 1 {
 		t.Errorf("totals = %+v, want ran 1 / failed 1", rep.Totals)
+	}
+}
+
+// A scenario report that cannot be written is a run-level error.
+func TestRun_JSONReport_ReportWriteError(t *testing.T) {
+	dir := t.TempDir()
+	// A file where the results directory goes.
+	if err := os.WriteFile(filepath.Join(dir, "results"), nil, 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	p := filepath.Join(dir, "unwritable.md")
+	if err := os.WriteFile(p, []byte(jsonScenario("unwritable-report", "", [2]int{16240, 16241})), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	rep, _ := readReport(t, dir, []string{p})
+
+	if !slices.ContainsFunc(rep.Errors, func(e string) bool { return strings.Contains(e, "report results/unwritable-report.md") }) {
+		t.Errorf("errors = %q, want the unwritten report", rep.Errors)
 	}
 }
 

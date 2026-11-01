@@ -28,3 +28,11 @@ func TestRenderFunctionalEscapesCells(t *testing.T) {
 	}
 	assert.Equal(t, `| 0 |  | sdp | crypto format a&#92;&#124;b | inline:abc&#124;2^31<br>second | pass |`, row)
 }
+
+// TestRenderFunctionalSkippedStep: a step that never ran reads as skipped,
+// not as a failure without a reason.
+func TestRenderFunctionalSkippedStep(t *testing.T) {
+	out := RenderFunctional(FunctionalResult{Name: "t", Steps: []StepResult{{Index: 1, Label: "A -> B: BYE", Skipped: true}}})
+	assert.Contains(t, out, "| 1 |  | A -> B: BYE | 0s | skipped |")
+	assert.NotContains(t, out, "FAIL:")
+}

@@ -600,8 +600,15 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	case cfg.planReports[mdPath]:
 		_, _ = fmt.Fprintf(cfg.output, "✗ %s: report %s is a plan's report in this run; not written\n", path, mdPath)
 		rep.AddError("%s: report %s is a plan's report in this run; not written", path, mdPath)
-	case os.MkdirAll("results", 0o755) == nil:
-		_ = os.WriteFile(mdPath, []byte(md), 0o644)
+	default:
+		err := os.MkdirAll("results", 0o755)
+		if err == nil {
+			err = os.WriteFile(mdPath, []byte(md), 0o644)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(cfg.output, "✗ %s: report %s: %v\n", path, mdPath, err)
+			rep.AddError("%s: report %s: %s", path, mdPath, err)
+		}
 	}
 
 	asyncErr = awaitAsync(ctx, setupResult)
