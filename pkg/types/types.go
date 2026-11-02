@@ -464,6 +464,7 @@ type STIRResult struct {
 	Verified bool
 	Attest   string // ATIS-1000074 attestation: "A", "B", or "C"
 	Origid   string // ATIS-1000074 origid claim (UUID)
+	SPC      string // the signing cert's service provider code (TNAuthList)
 	OrigTN   string
 	// DestTNs is the full destination list from the PASSporT dest.tn
 	// claim. RFC 8225 §5.2.2 makes this an array; a single INVITE with

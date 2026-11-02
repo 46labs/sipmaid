@@ -168,14 +168,23 @@ func ParseJWTHeader(token string) (JWTHeader, error) {
 	return h, nil
 }
 
+// Verified is a PASSporT that verified, with the leaf cert that signed it
+// and, for SHAKEN, the leaf's service provider code.
+type Verified struct {
+	PASSporT
+	Leaf *x509.Certificate
+	SPC  string
+}
+
 // Verify parses a compact JWT, fetches/validates the cert at x5u against
-// the supplied trust roots, and verifies the ES256 signature. Returns
-// the parsed PASSporT on success.
+// the supplied trust roots, and verifies the ES256 signature. A SHAKEN
+// PASSporT also needs its claims (checkSHAKEN) and a leaf with a SHAKEN
+// TNAuthList (SPC).
 //
 // fetchCert is injected so tests can substitute a hermetic fetcher
-// (file://, in-memory map) without an HTTPS server. Production callers
-// pass HTTPFetchCert (defined in cert.go) which performs a real GET.
-func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*PASSporT, error) {
+// (FileFetchCert) without an HTTPS server; production callers pass
+// HTTPFetchCert.
+func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*Verified, error) {
 	if fetchCert == nil {
 		return nil, errors.New("stirshaken: nil cert fetcher")
 	}
@@ -184,6 +193,7 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*PASSpo
 	}
 
 	var passport PASSporT
+	var leaf *x509.Certificate
 	parsed, err := jwt.ParseWithClaims(token, &passport, func(t *jwt.Token) (any, error) {
 		if t.Method.Alg() != "ES256" {
 			return nil, fmt.Errorf("unsupported alg %q (RFC 8224 mandates ES256)", t.Method.Alg())
@@ -202,10 +212,11 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*PASSpo
 		// The leaf, verified through the intermediates served beside it
 		// (ATIS-1000080). STIR defines no EKU (RFC 8226), so any is
 		// accepted.
-		cert := chain[0]
+		leaf = chain[0]
+		cert := withTNAuthListHandled(leaf)
 		intermediates := x509.NewCertPool()
 		for _, c := range chain[1:] {
-			intermediates.AddCert(c)
+			intermediates.AddCert(withTNAuthListHandled(c))
 		}
 		if _, err := cert.Verify(x509.VerifyOptions{
 			Roots:         trustRoots,
@@ -227,12 +238,16 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*PASSpo
 	if !parsed.Valid {
 		return nil, errors.New("invalid token")
 	}
+	v := &Verified{PASSporT: passport, Leaf: leaf}
 	if parsed.Header["ppt"] == "shaken" {
 		if err := checkSHAKEN(passport); err != nil {
 			return nil, err
 		}
+		if v.SPC, err = SPC(leaf); err != nil {
+			return nil, err
+		}
 	}
-	return &passport, nil
+	return v, nil
 }
 
 // checkSHAKEN enforces the SHAKEN claims (ATIS-1000074 §5.2.3): attest

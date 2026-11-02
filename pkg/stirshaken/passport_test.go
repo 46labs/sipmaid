@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
@@ -51,6 +52,7 @@ func makeTestSTICA(t *testing.T) (root *x509.Certificate, leaf *x509.Certificate
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtraExtensions:       []pkix.Extension{TNAuthListExtension("TEST1")},
 		BasicConstraintsValid: true,
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, root, &leafKey.PublicKey, rootKey)
@@ -331,4 +333,87 @@ func TestVerifySHAKENClaims(t *testing.T) {
 			require.ErrorContains(t, err, tc.err)
 		})
 	}
+}
+
+// TestVerifySHAKENNeedsTNAuthList: a SHAKEN PASSporT verifies only from a
+// leaf naming its SPC, which the result reports; plain RFC 8224 needs none.
+func TestVerifySHAKENNeedsTNAuthList(t *testing.T) {
+	root, leaf, leafKey := makeTestSTICA(t)
+	trust := x509.NewCertPool()
+	trust.AddCert(root)
+	shaken := PASSporT{Orig: OrigIdentity{TN: "15551234567"}, Dest: DestIdentity{TN: []string{"18005551234"}}, Attest: "A"}
+	tok, err := Sign(shaken, leafKey, "https://test.example/cert.pem")
+	require.NoError(t, err)
+	v, err := Verify(tok, trust, testFetch(leaf))
+	require.NoError(t, err)
+	assert.Equal(t, "TEST1", v.SPC)
+	assert.Equal(t, leaf.Raw, v.Leaf.Raw)
+
+	bare := *leaf
+	bare.Extensions = nil
+	_, err = Verify(tok, trust, testFetch(&bare))
+	require.ErrorContains(t, err, "no TNAuthList")
+
+	plain, err := Sign(PASSporT{Orig: shaken.Orig, Dest: shaken.Dest}, leafKey, "https://test.example/cert.pem")
+	require.NoError(t, err)
+	v, err = Verify(plain, trust, testFetch(&bare))
+	require.NoError(t, err, "plain RFC 8224 has no SHAKEN profile")
+	assert.Empty(t, v.SPC)
+}
+
+// TestVerifyCriticalTNAuthList: a leaf marking TNAuthList critical (RFC
+// 8226 allows it) verifies; another unknown critical extension does not.
+func TestVerifyCriticalTNAuthList(t *testing.T) {
+	rootKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	rootTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "STI root"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	require.NoError(t, err)
+	root, _ := x509.ParseCertificate(rootDER)
+	trust := x509.NewCertPool()
+	trust.AddCert(root)
+
+	leafWith := func(exts ...pkix.Extension) (*x509.Certificate, *ecdsa.PrivateKey) {
+		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "SP"},
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+			KeyUsage: x509.KeyUsageDigitalSignature, ExtraExtensions: exts}, root, &key.PublicKey, rootKey)
+		require.NoError(t, err)
+		leaf, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		return leaf, key
+	}
+	critical := TNAuthListExtension("709J")
+	critical.Critical = true
+	claims := PASSporT{Orig: OrigIdentity{TN: "15551234567"}, Dest: DestIdentity{TN: []string{"18005551234"}}, Attest: "A"}
+
+	leaf, key := leafWith(critical)
+	tok, err := Sign(claims, key, "https://test.example/cert.pem")
+	require.NoError(t, err)
+	v, err := Verify(tok, trust, testFetch(leaf))
+	require.NoError(t, err)
+	assert.Equal(t, "709J", v.SPC)
+
+	malformed := pkix.Extension{Id: OIDTNAuthList, Critical: true, Value: []byte{0x30, 0x03, 0x04, 0x01, 0x00}}
+	leaf, key = leafWith(malformed)
+	plain, err := Sign(PASSporT{Orig: claims.Orig, Dest: claims.Dest}, key, "https://test.example/cert.pem")
+	require.NoError(t, err)
+	_, err = Verify(plain, trust, testFetch(leaf))
+	require.ErrorContains(t, err, "unhandled critical extension", "a malformed critical TNAuthList stays unhandled")
+
+	tnValue, err := asn1.Marshal([]asn1.RawValue{{Class: asn1.ClassContextSpecific, Tag: 2, IsCompound: true, Bytes: []byte{0x16, 0x02, '1', '5'}}})
+	require.NoError(t, err)
+	leaf, key = leafWith(pkix.Extension{Id: OIDTNAuthList, Critical: true, Value: tnValue})
+	plain, err = Sign(PASSporT{Orig: claims.Orig, Dest: claims.Dest}, key, "https://test.example/cert.pem")
+	require.NoError(t, err)
+	_, err = Verify(plain, trust, testFetch(leaf))
+	require.ErrorContains(t, err, "unhandled critical extension", "TN authority is not evaluated, so a critical TN list stays unhandled")
+
+	other := pkix.Extension{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1}, Critical: true, Value: []byte{0x05, 0x00}}
+	leaf, key = leafWith(critical, other)
+	tok, err = Sign(claims, key, "https://test.example/cert.pem")
+	require.NoError(t, err)
+	_, err = Verify(tok, trust, testFetch(leaf))
+	require.ErrorContains(t, err, "unhandled critical extension")
 }

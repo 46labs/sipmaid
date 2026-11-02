@@ -28,6 +28,7 @@ func makeLeaf(t *testing.T, root *x509.Certificate, rootKey *ecdsa.PrivateKey, c
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtraExtensions:       []pkix.Extension{stirshaken.TNAuthListExtension("TEST1")},
 		BasicConstraintsValid: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, root, &key.PublicKey, rootKey)

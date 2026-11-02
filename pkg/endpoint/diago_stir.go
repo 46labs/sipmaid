@@ -230,7 +230,7 @@ func (d *Diago) verifyIdentityHeader(c *call, req *sip.Request, rawHeader string
 			return remote(url)
 		}
 	}
-	passport, err := stirshaken.Verify(parsed.Token, d.stirTrustAnchors, fetcher)
+	verified, err := stirshaken.Verify(parsed.Token, d.stirTrustAnchors, fetcher)
 	if err != nil {
 		result.Error = err
 		finalize()
@@ -240,6 +240,8 @@ func (d *Diago) verifyIdentityHeader(c *call, req *sip.Request, rawHeader string
 	// PASSporT-to-SIP binding (RFC 8224 §6.4.1). Stage these into the
 	// result first so callers can see what the PASSporT claimed even
 	// when downstream checks reject the call.
+	passport := &verified.PASSporT
+	result.SPC = verified.SPC
 	result.Attest = passport.Attest
 	result.Origid = passport.Origid
 	result.OrigTN = passport.Orig.TN

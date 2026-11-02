@@ -527,7 +527,8 @@ attestation. A participant with `stir_key`, `stir_cert` and
 `stir_cert_url` signs the INVITEs it sends at `stir_attest` (A, B or C);
 one with `stir_trust_anchors` verifies the INVITEs it receives, and
 `@assert.identity.*` judges the result (`verified`, `attestation`,
-`origid`). Signed identities must be E.164 numbers:
+`origid`, `spc`; `matches` is a glob). Signed identities must be E.164
+numbers:
 
 - The originating number is the first P-Asserted-Identity holding one,
   else From (ATIS-1000074); a verifier tries each P-Asserted-Identity
@@ -541,6 +542,9 @@ one with `stir_trust_anchors` verifies the INVITEs it receives, and
   fetched over `https` on port 443 or 8443, with no redirects, and cached
   per its `Cache-Control` (24 hours without one), never past the leaf's
   expiry. STIR defines no extended key usage, and none is required.
+- A SHAKEN PASSporT verifies only from a leaf whose TNAuthList (RFC 8226)
+  names exactly one service provider code, upper-case letters and digits,
+  and no TN or range (ATIS-1000080). `@assert.identity.spc` checks it.
 - The STIR settings take `{var}` from a setup hook.
 
 ```
@@ -553,6 +557,7 @@ participant UAS
 UAC->>UAS: INVITE
 %% @assert.identity.verified equals true
 %% @assert.identity.attestation equals A
+%% @assert.identity.spc equals 709J
 ```
 
 ### From identity and anonymous calls

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/46labs/sipmaid/pkg/stirshaken"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -55,6 +56,7 @@ func makeSTIRMaterial(t *testing.T, dir string) (certFile, keyFile, caFile strin
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtraExtensions:       []pkix.Extension{stirshaken.TNAuthListExtension("TEST1")},
 		BasicConstraintsValid: true,
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, rootCert, &leafKey.PublicKey, rootKey)
@@ -157,6 +159,9 @@ func TestDiagoSTIRSignVerify(t *testing.T) {
 	}
 	if got.Attest != "A" {
 		t.Errorf("Attest = %q, want %q", got.Attest, "A")
+	}
+	if got.SPC != "TEST1" {
+		t.Errorf("SPC = %q, want the signing cert's TEST1", got.SPC)
 	}
 	// Signed in canonical form (RFC 8224 §8.3).
 	if got.OrigTN != "15551234567" {

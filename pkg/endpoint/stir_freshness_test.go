@@ -49,6 +49,7 @@ func makeSTIROnPath(t *testing.T) (leaf *x509.Certificate, leafKey *ecdsa.Privat
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtraExtensions:       []pkix.Extension{stirshaken.TNAuthListExtension("TEST1")},
 		BasicConstraintsValid: true,
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, rootCert, &leafKey.PublicKey, rootKey)
