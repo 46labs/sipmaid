@@ -59,6 +59,7 @@ type httpsFetcher struct {
 
 	mu    sync.Mutex
 	cache map[string]cachedChain
+	crls  map[string]*x509.RevocationList // until NextUpdate
 	group singleflight.Group
 }
 
@@ -70,7 +71,7 @@ type cachedChain struct {
 func newHTTPSFetcher(client *http.Client) *httpsFetcher {
 	client.Timeout = fetchTimeout
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &httpsFetcher{client: client, ports: map[string]bool{"": true, "443": true, "8443": true}, now: time.Now, cache: map[string]cachedChain{}}
+	return &httpsFetcher{client: client, ports: map[string]bool{"": true, "443": true, "8443": true}, now: time.Now, cache: map[string]cachedChain{}, crls: map[string]*x509.RevocationList{}}
 }
 
 var defaultFetcher = newHTTPSFetcher(&http.Client{})

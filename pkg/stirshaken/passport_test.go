@@ -23,6 +23,23 @@ import (
 // makeTestSTICA generates a tiny in-process STI-CA: a self-signed root
 // + a leaf cert signed by that root, both ECDSA P-256 per RFC 8226. The
 // leaf is the "SP" cert that signs PASSporTs.
+// shakenLeaf is a leaf template meeting the SHAKEN profile for spc
+// (ATIS-1000080 §6.4.1), signed by whatever the caller chooses.
+func shakenLeaf(serial int64, spc string) *x509.Certificate {
+	policy, _ := x509.ParseOID(SHAKENPolicyArc + ".4")
+	return &x509.Certificate{
+		SerialNumber:          big.NewInt(serial),
+		Subject:               pkix.Name{CommonName: "SHAKEN " + spc},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtraExtensions:       []pkix.Extension{TNAuthListExtension(spc)},
+		CRLDistributionPoints: []string{"https://test.example/crl"},
+		Policies:              []x509.OID{policy},
+		BasicConstraintsValid: true,
+	}
+}
+
 func makeTestSTICA(t *testing.T) (root *x509.Certificate, leaf *x509.Certificate, leafKey *ecdsa.PrivateKey) {
 	t.Helper()
 
@@ -46,15 +63,8 @@ func makeTestSTICA(t *testing.T) (root *x509.Certificate, leaf *x509.Certificate
 	// Leaf signed by root.
 	leafKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	leafTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(2),
-		Subject:               pkix.Name{CommonName: "Test SP Leaf"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtraExtensions:       []pkix.Extension{TNAuthListExtension("TEST1")},
-		BasicConstraintsValid: true,
-	}
+	leafTmpl := shakenLeaf(2, "TEST1")
+	leafTmpl.NotAfter = time.Now().Add(24 * time.Hour)
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, root, &leafKey.PublicKey, rootKey)
 	require.NoError(t, err)
 	leaf, err = x509.ParseCertificate(leafDER)
@@ -376,9 +386,9 @@ func TestVerifyCriticalTNAuthList(t *testing.T) {
 
 	leafWith := func(exts ...pkix.Extension) (*x509.Certificate, *ecdsa.PrivateKey) {
 		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "SP"},
-			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-			KeyUsage: x509.KeyUsageDigitalSignature, ExtraExtensions: exts}, root, &key.PublicKey, rootKey)
+		tmpl := shakenLeaf(2, "709J")
+		tmpl.ExtraExtensions = exts
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, root, &key.PublicKey, rootKey)
 		require.NoError(t, err)
 		leaf, err := x509.ParseCertificate(der)
 		require.NoError(t, err)

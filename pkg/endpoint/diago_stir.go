@@ -94,11 +94,15 @@ func (d *Diago) loadSTIRConfig(cfg types.Participant) error {
 		if err != nil {
 			return fmt.Errorf("read stir_trust_anchors %q: %w", cfg.STIRTrustAnchorsFile, err)
 		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(bundle) {
-			return fmt.Errorf("stir_trust_anchors %q: no certs found", cfg.STIRTrustAnchorsFile)
+		anchors, err := stirshaken.ParseChain(bundle)
+		if err != nil {
+			return fmt.Errorf("stir_trust_anchors %q: %w", cfg.STIRTrustAnchorsFile, err)
 		}
-		d.stirTrustAnchors = pool
+		pool := x509.NewCertPool()
+		for _, c := range anchors {
+			pool.AddCert(c)
+		}
+		d.stirTrustAnchors, d.stirAnchors = pool, anchors
 	}
 	return nil
 }
@@ -230,7 +234,12 @@ func (d *Diago) verifyIdentityHeader(c *call, req *sip.Request, rawHeader string
 			return remote(url)
 		}
 	}
-	verified, err := stirshaken.Verify(parsed.Token, d.stirTrustAnchors, fetcher)
+	// A SHAKEN chain is checked against its CRL (ATIS-1000074 §5.3.1).
+	verified, err := stirshaken.Verifier{
+		Roots:      d.stirTrustAnchors,
+		Fetch:      fetcher,
+		Revocation: stirshaken.CRLCheck{Anchors: d.stirAnchors, Fetch: d.stirCRL}.Check,
+	}.Verify(parsed.Token)
 	if err != nil {
 		result.Error = err
 		finalize()

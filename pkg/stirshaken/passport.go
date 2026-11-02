@@ -176,15 +176,27 @@ type Verified struct {
 	SPC  string
 }
 
-// Verify parses a compact JWT, fetches/validates the cert at x5u against
-// the supplied trust roots, and verifies the ES256 signature. A SHAKEN
-// PASSporT also needs its claims (checkSHAKEN) and a leaf with a SHAKEN
-// TNAuthList (SPC).
-//
-// fetchCert is injected so tests can substitute a hermetic fetcher
-// (FileFetchCert) without an HTTPS server; production callers pass
-// HTTPFetchCert.
+// Verifier verifies PASSporTs against trust roots, fetching each x5u
+// chain with Fetch. Revocation, when set, is asked of a SHAKEN leaf's
+// verified path, leaf to anchor (CRLCheck.Check).
+type Verifier struct {
+	Roots      *x509.CertPool
+	Fetch      Fetcher
+	Revocation func(leaf *x509.Certificate, chain []*x509.Certificate) error
+}
+
+// Verify is a Verifier with no revocation check.
 func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*Verified, error) {
+	return Verifier{Roots: trustRoots, Fetch: fetchCert}.Verify(token)
+}
+
+// Verify parses a compact JWT, fetches/validates the cert at x5u against
+// the trust roots, and verifies the ES256 signature. A SHAKEN PASSporT
+// also needs its claims (checkSHAKEN), a leaf with a SHAKEN TNAuthList
+// (SPC) and profile (checkProfile), and a chain the Revocation check
+// passes.
+func (vr Verifier) Verify(token string) (*Verified, error) {
+	trustRoots, fetchCert := vr.Roots, vr.Fetch
 	if fetchCert == nil {
 		return nil, errors.New("stirshaken: nil cert fetcher")
 	}
@@ -194,6 +206,7 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*Verifi
 
 	var passport PASSporT
 	var leaf *x509.Certificate
+	var path []*x509.Certificate // the verified chain, leaf to anchor
 	parsed, err := jwt.ParseWithClaims(token, &passport, func(t *jwt.Token) (any, error) {
 		if t.Method.Alg() != "ES256" {
 			return nil, fmt.Errorf("unsupported alg %q (RFC 8224 mandates ES256)", t.Method.Alg())
@@ -218,13 +231,15 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*Verifi
 		for _, c := range chain[1:] {
 			intermediates.AddCert(withTNAuthListHandled(c))
 		}
-		if _, err := cert.Verify(x509.VerifyOptions{
+		chains, err := cert.Verify(x509.VerifyOptions{
 			Roots:         trustRoots,
 			Intermediates: intermediates,
 			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-		}); err != nil {
+		})
+		if err != nil {
 			return nil, fmt.Errorf("cert chain validation: %w", err)
 		}
+		path = chains[0]
 		pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
 		if !ok {
 			return nil, fmt.Errorf("cert public key is %T, want *ecdsa.PublicKey", cert.PublicKey)
@@ -245,6 +260,14 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*Verifi
 		}
 		if v.SPC, err = SPC(leaf); err != nil {
 			return nil, err
+		}
+		if err := checkProfile(leaf, v.SPC); err != nil {
+			return nil, err
+		}
+		if vr.Revocation != nil {
+			if err := vr.Revocation(leaf, path); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return v, nil

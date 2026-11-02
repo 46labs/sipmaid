@@ -545,6 +545,15 @@ numbers:
 - A SHAKEN PASSporT verifies only from a leaf whose TNAuthList (RFC 8226)
   names exactly one service provider code, upper-case letters and digits,
   and no TN or range (ATIS-1000080). `@assert.identity.spc` checks it.
+- The SHAKEN leaf must also meet the ATIS-1000080 profile: Key Usage with
+  `digitalSignature`, a CRL distribution point, one Certificate Policies
+  OID under the SHAKEN arc `2.16.840.1.114569.1.1`, and `SHAKEN <SPC>` in
+  its CN.
+- Revocation (ATIS-1000074): the CRL at the leaf's distribution point is
+  fetched under the cert URL rules and cached until its `nextUpdate`. It
+  must be signed by a cert of the chain or of `stir_trust_anchors` (add the
+  STI-PA's CRL signer there), be current, and list neither the leaf nor an
+  intermediate. A CRL that cannot be fetched fails verification.
 - The STIR settings take `{var}` from a setup hook.
 
 ```
