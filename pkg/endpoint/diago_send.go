@@ -103,20 +103,36 @@ func (d *Diago) awaitObservedFinals(ctx context.Context) error {
 func (d *Diago) observedPendingGate() *inviteGate {
 	d.inviteFinalsMu.Lock()
 	defer d.inviteFinalsMu.Unlock()
-	for _, g := range d.inviteFinals {
-		if g.observed && !g.isOpen() {
-			return g
+	for _, gates := range d.inviteFinals {
+		for _, g := range gates {
+			if g.observed && !g.isOpen() {
+				return g
+			}
 		}
 	}
 	return nil
+}
+
+// dropGate removes the gate under key, only if it is g when g is not nil.
+// The caller holds inviteFinalsMu.
+func (d *Diago) dropGate(key inviteFinalKey, g *inviteGate) *inviteGate {
+	gates := d.inviteFinals[key.callID]
+	gate := gates[key.cseq]
+	if gate == nil || g != nil && gate != g {
+		return nil
+	}
+	delete(gates, key.cseq)
+	if len(gates) == 0 {
+		delete(d.inviteFinals, key.callID)
+	}
+	return gate
 }
 
 // takeInviteGate removes the gate for key and waits for it to open. nil
 // means no INVITE was sent under that key.
 func (d *Diago) takeInviteGate(ctx context.Context, key inviteFinalKey) (*inviteGate, error) {
 	d.inviteFinalsMu.Lock()
-	gate := d.inviteFinals[key]
-	delete(d.inviteFinals, key)
+	gate := d.dropGate(key, nil)
 	d.inviteFinalsMu.Unlock()
 	if gate == nil {
 		return nil, nil
@@ -878,7 +894,12 @@ func (op *sendOp) openGate() {
 	if op.method == sip.INVITE {
 		op.gate = &inviteGate{done: make(chan struct{}), invite: op.req}
 		op.d.inviteFinalsMu.Lock()
-		op.d.inviteFinals[op.gateKey] = op.gate
+		gates := op.d.inviteFinals[op.gateKey.callID]
+		if gates == nil {
+			gates = make(map[uint32]*inviteGate)
+			op.d.inviteFinals[op.gateKey.callID] = gates
+		}
+		gates[op.gateKey.cseq] = op.gate
 		op.d.inviteFinalsMu.Unlock()
 	}
 }
@@ -927,9 +948,7 @@ func (op *sendOp) drainResponses() {
 				pending.err = errors.New("transaction ended before a final response")
 				close(pending.done)
 				op.d.inviteFinalsMu.Lock()
-				if op.d.inviteFinals[op.gateKey] == pending {
-					delete(op.d.inviteFinals, op.gateKey)
-				}
+				op.d.dropGate(op.gateKey, pending)
 				op.d.inviteFinalsMu.Unlock()
 			}
 			return
