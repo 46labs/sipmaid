@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -85,8 +87,8 @@ func TestPASSporTRoundtrip(t *testing.T) {
 
 	got, err := Verify(tok, trust, fetcher)
 	require.NoError(t, err)
-	assert.Equal(t, "+15551234567", got.Orig.TN)
-	assert.Equal(t, []string{"+18005551234"}, got.Dest.TN)
+	assert.Equal(t, "15551234567", got.Orig.TN, "signed in canonical form (RFC 8224 §8.3)")
+	assert.Equal(t, []string{"18005551234"}, got.Dest.TN)
 	assert.NotZero(t, got.Iat) // Sign auto-populates iat
 }
 
@@ -262,7 +264,42 @@ func TestPASSporTWireShapeRFC8225(t *testing.T) {
 
 	var destTNs []string
 	require.NoError(t, json.Unmarshal(dest["tn"], &destTNs))
-	assert.Equal(t, []string{"+18005551234", "+18005552222"}, destTNs)
+	assert.Equal(t, []string{"18005551234", "18005552222"}, destTNs)
+}
+
+// TestPASSporTCanonicalClaims: the claims are serialized with sorted keys
+// (RFC 8225 §9), and a SHAKEN PASSporT gets an origid.
+func TestPASSporTCanonicalClaims(t *testing.T) {
+	_, _, leafKey := makeTestSTICA(t)
+	tok, err := Sign(PASSporT{
+		Orig:   OrigIdentity{TN: "+1 (555) 123-4567"},
+		Dest:   DestIdentity{TN: []string{"+18005551234"}},
+		Attest: "A",
+		Iat:    1700000000,
+	}, leafKey, "https://test.example/cert.pem")
+	require.NoError(t, err)
+	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(tok, ".")[1])
+	require.NoError(t, err)
+
+	var claims PASSporT
+	require.NoError(t, json.Unmarshal(payload, &claims))
+	_, err = uuid.Parse(claims.Origid)
+	require.NoError(t, err, "origid is a UUID")
+	want := `{"attest":"A","dest":{"tn":["18005551234"]},"iat":1700000000,"orig":{"tn":"15551234567"},"origid":"` + claims.Origid + `"}`
+	assert.Equal(t, want, string(payload))
+}
+
+func TestCanonicalTN(t *testing.T) {
+	for in, want := range map[string]string{
+		"+15551234567":      "15551234567",
+		"15551234567":       "15551234567",
+		"+1 (555) 123-4567": "15551234567",
+		"+1.555.123.4567":   "15551234567",
+		"*67#":              "*67#",
+		"1+5551234567":      "1+5551234567",
+	} {
+		assert.Equal(t, want, CanonicalTN(in), in)
+	}
 }
 
 func TestValidateFreshness(t *testing.T) {
@@ -276,4 +313,42 @@ func TestValidateFreshness(t *testing.T) {
 	t.Run("future", func(t *testing.T) {
 		require.Error(t, ValidateFreshness(&PASSporT{Iat: now + 120}, 60*time.Second))
 	})
+}
+
+// TestVerifySHAKENClaims: a ppt=shaken PASSporT needs attest A, B or C and
+// an origid (ATIS-1000074 §5.2.3).
+func TestVerifySHAKENClaims(t *testing.T) {
+	root, leaf, leafKey := makeTestSTICA(t)
+	trust := x509.NewCertPool()
+	trust.AddCert(root)
+	fetcher := FileFetchCert(func(string) (*x509.Certificate, bool) { return leaf, true })
+	sign := func(claims PASSporT) string {
+		claims.Iat = time.Now().Unix()
+		tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+		tok.Header["x5u"], tok.Header["typ"], tok.Header["ppt"] = "https://test.example/cert.pem", "passport", "shaken"
+		s, err := tok.SignedString(leafKey)
+		require.NoError(t, err)
+		return s
+	}
+	orig, dest := OrigIdentity{TN: "15551234567"}, DestIdentity{TN: []string{"18005551234"}}
+	for _, tc := range []struct {
+		name   string
+		claims PASSporT
+		err    string
+	}{
+		{"complete", PASSporT{Orig: orig, Dest: dest, Attest: "B", Origid: uuid.NewString()}, ""},
+		{"no origid", PASSporT{Orig: orig, Dest: dest, Attest: "A"}, "no origid"},
+		{"no attest", PASSporT{Orig: orig, Dest: dest, Origid: uuid.NewString()}, `attest=""`},
+		{"bad attest", PASSporT{Orig: orig, Dest: dest, Attest: "D", Origid: uuid.NewString()}, `attest="D"`},
+		{"origid not a UUID", PASSporT{Orig: orig, Dest: dest, Attest: "A", Origid: "invalid"}, "not a UUID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Verify(sign(tc.claims), trust, fetcher)
+			if tc.err == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.err)
+		})
+	}
 }

@@ -18,9 +18,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
 
 // STIRShakenEKU is the id-kp-stirShaken Extended Key Usage from
@@ -45,28 +47,43 @@ func hasSTIRShakenEKU(cert *x509.Certificate) bool {
 
 // PASSporT is the RFC 8225 token payload, plus the SHAKEN extension
 // claims defined in ATIS-1000074. Field tags use compact JSON keys per
-// the RFC (orig/dest, not Orig/Dest).
+// the RFC (orig/dest, not Orig/Dest). The fields are declared in key
+// order: RFC 8225 §9 serializes the claims with lexicographically sorted
+// keys, and a verifier that rebuilds the signed form expects it.
 //
 // Note: RFC 8225 §5.2.1 vs §5.2.2 require asymmetric shapes for the
 // orig and dest claims — orig.tn is a single string, dest.tn is an
 // array. PASSporTs that violate that asymmetry are non-conformant and
 // will be rejected by standards-conformant verifiers (and ours).
 type PASSporT struct {
-	// Iat — Issued At, seconds since Unix epoch. RFC 8225 §5.1.1.
-	Iat int64 `json:"iat"`
-	// Orig — originating identity (one TN OR one URI). RFC 8225 §5.2.1.
-	Orig OrigIdentity `json:"orig"`
+	// Attest — SHAKEN attestation level (ATIS-1000074 §5.2.3): "A"
+	// (full), "B" (partial), "C" (gateway). Empty in plain RFC 8224 mode.
+	Attest string `json:"attest,omitempty"`
 	// Dest — destination identities (array of TNs OR array of URIs).
 	// RFC 8225 §5.2.2 — a single SIP message can fan out to multiple
 	// destinations (conferences, broadcast), so this claim is plural
 	// even when only one dest exists.
 	Dest DestIdentity `json:"dest"`
-
-	// SHAKEN extension claims (ATIS-1000074 §5.2). Optional.
-	// Attest — attestation level: "A" (full), "B" (partial), "C" (gateway).
-	Attest string `json:"attest,omitempty"`
-	// Origid — UUID of the originating service provider. Helps trace calls.
+	// Iat — Issued At, seconds since Unix epoch. RFC 8225 §5.1.1.
+	Iat int64 `json:"iat"`
+	// Orig — originating identity (one TN OR one URI). RFC 8225 §5.2.1.
+	Orig OrigIdentity `json:"orig"`
+	// Origid — a UUID for the call's origination (ATIS-1000074 §5.2.3,
+	// RFC 8588 §5), required beside attest.
 	Origid string `json:"origid,omitempty"`
+}
+
+// CanonicalTN is tn in RFC 8224 §8.3 canonical form: the leading "+" and
+// visual separators removed, digits, "#" and "*" kept. A "+" elsewhere
+// stays, so a malformed number stays malformed.
+func CanonicalTN(tn string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '-', '.', '(', ')', ' ':
+			return -1
+		}
+		return r
+	}, strings.TrimPrefix(tn, "+"))
 }
 
 // OrigIdentity is the originating-party claim shape per RFC 8225 §5.2.1.
@@ -106,7 +123,9 @@ func (p PASSporT) GetAudience() (jwt.ClaimStrings, error) {
 // the cert URL embedded in the protected header per RFC 8224 §5.2;
 // verifiers fetch the cert from this URL to validate the signature.
 // The ppt extension header is set to "shaken" when Attest is non-empty
-// (the SHAKEN profile), otherwise omitted (plain RFC 8224 mode).
+// (the SHAKEN profile), otherwise omitted (plain RFC 8224 mode). TNs are
+// signed in canonical form, and a SHAKEN PASSporT with no origid gets a
+// random one.
 func Sign(claims PASSporT, key *ecdsa.PrivateKey, x5u string) (string, error) {
 	if key == nil {
 		return "", errors.New("stirshaken: nil signing key")
@@ -116,6 +135,15 @@ func Sign(claims PASSporT, key *ecdsa.PrivateKey, x5u string) (string, error) {
 	}
 	if claims.Iat == 0 {
 		claims.Iat = time.Now().Unix()
+	}
+	claims.Orig.TN = CanonicalTN(claims.Orig.TN)
+	dest := make([]string, len(claims.Dest.TN))
+	for i, tn := range claims.Dest.TN {
+		dest[i] = CanonicalTN(tn)
+	}
+	claims.Dest.TN = dest
+	if claims.Attest != "" && claims.Origid == "" {
+		claims.Origid = uuid.NewString()
 	}
 
 	tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
@@ -221,7 +249,29 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert func(url string) 
 	if !parsed.Valid {
 		return nil, errors.New("invalid token")
 	}
+	if parsed.Header["ppt"] == "shaken" {
+		if err := checkSHAKEN(passport); err != nil {
+			return nil, err
+		}
+	}
 	return &passport, nil
+}
+
+// checkSHAKEN enforces the SHAKEN claims (ATIS-1000074 §5.2.3): attest
+// A, B or C, and an origid.
+func checkSHAKEN(p PASSporT) error {
+	switch p.Attest {
+	case "A", "B", "C":
+	default:
+		return fmt.Errorf("SHAKEN PASSporT attest=%q is not A, B or C (ATIS-1000074 §5.2.3)", p.Attest)
+	}
+	if p.Origid == "" {
+		return errors.New("SHAKEN PASSporT has no origid (ATIS-1000074 §5.2.3)")
+	}
+	if _, err := uuid.Parse(p.Origid); err != nil {
+		return fmt.Errorf("SHAKEN PASSporT origid=%q is not a UUID (RFC 8588 §5)", p.Origid)
+	}
+	return nil
 }
 
 // ValidateFreshness returns an error if the iat claim is older than maxAge.

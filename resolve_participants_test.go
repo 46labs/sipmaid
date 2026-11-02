@@ -18,6 +18,8 @@ func TestResolveParticipantsFields(t *testing.T) {
 	vars.Set("media", "webrtc")
 	vars.Set("codec", "opus")
 	vars.Set("video", "recvonly")
+	vars.Set("certs", "/etc/stir")
+	vars.Set("attest", "b")
 
 	tests := []struct {
 		name string
@@ -43,6 +45,13 @@ func TestResolveParticipantsFields(t *testing.T) {
 			name: "media, codec and video",
 			in:   types.Participant{Name: "UAC", Media: "{media}", Codec: "{codec}", Video: "{video}"},
 			want: types.Participant{Name: "UAC", Media: "webrtc", Codec: "opus", Video: "recvonly"},
+		},
+		{
+			name: "STIR settings",
+			in: types.Participant{Name: "UAC", STIRCertFile: "{certs}/sp.pem", STIRKeyFile: "{certs}/sp.key",
+				STIRCertURL: "https://{realm}/sp.pem", STIRTrustAnchorsFile: "{certs}/ca.pem", STIRAttest: "{attest}"},
+			want: types.Participant{Name: "UAC", STIRCertFile: "/etc/stir/sp.pem", STIRKeyFile: "/etc/stir/sp.key",
+				STIRCertURL: "https://portal.test/sp.pem", STIRTrustAnchorsFile: "/etc/stir/ca.pem", STIRAttest: "b"},
 		},
 	}
 	for _, tt := range tests {

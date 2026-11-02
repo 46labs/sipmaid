@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -160,11 +161,12 @@ func TestDiagoSTIRSignVerify(t *testing.T) {
 	if got.Attest != "A" {
 		t.Errorf("Attest = %q, want %q", got.Attest, "A")
 	}
-	if got.OrigTN != "+15551234567" {
-		t.Errorf("OrigTN = %q, want %q", got.OrigTN, "+15551234567")
+	// Signed in canonical form (RFC 8224 §8.3).
+	if got.OrigTN != "15551234567" {
+		t.Errorf("OrigTN = %q, want %q", got.OrigTN, "15551234567")
 	}
-	if len(got.DestTNs) != 1 || got.DestTNs[0] != "+18005551234" {
-		t.Errorf("DestTNs = %v, want [+18005551234]", got.DestTNs)
+	if len(got.DestTNs) != 1 || got.DestTNs[0] != "18005551234" {
+		t.Errorf("DestTNs = %v, want [18005551234]", got.DestTNs)
 	}
 
 	// Tidy up so the deferred Stop doesn't fire on a half-built dialog.
@@ -292,4 +294,28 @@ func TestDiagoSTIRSignsRestoredFrom(t *testing.T) {
 	}
 	exchange(map[string]string{"From-User": "+15551234567", "To-User": "+18005551234"})
 	exchange(nil) // the re-INVITE: no override, the dialog's From is signed
+}
+
+// TestLoadSTIRAttest: stir_attest is upper-cased once loaded, after {var}
+// resolution, and only A, B or C sign (ATIS-1000074 §5.2.3).
+func TestLoadSTIRAttest(t *testing.T) {
+	certFile, keyFile, _ := makeSTIRMaterial(t, t.TempDir())
+	for _, tc := range []struct{ in, want, err string }{
+		{in: "b", want: "B"},
+		{in: "", want: ""},
+		{in: "X", err: "A, B or C"},
+	} {
+		d := NewDiago("UAC")
+		err := d.loadSTIRConfig(types.Participant{STIRCertFile: certFile, STIRKeyFile: keyFile,
+			STIRCertURL: "https://test.example/leaf.pem", STIRAttest: tc.in})
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("stir_attest %q: err = %v, want %q", tc.in, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || d.stirAttest != tc.want {
+			t.Fatalf("stir_attest %q: got %q, %v; want %q", tc.in, d.stirAttest, err, tc.want)
+		}
+	}
 }

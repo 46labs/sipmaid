@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/emiago/sipgo/sip"
@@ -80,7 +81,13 @@ func (d *Diago) loadSTIRConfig(cfg types.Participant) error {
 		}
 		d.stirSignKey = ecKey
 		d.stirCertURL = cfg.STIRCertURL
-		d.stirAttest = cfg.STIRAttest
+		// Upper-cased here, after {var} resolution, not at parse.
+		d.stirAttest = strings.ToUpper(cfg.STIRAttest)
+		switch d.stirAttest {
+		case "", "A", "B", "C":
+		default:
+			return fmt.Errorf("stir_attest %q: SHAKEN attestation is A, B or C (ATIS-1000074 §5.2.3)", cfg.STIRAttest)
+		}
 	}
 
 	// Verify side: trust anchors file is the only required field.
@@ -257,10 +264,11 @@ func (d *Diago) verifyIdentityHeader(c *call, req *sip.Request, rawHeader string
 }
 
 // bindPASSporTToRequest enforces RFC 8224 §6.4.1 under sipmaid's strict
-// E.164 exact-match policy: the PASSporT's orig.tn MUST be a valid E.164
-// number equal to the INVITE's From-user (also a valid E.164), and the
-// PASSporT's dest.tn array MUST contain a valid E.164 entry equal to
-// the INVITE's To-user. Any non-E.164 value — on either the PASSporT
+// E.164 policy: the PASSporT's orig.tn MUST be a valid E.164 number equal
+// to the INVITE's From-user (also a valid E.164), and the PASSporT's
+// dest.tn array MUST contain a valid E.164 entry equal to the INVITE's
+// To-user, each compared in canonical form (RFC 8224 §8.3), so a claim
+// with or without the "+" binds. Any non-E.164 value — on either the PASSporT
 // or the SIP message — is rejected outright; this is intentionally
 // stricter than RFC 8225 (which permits URI-only claims) because the
 // policy is "TN-based STIR/SHAKEN, no soft passes." URI-only callers
@@ -279,10 +287,10 @@ func bindPASSporTToRequest(p *stirshaken.PASSporT, req *sip.Request) error {
 	if !isE164(wantOrig) {
 		return fmt.Errorf("identity binding: From user %q is not a valid E.164 number", from.Address.User)
 	}
-	if !isE164(p.Orig.TN) {
+	if !isE164Claim(p.Orig.TN) {
 		return fmt.Errorf("identity binding: orig.tn=%q is not a valid E.164 number", p.Orig.TN)
 	}
-	if p.Orig.TN != wantOrig {
+	if stirshaken.CanonicalTN(p.Orig.TN) != stirshaken.CanonicalTN(wantOrig) {
 		return fmt.Errorf("identity binding: orig.tn=%q does not match From user %q", p.Orig.TN, wantOrig)
 	}
 
@@ -294,10 +302,10 @@ func bindPASSporTToRequest(p *stirshaken.PASSporT, req *sip.Request) error {
 		return errors.New("identity binding: PASSporT dest.tn is empty")
 	}
 	for _, d := range p.Dest.TN {
-		if !isE164(d) {
+		if !isE164Claim(d) {
 			return fmt.Errorf("identity binding: dest.tn entry %q is not a valid E.164 number", d)
 		}
-		if d == wantDest {
+		if stirshaken.CanonicalTN(d) == stirshaken.CanonicalTN(wantDest) {
 			return nil
 		}
 	}
@@ -319,6 +327,10 @@ func isE164(s string) bool {
 	}
 	return true
 }
+
+// isE164Claim reports whether a "tn" claim, in either form, is an E.164
+// number.
+func isE164Claim(tn string) bool { return isE164("+" + stirshaken.CanonicalTN(tn)) }
 
 // stirTN normalizes a SIP user portion into an E.164-style "tn" claim
 // value. If the value already starts with "+" it is left alone; if it

@@ -51,6 +51,27 @@ func TestBindPASSporTToRequest(t *testing.T) {
 			wantError: false,
 		},
 		{
+			name: "claims in canonical form bind (RFC 8224 §8.3)",
+			passport: stirshaken.PASSporT{
+				Orig: stirshaken.OrigIdentity{TN: "15551234567"},
+				Dest: stirshaken.DestIdentity{TN: []string{"18005551234"}},
+			},
+			fromUser:  "+15551234567",
+			toUser:    "18005551234",
+			wantError: false,
+		},
+		{
+			name: "a non-leading + in a claim is not removed — REJECT",
+			passport: stirshaken.PASSporT{
+				Orig: stirshaken.OrigIdentity{TN: "1+5551234567"},
+				Dest: stirshaken.DestIdentity{TN: []string{"18005551234"}},
+			},
+			fromUser:  "15551234567",
+			toUser:    "18005551234",
+			wantError: true,
+			errSubstr: "orig.tn",
+		},
+		{
 			name: "dest array containing the To-user passes",
 			passport: stirshaken.PASSporT{
 				Orig: stirshaken.OrigIdentity{TN: "+15551234567"},

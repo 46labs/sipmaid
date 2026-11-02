@@ -135,7 +135,7 @@ func TestVerifyIdentityHeaderFreshness(t *testing.T) {
 		}
 		// Claims should still be staged on the result even though the
 		// PASSporT was rejected.
-		if got.OrigTN != "+15551234567" {
+		if got.OrigTN != "15551234567" { // signed in canonical form
 			t.Errorf("OrigTN = %q, want claims staged before rejection", got.OrigTN)
 		}
 	})
