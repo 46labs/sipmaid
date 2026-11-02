@@ -910,10 +910,10 @@ on each participant that sends CN.
 PCMA, telephone-event). A participant offered an INVITE with none of its
 audio codecs (`telephone-event` and CN alone do not count) cannot answer
 it: a scripted response that would carry the answer, a 2xx or a reliable
-1xx, fails its step and is not sent. Script `488 Not Acceptable Here`, as
-a peer would answer (RFC 3264 §6.1). Playback follows the negotiated codec: a WAV is
-encoded to PCMU or PCMA as negotiated, and an Opus endpoint plays a
-pre-encoded Ogg Opus file once (`@media.play UAC=audio/tone-1khz.opus`,
+1xx, fails its step and is not sent (`@allow_illegal` sends it). Script
+`488 Not Acceptable Here`, as a peer would answer (RFC 3264 §6.1).
+Playback follows the negotiated codec: a WAV is encoded to PCMU or PCMA
+as negotiated, and an Opus endpoint plays a pre-encoded Ogg Opus file once (`@media.play UAC=audio/tone-1khz.opus`,
 each packet paced by its own duration, payload type from the answer;
 `@media.playCount` repeats it). A WAV on an Opus call or an Opus file on
 a G.711 call is refused. What arrives as Opus is counted, not decoded: on
@@ -1081,7 +1081,7 @@ rather than the scenario file.
 | `@reliable` | | Send this 1xx reliably (RSeq, `Require: 100rel`); needs `reliable100rel=true` on the sender and 100rel in the peer's INVITE |
 | `@retransmit` | `count=1 delay=1ms` | After this request, write N exact copies (same Via branch, CSeq, body) outside the transaction, each after the delay. UDP only; not on ACK or CANCEL |
 | `@assert.copies` | `1` | How many times this request reached the receiver's transport, copies included. Counted after the last step |
-| `@allow_illegal` | | Skip a legality gate so a negative test can put the message on the wire: UPDATE before the first 1xx, or a `@reliable` 1xx to an INVITE without 100rel |
+| `@allow_illegal` | | Skip a legality gate so a negative test can put the message on the wire: UPDATE before the first 1xx, a `@reliable` 1xx to an INVITE without 100rel, or a 2xx answering an offer with none of the participant's codecs |
 
 ### Media checks
 

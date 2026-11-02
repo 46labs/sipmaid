@@ -288,6 +288,9 @@ func noCommonCodec(sess *media.MediaSession, offer []byte) string {
 			offered = append(offered, f.Name)
 		}
 	}
+	if len(offered) == 0 {
+		return "" // no audio to judge
+	}
 	return fmt.Sprintf("the offer carries %s, none of this participant's codecs (%s)",
 		strings.Join(offered, ", "), strings.Join(names, ", "))
 }

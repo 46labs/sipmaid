@@ -23,6 +23,7 @@ func TestNoCommonCodec(t *testing.T) {
 		{name: "telephone-event alone answers nothing", offer: offer("m=audio 4000 RTP/AVP 101", "a=rtpmap:101 telephone-event/8000"),
 			want: "the offer carries telephone-event, none of this participant's codecs (PCMU)"},
 		{name: "a static type without rtpmap", offer: offer("m=audio 4000 RTP/AVP 0")},
+		{name: "audio declined, nothing to judge", offer: offer("m=audio 0 RTP/AVP 8", "a=rtpmap:8 PCMA/8000")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, noCommonCodec(pcmu, tc.offer))

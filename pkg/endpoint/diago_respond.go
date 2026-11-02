@@ -265,7 +265,7 @@ func (op *respondOp) responseSDP() error {
 		// An answer from codecs the offer did not carry is no answer
 		// (RFC 3264 §6.1); the scenario scripted a response a peer would
 		// not send.
-		if (op.role == SDPRoleAnswer || op.preview) && pt.unanswerable != "" && !step.SDP.SuppressSDP() {
+		if (op.role == SDPRoleAnswer || op.preview) && pt.unanswerable != "" && !step.SDP.SuppressSDP() && !step.AllowIllegal {
 			return fmt.Errorf("diago %q: a %d cannot answer the INVITE: %s; a peer answers 488 Not Acceptable Here",
 				d.name, step.StatusCode, pt.unanswerable)
 		}

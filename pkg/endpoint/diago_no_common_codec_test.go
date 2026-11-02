@@ -14,7 +14,8 @@ import (
 
 // TestAnswerWithNoCommonCodec: a codec=pcmu UAS offered PCMA only cannot
 // answer the INVITE (pee #1289). A scripted 200 fails its step and sends
-// nothing; a 180, which carries no answer, and a 488 go out.
+// nothing unless @allow_illegal; a 180, which carries no answer, and a 488
+// go out.
 func TestAnswerWithNoCommonCodec(t *testing.T) {
 	invite := func(t *testing.T) (*pair, context.Context) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -32,6 +33,13 @@ func TestAnswerWithNoCommonCodec(t *testing.T) {
 		require.ErrorContains(t, err, "the offer carries PCMA, telephone-event, none of this participant's codecs (PCMU)")
 		_, err = p.UAC.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 500*time.Millisecond)
 		require.Error(t, err, "no 200 reaches the UAC")
+	})
+
+	t.Run("@allow_illegal sends the 200", func(t *testing.T) {
+		p, ctx := invite(t)
+		require.NoError(t, p.UAS.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse, AllowIllegal: true}))
+		_, err := p.UAC.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
+		require.NoError(t, err)
 	})
 
 	t.Run("180 and 488 go out", func(t *testing.T) {
