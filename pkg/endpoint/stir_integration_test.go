@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
 	"encoding/pem"
 	"math/big"
 	"os"
@@ -18,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/46labs/sipmaid/pkg/stirshaken"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -58,7 +56,6 @@ func makeSTIRMaterial(t *testing.T, dir string) (certFile, keyFile, caFile strin
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
-		UnknownExtKeyUsage:    []asn1.ObjectIdentifier{stirshaken.STIRShakenEKU},
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, rootCert, &leafKey.PublicKey, rootKey)
 	if err != nil {
@@ -122,7 +119,7 @@ func TestDiagoSTIRSignVerify(t *testing.T) {
 	// Inject the signer's cert before the verifier starts: x5u resolves in
 	// memory, and no inbound handler reads the fields while they are written.
 	uas := NewDiago("UAS")
-	uas.stirCert = uac.stirCert
+	uas.stirChain = uac.stirChain
 	uas.stirCertURL = uac.stirCertURL
 	uas.SetTargetResolver(func(name string) string {
 		if name == "UAC" {
@@ -208,7 +205,7 @@ func TestDiagoSTIRWrongTrustAnchorRejects(t *testing.T) {
 
 	// Injected before Start; see TestDiagoSTIRSignVerify.
 	uas := NewDiago("UAS")
-	uas.stirCert = uac.stirCert
+	uas.stirChain = uac.stirChain
 	uas.stirCertURL = uac.stirCertURL
 	uas.SetTargetResolver(func(name string) string { return uacAddr })
 	if err := uas.Start(ctx, types.Participant{
@@ -260,7 +257,7 @@ func TestDiagoSTIRSignsRestoredFrom(t *testing.T) {
 	defer func() { _ = uac.Stop() }()
 	// Injected before Start, so no inbound handler reads it mid-write.
 	uas := NewDiago("UAS")
-	uas.stirCert = uac.stirCert
+	uas.stirChain = uac.stirChain
 	uas.stirCertURL = uac.stirCertURL
 	uas.SetTargetResolver(func(string) string { return uacAddr })
 	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", STIRTrustAnchorsFile: caFile}); err != nil {
@@ -317,5 +314,43 @@ func TestLoadSTIRAttest(t *testing.T) {
 		if err != nil || d.stirAttest != tc.want {
 			t.Fatalf("stir_attest %q: got %q, %v; want %q", tc.in, d.stirAttest, err, tc.want)
 		}
+	}
+}
+
+// TestDiagoSTIRSignsAssertedIdentity: an INVITE with P-Asserted-Identity
+// is signed for its number, not From's (ATIS-1000074 §5.2.2), and the far
+// end binds it to that header.
+func TestDiagoSTIRSignsAssertedIdentity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	certFile, keyFile, caFile := makeSTIRMaterial(t, t.TempDir())
+	uacAddr, uasAddr := freeUDPPort(t), freeUDPPort(t)
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(string) string { return uasAddr })
+	if err := uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp",
+		STIRCertFile: certFile, STIRKeyFile: keyFile, STIRCertURL: "https://test.example/leaf.pem", STIRAttest: "A"}); err != nil {
+		t.Fatalf("UAC start: %v", err)
+	}
+	defer func() { _ = uac.Stop() }()
+	uas := NewDiago("UAS")
+	uas.stirChain = uac.stirChain
+	uas.stirCertURL = uac.stirCertURL
+	uas.SetTargetResolver(func(string) string { return uacAddr })
+	if err := uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", STIRTrustAnchorsFile: caFile}); err != nil {
+		t.Fatalf("UAS start: %v", err)
+	}
+	defer func() { _ = uas.Stop() }()
+
+	if err := uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Headers: map[string]string{
+		"From-User": "anonymous", "To-User": "+18005551234", "P-Asserted-Identity": "<tel:+15551234567>"}}); err != nil {
+		t.Fatalf("INVITE: %v", err)
+	}
+	if _, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second); err != nil {
+		t.Fatalf("UAS expect INVITE: %v", err)
+	}
+	got := uas.LastReceivedSTIR()
+	if got == nil || !got.Verified || got.OrigTN != "15551234567" {
+		t.Fatalf("UAS STIR = %+v, want verified for 15551234567", got)
 	}
 }

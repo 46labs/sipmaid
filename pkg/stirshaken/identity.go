@@ -1,16 +1,9 @@
 package stirshaken
 
 import (
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
-	"sync"
-
-	"golang.org/x/sync/singleflight"
 )
 
 // IdentityHeader is the RFC 8224 §4 Identity SIP header value, broken
@@ -106,61 +99,4 @@ func DecodeIdentityHeader(raw string) (IdentityHeader, error) {
 		return h, fmt.Errorf("identity ppt=%q unsupported (only ATIS-1000074 \"shaken\" recognized)", h.Ppt)
 	}
 	return h, nil
-}
-
-// HTTPFetchCert is the default Verify cert-fetcher: GETs the URL,
-// expects PEM-encoded X.509 in the body, returns the first cert.
-// Results are cached in-process with the sync.Map and singleflight
-// pattern the self-signed certs use.
-var (
-	httpCertCache   sync.Map // url -> *x509.Certificate
-	httpCertGroup   singleflight.Group
-	httpFetchClient = &http.Client{}
-)
-
-func HTTPFetchCert(url string) (*x509.Certificate, error) {
-	if v, ok := httpCertCache.Load(url); ok {
-		return v.(*x509.Certificate), nil
-	}
-	v, err, _ := httpCertGroup.Do(url, func() (any, error) {
-		if v, ok := httpCertCache.Load(url); ok {
-			return v, nil
-		}
-		resp, err := httpFetchClient.Get(url)
-		if err != nil {
-			return nil, fmt.Errorf("http GET: %w", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("read body: %w", err)
-		}
-		block, _ := pem.Decode(body)
-		if block == nil || block.Type != "CERTIFICATE" {
-			return nil, fmt.Errorf("expected PEM-encoded CERTIFICATE, got %T", block)
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("parse cert: %w", err)
-		}
-		httpCertCache.Store(url, cert)
-		return cert, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return v.(*x509.Certificate), nil
-}
-
-// FileFetchCert is a test-friendly cert fetcher that maps a URL to an
-// in-memory cert via a caller-supplied lookup function. Useful when
-// scenarios serve certs out-of-band rather than via HTTPS.
-func FileFetchCert(lookup func(url string) (*x509.Certificate, bool)) func(url string) (*x509.Certificate, error) {
-	return func(url string) (*x509.Certificate, error) {
-		cert, ok := lookup(url)
-		if !ok {
-			return nil, fmt.Errorf("no cert registered for url %q", url)
-		}
-		return cert, nil
-	}
 }

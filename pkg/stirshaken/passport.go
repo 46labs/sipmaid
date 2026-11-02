@@ -4,17 +4,15 @@
 // SHAKEN-specific claims (attest A/B/C, origid) from ATIS-1000074 are
 // included as optional fields on PASSporT.
 //
-// Scope: MVP for sipmaid test scenarios. Caller supplies cert + key
-// material and trust anchors via Participant config; this package does
-// not generate or manage a CA. Cert URL fetching (info= parameter) is
-// supported via http.Get but tests typically use file:// URLs or
-// out-of-band cert delivery.
+// Callers supply cert, key and trust anchors through Participant config;
+// this package does not generate or manage a CA. Cert URLs are fetched
+// under the x5u rules of ATIS-1000074 (fetch.go); tests serve certs from
+// memory (FileFetchCert).
 package stirshaken
 
 import (
 	"crypto/ecdsa"
 	"crypto/x509"
-	"encoding/asn1"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,26 +22,6 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
-
-// STIRShakenEKU is the id-kp-stirShaken Extended Key Usage from
-// RFC 8226 §10.1.7. STIR/SHAKEN-issued leaf certs MUST carry this EKU;
-// verifiers MUST reject leaves that lack it (RFC 8226 §10.1, last
-// paragraph). Go's stdlib does not ship this constant, so the OID is
-// declared here and matched against Certificate.UnknownExtKeyUsage.
-// Exported so tests and CA tooling can stamp it onto leaf certs.
-var STIRShakenEKU = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 30}
-
-// hasSTIRShakenEKU returns true if cert carries the id-kp-stirShaken
-// EKU. Standard EKU values are surfaced by Go in ExtKeyUsage; unknown
-// values (including id-kp-stirShaken) land in UnknownExtKeyUsage.
-func hasSTIRShakenEKU(cert *x509.Certificate) bool {
-	for _, oid := range cert.UnknownExtKeyUsage {
-		if oid.Equal(STIRShakenEKU) {
-			return true
-		}
-	}
-	return false
-}
 
 // PASSporT is the RFC 8225 token payload, plus the SHAKEN extension
 // claims defined in ATIS-1000074. Field tags use compact JSON keys per
@@ -197,7 +175,7 @@ func ParseJWTHeader(token string) (JWTHeader, error) {
 // fetchCert is injected so tests can substitute a hermetic fetcher
 // (file://, in-memory map) without an HTTPS server. Production callers
 // pass HTTPFetchCert (defined in cert.go) which performs a real GET.
-func Verify(token string, trustRoots *x509.CertPool, fetchCert func(url string) (*x509.Certificate, error)) (*PASSporT, error) {
+func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*PASSporT, error) {
 	if fetchCert == nil {
 		return nil, errors.New("stirshaken: nil cert fetcher")
 	}
@@ -214,27 +192,27 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert func(url string) 
 		if x5u == "" {
 			return nil, errors.New("missing x5u header (RFC 8224 §5.2)")
 		}
-		cert, err := fetchCert(x5u)
+		chain, err := fetchCert(x5u)
 		if err != nil {
 			return nil, fmt.Errorf("fetch cert from %s: %w", x5u, err)
 		}
-		// Validate cert against trust roots before trusting its public
-		// key. KeyUsages=ExtKeyUsageAny so the stdlib does not reject
-		// the leaf for missing serverAuth/clientAuth — STI leaf certs
-		// carry id-kp-stirShaken (not serverAuth), which our explicit
-		// EKU check below enforces.
+		if len(chain) == 0 {
+			return nil, fmt.Errorf("fetch cert from %s: no cert", x5u)
+		}
+		// The leaf, verified through the intermediates served beside it
+		// (ATIS-1000080). STIR defines no EKU (RFC 8226), so any is
+		// accepted.
+		cert := chain[0]
+		intermediates := x509.NewCertPool()
+		for _, c := range chain[1:] {
+			intermediates.AddCert(c)
+		}
 		if _, err := cert.Verify(x509.VerifyOptions{
-			Roots:     trustRoots,
-			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+			Roots:         trustRoots,
+			Intermediates: intermediates,
+			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 		}); err != nil {
 			return nil, fmt.Errorf("cert chain validation: %w", err)
-		}
-		// RFC 8226 §10.1 mandates the id-kp-stirShaken EKU on leaf
-		// certs that sign PASSporTs. A cert that chains to a trusted
-		// STI root but lacks this EKU is being used outside its
-		// authorized purpose — reject before trusting its public key.
-		if !hasSTIRShakenEKU(cert) {
-			return nil, errors.New("cert lacks id-kp-stirShaken EKU (RFC 8226 §10.1)")
 		}
 		pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
 		if !ok {

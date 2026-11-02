@@ -725,7 +725,12 @@ func (op *sendOp) finishRequest() error {
 
 	// STIR/SHAKEN: sign INVITE with an Identity header if configured.
 	if op.method == sip.INVITE && op.d.stirSignKey != nil {
-		identity, err := op.d.signIdentityHeader(stirTN(op.fromUser), []string{stirTN(op.toUser)})
+		// The first P-Asserted-Identity TN, else From (ATIS-1000074 §5.2.2).
+		orig := stirTN(op.fromUser)
+		if asserted := assertedTNs(op.req); len(asserted) > 0 {
+			orig = asserted[0]
+		}
+		identity, err := op.d.signIdentityHeader(orig, []string{stirTN(op.toUser)})
 		if err != nil {
 			return fmt.Errorf("diago %q: STIR sign: %w", op.d.name, err)
 		}

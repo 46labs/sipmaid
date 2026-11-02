@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,15 +40,12 @@ func (d *Diago) loadSTIRConfig(cfg types.Participant) error {
 		if err != nil {
 			return fmt.Errorf("read stir_cert %q: %w", cfg.STIRCertFile, err)
 		}
-		block, _ := pem.Decode(certPEM)
-		if block == nil || block.Type != "CERTIFICATE" {
-			return fmt.Errorf("stir_cert %q: expected PEM CERTIFICATE", cfg.STIRCertFile)
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
+		// The leaf, then any intermediates, served together at the cert URL.
+		chain, err := stirshaken.ParseChain(certPEM)
 		if err != nil {
-			return fmt.Errorf("stir_cert %q: parse: %w", cfg.STIRCertFile, err)
+			return fmt.Errorf("stir_cert %q: %w", cfg.STIRCertFile, err)
 		}
-		d.stirCert = cert
+		d.stirChain = chain
 
 		keyPEM, err := os.ReadFile(cfg.STIRKeyFile)
 		if err != nil {
@@ -219,13 +217,17 @@ func (d *Diago) verifyIdentityHeader(c *call, req *sip.Request, rawHeader string
 	// (signer A and signer B exchanging INVITEs each verified by the
 	// other): when the incoming x5u does not match our local URL, the
 	// fetcher MUST fall through to HTTPFetchCert instead of failing.
-	fetcher := stirshaken.HTTPFetchCert
-	if d.stirCert != nil {
-		fetcher = func(url string) (*x509.Certificate, error) {
+	remote := d.stirFetch
+	if remote == nil {
+		remote = stirshaken.HTTPFetchCert
+	}
+	fetcher := remote
+	if d.stirChain != nil {
+		fetcher = func(url string) ([]*x509.Certificate, error) {
 			if url == d.stirCertURL {
-				return d.stirCert, nil
+				return d.stirChain, nil
 			}
-			return stirshaken.HTTPFetchCert(url)
+			return remote(url)
 		}
 	}
 	passport, err := stirshaken.Verify(parsed.Token, d.stirTrustAnchors, fetcher)
@@ -283,15 +285,19 @@ func bindPASSporTToRequest(p *stirshaken.PASSporT, req *sip.Request) error {
 		return errors.New("identity binding: INVITE has no To header")
 	}
 
-	wantOrig := stirTN(from.Address.User)
-	if !isE164(wantOrig) {
+	// Each P-Asserted-Identity TN, then From (ATIS-1000074 §5.3.1).
+	asserted, fromTN := assertedTNs(req), stirTN(from.Address.User)
+	if len(asserted) == 0 && !isE164(fromTN) {
 		return fmt.Errorf("identity binding: From user %q is not a valid E.164 number", from.Address.User)
 	}
 	if !isE164Claim(p.Orig.TN) {
 		return fmt.Errorf("identity binding: orig.tn=%q is not a valid E.164 number", p.Orig.TN)
 	}
-	if stirshaken.CanonicalTN(p.Orig.TN) != stirshaken.CanonicalTN(wantOrig) {
-		return fmt.Errorf("identity binding: orig.tn=%q does not match From user %q", p.Orig.TN, wantOrig)
+	candidates := slices.Concat(asserted, []string{fromTN})
+	if !slices.ContainsFunc(candidates, func(tn string) bool {
+		return isE164(tn) && stirshaken.CanonicalTN(tn) == stirshaken.CanonicalTN(p.Orig.TN)
+	}) {
+		return fmt.Errorf("identity binding: orig.tn=%q matches neither P-Asserted-Identity nor From %v", p.Orig.TN, candidates)
 	}
 
 	wantDest := stirTN(to.Address.User)
@@ -326,6 +332,60 @@ func isE164(s string) bool {
 		}
 	}
 	return true
+}
+
+// assertedTNs are the E.164 numbers in req's P-Asserted-Identity values,
+// at most two (RFC 3325 §9.1: one sip or sips URI and one tel URI), in
+// header order.
+func assertedTNs(req *sip.Request) []string {
+	var tns []string
+	for _, h := range req.GetHeaders("P-Asserted-Identity") {
+		for _, v := range splitHeaderValues(h.Value()) {
+			var u sip.Uri
+			if _, err := sip.ParseAddressValue(v, &u, nil); err != nil {
+				continue
+			}
+			var tn string
+			switch u.Scheme {
+			case "sip", "sips":
+				tn = u.User
+			case "tel":
+				tn = u.Host
+			default:
+				continue
+			}
+			if tn = "+" + stirshaken.CanonicalTN(tn); isE164(tn) && len(tns) < 2 {
+				tns = append(tns, tn)
+			}
+		}
+	}
+	return tns
+}
+
+// splitHeaderValues splits a header's comma-separated values, leaving
+// commas inside quoted strings (with their \-escapes) or angle brackets
+// alone.
+func splitHeaderValues(v string) []string {
+	var out []string
+	quoted, bracketed, escaped, start := false, false, false, 0
+	for i, c := range v {
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && quoted:
+			escaped = true
+		case c == '"':
+			quoted = !quoted
+		case c == '<' && !quoted:
+			bracketed = true
+		case c == '>' && !quoted:
+			bracketed = false
+		case c == ',' && !quoted && !bracketed:
+			out = append(out, strings.TrimSpace(v[start:i]))
+			start = i + 1
+		}
+	}
+	return append(out, strings.TrimSpace(v[start:]))
 }
 
 // isE164Claim reports whether a "tn" claim, in either form, is an E.164

@@ -529,6 +529,20 @@ one with `stir_trust_anchors` verifies the INVITEs it receives, and
 `@assert.identity.*` judges the result (`verified`, `attestation`,
 `origid`). Signed identities must be E.164 numbers:
 
+- The originating number is the first P-Asserted-Identity holding one,
+  else From (ATIS-1000074); a verifier tries each P-Asserted-Identity
+  number, then From.
+- Claims are signed in canonical form (RFC 8224 §8.3, no `+`) with sorted
+  keys (RFC 8225 §9), and a SHAKEN PASSporT carries an `origid`. A verifier
+  accepts either number form, and rejects a SHAKEN PASSporT whose `attest`
+  is not A, B or C or whose `origid` is not a UUID.
+- `stir_cert` may hold the leaf then its intermediates; the verifier
+  checks the leaf through the intermediates served with it. A cert URL is
+  fetched over `https` on port 443 or 8443, with no redirects, and cached
+  per its `Cache-Control` (24 hours without one), never past the leaf's
+  expiry. STIR defines no extended key usage, and none is required.
+- The STIR settings take `{var}` from a setup hook.
+
 ```
 %% @participant.UAC bind=127.0.0.1:15060 stir_key=certs/sp.key stir_cert=certs/sp.pem stir_cert_url=https://certs.example.com/sp.pem stir_attest=A
 %% @participant.UAS bind=127.0.0.1:15062 stir_trust_anchors=certs/ca.pem

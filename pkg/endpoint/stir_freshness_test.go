@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
 	"math/big"
 	"strings"
 	"testing"
@@ -51,7 +50,6 @@ func makeSTIROnPath(t *testing.T) (leaf *x509.Certificate, leafKey *ecdsa.Privat
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
-		UnknownExtKeyUsage:    []asn1.ObjectIdentifier{stirshaken.STIRShakenEKU},
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, rootCert, &leafKey.PublicKey, rootKey)
 	if err != nil {
@@ -76,7 +74,7 @@ func TestVerifyIdentityHeaderFreshness(t *testing.T) {
 	mkEndpoint := func(name string) *Diago {
 		d := NewDiago(name)
 		d.stirTrustAnchors = trust
-		d.stirCert = leaf
+		d.stirChain = []*x509.Certificate{leaf}
 		d.stirCertURL = certURL
 		return d
 	}
