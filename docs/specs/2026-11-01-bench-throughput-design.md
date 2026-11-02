@@ -85,8 +85,12 @@ and UAS across processes, `@media.sample 0`, the achieved-CPS denominator.
    13.1 GB; GC's CPU share did not move measurably. Lazy header maps are
    deferred: `captureLastSent` runs before the request is written, so a map
    built on read would show what the send path changes afterward.
-4. Measure: rerun the baseline ramp with default GC settings; README
-   benchmark section gains the host tuning (`rmem_max`) and GC notes.
+4. Measure: the baseline ramp with default GC passes every tier, 500 to
+   10,000 CPS, with no UDP drops; at 10k, 8,225 achieved and 31,723
+   concurrent (CPS × 3 s hold; on main the burst pinned it at the limit).
+   `removeCall` is gone from the profile. Compose DUT 47/47; DUT
+   `ramp-udp` passes all tiers. README benchmark section gains the pacing,
+   receive buffer and `rmem_max` notes.
 
 ## Decisions
 
