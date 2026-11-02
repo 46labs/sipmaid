@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/rand/v2"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -82,11 +83,12 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 		concurrency = cps
 	}
 
-	mediaSamplePct := bc.MediaSamplePct
-	if mediaSamplePct == 0 {
-		mediaSamplePct = 1.0 // default 1% per spec
-	} else if mediaSamplePct < 0 {
-		mediaSamplePct = 0 // negative disables sampling entirely
+	mediaSamplePct := 1.0
+	if bc.MediaSamplePct != nil {
+		mediaSamplePct = *bc.MediaSamplePct
+	}
+	if !slices.ContainsFunc(br.td.Steps, func(s types.Step) bool { return s.Type == types.StepTypeMedia }) {
+		mediaSamplePct = 0 // a call with no media step has no media to sample
 	}
 
 	// Defense-in-depth: a benchmark with no stop condition must not spin.

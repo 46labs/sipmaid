@@ -129,7 +129,8 @@ func describeFailure(res report.FunctionalResult) string {
 }
 
 // TestBenchmarkRunner_Loopback: five calls at 2 CPS, each INVITE, 200, ACK,
-// BYE, 200, with header assertions on both sides.
+// BYE, 200, with header assertions on both sides. With no media step no call
+// is sampled, whatever @media.sample says.
 func TestBenchmarkRunner_Loopback(t *testing.T) {
 	result, opened := loopbackBench(t, `sequenceDiagram
   %%%% @name bench-loopback
@@ -137,6 +138,7 @@ func TestBenchmarkRunner_Loopback(t *testing.T) {
   %%%% @cps 2
   %%%% @calls 5
   %%%% @concurrency 5
+  %%%% @media.sample 100
   %%%% @pass.threshold 100
   %%%% @participant.UAC bind=%s transport=udp
   %%%% @participant.UAS bind=%s transport=udp
@@ -157,6 +159,7 @@ func TestBenchmarkRunner_Loopback(t *testing.T) {
 	assert.Equal(t, 0, result.Failed)
 	assert.True(t, result.Passed)
 	assert.Equal(t, 5, opened, "one session per call")
+	assert.Zero(t, result.MediaSampled, "no media step, nothing to sample")
 	server := serverCalls(t, result, 5)
 	assert.Equal(t, 5, server.Successful, "the UAS side of every call ran its steps: %v", server.FailureDetails)
 }
@@ -251,6 +254,7 @@ func TestBenchmarkRunner_UnsampledServerMedia(t *testing.T) {
   %%%% @cps 5
   %%%% @calls 3
   %%%% @concurrency 3
+  %%%% @media.sample 0
   %%%% @pass.threshold 100
   %%%% @participant.UAC bind=%s transport=udp
   %%%% @participant.UAS bind=%s transport=udp
@@ -269,7 +273,7 @@ func TestBenchmarkRunner_UnsampledServerMedia(t *testing.T) {
 
   UAC->>UAS: BYE
   UAS->>UAC: 200 OK
-`, func(td *types.TestDefinition) { td.Benchmark.MediaSamplePct = -1 })
+`)
 	assert.Equal(t, 3, result.Successful, "failures: %v", result.FailureDetails)
 	assert.Zero(t, result.MediaSampled)
 	server := serverCalls(t, result, 3)

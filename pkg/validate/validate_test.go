@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -150,6 +151,19 @@ func TestBenchmarkStopCondition(t *testing.T) {
 		// A negative on one field is rejected even when the other is positive,
 		// rather than being masked as "unset".
 		{"negative duration beside calls", benchmarkTD(&types.BenchmarkConfig{CPS: 10, Concurrency: 5, Calls: 500, Duration: -30 * time.Second}), []string{"benchmark_negative"}, nil},
+	})
+}
+
+func TestBenchmarkMediaSample(t *testing.T) {
+	sample := func(p *float64) *types.TestDefinition {
+		return benchmarkTD(&types.BenchmarkConfig{CPS: 10, Concurrency: 5, Calls: 50, MediaSamplePct: p})
+	}
+	checkRules(t, []ruleCase{
+		{"absent", sample(nil), nil, []string{"benchmark_media_sample"}},
+		{"zero", sample(new(0.0)), nil, []string{"benchmark_media_sample"}},
+		{"negative", sample(new(-1.0)), []string{"benchmark_media_sample"}, nil},
+		{"over 100", sample(new(101.0)), []string{"benchmark_media_sample"}, nil},
+		{"not a number", sample(new(math.NaN())), []string{"benchmark_media_sample"}, nil},
 	})
 }
 

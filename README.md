@@ -685,6 +685,10 @@ High-throughput parallel load testing with CPS rate control:
 
 Produces markdown reports with latency percentiles, failure categories, and media sampling results.
 
+`%% @media.sample <percent>` sets the share of calls that run their media
+steps with real RTP, 1% by default; 0 samples none. The other calls keep each
+media step's hold and send no SDP. A scenario with no media step samples none.
+
 Each server participant runs its side of every call it answers, judged
 against the same threshold and reported in its own section, since no server
 call is matched to a client call. A call's latency is its steps: the message

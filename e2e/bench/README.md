@@ -24,12 +24,7 @@ run measures signaling round-trips instead of held dialogs.
 
 None of these scenarios sets `@media.sample`, so they run at the built-in 1%
 default: a handful of calls per tier do real RTP, the rest are signaling-only.
-That is not currently a choice — **media sampling cannot be disabled from the
-DSL**. `@media.sample 0` is indistinguishable from the annotation being absent
-and falls back to the 1% default (`benchmark.go`), while the runner's documented
-off-switch (a negative value) is rejected by validation as out of range
-(`validate.go`). Worth fixing before the CPS targets climb: at 10k CPS, 1% is
-100 media sockets a second, which runs straight into the eager-RTP-bind ceiling.
+`@media.sample 0` turns sampling off.
 
 ## Scenarios
 

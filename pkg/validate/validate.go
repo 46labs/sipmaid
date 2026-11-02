@@ -695,10 +695,10 @@ func checkBenchmark(td *types.TestDefinition) []Error {
 	}
 
 	// MediaSamplePct 0-100.
-	if b.MediaSamplePct < 0 || b.MediaSamplePct > 100 {
+	if p := b.MediaSamplePct; p != nil && !(*p >= 0 && *p <= 100) {
 		errs = append(errs, Error{
 			Rule:    "benchmark_media_sample",
-			Message: fmt.Sprintf("benchmark media_sample_pct %v is out of range [0,100]", b.MediaSamplePct),
+			Message: fmt.Sprintf("benchmark media_sample_pct %v is not a percentage in [0,100]", *p),
 		})
 	}
 

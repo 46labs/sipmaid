@@ -86,7 +86,7 @@ func TestBenchmarkIntegration_MediaSamplingSemantics(t *testing.T) {
 			Concurrency:    5,
 			Duration:       400 * time.Millisecond,
 			PassThreshold:  90,
-			MediaSamplePct: 100, // sample ALL calls so we can verify semantics
+			MediaSamplePct: new(100.0), // sample ALL calls so we can verify semantics
 		},
 	}
 
@@ -113,7 +113,7 @@ func TestBenchmarkIntegration_MediaSamplingSemantics(t *testing.T) {
 }
 
 func TestBenchmarkIntegration_UnsampledSkipsMedia(t *testing.T) {
-	// With MediaSamplePct=0, no calls should execute media steps.
+	// With @media.sample 0, no calls should execute media steps.
 	// We verify by using a media step that would fail if executed.
 	td := &types.TestDefinition{
 		Name: "bench-unsampled",
@@ -141,7 +141,7 @@ func TestBenchmarkIntegration_UnsampledSkipsMedia(t *testing.T) {
 			Concurrency:    5,
 			Duration:       400 * time.Millisecond,
 			PassThreshold:  100, // require 100% pass
-			MediaSamplePct: -1,  // negative disables sampling entirely
+			MediaSamplePct: new(0.0),
 		},
 	}
 

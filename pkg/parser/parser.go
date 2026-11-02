@@ -5,6 +5,7 @@ package parser
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -435,7 +436,12 @@ var configAttrs = map[string]func(td *types.TestDefinition, value string){
 	},
 	"media.sample": func(td *types.TestDefinition, v string) {
 		ensureBenchmark(td)
-		td.Benchmark.MediaSamplePct = atof(v)
+		// NaN for a non-number, so validation rejects it rather than run at 0.
+		pct, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			pct = math.NaN()
+		}
+		td.Benchmark.MediaSamplePct = &pct
 	},
 	"setup.run": func(td *types.TestDefinition, v string) {
 		ensureSetup(td)

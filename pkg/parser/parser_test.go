@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -909,7 +910,30 @@ func TestParsePassThresholdAndMediaSample(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, td.Benchmark)
 	assert.Equal(t, float64(99), td.Benchmark.PassThreshold)
-	assert.Equal(t, float64(5), td.Benchmark.MediaSamplePct)
+	assert.Equal(t, new(5.0), td.Benchmark.MediaSamplePct)
+}
+
+// TestParseMediaSampleZero: an explicit 0 is kept, apart from the annotation
+// being absent (the default 1%); a non-number is NaN, for validation to reject.
+func TestParseMediaSampleZero(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want *float64
+	}{
+		{"%% @media.sample 0", new(0.0)},
+		{"%% @cps 1", nil},
+		{"%% @media.sample foo", new(math.NaN())},
+	} {
+		td, err := Parse("sequenceDiagram\n  %% @cps 1\n  " + tc.line + "\n  participant UAC\n  participant UAS\n  UAC->>UAS: INVITE\n")
+		require.NoError(t, err)
+		require.NotNil(t, td.Benchmark)
+		if tc.want != nil && math.IsNaN(*tc.want) {
+			require.NotNil(t, td.Benchmark.MediaSamplePct, tc.line)
+			assert.True(t, math.IsNaN(*td.Benchmark.MediaSamplePct), tc.line)
+			continue
+		}
+		assert.Equal(t, tc.want, td.Benchmark.MediaSamplePct, tc.line)
+	}
 }
 
 func TestParseTeardownAnnotation(t *testing.T) {

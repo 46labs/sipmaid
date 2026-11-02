@@ -127,7 +127,7 @@ func TestBenchmarkConfigDefaults(t *testing.T) {
 		Concurrency:    200,
 		Duration:       5 * time.Minute,
 		PassThreshold:  95,
-		MediaSamplePct: 1,
+		MediaSamplePct: new(1.0),
 	}
 	assert.Equal(t, 500, bc.CPS)
 	assert.Equal(t, float64(95), bc.PassThreshold)
