@@ -675,36 +675,8 @@ func (r *Runner) auditMessages() error {
 		if msgs == nil {
 			continue // mock endpoints don't track messages
 		}
-		exp := expected[name]
-		// Retransmissions and auto-answered refreshes are not steps, nor is
-		// a 100 Trying to an INVITE beyond those scripted: an INVITE server
-		// transaction sends one by itself when the 2xx is slow (RFC 3261
-		// §17.2.1).
-		trying := auditKey{direction: "inbound", status: 100}
-		scripted := 0
-		for _, k := range exp {
-			if k == trying {
-				scripted++
-			}
-		}
-		msgs = slices.DeleteFunc(msgs, func(m endpoint.LoggedMessage) bool {
-			if m.Retransmit || m.Auto {
-				return true
-			}
-			if (auditKey{m.Direction, m.Method, m.Status}) == trying && strings.HasSuffix(m.CSeq, " INVITE") {
-				if scripted == 0 {
-					return true
-				}
-				scripted--
-			}
-			return false
-		})
-		// By kind, not only count: an extra message must not stand in for a
-		// missing one.
-		if extra := unexpectedMessages(msgs, exp); len(msgs) != len(exp) || len(extra) > 0 {
-			problems = append(problems,
-				fmt.Sprintf("%s: expected %d messages, got %d (unexpected: %v)",
-					name, len(exp), len(msgs), extra))
+		if extra, missing := auditLog(msgs, expected[name]); len(extra)+len(missing) > 0 {
+			problems = append(problems, fmt.Sprintf("%s: unexpected %v, missing %v", name, extra, missing))
 		}
 	}
 
@@ -728,32 +700,53 @@ func stepAuditKey(step types.Step, direction string) auditKey {
 	return auditKey{direction: direction, method: step.Method}
 }
 
-// unexpectedMessages names the logged messages no step accounts for, each
-// step accounting for one message of its kind.
-func unexpectedMessages(msgs []endpoint.LoggedMessage, exp []auditKey) []string {
+func (k auditKey) String() string {
+	if k.method != "" {
+		return k.direction + " " + k.method
+	}
+	return k.direction + " " + strconv.Itoa(k.status)
+}
+
+// auditLog matches msgs to exp in order, each step accounting for one
+// message of its kind, and names the messages left over and the steps left
+// unmatched. Retransmissions and auto-answered refreshes need no step, nor
+// does a 100 Trying to an INVITE: an INVITE transaction sends one by itself
+// when its 2xx is slow (RFC 3261 §17.2.1). Those 100s take the scripted
+// 100s first, so a 100 to another request cannot use one up.
+func auditLog(msgs []endpoint.LoggedMessage, exp []auditKey) (extra, missing []string) {
 	left := map[auditKey]int{}
 	for _, k := range exp {
 		left[k]++
 	}
-	var out []string
-	for _, msg := range msgs {
-		k := auditKey{msg.Direction, msg.Method, msg.Status}
+	trying := auditKey{direction: "inbound", status: 100}
+	key := func(m endpoint.LoggedMessage) auditKey { return auditKey{m.Direction, m.Method, m.Status} }
+	inviteTrying := func(m endpoint.LoggedMessage) bool {
+		return key(m) == trying && strings.HasSuffix(m.CSeq, " INVITE") && !m.Retransmit && !m.Auto
+	}
+	for _, m := range msgs {
+		if inviteTrying(m) && left[trying] > 0 {
+			left[trying]--
+		}
+	}
+	for _, m := range msgs {
+		k := key(m)
+		switch {
+		case m.Retransmit || m.Auto || inviteTrying(m):
+		case left[k] > 0:
+			left[k]--
+		case m.CSeq != "":
+			extra = append(extra, k.String()+" (CSeq "+m.CSeq+")")
+		default:
+			extra = append(extra, k.String())
+		}
+	}
+	for _, k := range exp {
 		if left[k] > 0 {
 			left[k]--
-			continue
+			missing = append(missing, k.String())
 		}
-		desc := msg.Direction + " "
-		if msg.Method != "" {
-			desc += msg.Method
-		} else {
-			desc += strconv.Itoa(msg.Status)
-		}
-		if msg.CSeq != "" {
-			desc += " (CSeq " + msg.CSeq + ")"
-		}
-		out = append(out, desc)
 	}
-	return out
+	return extra, missing
 }
 
 // executeStep dispatches a step to the appropriate executor based on its type.
