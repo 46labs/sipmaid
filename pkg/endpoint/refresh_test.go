@@ -21,7 +21,11 @@ func answeredDialog(t *testing.T) *dialog.State {
 func TestRefreshCandidate(t *testing.T) {
 	committed := cnBody("m=audio 4000 RTP/AVP 0", "a=rtpmap:0 PCMU/8000")
 	bumped := []byte(strings.Replace(string(committed), "o=- 1 1 ", "o=- 1 2 ", 1))
-	idle := refreshCandidate{idle: true, origin: originKey(committed)}
+	idle := refreshCandidate{idle: true, origin: originKey(committed), committed: committed}
+	rewound := []byte(strings.Replace(string(committed), "o=- 1 1 ", "o=- 1 0 ", 1))
+	rekeyed := []byte(strings.Replace(string(bumped), "o=- 1 2 ", "o=- 9 2 ", 1))
+	moved := []byte(strings.Replace(string(bumped), "m=audio 4000", "m=audio 5000", 1))
+	held := []byte(strings.Replace(string(bumped), "a=rtpmap:0 PCMU/8000", "a=rtpmap:0 PCMU/8000\r\na=sendonly", 1))
 	readdressed := []byte(strings.Replace(string(committed), "o=- 1 1 IN IP4 127.0.0.1", "o=sbc 1 1 IN IP4 192.0.2.7", 1))
 	tests := []struct {
 		name     string
@@ -37,11 +41,15 @@ func TestRefreshCandidate(t *testing.T) {
 		{"bodyless UPDATE", idle, "UPDATE", SDPRoleNone, true, nil, true},
 		{"UPDATE repeating the committed o=", idle, "UPDATE", SDPRoleOffer, false, committed, true},
 		{"UPDATE with a body that is not SDP", idle, "UPDATE", SDPRoleNone, false, nil, false},
-		{"new o= version", idle, "INVITE", SDPRoleOffer, false, bumped, false},
+		{"new o= version, same media (#65)", idle, "INVITE", SDPRoleOffer, false, bumped, true},
+		{"new o= version, media moved", idle, "INVITE", SDPRoleOffer, false, moved, false},
+		{"new o= version, put on hold", idle, "INVITE", SDPRoleOffer, false, held, false},
+		{"older o= version", idle, "INVITE", SDPRoleOffer, false, rewound, false},
+		{"new o= session id", idle, "INVITE", SDPRoleOffer, false, rekeyed, false},
 		{"bodyless re-INVITE", idle, "INVITE", SDPRoleNone, true, nil, false},
 		{"SDP that is not an offer", idle, "INVITE", SDPRoleAnswer, false, committed, false},
 		{"nothing committed", refreshCandidate{idle: true}, "INVITE", SDPRoleOffer, false, committed, false},
-		{"dialog not idle", refreshCandidate{origin: originKey(committed)}, "UPDATE", SDPRoleNone, true, nil, false},
+		{"dialog not idle", refreshCandidate{origin: originKey(committed), committed: committed}, "UPDATE", SDPRoleNone, true, nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

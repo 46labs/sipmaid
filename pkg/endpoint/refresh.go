@@ -49,8 +49,9 @@ func (d *Diago) autoAnswered(c *call) []AutoAnswer {
 // refreshCandidate is what an in-dialog request is checked against, taken
 // before its own offer/answer and ownership changes, under offerMu.
 type refreshCandidate struct {
-	idle   bool   // confirmed, no update owner, no offer open either way
-	origin string // the committed remote description's o= line
+	idle      bool   // confirmed, no update owner, no offer open either way
+	origin    string // the committed remote description's o= id and version
+	committed []byte // the committed remote description
 }
 
 // refreshSnapshot reads ds and the call before the request touches them.
@@ -64,13 +65,15 @@ func refreshSnapshot(c *call, ds *dialog.State) refreshCandidate {
 	}
 	var committed []byte
 	c.media.do(func() { committed = c.media.committed })
-	return refreshCandidate{idle: true, origin: originKey(committed)}
+	return refreshCandidate{idle: true, origin: originKey(committed), committed: committed}
 }
 
 // refresh reports a request that only refreshes the session: an UPDATE
-// with no body at all, or an SDP offer whose o= session id and version
-// repeat the committed one's (RFC 3264 §8: an unchanged version is an
-// unchanged description).
+// with no body at all, an SDP offer whose o= session id and version repeat
+// the committed one's (RFC 3264 §8: an unchanged version is an unchanged
+// description), or one with the same session id, a higher version and the
+// same media (sameAudio). The last is an interop rule, not RFC 3264's: a
+// media anchor re-versions a body it forwards changed in form only (#65).
 func (r refreshCandidate) refresh(method string, role SDPRole, bodyless bool, offer []byte) bool {
 	switch {
 	case !r.idle:
@@ -78,7 +81,15 @@ func (r refreshCandidate) refresh(method string, role SDPRole, bodyless bool, of
 	case bodyless:
 		return method == "UPDATE"
 	}
-	return role == SDPRoleOffer && r.origin != "" && originKey(offer) == r.origin
+	if role != SDPRoleOffer || r.origin == "" {
+		return false
+	}
+	if originKey(offer) == r.origin {
+		return true
+	}
+	next, ok := sdp.ParseOrigin(offer)
+	was, wasOK := sdp.ParseOrigin(r.committed)
+	return ok && wasOK && next.ID == was.ID && next.Version > was.Version && sameAudio(offer, r.committed)
 }
 
 // originKey is the session id and version of body's o= line, "" without a
