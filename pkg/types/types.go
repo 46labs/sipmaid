@@ -579,10 +579,11 @@ type BenchmarkConfig struct {
 	// Calls caps the number of calls dispatched. 0 means unbounded, in which
 	// case Duration gates the run. When both are set, whichever is reached
 	// first stops dispatch.
-	Calls          int
-	Duration       time.Duration
-	PassThreshold  float64
-	MediaSamplePct float64
+	Calls         int
+	Duration      time.Duration
+	PassThreshold float64
+	// MediaSamplePct is @media.sample: nil is the default 1%, 0 samples none.
+	MediaSamplePct *float64
 	// Tiers, when non-empty, runs the benchmark as a ramp: each tier is a fixed
 	// load level executed in sequence (settling between), stopping at the first
 	// tier that fails its threshold. Overrides the single CPS/Concurrency run.

@@ -655,18 +655,17 @@ func (pc copiesCheck) evaluate() assertpkg.Result {
 // accounted for by a test step. Returns an error describing any unexpected
 // messages.
 func (r *Runner) auditMessages() error {
-	// Build expected message counts per endpoint from the test steps.
-	// For each step, the sender logs an outbound and the receiver logs an inbound.
-	expected := make(map[string]int)
+	// Each step is one message: sent by its From, received by its To.
+	expected := make(map[string][]auditKey)
 	for _, step := range r.td.Steps {
 		if step.Type == types.StepTypeMedia {
 			continue // media steps don't produce SIP messages
 		}
 		if _, ok := r.endpoints[step.From]; ok {
-			expected[step.From]++
+			expected[step.From] = append(expected[step.From], stepAuditKey(step, "outbound"))
 		}
 		if _, ok := r.endpoints[step.To]; ok {
-			expected[step.To]++
+			expected[step.To] = append(expected[step.To], stepAuditKey(step, "inbound"))
 		}
 	}
 
@@ -676,28 +675,8 @@ func (r *Runner) auditMessages() error {
 		if msgs == nil {
 			continue // mock endpoints don't track messages
 		}
-		// Retransmissions and auto-answered refreshes are not steps.
-		msgs = slices.DeleteFunc(msgs, func(m endpoint.LoggedMessage) bool { return m.Retransmit || m.Auto })
-		exp := expected[name]
-		if len(msgs) != exp {
-			var details []string
-			for i, msg := range msgs {
-				if i >= exp {
-					desc := msg.Direction + " "
-					if msg.Method != "" {
-						desc += msg.Method
-					} else {
-						desc += strconv.Itoa(msg.Status)
-					}
-					if msg.CSeq != "" {
-						desc += " (CSeq " + msg.CSeq + ")"
-					}
-					details = append(details, desc)
-				}
-			}
-			problems = append(problems,
-				fmt.Sprintf("%s: expected %d messages, got %d (unexpected: %v)",
-					name, exp, len(msgs), details))
+		if extra, missing := auditLog(msgs, expected[name]); len(extra)+len(missing) > 0 {
+			problems = append(problems, fmt.Sprintf("%s: unexpected %v, missing %v", name, extra, missing))
 		}
 	}
 
@@ -705,6 +684,69 @@ func (r *Runner) auditMessages() error {
 		return fmt.Errorf("audit failed:\n  %s", strings.Join(problems, "\n  "))
 	}
 	return nil
+}
+
+// auditKey is what the audit matches a logged message to a step by.
+type auditKey struct {
+	direction string
+	method    string // a request's
+	status    int    // a response's
+}
+
+func stepAuditKey(step types.Step, direction string) auditKey {
+	if step.Type == types.StepTypeResponse {
+		return auditKey{direction: direction, status: step.StatusCode}
+	}
+	return auditKey{direction: direction, method: step.Method}
+}
+
+func (k auditKey) String() string {
+	if k.method != "" {
+		return k.direction + " " + k.method
+	}
+	return k.direction + " " + strconv.Itoa(k.status)
+}
+
+// auditLog matches msgs to exp in order, each step accounting for one
+// message of its kind, and names the messages left over and the steps left
+// unmatched. Retransmissions and auto-answered refreshes need no step, nor
+// does a 100 Trying to an INVITE: an INVITE transaction sends one by itself
+// when its 2xx is slow (RFC 3261 §17.2.1). Those 100s take the scripted
+// 100s first, so a 100 to another request cannot use one up.
+func auditLog(msgs []endpoint.LoggedMessage, exp []auditKey) (extra, missing []string) {
+	left := map[auditKey]int{}
+	for _, k := range exp {
+		left[k]++
+	}
+	trying := auditKey{direction: "inbound", status: 100}
+	key := func(m endpoint.LoggedMessage) auditKey { return auditKey{m.Direction, m.Method, m.Status} }
+	inviteTrying := func(m endpoint.LoggedMessage) bool {
+		return key(m) == trying && strings.HasSuffix(m.CSeq, " INVITE") && !m.Retransmit && !m.Auto
+	}
+	for _, m := range msgs {
+		if inviteTrying(m) && left[trying] > 0 {
+			left[trying]--
+		}
+	}
+	for _, m := range msgs {
+		k := key(m)
+		switch {
+		case m.Retransmit || m.Auto || inviteTrying(m):
+		case left[k] > 0:
+			left[k]--
+		case m.CSeq != "":
+			extra = append(extra, k.String()+" (CSeq "+m.CSeq+")")
+		default:
+			extra = append(extra, k.String())
+		}
+	}
+	for _, k := range exp {
+		if left[k] > 0 {
+			left[k]--
+			missing = append(missing, k.String())
+		}
+	}
+	return extra, missing
 }
 
 // executeStep dispatches a step to the appropriate executor based on its type.

@@ -36,6 +36,13 @@ sequenceDiagram
   DUT->>UAC: 200 OK
 ```
 
+After the last step, every SIP message an endpoint sent or received must
+match a step of the same kind, or the test fails. A 100 Trying to an INVITE
+is the exception when no step scripts it: an INVITE transaction sends one
+by itself when its 2xx takes over 200 ms (RFC 3261 §17.2.1), so whether it
+arrives depends on timing, not on the behaviour under test. A scripted 100
+is still required.
+
 ## Install
 
 ```bash
@@ -684,6 +691,10 @@ High-throughput parallel load testing with CPS rate control:
 ```
 
 Produces markdown reports with latency percentiles, failure categories, and media sampling results.
+
+`%% @media.sample <percent>` sets the share of calls that run their media
+steps with real RTP, 1% by default; 0 samples none. The other calls keep each
+media step's hold and send no SDP. A scenario with no media step samples none.
 
 Each server participant runs its side of every call it answers, judged
 against the same threshold and reported in its own section, since no server

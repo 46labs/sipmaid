@@ -210,3 +210,41 @@ func TestBenchmarkRunner_Paced(t *testing.T) {
 		t.Fatalf("200 calls at 1000 CPS started within %v, want them paced over about 190ms", span)
 	}
 }
+
+// TestBenchmarkRunner_MediaSample: the factory opens a media call only for a
+// sampled call; @media.sample 0 samples none, and a scenario with no media
+// step samples none whatever the percentage.
+func TestBenchmarkRunner_MediaSample(t *testing.T) {
+	hold := types.Step{Type: types.StepTypeMedia, From: "UAC", Media: &types.MediaConfig{Duration: time.Millisecond}}
+	for _, tc := range []struct {
+		name  string
+		pct   *float64
+		media bool
+		want  int
+	}{
+		{name: "0 samples none", pct: new(0.0), media: true, want: 0},
+		{name: "100 samples every call", pct: new(100.0), media: true, want: 300},
+		{name: "no media step samples none", pct: new(100.0), want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			td := minimalTD()
+			if tc.media {
+				td.Steps = append(td.Steps, hold)
+			}
+			td.Benchmark = &types.BenchmarkConfig{CPS: 10000, Concurrency: 300, Calls: 300, MediaSamplePct: tc.pct}
+			var sampled atomic.Int32
+			factory := func(from, to string, media bool) (map[string]endpoint.Endpoint, error) {
+				if media {
+					sampled.Add(1)
+				}
+				return successFactory(from, to, media)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			NewBenchmarkRunner(td, factory, nil).Run(ctx)
+			if got := int(sampled.Load()); got != tc.want {
+				t.Fatalf("%d of 300 calls sampled, want %d", got, tc.want)
+			}
+		})
+	}
+}
