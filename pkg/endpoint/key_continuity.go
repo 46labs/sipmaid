@@ -197,12 +197,13 @@ func peerContinues(next, committed, active []byte, inUse string, mux, answer boo
 	if !answer && len(a) != len(b) {
 		return false
 	}
-	for name, d := range a {
-		if b[name] != d {
+	kept := false
+	for key, d := range a {
+		if b[key] != d {
 			return false
 		}
+		kept = kept || key.name == inUse
 	}
-	_, kept := a[inUse]
 	return kept
 }
 
@@ -229,14 +230,22 @@ func codecInUse(active, committed []byte) string {
 	return ""
 }
 
+// codecKey names a codec in a description: its name and clock rate. One
+// name may be offered at two rates, as FreeSWITCH offers telephone-event at
+// 8000 and 48000 Hz beside opus, and an answer keeps one.
+type codecKey struct {
+	name  string
+	clock int
+}
+
 // codecDescriptors maps each codec of body this side also has to its
 // payload type, clock, channels and fmtp.
-func codecDescriptors(body []byte, ours map[string]bool) map[string]string {
-	out := map[string]string{}
+func codecDescriptors(body []byte, ours map[string]bool) map[codecKey]string {
+	out := map[codecKey]string{}
 	for _, f := range sdp.Formats(body) {
 		// CN is outside diago's codecs; withCN follows it per exchange.
 		if name := codecName(f); ours[name] && name != "cn" {
-			out[name] = fmt.Sprintf("%d/%d/%d %s", f.PT, f.Clock, f.Channels, f.Fmtp)
+			out[codecKey{name, f.Clock}] = fmt.Sprintf("%d/%d/%d %s", f.PT, f.Clock, f.Channels, f.Fmtp)
 		}
 	}
 	return out
