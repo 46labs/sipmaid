@@ -699,6 +699,9 @@ is judged. Checks that compare two legs (`rtcp_passthrough`,
 `rtcp_terminated`, `onset`) are rejected, as each participant runs in its own
 role, and so is `@sdp.mode delayed` on the initial INVITE: an unsampled call's
 INVITE carries no SDP, so the server role tells a sampled call by its offer.
+A 100 Trying no step scripts is left out of the message audit: a UAS sends
+one by itself when its 2xx takes over 200 ms (RFC 3261 §17.2.1), as it does
+under load.
 
 Calls start at the configured rate, at most 10 ms of them at once. Each
 SIP UDP listener asks the kernel for an 8 MiB receive buffer, which Linux

@@ -655,18 +655,17 @@ func (pc copiesCheck) evaluate() assertpkg.Result {
 // accounted for by a test step. Returns an error describing any unexpected
 // messages.
 func (r *Runner) auditMessages() error {
-	// Build expected message counts per endpoint from the test steps.
-	// For each step, the sender logs an outbound and the receiver logs an inbound.
-	expected := make(map[string]int)
+	// Each step is one message: sent by its From, received by its To.
+	expected := make(map[string][]auditKey)
 	for _, step := range r.td.Steps {
 		if step.Type == types.StepTypeMedia {
 			continue // media steps don't produce SIP messages
 		}
 		if _, ok := r.endpoints[step.From]; ok {
-			expected[step.From]++
+			expected[step.From] = append(expected[step.From], stepAuditKey(step, "outbound"))
 		}
 		if _, ok := r.endpoints[step.To]; ok {
-			expected[step.To]++
+			expected[step.To] = append(expected[step.To], stepAuditKey(step, "inbound"))
 		}
 	}
 
@@ -676,28 +675,36 @@ func (r *Runner) auditMessages() error {
 		if msgs == nil {
 			continue // mock endpoints don't track messages
 		}
-		// Retransmissions and auto-answered refreshes are not steps.
-		msgs = slices.DeleteFunc(msgs, func(m endpoint.LoggedMessage) bool { return m.Retransmit || m.Auto })
 		exp := expected[name]
-		if len(msgs) != exp {
-			var details []string
-			for i, msg := range msgs {
-				if i >= exp {
-					desc := msg.Direction + " "
-					if msg.Method != "" {
-						desc += msg.Method
-					} else {
-						desc += strconv.Itoa(msg.Status)
-					}
-					if msg.CSeq != "" {
-						desc += " (CSeq " + msg.CSeq + ")"
-					}
-					details = append(details, desc)
-				}
+		// Retransmissions and auto-answered refreshes are not steps, nor is
+		// a 100 Trying to an INVITE beyond those scripted: an INVITE server
+		// transaction sends one by itself when the 2xx is slow (RFC 3261
+		// §17.2.1).
+		trying := auditKey{direction: "inbound", status: 100}
+		scripted := 0
+		for _, k := range exp {
+			if k == trying {
+				scripted++
 			}
+		}
+		msgs = slices.DeleteFunc(msgs, func(m endpoint.LoggedMessage) bool {
+			if m.Retransmit || m.Auto {
+				return true
+			}
+			if (auditKey{m.Direction, m.Method, m.Status}) == trying && strings.HasSuffix(m.CSeq, " INVITE") {
+				if scripted == 0 {
+					return true
+				}
+				scripted--
+			}
+			return false
+		})
+		// By kind, not only count: an extra message must not stand in for a
+		// missing one.
+		if extra := unexpectedMessages(msgs, exp); len(msgs) != len(exp) || len(extra) > 0 {
 			problems = append(problems,
 				fmt.Sprintf("%s: expected %d messages, got %d (unexpected: %v)",
-					name, exp, len(msgs), details))
+					name, len(exp), len(msgs), extra))
 		}
 	}
 
@@ -705,6 +712,48 @@ func (r *Runner) auditMessages() error {
 		return fmt.Errorf("audit failed:\n  %s", strings.Join(problems, "\n  "))
 	}
 	return nil
+}
+
+// auditKey is what the audit matches a logged message to a step by.
+type auditKey struct {
+	direction string
+	method    string // a request's
+	status    int    // a response's
+}
+
+func stepAuditKey(step types.Step, direction string) auditKey {
+	if step.Type == types.StepTypeResponse {
+		return auditKey{direction: direction, status: step.StatusCode}
+	}
+	return auditKey{direction: direction, method: step.Method}
+}
+
+// unexpectedMessages names the logged messages no step accounts for, each
+// step accounting for one message of its kind.
+func unexpectedMessages(msgs []endpoint.LoggedMessage, exp []auditKey) []string {
+	left := map[auditKey]int{}
+	for _, k := range exp {
+		left[k]++
+	}
+	var out []string
+	for _, msg := range msgs {
+		k := auditKey{msg.Direction, msg.Method, msg.Status}
+		if left[k] > 0 {
+			left[k]--
+			continue
+		}
+		desc := msg.Direction + " "
+		if msg.Method != "" {
+			desc += msg.Method
+		} else {
+			desc += strconv.Itoa(msg.Status)
+		}
+		if msg.CSeq != "" {
+			desc += " (CSeq " + msg.CSeq + ")"
+		}
+		out = append(out, desc)
+	}
+	return out
 }
 
 // executeStep dispatches a step to the appropriate executor based on its type.
