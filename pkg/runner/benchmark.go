@@ -34,6 +34,7 @@ type NumberGenerator interface {
 // BenchmarkRunner executes a test definition at scale with CPS rate limiting.
 type BenchmarkRunner struct {
 	td          *types.TestDefinition
+	bulk        *types.TestDefinition // td without media work, for unsampled calls
 	callFactory CallFactory
 	generator   NumberGenerator
 	responders  []*Responder
@@ -45,6 +46,7 @@ type BenchmarkRunner struct {
 func NewBenchmarkRunner(td *types.TestDefinition, factory CallFactory, gen NumberGenerator) *BenchmarkRunner {
 	return &BenchmarkRunner{
 		td:          td,
+		bulk:        stripMediaWork(td),
 		callFactory: factory,
 		generator:   gen,
 	}
@@ -95,10 +97,12 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	}
 
 	run := &benchRun{
-		br:             br,
-		agg:            NewStatsAggregator(threshold),
-		server:         NewStatsAggregator(threshold),
-		limiter:        rate.NewLimiter(rate.Limit(cps), cps),
+		br:     br,
+		agg:    NewStatsAggregator(threshold),
+		server: NewStatsAggregator(threshold),
+		// A burst of 10 ms of calls: a second's worth would start each run
+		// with cps INVITEs at once and overflow the peer's socket.
+		limiter:        rate.NewLimiter(rate.Limit(cps), max(1, cps/100)),
 		sem:            make(chan struct{}, concurrency),
 		mediaSamplePct: mediaSamplePct,
 		maxCalls:       bc.Calls,
@@ -321,13 +325,16 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 		}
 	}()
 
-	return judge(runRole(ctx, br.td, eps, from, to, sampleMedia, ended), sampleMedia, agg)
+	td := br.bulk
+	if sampleMedia {
+		td = br.td
+	}
+	return judge(runRole(ctx, td, eps, from, to, ended), sampleMedia, agg)
 }
 
 // runRole runs the steps of td that eps' participants own, for one call
-// placed from from to to. A call without media runs no media work, but
-// keeps its hold (stripMediaWork).
-func runRole(ctx context.Context, td *types.TestDefinition, eps map[string]endpoint.Endpoint, from, to string, media bool, ended func()) report.FunctionalResult {
+// placed from from to to.
+func runRole(ctx context.Context, td *types.TestDefinition, eps map[string]endpoint.Endpoint, from, to string, ended func()) report.FunctionalResult {
 	// A number left unset still warns, rather than resolving to "".
 	vars := variables.New()
 	if from != "" {
@@ -335,9 +342,6 @@ func runRole(ctx context.Context, td *types.TestDefinition, eps map[string]endpo
 	}
 	if to != "" {
 		vars.Set("to", to)
-	}
-	if !media {
-		td = stripMediaWork(td)
 	}
 	return New(td, eps, vars).SkipForeignSteps().MediaDiagnostic().OnCallEnd(ended).Run(ctx)
 }

@@ -13,6 +13,7 @@ import (
 // judged as the client's are, on the benchmark run in progress.
 type Responder struct {
 	td   *types.TestDefinition
+	bulk *types.TestDefinition // td without media work, for unsampled calls
 	name string
 
 	mu  sync.Mutex
@@ -21,7 +22,7 @@ type Responder struct {
 
 // NewResponder returns the server role of td for participant name.
 func NewResponder(td *types.TestDefinition, name string) *Responder {
-	return &Responder{td: td, name: name}
+	return &Responder{td: td, bulk: stripMediaWork(td), name: name}
 }
 
 func (rs *Responder) attach(run *benchRun) {
@@ -53,7 +54,11 @@ func (rs *Responder) Serve(ctx context.Context, s *endpoint.Session) {
 	// An INVITE without SDP is an unsampled call.
 	from, to := s.InitialInviteUsers()
 	withMedia := s.HasMedia()
-	result := runRole(ctx, rs.td, map[string]endpoint.Endpoint{rs.name: s}, from, to, withMedia, nil)
+	td := rs.bulk
+	if withMedia {
+		td = rs.td
+	}
+	result := runRole(ctx, td, map[string]endpoint.Endpoint{rs.name: s}, from, to, nil)
 	if run != nil {
 		run.server.Record(judge(result, withMedia, run.server))
 	}

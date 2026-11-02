@@ -156,7 +156,7 @@ type Diago struct {
 
 	// inviteFinals holds one gate per sent INVITE (see inviteGate).
 	// Endpoint-wide: concurrent calls share the endpoint's socket.
-	inviteFinals   map[inviteFinalKey]*inviteGate
+	inviteFinals   map[string]map[uint32]*inviteGate // Call-ID → CSeq
 	inviteFinalsMu sync.Mutex
 
 	cancel context.CancelFunc
@@ -255,7 +255,7 @@ func NewDiago(name string) *Diago {
 	d := &Diago{
 		name:         name,
 		txObservers:  make(map[string]chan *sip.Response),
-		inviteFinals: make(map[inviteFinalKey]*inviteGate),
+		inviteFinals: make(map[string]map[uint32]*inviteGate),
 		currentCall:  newCall(),
 		calls:        make(map[string]*call),
 	}
@@ -288,11 +288,7 @@ func (d *Diago) removeCall(callID string) {
 	delete(d.calls, callID)
 	d.callsMu.Unlock()
 	d.inviteFinalsMu.Lock()
-	for key := range d.inviteFinals {
-		if key.callID == callID {
-			delete(d.inviteFinals, key)
-		}
-	}
+	delete(d.inviteFinals, callID)
 	d.inviteFinalsMu.Unlock()
 }
 

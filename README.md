@@ -696,6 +696,17 @@ is judged. Checks that compare two legs (`rtcp_passthrough`,
 role, and so is `@sdp.mode delayed` on the initial INVITE: an unsampled call's
 INVITE carries no SDP, so the server role tells a sampled call by its offer.
 
+Calls start at the configured rate, at most 10 ms of them at once. Each
+SIP UDP listener asks the kernel for an 8 MiB receive buffer, which Linux
+caps at `net.core.rmem_max`; sipmaid warns once when it got less. On one
+16-core host, UAC and UAS in one process on loopback with a 3 s hold, 10,000
+CPS (about 30,000 concurrent calls) passes with no UDP drops at
+`rmem_max` 4 MiB. For higher rates raise it:
+
+```bash
+sudo sysctl -w net.core.rmem_max=16777216
+```
+
 ### TLS assertions
 
 Verify TLS version, cipher suite, and SNI on both client and server paths:

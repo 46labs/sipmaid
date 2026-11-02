@@ -261,9 +261,19 @@ func (c *call) awaitFinal(ctx context.Context, rc RequestCopy) error {
 	}
 }
 
-func newCall() *call {
+// Inbound queue depths: the functional call's steps may let messages pile
+// up; a benchmark call carries a handful, and 40k of them hold 100 slots
+// each for nothing.
+const (
+	callQueue    = 100
+	sessionQueue = 16
+)
+
+func newCall() *call { return newCallQueue(callQueue) }
+
+func newCallQueue(depth int) *call {
 	c := &call{
-		incoming:        make(chan incomingMsg, 100),
+		incoming:        make(chan incomingMsg, depth),
 		pendingTxNotify: make(chan struct{}, 1),
 		media:           &mediaOwner{},
 	}
