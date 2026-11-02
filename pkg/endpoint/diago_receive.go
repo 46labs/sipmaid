@@ -37,6 +37,10 @@ type pendingTransaction struct {
 	// overlap marks a re-INVITE that arrived while another inbound one
 	// owned the update: its final changes no dialog state.
 	overlap bool
+	// unanswerable is why an initial INVITE's offer carries no codec this
+	// participant has, "" when it carries one: a response answering it
+	// fails rather than sending an answer the offer did not allow.
+	unanswerable string
 }
 
 // handleRequest is the server handler for every method but ACK. It stores
@@ -145,6 +149,7 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 	// returns permanently when the remote address is still unset.
 	// Publishing first left early-offer two-party media failing
 	// intermittently.
+	var unanswerable string
 	if req.Method == sip.INVITE && c.mediaSession() != nil && inboundRole != SDPRoleInvalid && !laterOverlap {
 		if body := sdpFromMessage(req.ContentType(), req.Body()); len(body) > 0 {
 			preInitRTP := c.media.load().rtp == nil
@@ -184,6 +189,9 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 				// error). The negotiated-state gate below is the part
 				// that matters: a body the session refused must not
 				// be reported as negotiated.
+				// diago counts telephone-event as a codec in common, so it
+				// takes an offer this side cannot answer with audio.
+				c.media.do(func() { unanswerable = noCommonCodec(c.media.load().sess, body) })
 				if err := d.applyRemoteSDP(c, body, true, false); err != nil {
 					log.Printf("diago %q: parse remote SDP from INVITE: %v", d.name, err)
 				} else {
@@ -226,7 +234,7 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 	// Publish the transaction only now: the FSM events above (re-INVITE
 	// ownership above all) must land before a step can respond to it.
 	// A refresh answered here is kept from steps and request ordinals.
-	pt := pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog, overlap: laterOverlap}
+	pt := pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog, overlap: laterOverlap, unanswerable: unanswerable}
 	c.mu.Lock()
 	entry := d.inboundLog(req)
 	entry.Auto = auto

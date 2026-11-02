@@ -91,6 +91,10 @@ func TestSameMedia(t *testing.T) {
 		"a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-15", "a=rtpmap:13 CN/8000", "a=rtcp-mux",
 		"a=crypto:7 AES_CM_128_HMAC_SHA1_80 inline:"+keyF, "a=ptime:20", "a=rtcp:50001", "a=sendrecv")
 	ourAnswer := []byte(strings.Replace(string(sdesOffer("")), "a=crypto:1 ", "a=crypto:7 ", 1))
+	// With opus offered, FreeSWITCH adds telephone-event at 48000 Hz beside
+	// 8000 Hz; its answer to the hold keeps the 8000 Hz one (pee #1289).
+	fsOfferTwoRates := []byte(strings.NewReplacer("RTP/SAVP 0 8 101 13", "RTP/SAVP 0 8 101 13 103",
+		"a=rtpmap:13 CN/8000", "a=rtpmap:13 CN/8000\r\na=rtpmap:103 telephone-event/48000\r\na=fmtp:103 0-15").Replace(string(fsOffer)))
 	fsHoldAnswer := desc("v=0", "o=PeerEdge 1 5 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
 		"m=audio 50000 RTP/SAVP 0 101", "a=rtpmap:0 PCMU/8000", "a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-15",
 		"a=ptime:20", "a=crypto:7 AES_CM_128_HMAC_SHA1_80 inline:AFjSIYM01TZteoiVwn6yulRs0CRlE0DFrU+nHmUi",
@@ -139,6 +143,7 @@ func TestSameMedia(t *testing.T) {
 		{name: "rtcp-mux added, this side without it", next: withLine(committed, "a=rtcp-mux"), same: true, peerOffer: true, peerAnswer: true},
 		{name: "rtcp-mux added, this side muxes", next: withLine(committed, "a=rtcp-mux"), mux: true},
 		{name: "answer narrows an offer and re-keys", next: fsHoldAnswer, committed: fsOffer, active: ourAnswer, peerAnswer: true},
+		{name: "answer keeps one of two telephone-event rates", next: fsHoldAnswer, committed: fsOfferTwoRates, active: ourAnswer, peerAnswer: true},
 		{name: "answer drops the rtcp-mux this side muxes on", next: fsHoldAnswer, committed: fsOffer, active: ourAnswer, mux: true},
 		{name: "answer keeps the codec diago sends, not active's first", next: []byte(strings.NewReplacer("RTP/SAVP 0 101", "RTP/SAVP 8 101",
 			"a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000").Replace(string(fsHoldAnswer))), committed: fsOffer, active: ourAnswer, inUse: "pcma", peerAnswer: true},

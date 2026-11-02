@@ -263,6 +263,38 @@ func remoteSDP(sess *media.MediaSession, audio []byte) error {
 	return sess.RemoteSDP(sdesKeysForDiago(audio))
 }
 
+// noCommonCodec says which codecs an offer's first audio section carries
+// when none is one of sess's, "" when one is. telephone-event and CN carry no audio, so
+// alone they answer nothing (RFC 3264 §6.1).
+func noCommonCodec(sess *media.MediaSession, offer []byte) string {
+	if sess == nil {
+		return ""
+	}
+	ours := map[string]bool{}
+	var names []string
+	for _, c := range sess.Codecs {
+		if n := strings.ToLower(c.Name); n != "telephone-event" && n != "cn" && !ours[n] {
+			ours[n] = true
+			names = append(names, c.Name)
+		}
+	}
+	var offered []string
+	for _, f := range sdp.Formats(offer) {
+		n := codecName(f)
+		if ours[n] {
+			return ""
+		}
+		if n != "" {
+			offered = append(offered, f.Name)
+		}
+	}
+	if len(offered) == 0 {
+		return "" // no audio to judge
+	}
+	return fmt.Sprintf("the offer carries %s, none of this participant's codecs (%s)",
+		strings.Join(offered, ", "), strings.Join(names, ", "))
+}
+
 // withRTCPMux adds a=rtcp-mux for rtcp_mux=true to an offer, or to an answer
 // whose offer's audio section carries it (RFC 5761 §5.1.1).
 func (d *Diago) withRTCPMux(body []byte, role SDPRole, offer []byte) []byte {
