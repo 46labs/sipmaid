@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pquerna/cachecontrol/cacheobject"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -96,7 +97,7 @@ func (f *httpsFetcher) chain(rawURL string) ([]*x509.Certificate, error) {
 		if ok && f.now().Before(c.expires) {
 			return c.chain, nil
 		}
-		body, header, err := f.get(rawURL)
+		body, resp, err := f.get(rawURL)
 		if err != nil {
 			return nil, err
 		}
@@ -104,7 +105,7 @@ func (f *httpsFetcher) chain(rawURL string) ([]*x509.Certificate, error) {
 		if err != nil {
 			return nil, err
 		}
-		if expires := f.now().Add(cacheTTL(header)); expires.After(f.now()) {
+		if expires := cacheUntil(resp, f.now()); expires.After(f.now()) {
 			f.mu.Lock()
 			f.cache[rawURL] = cachedChain{chain, minTime(expires, chain[0].NotAfter)}
 			f.mu.Unlock()
@@ -117,8 +118,9 @@ func (f *httpsFetcher) chain(rawURL string) ([]*x509.Certificate, error) {
 	return v.([]*x509.Certificate), nil
 }
 
-// get fetches rawURL under the x5u rules, returning the body and headers.
-func (f *httpsFetcher) get(rawURL string) ([]byte, http.Header, error) {
+// get fetches rawURL under the x5u rules, returning the body and the
+// response it came in.
+func (f *httpsFetcher) get(rawURL string) ([]byte, *http.Response, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, nil, fmt.Errorf("x5u %q: %w", rawURL, err)
@@ -146,34 +148,27 @@ func (f *httpsFetcher) get(rawURL string) ([]byte, http.Header, error) {
 	if len(body) > fetchMaxBody {
 		return nil, nil, fmt.Errorf("GET %s: body over %d bytes", rawURL, fetchMaxBody)
 	}
-	return body, resp.Header, nil
+	return body, resp, nil
 }
 
-// cacheTTL is how long a response may be reused: none for no-store or
-// no-cache in any Cache-Control field or an invalid max-age (RFC 9111
-// §5.2.2.1), else max-age less the response's Age, else 24 hours.
-func cacheTTL(h http.Header) time.Duration {
-	ttl := fetchCacheTTL
-	for _, field := range h.Values("Cache-Control") {
-		for d := range strings.SplitSeq(field, ",") {
-			d = strings.ToLower(strings.TrimSpace(d))
-			switch {
-			case d == "no-store", d == "no-cache":
-				return 0
-			case strings.HasPrefix(d, "max-age="):
-				// The argument may be a quoted string (RFC 9111 §5.2).
-				n, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(d, "max-age="), `"`))
-				if err != nil || n < 0 {
-					return 0
-				}
-				ttl = time.Duration(n) * time.Second
-			}
-		}
+// cacheUntil is when a response stops being fresh for a fetcher that
+// cannot revalidate: now for no-store, no-cache or an unparsable
+// Cache-Control (RFC 9111 §5.2.2), else max-age, or 24 hours without one
+// (ATIS-1000074 §5.3.1), less the response's Age. The directives are read
+// by pquerna/cachecontrol, every Cache-Control field together.
+func cacheUntil(resp *http.Response, now time.Time) time.Time {
+	cc, err := cacheobject.ParseResponseCacheControl(strings.Join(resp.Header.Values("Cache-Control"), ", "))
+	if err != nil || cc.NoStore || cc.NoCachePresent {
+		return now
 	}
-	if age, err := strconv.Atoi(h.Get("Age")); err == nil && age > 0 {
+	ttl := fetchCacheTTL
+	if cc.MaxAge >= 0 {
+		ttl = time.Duration(cc.MaxAge) * time.Second
+	}
+	if age, err := strconv.Atoi(resp.Header.Get("Age")); err == nil && age > 0 {
 		ttl -= time.Duration(age) * time.Second
 	}
-	return ttl
+	return now.Add(ttl)
 }
 
 func minTime(a, b time.Time) time.Time {

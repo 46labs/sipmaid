@@ -351,11 +351,13 @@ func isE164(s string) bool {
 func assertedTNs(req *sip.Request) []string {
 	var tns []string
 	for _, h := range req.GetHeaders("P-Asserted-Identity") {
-		for _, v := range splitHeaderValues(h.Value()) {
-			var u sip.Uri
-			if _, err := sip.ParseAddressValue(v, &u, nil); err != nil {
-				continue
-			}
+		// A comma list of name-addrs, as Route is: sipgo's parser splits it.
+		values, err := assertedIdentityParser.ParseHeader(nil, []byte("P-Asserted-Identity: "+h.Value()))
+		if err != nil {
+			continue
+		}
+		for _, v := range values {
+			u := v.(*sip.RouteHeader).Address
 			var tn string
 			switch u.Scheme {
 			case "sip", "sips":
@@ -373,31 +375,7 @@ func assertedTNs(req *sip.Request) []string {
 	return tns
 }
 
-// splitHeaderValues splits a header's comma-separated values, leaving
-// commas inside quoted strings (with their \-escapes) or angle brackets
-// alone.
-func splitHeaderValues(v string) []string {
-	var out []string
-	quoted, bracketed, escaped, start := false, false, false, 0
-	for i, c := range v {
-		switch {
-		case escaped:
-			escaped = false
-		case c == '\\' && quoted:
-			escaped = true
-		case c == '"':
-			quoted = !quoted
-		case c == '<' && !quoted:
-			bracketed = true
-		case c == '>' && !quoted:
-			bracketed = false
-		case c == ',' && !quoted && !bracketed:
-			out = append(out, strings.TrimSpace(v[start:i]))
-			start = i + 1
-		}
-	}
-	return append(out, strings.TrimSpace(v[start:]))
-}
+var assertedIdentityParser = sip.HeadersParser{"p-asserted-identity": sip.DefaultHeadersParser()["route"]}
 
 // isE164Claim reports whether a "tn" claim, in either form, is an E.164
 // number.

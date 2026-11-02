@@ -90,6 +90,7 @@ func TestHTTPSFetcherCache(t *testing.T) {
 		{"no-store after max-age", "max-age=600, no-store", time.Second, 2},
 		{"quoted max-age", `max-age="0"`, time.Second, 2},
 		{"invalid max-age is stale", "max-age=bogus", time.Second, 2},
+		{"no-cache with max-age", "no-cache, max-age=600", time.Second, 2},
 		{"default 24 hours", "", 23 * time.Hour, 1},
 		{"leaf expired", "max-age=604800", 25 * time.Hour, 2},
 	} {
@@ -116,11 +117,44 @@ func TestHTTPSFetcherCache(t *testing.T) {
 	}
 }
 
-func TestCacheTTLAge(t *testing.T) {
-	h := http.Header{}
-	h.Set("Cache-Control", "max-age=600")
-	h.Set("Age", "590")
-	assert.Equal(t, 10*time.Second, cacheTTL(h), "a CDN's Age counts against max-age")
+// TestHTTPSFetcherCacheHeaders: Age counts against the lifetime, the
+// 24-hour default too, and every Cache-Control field is read.
+func TestHTTPSFetcherCacheHeaders(t *testing.T) {
+	_, leaf, _ := makeTestSTICA(t)
+	for _, tc := range []struct {
+		name    string
+		headers http.Header
+		after   time.Duration
+		hits    int32
+	}{
+		{"Age against max-age", http.Header{"Cache-Control": {"max-age=600"}, "Age": {"590"}}, time.Minute, 2},
+		{"Age against the default", http.Header{"Age": {"86000"}}, 10 * time.Minute, 2},
+		{"no-store in a second field", http.Header{"Cache-Control": {"max-age=600", "no-store"}}, time.Second, 2},
+		{"Last-Modified leaves the default", http.Header{"Last-Modified": {time.Now().UTC().Format(http.TimeFormat)}}, time.Hour, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.Add(1)
+				for k, vs := range tc.headers {
+					for _, v := range vs {
+						w.Header().Add(k, v)
+					}
+				}
+				_, _ = w.Write(pemChain(leaf))
+			}))
+			defer srv.Close()
+			f := testFetcher(t, srv)
+			now := time.Now()
+			f.now = func() time.Time { return now }
+			_, err := f.chain(srv.URL)
+			require.NoError(t, err)
+			now = now.Add(tc.after)
+			_, err = f.chain(srv.URL)
+			require.NoError(t, err)
+			assert.Equal(t, tc.hits, hits.Load())
+		})
+	}
 }
 
 func TestParseChain(t *testing.T) {

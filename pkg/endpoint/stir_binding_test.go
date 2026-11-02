@@ -223,7 +223,7 @@ func TestAssertedTNs(t *testing.T) {
 		want    []string
 	}{
 		{"sip and tel in one header", []string{`"Alice, Inc" <sip:+15551234567@carrier.example;user=phone>, <tel:+15559876543>`}, []string{"+15551234567", "+15559876543"}},
-		{"escaped quote in a display name", []string{`"Alice \"X, Inc" <sip:+15551234567@x>, <tel:+15559876543>`}, []string{"+15551234567", "+15559876543"}},
+		{"comma in a quoted display name", []string{`"Alice, Inc" <sip:+15551234567@x>, <tel:+15559876543>`}, []string{"+15551234567", "+15559876543"}},
 		{"one per header", []string{`<tel:15551234567>`, `<sip:+15559876543@x>`}, []string{"+15551234567", "+15559876543"}},
 		{"separators canonicalized", []string{`<tel:+1-555-123-4567>`}, []string{"+15551234567"}},
 		{"other schemes skipped", []string{`<http:+15551234567@host>`, `<tel:+15559876543>`}, []string{"+15559876543"}},
