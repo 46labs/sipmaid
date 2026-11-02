@@ -907,7 +907,11 @@ on each participant that sends CN.
 
 `codec=pcmu|pcma|opus` narrows what a participant offers to that codec plus
 `telephone-event`; without it the offer is diago's default list (PCMU,
-PCMA, telephone-event). Playback follows the negotiated codec: a WAV is
+PCMA, telephone-event). A participant offered an INVITE with none of its
+audio codecs (`telephone-event` and CN alone do not count) cannot answer
+it: a scripted response that would carry the answer, a 2xx or a reliable
+1xx, fails its step and is not sent. Script `488 Not Acceptable Here`, as
+a peer would answer (RFC 3264 §6.1). Playback follows the negotiated codec: a WAV is
 encoded to PCMU or PCMA as negotiated, and an Opus endpoint plays a
 pre-encoded Ogg Opus file once (`@media.play UAC=audio/tone-1khz.opus`,
 each packet paced by its own duration, payload type from the answer;
