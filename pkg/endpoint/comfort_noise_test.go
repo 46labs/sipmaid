@@ -56,6 +56,20 @@ func TestWithCN(t *testing.T) {
 			want:  plainOffer,
 		},
 		{
+			name: "answer lists CN where the offer does", cn: true, role: SDPRoleAnswer, body: plainOffer,
+			offer: cnBody("m=audio 4000 RTP/AVP 0 8 101 13",
+				"a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000", "a=rtpmap:101 telephone-event/8000", "a=rtpmap:13 CN/8000", "a=sendrecv"),
+			want: cnBody("m=audio 4000 RTP/AVP 0 8 101 13",
+				"a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000", "a=rtpmap:101 telephone-event/8000", "a=rtpmap:13 CN/8000", "a=fmtp:101 0-16", "a=sendrecv"),
+		},
+		{
+			name: "answer skips offered formats it does not carry", cn: true, role: SDPRoleAnswer, body: plainOffer,
+			offer: cnBody("m=audio 4000 RTP/AVP 0 13 18 8 101",
+				"a=rtpmap:0 PCMU/8000", "a=rtpmap:13 CN/8000", "a=rtpmap:18 G729/8000", "a=rtpmap:8 PCMA/8000", "a=rtpmap:101 telephone-event/8000", "a=sendrecv"),
+			want: cnBody("m=audio 4000 RTP/AVP 0 13 8 101",
+				"a=rtpmap:0 PCMU/8000", "a=rtpmap:13 CN/8000", "a=rtpmap:8 PCMA/8000", "a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-16", "a=sendrecv"),
+		},
+		{
 			name: "no telephone-event appends after the codecs", cn: true, role: SDPRoleOffer,
 			body: cnBody("m=audio 4000 RTP/AVP 0", "a=rtpmap:0 PCMU/8000", "a=sendrecv"),
 			want: cnBody("m=audio 4000 RTP/AVP 0 13", "a=rtpmap:0 PCMU/8000", "a=rtpmap:13 CN/8000", "a=sendrecv"),

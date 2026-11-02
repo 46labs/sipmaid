@@ -153,17 +153,45 @@ func (d *Diago) withCN(body []byte, role SDPRole, offer []byte) []byte {
 	if !d.cfg.CN {
 		return body
 	}
-	pt := cnPayloadType
-	if role == SDPRoleAnswer {
-		pt = sdpCNPT(offer)
+	if role != SDPRoleAnswer {
+		return setCN(body, cnPayloadType)
 	}
-	return setCN(body, pt)
+	pt := sdpCNPT(offer)
+	return placeCN(body, pt, cnFollowers(offer, pt)...)
+}
+
+// cnFollowers are the formats after CN type pt in offer's first audio
+// section, in order: an answer lists CN where the offer did, so a peer
+// that adopts the answer's order re-offers what it offered.
+func cnFollowers(offer []byte, pt int) []string {
+	formats := sdp.Formats(offer)
+	i := slices.IndexFunc(formats, func(f sdp.Format) bool { return int(f.PT) == pt })
+	if i < 0 {
+		return nil
+	}
+	var out []string
+	for _, f := range formats[i+1:] {
+		out = append(out, strconv.Itoa(int(f.PT)))
+	}
+	return out
 }
 
 // setCN makes pt the only CN type of body's first audio section, -1 for
 // none: listed after the audio codecs and before telephone-event, with
 // its rtpmap. A pt another format holds leaves CN out.
 func setCN(body []byte, pt int) []byte {
+	var te []string // the telephone-event type CN goes before
+	formats := sdp.Formats(body)
+	if i := slices.IndexFunc(formats, func(f sdp.Format) bool { return f.Is("telephone-event") && f.Clock == 8000 }); i >= 0 {
+		te = []string{strconv.Itoa(int(formats[i].PT))}
+	}
+	return placeCN(body, pt, te...)
+}
+
+// placeCN makes pt the only CN type of body's first audio section, -1 for
+// none, listed and given its rtpmap before the first of before that body
+// has, or after the other formats. A pt another format holds leaves CN out.
+func placeCN(body []byte, pt int, before ...string) []byte {
 	formats := sdp.Formats(body)
 	old := cnPT(formats)
 	if len(formats) == 0 || old == pt {
@@ -178,19 +206,18 @@ func setCN(body []byte, pt int) []byte {
 			// Another format holds the type; no CN rather than a clash.
 			return
 		}
-		te := "" // the telephone-event type CN goes before
-		if i := slices.IndexFunc(formats, func(f sdp.Format) bool { return f.Is("telephone-event") && f.Clock == 8000 }); i >= 0 {
-			te = strconv.Itoa(int(formats[i].PT))
-		}
 		pts := s.PTs()
-		at := len(pts)
-		if j := slices.Index(pts, te); te != "" && j >= 0 {
-			at = j
+		at, next := len(pts), ""
+		for _, b := range before {
+			if j := slices.Index(pts, b); j >= 0 {
+				at, next = j, b
+				break
+			}
 		}
 		s.SetPTs(slices.Insert(pts, at, p))
 		line := sdp.Format{PT: uint8(pt), Name: "CN", Clock: 8000}.Rtpmap()
 		at = len(s.Attrs)
-		if j := slices.IndexFunc(s.Attrs, func(a string) bool { return te != "" && strings.HasPrefix(a, "a=rtpmap:"+te+" ") }); j >= 0 {
+		if j := slices.IndexFunc(s.Attrs, func(a string) bool { return next != "" && strings.HasPrefix(a, "a=rtpmap:"+next+" ") }); j >= 0 {
 			at = j
 		} else if j := lastIndexFunc(s.Attrs, func(a string) bool { return strings.HasPrefix(a, "a=rtpmap:") }); j >= 0 {
 			at = j + 1

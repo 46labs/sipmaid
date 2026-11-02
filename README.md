@@ -881,7 +881,8 @@ level, beside the `ice-ufrag`, `ice-pwd` and `candidate` subjects.
 `cn=true` offers RFC 3389 comfort noise: PT 13 with `a=rtpmap:13 CN/8000`,
 after the audio codecs and before telephone-event. An answer carries CN
 only when the offer did, on the offer's payload type (13, or a dynamic
-`CN/8000`). CN is added to the description after diago renders it and is
+`CN/8000`) and at the offer's place in the format list, so a peer that
+re-offers in the answer's order re-offers what it offered. CN is added to the description after diago renders it and is
 never one of diago's codecs, so it is not picked as the audio codec.
 `@sdp.codec` keeps CN only when it names it.
 
