@@ -466,6 +466,7 @@ func (d *Diago) openListener(transport, bind string) (io.Closer, string, func() 
 		if err != nil {
 			return nil, "", nil, err
 		}
+		sizeReadBuffer(conn)
 		return conn, conn.LocalAddr().String(), func() error { return d.server.ServeUDP(conn) }, nil
 	case types.TransportTCP, types.TransportWS, types.TransportTLS, types.TransportWSS:
 		var l net.Listener

@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -183,4 +185,28 @@ func TestBenchmarkRunner_PassThreshold(t *testing.T) {
 	}
 	t.Logf("PassThreshold: TotalCalls=%d Successful=%d Failed=%d Passed=%v",
 		result.TotalCalls, result.Successful, result.Failed, result.Passed)
+}
+
+// TestBenchmarkRunner_Paced verifies dispatch follows the rate from the first
+// call: a token bucket holding a second of calls would start them all at once.
+func TestBenchmarkRunner_Paced(t *testing.T) {
+	td := minimalTD()
+	td.Benchmark = &types.BenchmarkConfig{CPS: 1000, Concurrency: 1000, Calls: 200, PassThreshold: 95.0}
+	var mu sync.Mutex
+	var starts []time.Time
+	factory := func(from, to string, media bool) (map[string]endpoint.Endpoint, error) {
+		mu.Lock()
+		starts = append(starts, time.Now())
+		mu.Unlock()
+		return successFactory(from, to, media)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	NewBenchmarkRunner(td, factory, nil).Run(ctx)
+
+	slices.SortFunc(starts, time.Time.Compare)
+	// 200 calls at 1000 CPS span 190 ms after a 10-call (10 ms) burst.
+	if span := starts[len(starts)-1].Sub(starts[0]); span < 150*time.Millisecond {
+		t.Fatalf("200 calls at 1000 CPS started within %v, want them paced over about 190ms", span)
+	}
 }

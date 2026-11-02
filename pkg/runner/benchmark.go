@@ -95,10 +95,12 @@ func (br *BenchmarkRunner) Run(ctx context.Context) report.BenchmarkResult {
 	}
 
 	run := &benchRun{
-		br:             br,
-		agg:            NewStatsAggregator(threshold),
-		server:         NewStatsAggregator(threshold),
-		limiter:        rate.NewLimiter(rate.Limit(cps), cps),
+		br:     br,
+		agg:    NewStatsAggregator(threshold),
+		server: NewStatsAggregator(threshold),
+		// A burst of 10 ms of calls: a second's worth would start each run
+		// with cps INVITEs at once and overflow the peer's socket.
+		limiter:        rate.NewLimiter(rate.Limit(cps), max(1, cps/100)),
 		sem:            make(chan struct{}, concurrency),
 		mediaSamplePct: mediaSamplePct,
 		maxCalls:       bc.Calls,
