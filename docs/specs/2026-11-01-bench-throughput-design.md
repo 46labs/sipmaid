@@ -80,7 +80,11 @@ and UAS across processes, `@media.sample 0`, the achieved-CPS denominator.
    main 52%/53%, buffer only 79%/51%, pacing only 98%/55%, both 100%/100%
    with no UDP drops.
 2. Gate map keyed by Call-ID; `removeCall` O(1).
-3. Allocation: `incoming` size per call kind, lazy header maps, strip once.
+3. Allocation: `incoming` 16 slots on benchmark calls, strip once per
+   runner and responder. Allocation per call fell 7.7%, peak RSS 15.4 to
+   13.1 GB; GC's CPU share did not move measurably. Lazy header maps are
+   deferred: `captureLastSent` runs before the request is written, so a map
+   built on read would show what the send path changes afterward.
 4. Measure: rerun the baseline ramp with default GC settings; README
    benchmark section gains the host tuning (`rmem_max`) and GC notes.
 

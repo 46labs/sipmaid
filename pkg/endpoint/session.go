@@ -38,7 +38,7 @@ func (d *Diago) initCall(name string, withMedia bool) *call {
 	if name == "" {
 		name = "default"
 	}
-	c := newCall()
+	c := newCallQueue(sessionQueue)
 	c.dialogs = dialog.NewManager()
 	c.dialogs.Set(name)
 	c.pendingTx = make(map[string][]pendingTransaction)
