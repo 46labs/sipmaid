@@ -98,6 +98,18 @@ func TestApplySDPNoDirection(t *testing.T) {
 	}
 }
 
+func TestApplySDPPtime(t *testing.T) {
+	// @sdp.ptime replaces a=ptime and drops a=maxptime, which a peer would clamp the new value to.
+	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=ptime:20\r\na=maxptime:20\r\na=sendrecv\r\n")
+	result := string(applySDP(sdp, &types.SDPConfig{Ptime: 30}))
+	if !contains(result, "a=ptime:30") {
+		t.Errorf("expected a=ptime:30, got:\n%s", result)
+	}
+	if contains(result, "a=ptime:20") || contains(result, "a=maxptime") {
+		t.Errorf("expected the old ptime and maxptime removed, got:\n%s", result)
+	}
+}
+
 func TestApplySDPCrypto(t *testing.T) {
 	// @sdp.crypto replaces the suite in an existing crypto line, preserving key material.
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/SAVP 0\r\na=rtpmap:0 PCMU/8000\r\na=crypto:1 AES_CM_128_HMAC_SHA1_32 inline:realbase64key\r\na=sendrecv\r\n")

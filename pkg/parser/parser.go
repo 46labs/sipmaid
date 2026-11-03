@@ -734,6 +734,17 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 		ensureSDP(step)
 		step.SDP.Preview = flagOn(v)
 	},
+	"sdp.ptime": func(step *types.Step, v string, warnings *[]string) {
+		ms, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || ms <= 0 {
+			if warnings != nil {
+				*warnings = append(*warnings, fmt.Sprintf("invalid @sdp.ptime value %q; expected milliseconds", v))
+			}
+			return
+		}
+		ensureSDP(step)
+		step.SDP.Ptime = ms
+	},
 	"sdp.crypto": func(step *types.Step, v string, _ *[]string) {
 		ensureSDP(step)
 		step.SDP.Crypto = v

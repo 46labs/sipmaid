@@ -479,6 +479,13 @@ type SDPConfig struct {
 	Crypto    string
 	RTCPMux   *bool
 
+	// Ptime, from `@sdp.ptime`, is the packetization the audio section
+	// asks the peer for (RFC 8866 §6.4), in place of its a=ptime and
+	// a=maxptime. It changes signaling only: the endpoint keeps sending at
+	// its own interval, so a peer that follows the advertised value sees
+	// packets of another size. 0 leaves the section's own.
+	Ptime int
+
 	// Mode selects early- or delayed-offer for the step, via
 	// `@sdp.mode`. SDPModeDelayed suppresses the auto-generated session
 	// description so the offer rides a later message (RFC 3261 §13.2.1,

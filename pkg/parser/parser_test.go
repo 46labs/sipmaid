@@ -730,6 +730,26 @@ func TestParseSDPAnnotation(t *testing.T) {
 	assert.Equal(t, "inactive", td.Steps[0].SDP.Direction)
 }
 
+func TestParseSDPPtime(t *testing.T) {
+	input := `sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060 transport=udp
+  %% @participant.UAS bind=127.0.0.1:15062 transport=udp
+
+  participant UAC
+  participant UAS
+
+  %% @sdp.ptime 30
+  UAC->>UAS: INVITE
+  %% @sdp.ptime twenty
+  UAC->>UAS: INVITE
+`
+	td, err := Parse(input)
+	require.NoError(t, err)
+	require.NotNil(t, td.Steps[0].SDP)
+	assert.Equal(t, 30, td.Steps[0].SDP.Ptime)
+	assert.Nil(t, td.Steps[1].SDP, "an invalid value sets nothing")
+}
+
 func TestParseBodyAnnotation(t *testing.T) {
 	input := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
