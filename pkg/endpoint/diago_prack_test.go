@@ -11,6 +11,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestPrack100relReliableHandshake exercises the canonical RFC 3262
@@ -725,6 +726,43 @@ func TestPrackWithWrongRAck(t *testing.T) {
 			t.Errorf("UAS EventPrackRAckMismatch after wrong-RAck PRACK: %v", err)
 		}
 	}
+}
+
+// TestPrackStepRAck: a PRACK step's own RAck replaces the one built from
+// the reliable 1xx, so the wire carries only the step's, and the UAS
+// flags the mismatch (RFC 3262 §7.2).
+func TestPrackStepRAck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	uacAddr, uasAddr := freeUDPPort(t), freeUDPPort(t)
+	uas := NewDiago("UAS")
+	uas.SetTargetResolver(func(string) string { return uacAddr })
+	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp", Reliable100rel: true}))
+	defer func() { _ = uas.Stop() }()
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(string) string { return uasAddr })
+	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: uacAddr, Transport: "udp", Reliable100rel: true}))
+	defer func() { _ = uac.Stop() }()
+
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
+	_, err := uas.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, uas.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 180, Method: "Ringing", Type: types.StepTypeResponse, Reliable: true}))
+	_, err = uac.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 5*time.Second)
+	require.NoError(t, err)
+
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "PRACK", Type: types.StepTypeSend,
+		Headers: map[string]string{"RAck": "99 1 INVITE"}}))
+	_, err = uas.Expect(ctx, types.Step{Method: "PRACK", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "99 1 INVITE", uas.LastReceivedHeaders()["RAck"], "only the step's RAck is on the wire")
+
+	wait, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	require.NoError(t, uas.DialogManager().Active().WaitForCondition(wait, func() bool {
+		return eventHistoryContains(uas.DialogManager().Active(), dialog.EventPrackRAckMismatch)
+	}), "the UAS sees the step's RAck as a mismatch")
 }
 
 // TestReliable18xDegradesWhenPeerLacksSupport covers RFC 3262 §3:

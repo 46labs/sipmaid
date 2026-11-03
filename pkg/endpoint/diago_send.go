@@ -8,6 +8,7 @@ import (
 	"hash/maphash"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -670,8 +671,10 @@ func (op *sendOp) cleanup() {
 func (op *sendOp) finishRequest() error {
 	// RAck (RFC 3262 §7.2: rseq cseq method) from the last reliable 1xx
 	// received; without one the PRACK goes out bare, and the peer's 481 is
-	// the scenario's to assert.
-	if op.method == sip.PRACK && op.ds != nil {
+	// the scenario's to assert. A step's own RAck replaces it, for a test
+	// of the peer's mismatch handling.
+	ownRAck := slices.ContainsFunc(slices.Collect(maps.Keys(op.step.Headers)), func(n string) bool { return strings.EqualFold(n, "RAck") })
+	if op.method == sip.PRACK && op.ds != nil && !ownRAck {
 		rseq, cseq, prevMethod := op.ds.LastReceivedRSeq()
 		if rseq != 0 && prevMethod != "" {
 			// The method verbatim: RFC 3262's ABNF makes an
