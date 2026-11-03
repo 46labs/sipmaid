@@ -1223,9 +1223,10 @@ timestamp advanced by the pause keeps the relative transit near zero. A hold
 sends no RTP by design, so assert it on a step that expects media. Rejected
 where `rtp_continuous` is.
 
-Both time the path, not sipmaid: when sipmaid itself writes a scheduled
-frame late (its process stalled), the receiving side of the same run takes
-that lateness off the frame's arrival, matching the frame by SSRC, sequence,
+Both time the path, not sipmaid: playback, DTMF and comfort noise each send
+on a schedule, so a stall of the sipmaid process delays their packets
+rather than dropping them, and the receiving side of the same run takes
+that lateness off each packet's arrival, matching the frame by SSRC, sequence,
 timestamp and payload type, or by the last three when a relay rewrote the
 SSRC. A frame no scheduled write sent, from a real peer or a relay that
 renumbers, is timed on arrival as before.

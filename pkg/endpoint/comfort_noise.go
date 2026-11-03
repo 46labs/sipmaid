@@ -44,25 +44,30 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 	ssrc := rand.Uint32()
 	seq := uint32(rand.Intn(0xFFFF))
 	base, start := rand.Uint32(), time.Now()
-	// The RTP clock runs on wall time (RFC 3550 §5.1), read once a packet
-	// holds sendMu: a playback holding it delays the packet, not the clock.
-	// 8 kHz, the G.711 clock CN shares here.
-	ts := func() uint32 { return base + uint32(time.Since(start).Seconds()*8000) }
 	payload := []byte{cnSilenceLevel}
 
+	// Each packet is due cnInterval after the one before was due, and its
+	// timestamp is its due time on the 8 kHz G.711 clock CN shares here
+	// (RFC 3550 §5.1). A stall, or a playback holding sendMu, delays the
+	// packets due in it rather than dropping them (send_lateness.go).
 	go func() {
 		defer close(d.cnDone)
-		ticker := time.NewTicker(cnInterval)
-		defer ticker.Stop()
+		next := start.Add(cnInterval)
+		timer := time.NewTimer(cnInterval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				if !d.emitCN(ssrc, atomic.AddUint32(&seq, 1), ts, payload) {
+			case <-timer.C:
+			}
+			for ; !next.After(time.Now()) && ctx.Err() == nil; next = next.Add(cnInterval) {
+				ts := base + uint32(next.Sub(start).Seconds()*8000)
+				if !d.emitCN(ssrc, &seq, ts, next, payload) {
 					return
 				}
 			}
+			timer.Reset(time.Until(next))
 		}
 	}()
 }
@@ -74,7 +79,7 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 // Observer fan-out goes through buildRTPObserverLocked so any future
 // observer slot added there (capture, metrics, etc.) flows here too,
 // without a second copy of the fan-out.
-func (d *Diago) emitCN(ssrc, seq uint32, ts func() uint32, payload []byte) bool {
+func (d *Diago) emitCN(ssrc uint32, seq *uint32, ts uint32, due time.Time, payload []byte) bool {
 	v := d.currentCall.media.load()
 	rtpSess := v.rtp
 	if v.path != nil && v.path.muted.Load() {
@@ -97,22 +102,26 @@ func (d *Diago) emitCN(ssrc, seq uint32, ts func() uint32, payload []byte) bool 
 
 	pkt := &rtp.Packet{
 		Header: rtp.Header{
-			Version:        2,
-			PayloadType:    uint8(pt),
-			SequenceNumber: uint16(seq),
-			SSRC:           ssrc,
+			Version:     2,
+			PayloadType: uint8(pt),
+			SSRC:        ssrc,
+			Timestamp:   ts,
 		},
 		Payload: payload,
 	}
 
 	d.currentCall.sendMu.Lock()
-	if v.path != nil && v.path.muted.Load() {
-		// Held while this packet waited for the lock.
+	// Held while this packet waited for the lock, or due before a send's
+	// audio was due to end: that audio covered the time, so CN for it is
+	// not owed, and takes no sequence number.
+	if v.path != nil && v.path.muted.Load() || due.Before(d.currentCall.sentAt) {
 		d.currentCall.sendMu.Unlock()
 		return true
 	}
-	pkt.Timestamp = ts()
+	pkt.SequenceNumber = uint16(atomic.AddUint32(seq, 1))
+	done := declare(ssrc, due)
 	_ = rtpSess.Sess.WriteRTP(pkt)
+	done()
 	d.currentCall.sendMu.Unlock()
 
 	if composite != nil {
