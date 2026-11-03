@@ -477,7 +477,9 @@ call keeps its key. sipmaid does not support the timer extension, so the
 The refresh, its 200 and its ACK reach no step, count toward no request
 ordinal and are left out of the message audit. The report lists each one
 answered (participant, method, CSeq, time); a 200 that failed to go out
-fails the test. Not in a benchmark (`tests/session-refresh.md`).
+fails the test. `%% @assert.refreshes count 2` (or `range >=1`) checks how many
+were answered, after the message audit's quiet wait, so one late in the run
+counts. Not in a benchmark (`tests/session-refresh.md`).
 
 ### Retransmission
 
@@ -1061,6 +1063,7 @@ for the step, above 0 and at most 1, and needs `@media.verify`:
 | `@srtp.rekey` | `true` | New SDES key on every re-INVITE (default: keep the call's key) |
 | `@media.send_cn` | `true` | Send comfort noise in silence once negotiated (needs `cn=true`); `send_cn=true` on a participant for one only |
 | `@session.refresh` | `answer` | Answer session timer refreshes without a step |
+| `@assert.refreshes` | `count 2`, `range >=1` | Number of refreshes answered without a step (`range` is `>=N` or `LO-HI`); judged once the audit's quiet wait ends |
 | `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
 | `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook |
 

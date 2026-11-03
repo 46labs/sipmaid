@@ -66,6 +66,8 @@ type TestDefinition struct {
 	Unplaced []string
 	// Every holds the @assert.every rules.
 	Every []EveryAssertion
+	// Refreshes holds the @assert.refreshes rules.
+	Refreshes []AssertRule
 
 	// CaptureDisabled is set when the scenario carries `%% @capture none`.
 	// When false (default), the runner opens a per-endpoint pcap file
@@ -393,6 +395,9 @@ const (
 	// AssertReason checks the reason phrase of the step's response
 	// (`@assert.reason OP VALUE`).
 	AssertReason AssertDomain = "reason"
+	// AssertRefreshes counts the session refreshes answered without a step
+	// (`@assert.refreshes count N` or `range >=N`), once for the test.
+	AssertRefreshes AssertDomain = "refreshes"
 )
 
 // ReasonPhrase is the subject of an @assert.reason rule: the reason phrase,

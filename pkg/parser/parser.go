@@ -103,6 +103,9 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 			} else {
 				unplaced("is not a valid assertion")
 			}
+		case attr.key == "assert.refreshes":
+			op, val := parseAssertOpValue(attr.value)
+			td.Refreshes = append(td.Refreshes, types.AssertRule{Domain: types.AssertRefreshes, Subject: "refreshes", Operator: op, Value: val})
 		case attr.key == "assert.media":
 			if rule, ok := parseMediaAssertAnnotation(attr.value); ok {
 				pendingMediaAssertions = append(pendingMediaAssertions, rule)

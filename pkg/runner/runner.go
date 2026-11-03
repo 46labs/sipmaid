@@ -479,15 +479,6 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 		}
 	}
 
-	// Refresh answers still in flight finish before cleanup's BYEs.
-	result.Refreshes = r.refreshes()
-	for _, rf := range result.Refreshes {
-		if rf.Err != nil {
-			result.Passed = false
-			result.Error = errors.Join(result.Error, fmt.Errorf("%s: answering %s refresh CSeq %d: %w", rf.Participant, rf.Method, rf.CSeq, rf.Err))
-		}
-	}
-
 	// With every dialog ended the call is over before the audit's quiet
 	// wait; one left up ends with cleanup's BYE.
 	if r.dialogsEnded() {
@@ -503,12 +494,16 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 		}
 	}
 
-	// Post-test audit, once no endpoint has logged a SIP message for
-	// auditQuiet: every message in each log must be accounted for by a step.
-	if result.Passed {
+	// Wait until no endpoint has logged a SIP message for auditQuiet: for
+	// the audit, and for @assert.refreshes whatever failed before.
+	if result.Passed || len(r.td.Refreshes) > 0 {
 		quiet, cancelQuiet := context.WithTimeout(context.Background(), auditQuietCeiling)
 		r.awaitQuiet(quiet, auditQuiet)
 		cancelQuiet()
+	}
+	// Post-test audit: every message in each log must be accounted for by
+	// a step.
+	if result.Passed {
 		// Once quiet, inbound handling (an ACK's answer) has settled: an ICE
 		// or WebRTC leg that failed after it started (an ICE restart, a
 		// re-INVITE before it armed) fails the scenario, media step or not.
@@ -521,6 +516,25 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 		if auditErr := r.auditMessages(); auditErr != nil {
 			result.Passed = false
 			result.Error = errors.Join(result.Error, auditErr)
+		}
+	}
+	// After the quiet wait, so a refresh late in the run counts; refresh
+	// answers still in flight finish here, before cleanup's BYEs.
+	result.Refreshes = r.refreshes()
+	for _, rf := range result.Refreshes {
+		if rf.Err != nil {
+			result.Passed = false
+			result.Error = errors.Join(result.Error, fmt.Errorf("%s: answering %s refresh CSeq %d: %w", rf.Participant, rf.Method, rf.CSeq, rf.Err))
+		}
+	}
+	for _, rule := range r.td.Refreshes {
+		if r.vars != nil {
+			rule.Value = r.vars.Resolve(rule.Value)
+		}
+		ar := assertpkg.EvaluateRefreshes(rule, len(result.Refreshes))
+		result.Assertions = append(result.Assertions, report.AssertionResult{StepIndex: -1, Result: ar})
+		if !ar.Passed {
+			result.Passed = false
 		}
 	}
 	for _, pc := range copiesChecks {

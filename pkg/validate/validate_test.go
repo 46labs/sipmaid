@@ -1831,3 +1831,20 @@ func TestMediaVerifyMin(t *testing.T) {
 		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "media_verify_min"), tc.name)
 	}
 }
+
+func TestAssertRefreshes(t *testing.T) {
+	rule := func(op types.AssertOp, v string) []types.AssertRule {
+		return []types.AssertRule{{Domain: types.AssertRefreshes, Subject: "refreshes", Operator: op, Value: v}}
+	}
+	td := func(mode string, rules []types.AssertRule) *types.TestDefinition {
+		return &types.TestDefinition{SessionRefresh: mode, Refreshes: rules}
+	}
+	checkRules(t, []ruleCase{
+		{"count with answer", td("answer", rule(types.AssertCount, "2")), nil, []string{"assert_refreshes"}},
+		{"without @session.refresh", td("", rule(types.AssertCount, "2")), []string{"assert_refreshes"}, nil},
+		{"bad value", td("answer", rule(types.AssertRange, "two")), []string{"assert_refreshes"}, nil},
+		{"unsupported operator", td("answer", rule(types.AssertEquals, "2")), []string{"assert_refreshes"}, nil},
+		{"a {var} bound waits for setup", td("answer", rule(types.AssertCount, "{expected}")), nil, []string{"assert_refreshes"}},
+		{"a {var} bound on an unsupported operator", td("answer", rule(types.AssertEquals, "{expected}")), []string{"assert_refreshes"}, nil},
+	})
+}

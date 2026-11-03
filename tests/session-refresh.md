@@ -5,6 +5,7 @@ sequenceDiagram
   %% @tags session-timer, refresh
   %% @timeout 25s
   %% @session.refresh answer
+  %% @assert.refreshes count 2
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.UAS bind=127.0.0.1:15062 transport=udp
   %% @participant.DUT type=passthrough target=127.0.0.1:15062 transport=udp
