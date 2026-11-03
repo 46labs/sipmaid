@@ -369,7 +369,7 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 					}
 					body = c.media.keptRender(dir)
 				} else {
-					body = v.sess.LocalSDP()
+					body = renderSDP(v.sess)
 					c.media.renders++
 					rendered = c.media.renders
 				}

@@ -140,3 +140,28 @@ func formatAttr(a string) (string, bool) {
 	}
 	return "", false
 }
+
+// SetFormat makes f's a=rtpmap and a=fmtp the lines of its payload type, in
+// place of its a=rtpmap (at the end without one); its a=rtcp-fb lines stay.
+func (s *Section) SetFormat(f Format) {
+	tok := strconv.Itoa(int(f.PT))
+	lines := []string{f.Rtpmap()}
+	if f.Fmtp != "" {
+		lines = append(lines, "a=fmtp:"+tok+" "+f.Fmtp)
+	}
+	at := slices.IndexFunc(s.Attrs, func(a string) bool { return strings.HasPrefix(a, "a=rtpmap:"+tok+" ") })
+	out := make([]string, 0, len(s.Attrs)+1)
+	for i, a := range s.Attrs {
+		if i == at {
+			out = append(out, lines...)
+		}
+		if pt, ok := formatAttr(a); ok && pt == tok && !strings.HasPrefix(a, "a=rtcp-fb:") {
+			continue
+		}
+		out = append(out, a)
+	}
+	if at < 0 {
+		out = append(out, lines...)
+	}
+	s.Attrs = out
+}

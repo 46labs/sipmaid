@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/emiago/diago/media"
 
@@ -71,8 +72,53 @@ func adoptOfferPayloadTypes(sess *media.MediaSession, offer []byte) {
 }
 
 // answerRemoteSDP applies a peer's offer to sess, which answers it, on the
-// offer's payload types.
+// offer's payload types. telephone-event is taken in diago's spelling: diago
+// keeps a remote codec only under its exact name, and tells events from
+// audio by that one (codec.go).
 func answerRemoteSDP(sess *media.MediaSession, audio []byte) error {
+	audio = sdp.EditAudio(audio, func(s *sdp.Section) {
+		for _, f := range s.Formats() {
+			if f.Is(media.CodecTelephoneEvent8000.Name) && f.Name != media.CodecTelephoneEvent8000.Name {
+				f.Name = media.CodecTelephoneEvent8000.Name
+				s.SetFormat(f)
+			}
+		}
+	})
 	adoptOfferPayloadTypes(sess, audio)
 	return remoteSDP(sess, audio)
+}
+
+// renderSDP is sess's description as diago renders it, each payload type's
+// a=rtpmap and a=fmtp those diago gives the codec holding it on its own type:
+// diago writes 96 as opus and 101 as telephone-event whatever holds them
+// (generateSDPForAudio), and an adopted or moved type may be either.
+func renderSDP(sess *media.MediaSession) []byte {
+	codecs := sess.Codecs
+	return sdp.EditAudio(sess.LocalSDP(), func(s *sdp.Section) {
+		for _, f := range s.Formats() {
+			i := slices.IndexFunc(codecs, func(c media.Codec) bool { return c.PayloadType == f.PT })
+			if i < 0 {
+				continue
+			}
+			if want := codecFormat(codecs[i]); f != want {
+				s.SetFormat(want)
+			}
+		}
+	})
+}
+
+// codecFormat is c's format with the fmtp diago gives its own opus and
+// telephone-event.
+func codecFormat(c media.Codec) sdp.Format {
+	f := sdp.Format{PT: c.PayloadType, Name: c.Name, Clock: int(c.SampleRate)}
+	if c.NumChannels > 1 {
+		f.Channels = c.NumChannels
+	}
+	switch strings.ToLower(c.Name) {
+	case "opus":
+		f.Fmtp = "useinbandfec=0"
+	case "telephone-event":
+		f.Fmtp = "0-16"
+	}
+	return f
 }

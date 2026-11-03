@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"net"
+	"slices"
 	"testing"
 
 	"github.com/emiago/diago/media"
@@ -63,26 +64,56 @@ func TestAdoptOfferPayloadTypes(t *testing.T) {
 	adoptOfferPayloadTypes(nil, offer("m=audio 4000 RTP/AVP 0"))
 }
 
-// diago answers opus offered on 102 once the type is adopted, and none
-// before (pee #1339).
+// TestAnswerRemoteSDPDynamicType: the answer to an offer on other dynamic
+// types than diago's carries each codec on the offer's type under its own
+// rtpmap, and so does the next offer this side makes (pee #1339).
 func TestAnswerRemoteSDPDynamicType(t *testing.T) {
-	offer := desc("v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "c=IN IP4 127.0.0.1", "t=0 0",
-		"m=audio 40000 RTP/AVP 102 101", "a=rtpmap:102 opus/48000/2", "a=rtpmap:101 telephone-event/8000")
-	newSess := func() *media.MediaSession {
-		sess, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = sess.Close() })
-		sess.Codecs = []media.Codec{media.CodecAudioOpus, media.CodecTelephoneEvent8000}
-		return sess
+	head := []string{"v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "c=IN IP4 127.0.0.1", "t=0 0"}
+	pcmu := []media.Codec{media.CodecAudioUlaw, media.CodecTelephoneEvent8000}
+	opus := []media.Codec{media.CodecAudioOpus, media.CodecTelephoneEvent8000}
+	for _, tc := range []struct {
+		name          string
+		local         []media.Codec
+		offer         []string
+		audio         string
+		answer, never []string
+	}{
+		{name: "opus on 102", local: opus,
+			offer: []string{"m=audio 40000 RTP/AVP 102 101", "a=rtpmap:102 opus/48000/2", "a=rtpmap:101 telephone-event/8000"},
+			audio: "opus", answer: []string{"a=rtpmap:102 opus/48000/2", "a=fmtp:102 useinbandfec=0", "a=rtpmap:101 telephone-event/8000"}},
+		{name: "telephone-event on 96", local: pcmu,
+			offer: []string{"m=audio 40000 RTP/AVP 0 96", "a=rtpmap:96 telephone-event/8000"},
+			audio: "PCMU", answer: []string{"a=rtpmap:96 telephone-event/8000", "a=fmtp:96 0-16"}, never: []string{"opus"}},
+		{name: "opus on 101", local: opus,
+			offer: []string{"m=audio 40000 RTP/AVP 101 102", "a=rtpmap:101 opus/48000/2", "a=rtpmap:102 telephone-event/8000"},
+			audio: "opus", answer: []string{"a=rtpmap:101 opus/48000/2", "a=fmtp:101 useinbandfec=0", "a=rtpmap:102 telephone-event/8000", "a=fmtp:102 0-16"},
+			never: []string{"a=rtpmap:101 telephone-event"}},
+		{name: "upper-case telephone-event first", local: pcmu,
+			offer: []string{"m=audio 40000 RTP/AVP 101 0", "a=rtpmap:101 TELEPHONE-EVENT/8000"},
+			audio: "PCMU", answer: []string{"a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-16", "a=rtpmap:0 PCMU/8000"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = sess.Close() })
+			sess.Codecs = slices.Clone(tc.local)
+			require.NoError(t, answerRemoteSDP(sess, desc(append(slices.Clone(head), tc.offer...)...)))
+			assert.Equal(t, tc.audio, media.CodecAudioFromSession(sess).Name)
+			// The answer, then this side's next offer, from a fork as a re-INVITE makes it.
+			for _, body := range []string{string(renderSDP(sess)), string(renderSDP(sess.Fork()))} {
+				for _, line := range tc.answer {
+					assert.Contains(t, body, line+"\r\n")
+				}
+				for _, s := range tc.never {
+					assert.NotContains(t, body, s)
+				}
+			}
+		})
 	}
-
-	before := newSess()
-	require.NoError(t, remoteSDP(before, offer))
+	before, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = before.Close() })
+	before.Codecs = slices.Clone(opus)
+	require.NoError(t, remoteSDP(before, desc(append(slices.Clone(head), "m=audio 40000 RTP/AVP 102 101", "a=rtpmap:102 opus/48000/2", "a=rtpmap:101 telephone-event/8000")...)))
 	assert.NotContains(t, string(before.LocalSDP()), "opus", "diago alone answers telephone-event only")
-
-	after := newSess()
-	require.NoError(t, answerRemoteSDP(after, offer))
-	answer := string(after.LocalSDP())
-	assert.Contains(t, answer, "a=rtpmap:102 opus/48000/2")
-	assert.Equal(t, "opus", media.CodecAudioFromSession(after).Name)
 }
