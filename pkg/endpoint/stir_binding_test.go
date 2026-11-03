@@ -47,7 +47,7 @@ func TestBindPASSporTToRequest(t *testing.T) {
 				Orig: stirshaken.OrigIdentity{TN: "+15551234567"},
 				Dest: stirshaken.DestIdentity{TN: []string{"+18005551234"}},
 			},
-			fromUser:  "15551234567", // no '+', but normalized via stirTN
+			fromUser:  "15551234567", // no "+", made E.164 by e164
 			toUser:    "18005551234",
 			wantError: false,
 		},

@@ -225,14 +225,11 @@ func (d *Diago) verifyIdentityHeader(c *call, req *sip.Request, rawHeader string
 	if remote == nil {
 		remote = stirshaken.HTTPFetchCert
 	}
-	fetcher := remote
-	if d.stirChain != nil {
-		fetcher = func(url string) ([]*x509.Certificate, error) {
-			if url == d.stirCertURL {
-				return d.stirChain, nil
-			}
-			return remote(url)
+	fetcher := func(url string) ([]*x509.Certificate, error) {
+		if d.stirChain != nil && url == d.stirCertURL {
+			return d.stirChain, nil
 		}
+		return remote(url)
 	}
 	// A SHAKEN chain is checked against its CRL (ATIS-1000074 §5.3.1).
 	verified, err := stirshaken.Verifier{
@@ -276,16 +273,10 @@ func (d *Diago) verifyIdentityHeader(c *call, req *sip.Request, rawHeader string
 	finalize()
 }
 
-// bindPASSporTToRequest enforces RFC 8224 §6.4.1 under sipmaid's strict
-// E.164 policy: the PASSporT's orig.tn MUST be a valid E.164 number equal
-// to the INVITE's From-user (also a valid E.164), and the PASSporT's
-// dest.tn array MUST contain a valid E.164 entry equal to the INVITE's
-// To-user, each compared in canonical form (RFC 8224 §8.3), so a claim
-// with or without the "+" binds. Any non-E.164 value — on either the PASSporT
-// or the SIP message — is rejected outright; this is intentionally
-// stricter than RFC 8225 (which permits URI-only claims) because the
-// policy is "TN-based STIR/SHAKEN, no soft passes." URI-only callers
-// can be added in a future round.
+// bindPASSporTToRequest enforces RFC 8224 §6.4.1 with E.164 numbers only:
+// orig.tn must equal a P-Asserted-Identity number or From's user, and
+// dest.tn must hold To's user, compared in canonical form (RFC 8224 §8.3).
+// URI claims, which RFC 8225 allows, are rejected.
 func bindPASSporTToRequest(p *stirshaken.PASSporT, req *sip.Request) error {
 	from := req.From()
 	if from == nil {
@@ -297,11 +288,11 @@ func bindPASSporTToRequest(p *stirshaken.PASSporT, req *sip.Request) error {
 	}
 
 	// Each P-Asserted-Identity TN, then From (ATIS-1000074 §5.3.1).
-	asserted, fromTN := assertedTNs(req), stirTN(from.Address.User)
+	asserted, fromTN := assertedTNs(req), e164(from.Address.User)
 	if len(asserted) == 0 && !isE164(fromTN) {
 		return fmt.Errorf("identity binding: From user %q is not a valid E.164 number", from.Address.User)
 	}
-	if !isE164Claim(p.Orig.TN) {
+	if !isE164(e164(p.Orig.TN)) {
 		return fmt.Errorf("identity binding: orig.tn=%q is not a valid E.164 number", p.Orig.TN)
 	}
 	candidates := slices.Concat(asserted, []string{fromTN})
@@ -311,7 +302,7 @@ func bindPASSporTToRequest(p *stirshaken.PASSporT, req *sip.Request) error {
 		return fmt.Errorf("identity binding: orig.tn=%q matches neither P-Asserted-Identity nor From %v", p.Orig.TN, candidates)
 	}
 
-	wantDest := stirTN(to.Address.User)
+	wantDest := e164(to.Address.User)
 	if !isE164(wantDest) {
 		return fmt.Errorf("identity binding: To user %q is not a valid E.164 number", to.Address.User)
 	}
@@ -319,7 +310,7 @@ func bindPASSporTToRequest(p *stirshaken.PASSporT, req *sip.Request) error {
 		return errors.New("identity binding: PASSporT dest.tn is empty")
 	}
 	for _, d := range p.Dest.TN {
-		if !isE164Claim(d) {
+		if !isE164(e164(d)) {
 			return fmt.Errorf("identity binding: dest.tn entry %q is not a valid E.164 number", d)
 		}
 		if stirshaken.CanonicalTN(d) == stirshaken.CanonicalTN(wantDest) {
@@ -367,7 +358,7 @@ func assertedTNs(req *sip.Request) []string {
 			default:
 				continue
 			}
-			if tn = "+" + stirshaken.CanonicalTN(tn); isE164(tn) && len(tns) < 2 {
+			if tn = e164(tn); isE164(tn) && len(tns) < 2 {
 				tns = append(tns, tn)
 			}
 		}
@@ -377,31 +368,6 @@ func assertedTNs(req *sip.Request) []string {
 
 var assertedIdentityParser = sip.HeadersParser{"p-asserted-identity": sip.DefaultHeadersParser()["route"]}
 
-// isE164Claim reports whether a "tn" claim, in either form, is an E.164
-// number.
-func isE164Claim(tn string) bool { return isE164("+" + stirshaken.CanonicalTN(tn)) }
-
-// stirTN normalizes a SIP user portion into an E.164-style "tn" claim
-// value. If the value already starts with "+" it is left alone; if it
-// is otherwise all digits it gets a leading "+". Non-numeric users
-// (e.g. "alice") pass through verbatim — RFC 8225 §5.2.1 allows any
-// string in the "tn" claim and verifiers compare it to From/To.
-func stirTN(user string) string {
-	if user == "" {
-		return ""
-	}
-	if user[0] == '+' {
-		return user
-	}
-	allDigits := true
-	for _, r := range user {
-		if r < '0' || r > '9' {
-			allDigits = false
-			break
-		}
-	}
-	if allDigits {
-		return "+" + user
-	}
-	return user
-}
+// e164 is a SIP user or TN claim as an E.164 candidate: canonical form
+// (RFC 8224 §8.3) with the "+" back, for isE164 to judge.
+func e164(user string) string { return "+" + stirshaken.CanonicalTN(user) }

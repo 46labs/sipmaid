@@ -59,20 +59,19 @@ type httpsFetcher struct {
 	now    func() time.Time
 
 	mu    sync.Mutex
-	cache map[string]cachedChain
-	crls  map[string]*x509.RevocationList // until NextUpdate
+	cache map[string]cached
 	group singleflight.Group
 }
 
-type cachedChain struct {
-	chain   []*x509.Certificate
+type cached struct {
+	value   any
 	expires time.Time
 }
 
 func newHTTPSFetcher(client *http.Client) *httpsFetcher {
 	client.Timeout = fetchTimeout
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &httpsFetcher{client: client, ports: map[string]bool{"": true, "443": true, "8443": true}, now: time.Now, cache: map[string]cachedChain{}, crls: map[string]*x509.RevocationList{}}
+	return &httpsFetcher{client: client, ports: map[string]bool{"": true, "443": true, "8443": true}, now: time.Now, cache: map[string]cached{}}
 }
 
 var defaultFetcher = newHTTPSFetcher(&http.Client{})
@@ -83,39 +82,55 @@ var defaultFetcher = newHTTPSFetcher(&http.Client{})
 func HTTPFetchCert(rawURL string) ([]*x509.Certificate, error) { return defaultFetcher.chain(rawURL) }
 
 func (f *httpsFetcher) chain(rawURL string) ([]*x509.Certificate, error) {
-	f.mu.Lock()
-	c, ok := f.cache[rawURL]
-	f.mu.Unlock()
-	if ok && f.now().Before(c.expires) {
-		return c.chain, nil
-	}
-	v, err, _ := f.group.Do(rawURL, func() (any, error) {
-		// A fetch that finished while this caller waited left its chain.
-		f.mu.Lock()
-		c, ok := f.cache[rawURL]
-		f.mu.Unlock()
-		if ok && f.now().Before(c.expires) {
-			return c.chain, nil
-		}
+	v, err := f.load("x5u "+rawURL, func() (any, time.Time, error) {
 		body, resp, err := f.get(rawURL)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		chain, err := ParseChain(body)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
-		if expires := cacheUntil(resp, f.now()); expires.After(f.now()) {
-			f.mu.Lock()
-			f.cache[rawURL] = cachedChain{chain, minTime(expires, chain[0].NotAfter)}
-			f.mu.Unlock()
-		}
-		return chain, nil
+		return chain, minTime(cacheUntil(resp, f.now()), chain[0].NotAfter), nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return v.([]*x509.Certificate), nil
+}
+
+// load is key's cached value while fresh, else fetch's, fetched once for
+// every caller waiting on it and kept until the time fetch returns.
+func (f *httpsFetcher) load(key string, fetch func() (any, time.Time, error)) (any, error) {
+	fresh := func() (any, bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		c, ok := f.cache[key]
+		return c.value, ok && f.now().Before(c.expires)
+	}
+	if v, ok := fresh(); ok {
+		return v, nil
+	}
+	v, err, _ := f.group.Do(key, func() (any, error) {
+		if v, ok := fresh(); ok { // a fetch finished while this caller waited
+			return v, nil
+		}
+		v, expires, err := fetch()
+		if err != nil {
+			return nil, err
+		}
+		f.mu.Lock()
+		f.cache[key] = cached{v, expires}
+		f.mu.Unlock()
+		return v, nil
+	})
+	return v, err
+}
+
+func (f *httpsFetcher) forget(key string) {
+	f.mu.Lock()
+	delete(f.cache, key)
+	f.mu.Unlock()
 }
 
 // get fetches rawURL under the x5u rules, returning the body and the

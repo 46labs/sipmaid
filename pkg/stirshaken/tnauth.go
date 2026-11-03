@@ -17,20 +17,9 @@ var OIDTNAuthList = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 26}
 // profile (ATIS-1000080 §6.4.1.2): exactly one entry, an SPC ([0]) of
 // upper-case letters and digits, no TN or range.
 func SPC(cert *x509.Certificate) (string, error) {
-	var value []byte
-	for _, ext := range cert.Extensions {
-		if ext.Id.Equal(OIDTNAuthList) {
-			value = ext.Value
-		}
-	}
-	if value == nil {
-		return "", errors.New("cert has no TNAuthList (RFC 8226 §9)")
-	}
-	var entries []asn1.RawValue
-	if rest, err := asn1.Unmarshal(value, &entries); err != nil {
-		return "", fmt.Errorf("TNAuthList: malformed: %w", err)
-	} else if len(rest) > 0 {
-		return "", errors.New("TNAuthList: malformed: trailing data")
+	entries, err := tnAuthEntries(cert)
+	if err != nil {
+		return "", err
 	}
 	if len(entries) != 1 {
 		return "", fmt.Errorf("TNAuthList has %d entries, SHAKEN allows one SPC (ATIS-1000080 §6.4.1.2)", len(entries))
@@ -77,23 +66,25 @@ func withTNAuthListHandled(cert *x509.Certificate) *x509.Certificate {
 // tnAuthListSPCsOnly reports whether cert's TNAuthList parses under RFC
 // 8226 §9 with every entry an SPC [0].
 func tnAuthListSPCsOnly(cert *x509.Certificate) bool {
-	for _, ext := range cert.Extensions {
-		if !ext.Id.Equal(OIDTNAuthList) {
-			continue
-		}
-		var entries []asn1.RawValue
-		rest, err := asn1.Unmarshal(ext.Value, &entries)
-		if err != nil || len(rest) > 0 || len(entries) == 0 {
-			return false
-		}
-		for _, e := range entries {
-			if e.Class != asn1.ClassContextSpecific || e.Tag != 0 {
-				return false
-			}
-		}
-		return true
+	entries, err := tnAuthEntries(cert)
+	return err == nil && len(entries) > 0 && !slices.ContainsFunc(entries, func(e asn1.RawValue) bool {
+		return e.Class != asn1.ClassContextSpecific || e.Tag != 0
+	})
+}
+
+// tnAuthEntries are the entries of cert's TNAuthList (RFC 8226 §9).
+func tnAuthEntries(cert *x509.Certificate) ([]asn1.RawValue, error) {
+	i := slices.IndexFunc(cert.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(OIDTNAuthList) })
+	if i < 0 {
+		return nil, errors.New("cert has no TNAuthList (RFC 8226 §9)")
 	}
-	return false
+	var entries []asn1.RawValue
+	if rest, err := asn1.Unmarshal(cert.Extensions[i].Value, &entries); err != nil {
+		return nil, fmt.Errorf("TNAuthList: malformed: %w", err)
+	} else if len(rest) > 0 {
+		return nil, errors.New("TNAuthList: malformed: trailing data")
+	}
+	return entries, nil
 }
 
 // TNAuthListExtension is a TNAuthList naming one SPC, for issuing a SHAKEN
