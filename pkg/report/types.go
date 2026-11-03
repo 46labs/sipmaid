@@ -21,7 +21,17 @@ type FunctionalResult struct {
 	Media             []MediaResult
 	DialogTransitions []DialogTransition
 	Refreshes         []Refresh
+	CallIDs           []CallID
 	Error             error
+}
+
+// CallID is the Call-ID one controlled participant's dialog carried, for a
+// consumer to find the call in the system under test's records (its CDRs,
+// its captures). A participant behind a B2BUA reports its own leg's.
+type CallID struct {
+	Participant string `json:"participant"`
+	Dialog      string `json:"dialog"`
+	CallID      string `json:"call_id"`
 }
 
 // Refresh is a session refresh a participant answered without a step

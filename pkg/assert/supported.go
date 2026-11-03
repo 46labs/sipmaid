@@ -51,6 +51,7 @@ var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 		"verified":    {types.AssertEquals, types.AssertPresent},
 		"attestation": {types.AssertEquals, types.AssertPresent},
 		"origid":      {types.AssertEquals, types.AssertPresent, types.AssertMatches},
+		"spc":         {types.AssertEquals, types.AssertPresent, types.AssertMatches},
 	},
 }
 

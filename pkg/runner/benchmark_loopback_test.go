@@ -45,7 +45,9 @@ func loopbackAddr(t *testing.T) string {
 			continue
 		}
 		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-		conn, err := net.ListenPacket("udp", addr)
+		// Probed on every address: a port held on another interface is free
+		// on loopback but not to a wildcard bind.
+		conn, err := net.ListenPacket("udp", net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
 		if err != nil {
 			continue
 		}

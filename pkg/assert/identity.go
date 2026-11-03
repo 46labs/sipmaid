@@ -2,6 +2,7 @@ package assert
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -16,7 +17,8 @@ import (
 // Supported subjects:
 //   - "verified":    equals true|false   (signature + cert chain check)
 //   - "attestation": equals A|B|C        (ATIS-1000074 attest claim)
-//   - "origid":      equals|present|matches the origid UUID
+//   - "origid":      equals|present|matches (glob) the origid UUID
+//   - "spc":         equals|present|matches (glob) the signing cert's SPC
 func EvaluateIdentity(rule types.AssertRule, result *types.STIRResult) Result {
 	if result == nil {
 		return fail(rule, "", "no STIR/SHAKEN verification ran on the receiving endpoint (missing stir_trust_anchors?)")
@@ -52,19 +54,31 @@ func EvaluateIdentity(rule types.AssertRule, result *types.STIRResult) Result {
 		}
 
 	case "origid":
-		actual := result.Origid
-		switch rule.Operator {
-		case types.AssertEquals:
-			return Result{Rule: rule, Passed: actual == rule.Value, Actual: actual}
-		case types.AssertPresent:
-			return Result{Rule: rule, Passed: actual != "", Actual: actual}
-		case types.AssertMatches:
-			return Result{Rule: rule, Passed: strings.Contains(actual, rule.Value), Actual: actual}
-		default:
-			return fail(rule, "", fmt.Sprintf("unsupported operator %q for identity.origid (valid: equals, present, matches)", rule.Operator))
-		}
+		return identityValue(rule, result.Origid)
+	case "spc":
+		return identityValue(rule, result.SPC)
 
 	default:
-		return fail(rule, "", fmt.Sprintf("unknown identity subject %q (valid: verified, attestation, origid)", rule.Subject))
+		return fail(rule, "", fmt.Sprintf("unknown identity subject %q (valid: verified, attestation, origid, spc)", rule.Subject))
 	}
+}
+
+// identityValue judges a string the verification reported: equals,
+// present, or matches as a glob, as header values are.
+func identityValue(rule types.AssertRule, actual string) Result {
+	var ok bool
+	switch rule.Operator {
+	case types.AssertEquals:
+		ok = actual == rule.Value
+	case types.AssertPresent:
+		ok = actual != ""
+	case types.AssertMatches:
+		if err := CheckPattern(rule); err != nil {
+			return fail(rule, actual, err.Error())
+		}
+		ok, _ = filepath.Match(rule.Value, actual)
+	default:
+		return fail(rule, "", fmt.Sprintf("unsupported operator %q for identity.%s (valid: equals, present, matches)", rule.Operator, rule.Subject))
+	}
+	return Result{Rule: rule, Passed: ok, Actual: actual}
 }

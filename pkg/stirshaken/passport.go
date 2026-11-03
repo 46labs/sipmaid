@@ -4,69 +4,64 @@
 // SHAKEN-specific claims (attest A/B/C, origid) from ATIS-1000074 are
 // included as optional fields on PASSporT.
 //
-// Scope: MVP for sipmaid test scenarios. Caller supplies cert + key
-// material and trust anchors via Participant config; this package does
-// not generate or manage a CA. Cert URL fetching (info= parameter) is
-// supported via http.Get but tests typically use file:// URLs or
-// out-of-band cert delivery.
+// Callers supply cert, key and trust anchors through Participant config;
+// this package does not generate or manage a CA. Cert URLs are fetched
+// under the x5u rules of ATIS-1000074 (fetch.go); tests serve certs from
+// memory (FileFetchCert).
 package stirshaken
 
 import (
 	"crypto/ecdsa"
 	"crypto/x509"
-	"encoding/asn1"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
-
-// STIRShakenEKU is the id-kp-stirShaken Extended Key Usage from
-// RFC 8226 §10.1.7. STIR/SHAKEN-issued leaf certs MUST carry this EKU;
-// verifiers MUST reject leaves that lack it (RFC 8226 §10.1, last
-// paragraph). Go's stdlib does not ship this constant, so the OID is
-// declared here and matched against Certificate.UnknownExtKeyUsage.
-// Exported so tests and CA tooling can stamp it onto leaf certs.
-var STIRShakenEKU = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 30}
-
-// hasSTIRShakenEKU returns true if cert carries the id-kp-stirShaken
-// EKU. Standard EKU values are surfaced by Go in ExtKeyUsage; unknown
-// values (including id-kp-stirShaken) land in UnknownExtKeyUsage.
-func hasSTIRShakenEKU(cert *x509.Certificate) bool {
-	for _, oid := range cert.UnknownExtKeyUsage {
-		if oid.Equal(STIRShakenEKU) {
-			return true
-		}
-	}
-	return false
-}
 
 // PASSporT is the RFC 8225 token payload, plus the SHAKEN extension
 // claims defined in ATIS-1000074. Field tags use compact JSON keys per
-// the RFC (orig/dest, not Orig/Dest).
+// the RFC (orig/dest, not Orig/Dest). The fields are declared in key
+// order: RFC 8225 §9 serializes the claims with lexicographically sorted
+// keys, and a verifier that rebuilds the signed form expects it.
 //
 // Note: RFC 8225 §5.2.1 vs §5.2.2 require asymmetric shapes for the
 // orig and dest claims — orig.tn is a single string, dest.tn is an
 // array. PASSporTs that violate that asymmetry are non-conformant and
 // will be rejected by standards-conformant verifiers (and ours).
 type PASSporT struct {
-	// Iat — Issued At, seconds since Unix epoch. RFC 8225 §5.1.1.
-	Iat int64 `json:"iat"`
-	// Orig — originating identity (one TN OR one URI). RFC 8225 §5.2.1.
-	Orig OrigIdentity `json:"orig"`
+	// Attest — SHAKEN attestation level (ATIS-1000074 §5.2.3): "A"
+	// (full), "B" (partial), "C" (gateway). Empty in plain RFC 8224 mode.
+	Attest string `json:"attest,omitempty"`
 	// Dest — destination identities (array of TNs OR array of URIs).
 	// RFC 8225 §5.2.2 — a single SIP message can fan out to multiple
 	// destinations (conferences, broadcast), so this claim is plural
 	// even when only one dest exists.
 	Dest DestIdentity `json:"dest"`
-
-	// SHAKEN extension claims (ATIS-1000074 §5.2). Optional.
-	// Attest — attestation level: "A" (full), "B" (partial), "C" (gateway).
-	Attest string `json:"attest,omitempty"`
-	// Origid — UUID of the originating service provider. Helps trace calls.
+	// Iat — Issued At, seconds since Unix epoch. RFC 8225 §5.1.1.
+	Iat int64 `json:"iat"`
+	// Orig — originating identity (one TN OR one URI). RFC 8225 §5.2.1.
+	Orig OrigIdentity `json:"orig"`
+	// Origid — a UUID for the call's origination (ATIS-1000074 §5.2.3,
+	// RFC 8588 §5), required beside attest.
 	Origid string `json:"origid,omitempty"`
+}
+
+// CanonicalTN is tn in RFC 8224 §8.3 canonical form: the leading "+" and
+// visual separators removed, digits, "#" and "*" kept. A "+" elsewhere
+// stays, so a malformed number stays malformed.
+func CanonicalTN(tn string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '-', '.', '(', ')', ' ':
+			return -1
+		}
+		return r
+	}, strings.TrimPrefix(tn, "+"))
 }
 
 // OrigIdentity is the originating-party claim shape per RFC 8225 §5.2.1.
@@ -106,7 +101,9 @@ func (p PASSporT) GetAudience() (jwt.ClaimStrings, error) {
 // the cert URL embedded in the protected header per RFC 8224 §5.2;
 // verifiers fetch the cert from this URL to validate the signature.
 // The ppt extension header is set to "shaken" when Attest is non-empty
-// (the SHAKEN profile), otherwise omitted (plain RFC 8224 mode).
+// (the SHAKEN profile), otherwise omitted (plain RFC 8224 mode). TNs are
+// signed in canonical form, and a SHAKEN PASSporT with no origid gets a
+// random one.
 func Sign(claims PASSporT, key *ecdsa.PrivateKey, x5u string) (string, error) {
 	if key == nil {
 		return "", errors.New("stirshaken: nil signing key")
@@ -116,6 +113,15 @@ func Sign(claims PASSporT, key *ecdsa.PrivateKey, x5u string) (string, error) {
 	}
 	if claims.Iat == 0 {
 		claims.Iat = time.Now().Unix()
+	}
+	claims.Orig.TN = CanonicalTN(claims.Orig.TN)
+	dest := make([]string, len(claims.Dest.TN))
+	for i, tn := range claims.Dest.TN {
+		dest[i] = CanonicalTN(tn)
+	}
+	claims.Dest.TN = dest
+	if claims.Attest != "" && claims.Origid == "" {
+		claims.Origid = uuid.NewString()
 	}
 
 	tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
@@ -162,14 +168,35 @@ func ParseJWTHeader(token string) (JWTHeader, error) {
 	return h, nil
 }
 
+// Verified is a PASSporT that verified, with the leaf cert that signed it
+// and, for SHAKEN, the leaf's service provider code.
+type Verified struct {
+	PASSporT
+	Leaf *x509.Certificate
+	SPC  string
+}
+
+// Verifier verifies PASSporTs against trust roots, fetching each x5u
+// chain with Fetch. Revocation, when set, is asked of a SHAKEN leaf's
+// verified path, leaf to anchor (CRLCheck.Check).
+type Verifier struct {
+	Roots      *x509.CertPool
+	Fetch      Fetcher
+	Revocation func(leaf *x509.Certificate, chain []*x509.Certificate) error
+}
+
+// Verify is a Verifier with no revocation check.
+func Verify(token string, trustRoots *x509.CertPool, fetchCert Fetcher) (*Verified, error) {
+	return Verifier{Roots: trustRoots, Fetch: fetchCert}.Verify(token)
+}
+
 // Verify parses a compact JWT, fetches/validates the cert at x5u against
-// the supplied trust roots, and verifies the ES256 signature. Returns
-// the parsed PASSporT on success.
-//
-// fetchCert is injected so tests can substitute a hermetic fetcher
-// (file://, in-memory map) without an HTTPS server. Production callers
-// pass HTTPFetchCert (defined in cert.go) which performs a real GET.
-func Verify(token string, trustRoots *x509.CertPool, fetchCert func(url string) (*x509.Certificate, error)) (*PASSporT, error) {
+// the trust roots, and verifies the ES256 signature. A SHAKEN PASSporT
+// also needs its claims (checkSHAKEN), a leaf with a SHAKEN TNAuthList
+// (SPC) and profile (checkProfile), and a chain the Revocation check
+// passes.
+func (vr Verifier) Verify(token string) (*Verified, error) {
+	trustRoots, fetchCert := vr.Roots, vr.Fetch
 	if fetchCert == nil {
 		return nil, errors.New("stirshaken: nil cert fetcher")
 	}
@@ -178,6 +205,8 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert func(url string) 
 	}
 
 	var passport PASSporT
+	var leaf *x509.Certificate
+	var path []*x509.Certificate // the verified chain, leaf to anchor
 	parsed, err := jwt.ParseWithClaims(token, &passport, func(t *jwt.Token) (any, error) {
 		if t.Method.Alg() != "ES256" {
 			return nil, fmt.Errorf("unsupported alg %q (RFC 8224 mandates ES256)", t.Method.Alg())
@@ -186,27 +215,39 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert func(url string) 
 		if x5u == "" {
 			return nil, errors.New("missing x5u header (RFC 8224 §5.2)")
 		}
-		cert, err := fetchCert(x5u)
+		chain, err := fetchCert(x5u)
 		if err != nil {
 			return nil, fmt.Errorf("fetch cert from %s: %w", x5u, err)
 		}
-		// Validate cert against trust roots before trusting its public
-		// key. KeyUsages=ExtKeyUsageAny so the stdlib does not reject
-		// the leaf for missing serverAuth/clientAuth — STI leaf certs
-		// carry id-kp-stirShaken (not serverAuth), which our explicit
-		// EKU check below enforces.
-		if _, err := cert.Verify(x509.VerifyOptions{
-			Roots:     trustRoots,
-			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-		}); err != nil {
+		if len(chain) == 0 {
+			return nil, fmt.Errorf("fetch cert from %s: no cert", x5u)
+		}
+		// The leaf, verified through the intermediates served beside it
+		// (ATIS-1000080). STIR defines no EKU (RFC 8226), so any is
+		// accepted.
+		leaf = chain[0]
+		cert := withTNAuthListHandled(leaf)
+		intermediates := x509.NewCertPool()
+		for _, c := range chain[1:] {
+			intermediates.AddCert(withTNAuthListHandled(c))
+		}
+		chains, err := cert.Verify(x509.VerifyOptions{
+			Roots:         trustRoots,
+			Intermediates: intermediates,
+			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		})
+		if err != nil {
 			return nil, fmt.Errorf("cert chain validation: %w", err)
 		}
-		// RFC 8226 §10.1 mandates the id-kp-stirShaken EKU on leaf
-		// certs that sign PASSporTs. A cert that chains to a trusted
-		// STI root but lacks this EKU is being used outside its
-		// authorized purpose — reject before trusting its public key.
-		if !hasSTIRShakenEKU(cert) {
-			return nil, errors.New("cert lacks id-kp-stirShaken EKU (RFC 8226 §10.1)")
+		// The first path whose CAs' TNAuthLists hold the leaf's SPCs.
+		for _, chain := range chains {
+			if err = checkTNAuthChain(chain); err == nil {
+				path = chain
+				break
+			}
+		}
+		if path == nil {
+			return nil, fmt.Errorf("cert chain validation: %w", err)
 		}
 		pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
 		if !ok {
@@ -221,7 +262,41 @@ func Verify(token string, trustRoots *x509.CertPool, fetchCert func(url string) 
 	if !parsed.Valid {
 		return nil, errors.New("invalid token")
 	}
-	return &passport, nil
+	v := &Verified{PASSporT: passport, Leaf: leaf}
+	if parsed.Header["ppt"] == "shaken" {
+		if err := checkSHAKEN(passport); err != nil {
+			return nil, err
+		}
+		if v.SPC, err = SPC(leaf); err != nil {
+			return nil, err
+		}
+		if err := checkProfile(leaf, v.SPC); err != nil {
+			return nil, err
+		}
+		if vr.Revocation != nil {
+			if err := vr.Revocation(leaf, path); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return v, nil
+}
+
+// checkSHAKEN enforces the SHAKEN claims (ATIS-1000074 §5.2.3): attest
+// A, B or C, and an origid.
+func checkSHAKEN(p PASSporT) error {
+	switch p.Attest {
+	case "A", "B", "C":
+	default:
+		return fmt.Errorf("SHAKEN PASSporT attest=%q is not A, B or C (ATIS-1000074 §5.2.3)", p.Attest)
+	}
+	if p.Origid == "" {
+		return errors.New("SHAKEN PASSporT has no origid (ATIS-1000074 §5.2.3)")
+	}
+	if _, err := uuid.Parse(p.Origid); err != nil {
+		return fmt.Errorf("SHAKEN PASSporT origid=%q is not a UUID (RFC 8588 §5)", p.Origid)
+	}
+	return nil
 }
 
 // ValidateFreshness returns an error if the iat claim is older than maxAge.

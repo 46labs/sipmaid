@@ -103,6 +103,9 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 			} else {
 				unplaced("is not a valid assertion")
 			}
+		case attr.key == "assert.refreshes":
+			op, val := parseAssertOpValue(attr.value)
+			td.Refreshes = append(td.Refreshes, types.AssertRule{Domain: types.AssertRefreshes, Subject: "refreshes", Operator: op, Value: val})
 		case attr.key == "assert.media":
 			if rule, ok := parseMediaAssertAnnotation(attr.value); ok {
 				pendingMediaAssertions = append(pendingMediaAssertions, rule)
@@ -561,7 +564,7 @@ var participantAttrs = map[string]func(p *types.Participant, v string){
 	"stir_cert":          func(p *types.Participant, v string) { p.STIRCertFile = v },
 	"stir_key":           func(p *types.Participant, v string) { p.STIRKeyFile = v },
 	"stir_cert_url":      func(p *types.Participant, v string) { p.STIRCertURL = v },
-	"stir_attest":        func(p *types.Participant, v string) { p.STIRAttest = strings.ToUpper(v) },
+	"stir_attest":        func(p *types.Participant, v string) { p.STIRAttest = v },
 	"stir_trust_anchors": func(p *types.Participant, v string) { p.STIRTrustAnchorsFile = v },
 	"rtcp_mux":           func(p *types.Participant, v string) { p.RTCPMux = strictBool(v) },
 	"ice":                func(p *types.Participant, v string) { p.ICE = strictBool(v) },

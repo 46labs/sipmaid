@@ -36,6 +36,10 @@ type Continuity struct {
 	gap     GapWindow
 	gapOpen bool
 	last    time.Time
+	// arrived is when the previous packet in it arrived, its sender's
+	// lateness kept: the silence before the step's end is what the
+	// receiver had (TakeGap).
+	arrived time.Time
 }
 
 // GapWindow is rtp_max_gap's measure over a media step: the packets that
@@ -61,10 +65,11 @@ func (c *Continuity) TakeGap(end time.Time) GapWindow {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gapOpen && c.gap.Packets > 0 {
+		c.last = c.arrived
 		c.gapAt(end, "from the last packet to the step's end")
 	}
 	w := c.gap
-	c.gap, c.gapOpen, c.last = GapWindow{}, false, time.Time{}
+	c.gap, c.gapOpen, c.last, c.arrived = GapWindow{}, false, time.Time{}, time.Time{}
 	return w
 }
 
@@ -109,10 +114,14 @@ func (c *Continuity) SetPayloads(clocks map[uint8]int, events map[uint8]bool) {
 	c.clocks, c.events = clocks, events
 }
 
-// Packet tracks one received RTP packet that arrived at at.
-func (c *Continuity) Packet(h rtp.Header, at time.Time) {
+// Packet tracks one received RTP packet that arrived at at, written late
+// by its sender, when that is known: late is the sender's delay, not the
+// path's, and comes off the arrival.
+func (c *Continuity) Packet(h rtp.Header, at time.Time, late time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	arrived := at
+	at = at.Add(-late)
 	// Every packet counts toward the gap: comfort noise, events, duplicates,
 	// any SSRC.
 	if c.gapOpen {
@@ -120,7 +129,7 @@ func (c *Continuity) Packet(h rtp.Header, at time.Time) {
 			c.gapAt(at, fmt.Sprintf("before ssrc=%d seq %d", h.SSRC, h.SequenceNumber))
 		}
 		c.gap.Packets++
-		c.last = at
+		c.last, c.arrived = at, arrived
 	}
 	if c.ssrcs == nil {
 		c.ssrcs = map[uint32]*ssrcTrack{}

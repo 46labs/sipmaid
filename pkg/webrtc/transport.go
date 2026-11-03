@@ -29,6 +29,9 @@ type Transport struct {
 
 const gatherTimeout = 5 * time.Second
 
+// OnRTPWrite has f see each RTP datagram just before it goes out.
+func (t *Transport) OnRTPWrite(f func(p []byte)) { t.dm.onRTPWrite.Store(&f) }
+
 // New binds a UDP socket on bindIP and gathers host candidates. A nil or
 // unspecified bindIP binds the wildcard and enumerates every interface
 // (pion needs a Net for that). advertiseIP, when it differs from the bind

@@ -1884,3 +1884,12 @@ func TestParseMediaExpect(t *testing.T) {
 	require.NotNil(t, mc)
 	assert.Equal(t, map[string]string{"UAC": "audio/reference.wav", "UAS": ""}, mc.ExpectFiles)
 }
+
+// TestParseAssertRefreshes: @assert.refreshes is the test's, wherever it
+// sits, like @assert.every.
+func TestParseAssertRefreshes(t *testing.T) {
+	td, err := Parse("sequenceDiagram\n  %% @session.refresh answer\n  %% @assert.refreshes range >=1\n  participant UAC\n  participant UAS\n  UAC->>UAS: INVITE\n")
+	require.NoError(t, err)
+	assert.Empty(t, td.Unplaced)
+	assert.Equal(t, []types.AssertRule{{Domain: types.AssertRefreshes, Subject: "refreshes", Operator: types.AssertRange, Value: ">=1"}}, td.Refreshes)
+}

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/emiago/sipgo/sip"
@@ -38,15 +40,12 @@ func (d *Diago) loadSTIRConfig(cfg types.Participant) error {
 		if err != nil {
 			return fmt.Errorf("read stir_cert %q: %w", cfg.STIRCertFile, err)
 		}
-		block, _ := pem.Decode(certPEM)
-		if block == nil || block.Type != "CERTIFICATE" {
-			return fmt.Errorf("stir_cert %q: expected PEM CERTIFICATE", cfg.STIRCertFile)
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
+		// The leaf, then any intermediates, served together at the cert URL.
+		chain, err := stirshaken.ParseChain(certPEM)
 		if err != nil {
-			return fmt.Errorf("stir_cert %q: parse: %w", cfg.STIRCertFile, err)
+			return fmt.Errorf("stir_cert %q: %w", cfg.STIRCertFile, err)
 		}
-		d.stirCert = cert
+		d.stirChain = chain
 
 		keyPEM, err := os.ReadFile(cfg.STIRKeyFile)
 		if err != nil {
@@ -80,7 +79,13 @@ func (d *Diago) loadSTIRConfig(cfg types.Participant) error {
 		}
 		d.stirSignKey = ecKey
 		d.stirCertURL = cfg.STIRCertURL
-		d.stirAttest = cfg.STIRAttest
+		// Upper-cased here, after {var} resolution, not at parse.
+		d.stirAttest = strings.ToUpper(cfg.STIRAttest)
+		switch d.stirAttest {
+		case "", "A", "B", "C":
+		default:
+			return fmt.Errorf("stir_attest %q: SHAKEN attestation is A, B or C (ATIS-1000074 §5.2.3)", cfg.STIRAttest)
+		}
 	}
 
 	// Verify side: trust anchors file is the only required field.
@@ -89,11 +94,15 @@ func (d *Diago) loadSTIRConfig(cfg types.Participant) error {
 		if err != nil {
 			return fmt.Errorf("read stir_trust_anchors %q: %w", cfg.STIRTrustAnchorsFile, err)
 		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(bundle) {
-			return fmt.Errorf("stir_trust_anchors %q: no certs found", cfg.STIRTrustAnchorsFile)
+		anchors, err := stirshaken.ParseChain(bundle)
+		if err != nil {
+			return fmt.Errorf("stir_trust_anchors %q: %w", cfg.STIRTrustAnchorsFile, err)
 		}
-		d.stirTrustAnchors = pool
+		pool := x509.NewCertPool()
+		for _, c := range anchors {
+			pool.AddCert(c)
+		}
+		d.stirTrustAnchors, d.stirAnchors = pool, anchors
 	}
 	return nil
 }
@@ -212,16 +221,22 @@ func (d *Diago) verifyIdentityHeader(c *call, req *sip.Request, rawHeader string
 	// (signer A and signer B exchanging INVITEs each verified by the
 	// other): when the incoming x5u does not match our local URL, the
 	// fetcher MUST fall through to HTTPFetchCert instead of failing.
-	fetcher := stirshaken.HTTPFetchCert
-	if d.stirCert != nil {
-		fetcher = func(url string) (*x509.Certificate, error) {
-			if url == d.stirCertURL {
-				return d.stirCert, nil
-			}
-			return stirshaken.HTTPFetchCert(url)
-		}
+	remote := d.stirFetch
+	if remote == nil {
+		remote = stirshaken.HTTPFetchCert
 	}
-	passport, err := stirshaken.Verify(parsed.Token, d.stirTrustAnchors, fetcher)
+	fetcher := func(url string) ([]*x509.Certificate, error) {
+		if d.stirChain != nil && url == d.stirCertURL {
+			return d.stirChain, nil
+		}
+		return remote(url)
+	}
+	// A SHAKEN chain is checked against its CRL (ATIS-1000074 §5.3.1).
+	verified, err := stirshaken.Verifier{
+		Roots:      d.stirTrustAnchors,
+		Fetch:      fetcher,
+		Revocation: stirshaken.CRLCheck{Anchors: d.stirAnchors, Fetch: d.stirCRL}.Check,
+	}.Verify(parsed.Token)
 	if err != nil {
 		result.Error = err
 		finalize()
@@ -231,6 +246,8 @@ func (d *Diago) verifyIdentityHeader(c *call, req *sip.Request, rawHeader string
 	// PASSporT-to-SIP binding (RFC 8224 §6.4.1). Stage these into the
 	// result first so callers can see what the PASSporT claimed even
 	// when downstream checks reject the call.
+	passport := &verified.PASSporT
+	result.SPC = verified.SPC
 	result.Attest = passport.Attest
 	result.Origid = passport.Origid
 	result.OrigTN = passport.Orig.TN
@@ -256,15 +273,10 @@ func (d *Diago) verifyIdentityHeader(c *call, req *sip.Request, rawHeader string
 	finalize()
 }
 
-// bindPASSporTToRequest enforces RFC 8224 §6.4.1 under sipmaid's strict
-// E.164 exact-match policy: the PASSporT's orig.tn MUST be a valid E.164
-// number equal to the INVITE's From-user (also a valid E.164), and the
-// PASSporT's dest.tn array MUST contain a valid E.164 entry equal to
-// the INVITE's To-user. Any non-E.164 value — on either the PASSporT
-// or the SIP message — is rejected outright; this is intentionally
-// stricter than RFC 8225 (which permits URI-only claims) because the
-// policy is "TN-based STIR/SHAKEN, no soft passes." URI-only callers
-// can be added in a future round.
+// bindPASSporTToRequest enforces RFC 8224 §6.4.1 with E.164 numbers only:
+// orig.tn must equal a P-Asserted-Identity number or From's user, and
+// dest.tn must hold To's user, compared in canonical form (RFC 8224 §8.3).
+// URI claims, which RFC 8225 allows, are rejected.
 func bindPASSporTToRequest(p *stirshaken.PASSporT, req *sip.Request) error {
 	from := req.From()
 	if from == nil {
@@ -275,18 +287,22 @@ func bindPASSporTToRequest(p *stirshaken.PASSporT, req *sip.Request) error {
 		return errors.New("identity binding: INVITE has no To header")
 	}
 
-	wantOrig := stirTN(from.Address.User)
-	if !isE164(wantOrig) {
+	// Each P-Asserted-Identity TN, then From (ATIS-1000074 §5.3.1).
+	asserted, fromTN := assertedTNs(req), e164(from.Address.User)
+	if len(asserted) == 0 && !isE164(fromTN) {
 		return fmt.Errorf("identity binding: From user %q is not a valid E.164 number", from.Address.User)
 	}
-	if !isE164(p.Orig.TN) {
+	if !isE164(e164(p.Orig.TN)) {
 		return fmt.Errorf("identity binding: orig.tn=%q is not a valid E.164 number", p.Orig.TN)
 	}
-	if p.Orig.TN != wantOrig {
-		return fmt.Errorf("identity binding: orig.tn=%q does not match From user %q", p.Orig.TN, wantOrig)
+	candidates := slices.Concat(asserted, []string{fromTN})
+	if !slices.ContainsFunc(candidates, func(tn string) bool {
+		return isE164(tn) && stirshaken.CanonicalTN(tn) == stirshaken.CanonicalTN(p.Orig.TN)
+	}) {
+		return fmt.Errorf("identity binding: orig.tn=%q matches neither P-Asserted-Identity nor From %v", p.Orig.TN, candidates)
 	}
 
-	wantDest := stirTN(to.Address.User)
+	wantDest := e164(to.Address.User)
 	if !isE164(wantDest) {
 		return fmt.Errorf("identity binding: To user %q is not a valid E.164 number", to.Address.User)
 	}
@@ -294,10 +310,10 @@ func bindPASSporTToRequest(p *stirshaken.PASSporT, req *sip.Request) error {
 		return errors.New("identity binding: PASSporT dest.tn is empty")
 	}
 	for _, d := range p.Dest.TN {
-		if !isE164(d) {
+		if !isE164(e164(d)) {
 			return fmt.Errorf("identity binding: dest.tn entry %q is not a valid E.164 number", d)
 		}
-		if d == wantDest {
+		if stirshaken.CanonicalTN(d) == stirshaken.CanonicalTN(wantDest) {
 			return nil
 		}
 	}
@@ -320,27 +336,38 @@ func isE164(s string) bool {
 	return true
 }
 
-// stirTN normalizes a SIP user portion into an E.164-style "tn" claim
-// value. If the value already starts with "+" it is left alone; if it
-// is otherwise all digits it gets a leading "+". Non-numeric users
-// (e.g. "alice") pass through verbatim — RFC 8225 §5.2.1 allows any
-// string in the "tn" claim and verifiers compare it to From/To.
-func stirTN(user string) string {
-	if user == "" {
-		return ""
-	}
-	if user[0] == '+' {
-		return user
-	}
-	allDigits := true
-	for _, r := range user {
-		if r < '0' || r > '9' {
-			allDigits = false
-			break
+// assertedTNs are the E.164 numbers in req's P-Asserted-Identity values,
+// at most two (RFC 3325 §9.1: one sip or sips URI and one tel URI), in
+// header order.
+func assertedTNs(req *sip.Request) []string {
+	var tns []string
+	for _, h := range req.GetHeaders("P-Asserted-Identity") {
+		// A comma list of name-addrs, as Route is: sipgo's parser splits it.
+		values, err := assertedIdentityParser.ParseHeader(nil, []byte("P-Asserted-Identity: "+h.Value()))
+		if err != nil {
+			continue
+		}
+		for _, v := range values {
+			u := v.(*sip.RouteHeader).Address
+			var tn string
+			switch u.Scheme {
+			case "sip", "sips":
+				tn = u.User
+			case "tel":
+				tn = u.Host
+			default:
+				continue
+			}
+			if tn = e164(tn); isE164(tn) && len(tns) < 2 {
+				tns = append(tns, tn)
+			}
 		}
 	}
-	if allDigits {
-		return "+" + user
-	}
-	return user
+	return tns
 }
+
+var assertedIdentityParser = sip.HeadersParser{"p-asserted-identity": sip.DefaultHeadersParser()["route"]}
+
+// e164 is a SIP user or TN claim as an E.164 candidate: canonical form
+// (RFC 8224 §8.3) with the "+" back, for isE164 to judge.
+func e164(user string) string { return "+" + stirshaken.CanonicalTN(user) }

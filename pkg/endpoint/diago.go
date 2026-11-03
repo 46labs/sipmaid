@@ -16,6 +16,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/capture"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
+	"github.com/46labs/sipmaid/pkg/stirshaken"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -68,6 +69,7 @@ type Diago struct {
 
 	logHeaders atomic.Bool // LogHeaders
 	trackRTP   atomic.Bool // TrackRTP
+	sendLedger *SendLedger // SetSendLedger
 	refreshes  atomic.Bool // AnswerRefreshes
 
 	// Inbound TLS config used by the SIP server (UAS-role handshakes).
@@ -144,7 +146,10 @@ type Diago struct {
 	stirCertURL      string
 	stirAttest       string // SHAKEN attestation "A"/"B"/"C", empty = plain RFC 8224
 	stirTrustAnchors *x509.CertPool
-	stirCert         *x509.Certificate // local leaf cert, served via the cert URL for verifiers
+	stirChain        []*x509.Certificate   // local cert chain, leaf first, served via the cert URL for verifiers
+	stirFetch        stirshaken.Fetcher    // remote cert URLs; nil is stirshaken.HTTPFetchCert
+	stirAnchors      []*x509.Certificate   // the trust anchors, which may sign a CRL
+	stirCRL          stirshaken.CRLFetcher // nil is stirshaken.FetchCRL
 
 	// txObservers buffers INVITE responses keyed by the request's Via
 	// branch ID. Set up by sendRequest before TransactionRequest fires,

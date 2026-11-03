@@ -28,7 +28,8 @@ type rtpTransport struct {
 	pair      *rtpmux.Pair
 	rtp, rtcp *net.UDPConn
 	mux       bool
-	silent    bool // rtcp=off: RTCP writes go nowhere
+	silent    bool        // rtcp=off: RTCP writes go nowhere
+	ledger    *SendLedger // the run's sends' lateness (send_lateness.go)
 	active    atomic.Bool
 	onRTPPort atomic.Int64 // RTCP that arrived on the RTP port
 
@@ -49,6 +50,7 @@ type rtpTransport struct {
 type transportConfig struct {
 	mux, silent, track bool
 	profile            srtp.ProtectionProfile // SDES; 0 without
+	ledger             *SendLedger            // the run's; nil records nothing
 }
 
 // newRTPTransport binds P and P+1 on ip.
@@ -75,7 +77,7 @@ func newRTPTransport(ip net.IP, cfg transportConfig) (*rtpTransport, error) {
 			return nil, err
 		}
 	}
-	m := &rtpTransport{rtp: rtpConn, rtcp: rtcpConn, mux: cfg.mux, silent: cfg.silent, srtpProfile: cfg.profile}
+	m := &rtpTransport{rtp: rtpConn, rtcp: rtcpConn, mux: cfg.mux, silent: cfg.silent, srtpProfile: cfg.profile, ledger: cfg.ledger}
 	if cfg.track {
 		m.cont = &mediapkg.Continuity{}
 	}
@@ -109,7 +111,7 @@ func (m *rtpTransport) read(conn *net.UDPConn, rtpPort bool) {
 		}
 		if ok && !isRTCP && m.cont != nil {
 			if _, err := h.Unmarshal(data); err == nil {
-				m.cont.Packet(h, at)
+				m.cont.Packet(h, at, m.ledger.lateness(h))
 			}
 		}
 		switch {
@@ -200,7 +202,10 @@ func (m *rtpTransport) sawHeld(data []byte, h rtp.Header, isRTCP bool) {
 	}
 }
 
-func (m *rtpTransport) WriteRTP(p []byte, addr net.Addr) (int, error) { return m.rtp.WriteTo(p, addr) }
+func (m *rtpTransport) WriteRTP(p []byte, addr net.Addr) (int, error) {
+	m.ledger.stamp(p)
+	return m.rtp.WriteTo(p, addr)
+}
 
 // WriteRTCP sends on the RTP socket while mux is active. diago addresses
 // RTCP to the peer's RTP port+1, so the muxed write goes to port-1.

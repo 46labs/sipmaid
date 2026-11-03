@@ -6,11 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
-	"encoding/pem"
 	"math/big"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -32,8 +28,8 @@ func makeLeaf(t *testing.T, root *x509.Certificate, rootKey *ecdsa.PrivateKey, c
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtraExtensions:       []pkix.Extension{stirshaken.TNAuthListExtension("TEST1")},
 		BasicConstraintsValid: true,
-		UnknownExtKeyUsage:    []asn1.ObjectIdentifier{stirshaken.STIRShakenEKU},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, root, &key.PublicKey, rootKey)
 	if err != nil {
@@ -72,23 +68,17 @@ func makeRoot(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey, *x509.CertPoo
 }
 
 // TestVerifyFallsThroughToHTTPFetchCert proves that an endpoint that
-// already publishes its OWN signing cert (stirCert != nil) does not
+// already publishes its OWN signing cert (stirChain != nil) does not
 // short-circuit verification when a remote caller's x5u points at a
 // DIFFERENT URL. The fetcher must fall through to HTTPFetchCert so
 // bidirectional STIR works — Finding #4 from the Round 13 codex review.
 func TestVerifyFallsThroughToHTTPFetchCert(t *testing.T) {
 	root, rootKey, trust := makeRoot(t)
 
-	// Signer A: cert hosted on an httptest server; this is the remote
-	// caller whose PASSporT will reach our endpoint.
+	// Signer A: the remote caller whose PASSporT reaches our endpoint,
+	// its cert served by the remote fetcher.
 	signerCert, signerKey := makeLeaf(t, root, rootKey, "SignerA", 2)
-	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: signerCert.Raw})
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/pem-certificate-chain")
-		_, _ = w.Write(pemBytes)
-	}))
-	defer ts.Close()
-	signerCertURL := ts.URL + "/signer-a.pem"
+	signerCertURL := "https://signer-a.example/signer-a.pem"
 
 	// Our endpoint also has its OWN signing cert at a different URL.
 	// This is the case that previously broke: a participant configured
@@ -98,11 +88,12 @@ func TestVerifyFallsThroughToHTTPFetchCert(t *testing.T) {
 
 	d := NewDiago("UAS-bidir")
 	d.stirTrustAnchors = trust
-	d.stirCert = ownCert       // we publish our own
-	d.stirCertURL = ownCertURL // ... at a different URL than the remote caller
+	d.stirChain = []*x509.Certificate{ownCert} // we publish our own
+	d.stirCertURL = ownCertURL                 // ... at a different URL than the remote caller
+	d.stirFetch = stirshaken.FileFetchCert(map[string][]*x509.Certificate{signerCertURL: {signerCert}})
 
-	// Sign a PASSporT with SignerA's key and an x5u pointing at the
-	// httptest server (NOT our local URL). Fetcher MUST fall through.
+	// Sign a PASSporT with SignerA's key and an x5u that is NOT our local
+	// URL. The fetcher MUST fall through to the remote one.
 	token, err := stirshaken.Sign(stirshaken.PASSporT{
 		Iat:  time.Now().Unix(),
 		Orig: stirshaken.OrigIdentity{TN: "+15551234567"},
@@ -126,7 +117,7 @@ func TestVerifyFallsThroughToHTTPFetchCert(t *testing.T) {
 		t.Fatalf("LastReceivedSTIR = nil")
 	}
 	if !got.Verified {
-		t.Fatalf("expected Verified=true via HTTPFetchCert fallback; got Verified=false, err=%v", got.Error)
+		t.Fatalf("expected Verified=true via the remote fetcher; got Verified=false, err=%v", got.Error)
 	}
 }
 
@@ -140,7 +131,7 @@ func TestVerifyLocalCertFastPathStillWorks(t *testing.T) {
 
 	d := NewDiago("UAS-fastpath")
 	d.stirTrustAnchors = trust
-	d.stirCert = ownCert
+	d.stirChain = []*x509.Certificate{ownCert}
 	d.stirCertURL = ownURL
 
 	// Sign with our own cert + URL. The fetcher's fast path should
@@ -177,7 +168,7 @@ func TestVerifyHTTPFallbackUnreachableURLFails(t *testing.T) {
 
 	d := NewDiago("UAS-unreachable")
 	d.stirTrustAnchors = trust
-	d.stirCert = ownCert
+	d.stirChain = []*x509.Certificate{ownCert}
 	d.stirCertURL = "https://localhost/own.pem"
 
 	// Remote caller's x5u points nowhere reachable. Fetcher should

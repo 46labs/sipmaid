@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"crypto/ecdsa"
+	"crypto/x509"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func TestSIPJWTHeaderCrossCheck(t *testing.T) {
 	mkEndpoint := func() *Diago {
 		d := NewDiago("UAS-crosscheck")
 		d.stirTrustAnchors = trust
-		d.stirCert = leaf
+		d.stirChain = []*x509.Certificate{leaf}
 		d.stirCertURL = certURL
 		return d
 	}

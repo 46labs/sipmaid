@@ -85,6 +85,16 @@ func Validate(td *types.TestDefinition) []Error {
 	case td.SessionRefresh != "" && td.Benchmark != nil:
 		errs = append(errs, Error{Rule: "session_refresh", Message: "@session.refresh is not supported in a benchmark"})
 	}
+	for _, rule := range td.Refreshes {
+		if td.SessionRefresh == "" {
+			errs = append(errs, Error{Rule: "assert_refreshes", Message: "@assert.refreshes needs @session.refresh answer"})
+		}
+		// A {var} bound is decided once setup resolves it; the operator now.
+		placeholder := strings.Contains(rule.Value, "{") && (rule.Operator == types.AssertCount || rule.Operator == types.AssertRange)
+		if err := assertpkg.CheckRefreshes(rule); err != nil && !placeholder {
+			errs = append(errs, Error{Rule: "assert_refreshes", Message: "@assert.refreshes: " + err.Error()})
+		}
+	}
 	errs = append(errs, checkSteps(td, ps)...)
 
 	return errs

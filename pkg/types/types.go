@@ -66,6 +66,8 @@ type TestDefinition struct {
 	Unplaced []string
 	// Every holds the @assert.every rules.
 	Every []EveryAssertion
+	// Refreshes holds the @assert.refreshes rules.
+	Refreshes []AssertRule
 
 	// CaptureDisabled is set when the scenario carries `%% @capture none`.
 	// When false (default), the runner opens a per-endpoint pcap file
@@ -215,6 +217,8 @@ func (p *Participant) Settings() []Setting {
 		{"auth_user", &p.AuthUser}, {"auth_pass", &p.AuthPass},
 		{"srtp", &p.SRTP}, {"srtp_crypto", &p.SRTPCrypto}, {"rtcp", &p.RTCP},
 		{"media", &p.Media}, {"codec", &p.Codec}, {"video", &p.Video},
+		{"stir_cert", &p.STIRCertFile}, {"stir_key", &p.STIRKeyFile}, {"stir_cert_url", &p.STIRCertURL},
+		{"stir_trust_anchors", &p.STIRTrustAnchorsFile}, {"stir_attest", &p.STIRAttest},
 	}
 }
 
@@ -391,6 +395,9 @@ const (
 	// AssertReason checks the reason phrase of the step's response
 	// (`@assert.reason OP VALUE`).
 	AssertReason AssertDomain = "reason"
+	// AssertRefreshes counts the session refreshes answered without a step
+	// (`@assert.refreshes count N` or `range >=N`), once for the test.
+	AssertRefreshes AssertDomain = "refreshes"
 )
 
 // ReasonPhrase is the subject of an @assert.reason rule: the reason phrase,
@@ -462,6 +469,7 @@ type STIRResult struct {
 	Verified bool
 	Attest   string // ATIS-1000074 attestation: "A", "B", or "C"
 	Origid   string // ATIS-1000074 origid claim (UUID)
+	SPC      string // the signing cert's service provider code (TNAuthList)
 	OrigTN   string
 	// DestTNs is the full destination list from the PASSporT dest.tn
 	// claim. RFC 8225 §5.2.2 makes this an array; a single INVITE with

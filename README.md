@@ -114,6 +114,10 @@ never has to work out which step or assertion broke first:
       "failed_assertions": [
         {"step_index": 4, "dialog": "uac", "domain": "header", "subject": "status",
          "operator": "==", "expected": "200", "actual": "480"}
+      ],
+      "dialogs": [
+        {"participant": "UAC", "dialog": "uac", "call_id": "4c1a5e0f-9d3b"},
+        {"participant": "UAS", "dialog": "default", "call_id": "devdev01_6D4L"}
       ]
     }
   ]
@@ -128,6 +132,7 @@ never has to work out which step or assertion broke first:
 | `setup_error` | Recorded once, however many scenarios it aborted. A hook that caches its first failure returns it to every later scenario. |
 | `errors` | Run-level faults that are not a verdict: an unreadable file, a parse error, a validation error, a failed teardown. |
 | `reason` | One line naming the failure. A failed assertion wins over the step that carried it; the step is the fallback for a timeout or transport failure, which produces no assertion. |
+| `dialogs` | Each controlled participant's dialogs with their Call-IDs, passed or failed, to find the call in the system under test's CDRs and captures. Behind a B2BUA each end reports its own leg's. Not for benchmarks. |
 
 Durations are milliseconds, never Go's nanoseconds.
 
@@ -461,8 +466,12 @@ interval, often during a media step, which reads no signaling.
 
 A refresh is a re-INVITE whose SDP offer repeats the `o=` session id and
 version of the description the call last committed (RFC 3264 §8: the same
-version is the same description), or an UPDATE with no body, on a confirmed
-dialog whose Call-ID and tags it carries, while no offer is open either way.
+version is the same description), one with the same session id, a higher
+version and the same media (session lines apart from `o=`, and the audio
+section), or an UPDATE with no body, on a confirmed dialog whose Call-ID and
+tags it carries, while no offer is open either way. The higher version is an
+interop rule: a media anchor re-versions a body it forwards when its form
+changes, though the media does not.
 Anything else, a re-INVITE that holds or changes codec included, goes to the
 scenario as before. The 200 is built as a scripted one is: its answer comes
 from the call's media, a refresh during a hold answers on hold, and an SDES
@@ -473,7 +482,9 @@ call keeps its key. sipmaid does not support the timer extension, so the
 The refresh, its 200 and its ACK reach no step, count toward no request
 ordinal and are left out of the message audit. The report lists each one
 answered (participant, method, CSeq, time); a 200 that failed to go out
-fails the test. Not in a benchmark (`tests/session-refresh.md`).
+fails the test. `%% @assert.refreshes count 2` (or `range >=1`) checks how many
+were answered, after the message audit's quiet wait, so one late in the run
+counts. Not in a benchmark (`tests/session-refresh.md`).
 
 ### Retransmission
 
@@ -527,7 +538,37 @@ attestation. A participant with `stir_key`, `stir_cert` and
 `stir_cert_url` signs the INVITEs it sends at `stir_attest` (A, B or C);
 one with `stir_trust_anchors` verifies the INVITEs it receives, and
 `@assert.identity.*` judges the result (`verified`, `attestation`,
-`origid`). Signed identities must be E.164 numbers:
+`origid`, `spc`; `matches` is a glob). Signed identities must be E.164
+numbers:
+
+- The originating number is the first P-Asserted-Identity holding one,
+  else From (ATIS-1000074); a verifier tries each P-Asserted-Identity
+  number, then From.
+- Claims are signed in canonical form (RFC 8224 §8.3, no `+`) with sorted
+  keys (RFC 8225 §9), and a SHAKEN PASSporT carries an `origid`. A verifier
+  accepts either number form, and rejects a SHAKEN PASSporT whose `attest`
+  is not A, B or C or whose `origid` is not a UUID.
+- `stir_cert` may hold the leaf then its intermediates; the verifier
+  checks the leaf through the intermediates served with it. A cert URL is
+  fetched over `https` on port 443 or 8443, with no redirects, and cached
+  per its `Cache-Control` (24 hours without one), never past the leaf's
+  expiry. STIR defines no extended key usage, and none is required.
+- A SHAKEN PASSporT verifies only from a leaf whose TNAuthList (RFC 8226)
+  names exactly one service provider code, upper-case letters and digits,
+  and no TN or range (ATIS-1000080). `@assert.identity.spc` checks it. A
+  CA in the chain with a TNAuthList must list that SPC (RFC 8226 §9).
+- The SHAKEN leaf must also meet the ATIS-1000080 profile: Key Usage with
+  `digitalSignature`, a CRL distribution point, one Certificate Policies
+  OID under the SHAKEN arc `2.16.840.1.114569.1.1`, and `SHAKEN <SPC>` in
+  its CN.
+- Revocation (ATIS-1000074): the CRL at the leaf's distribution point is
+  fetched under the cert URL rules and cached until its `nextUpdate`. It
+  must be signed by a cert of the chain or of `stir_trust_anchors` (add the
+  STI-PA's CRL signer there), be current, and list neither the leaf nor an
+  intermediate. A CRL that cannot be fetched fails verification, as does
+  one that proves nothing about the cert: a delta CRL, or a CRL or
+  distribution point limited to some revocation reasons (RFC 5280 §5.2).
+- The STIR settings take `{var}` from a setup hook.
 
 ```
 %% @participant.UAC bind=127.0.0.1:15060 stir_key=certs/sp.key stir_cert=certs/sp.pem stir_cert_url=https://certs.example.com/sp.pem stir_attest=A
@@ -539,6 +580,7 @@ participant UAS
 UAC->>UAS: INVITE
 %% @assert.identity.verified equals true
 %% @assert.identity.attestation equals A
+%% @assert.identity.spc equals 709J
 ```
 
 ### From identity and anonymous calls
@@ -1029,6 +1071,7 @@ for the step, above 0 and at most 1, and needs `@media.verify`:
 | `@srtp.rekey` | `true` | New SDES key on every re-INVITE (default: keep the call's key) |
 | `@media.send_cn` | `true` | Send comfort noise in silence once negotiated (needs `cn=true`); `send_cn=true` on a participant for one only |
 | `@session.refresh` | `answer` | Answer session timer refreshes without a step |
+| `@assert.refreshes` | `count 2`, `range >=1` | Number of refreshes answered without a step (`range` is `>=N` or `LO-HI`); judged once the audit's quiet wait ends |
 | `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
 | `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook |
 
@@ -1183,6 +1226,14 @@ sender that pauses and resumes with continuous sequence numbers and a
 timestamp advanced by the pause keeps the relative transit near zero. A hold
 sends no RTP by design, so assert it on a step that expects media. Rejected
 where `rtp_continuous` is.
+
+Both time the path, not sipmaid: playback, DTMF and comfort noise each send
+on a schedule, so a stall of the sipmaid process delays their packets
+rather than dropping them, and the receiving side of the same run takes
+that lateness off each packet's arrival, matching the frame by SSRC, sequence,
+timestamp and payload type, or by the last three when a relay rewrote the
+SSRC. A frame no scheduled write sent, from a real peer or a relay that
+renumbers, is timed on arrival as before.
 
 `rtp_absent` passes when no RTP datagram reached the participant's RTP port
 from the step's start through the collectors' tail. Every datagram counts:

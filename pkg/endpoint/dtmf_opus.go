@@ -104,10 +104,7 @@ func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at ti
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	// A send held past its start by another one starts once it has the call.
-	if at.IsZero() || at.Before(c.sentAt) {
-		at = time.Now()
-	}
+	at = c.sendStart(at)
 	c.resumeClock(w, int(codec.SampleRate), at)
 	var end time.Time
 	var err error
@@ -159,7 +156,7 @@ func playOpusToRTP(ctx context.Context, at time.Time, path string, loops int, w 
 			return next, fmt.Errorf("%s: codec changed mid-playback to payload type %d", path, pt)
 		}
 		step := uint32(dur.Seconds() * float64(media.CodecAudioOpus.SampleRate))
-		if _, err := w.WriteSamples(pkt, step, n == 0, payloadType); err != nil {
+		if err := writeDue(w, next, pkt, step, n == 0, payloadType); err != nil {
 			return next, fmt.Errorf("write opus RTP: %w", err)
 		}
 		next = next.Add(dur)
@@ -203,7 +200,6 @@ const (
 	dtmfUpdates     = 5   // RFC 4733 §2.5.1.4: updates every 50 ms, here one per packet
 	dtmfEnds        = 3   // three end packets
 	dtmfStepSamples = 160 // 20 ms at the 8 kHz telephone-event clock
-	dtmfGapSamples  = 400 // 50 ms between events, 8 kHz
 )
 
 // sendDTMF sends each digit as one telephone-event (RFC 4733): five update
@@ -240,16 +236,20 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 	if audioRate == 0 {
 		audioRate = 8000
 	}
-	// Event timestamps advance in the stream's clock, not the 8 kHz
-	// event clock (an Opus stream runs at 48 kHz).
-	advance := (dtmfUpdates*dtmfStepSamples + dtmfGapSamples) * audioRate / 8000
+	// Each event advances the stream's clock (48 kHz on Opus) by its packets'
+	// wire time, so the clock keeps wall time (RFC 3550 §5.1).
+	advance := (dtmfUpdates + dtmfEnds) * dtmfStepSamples * audioRate / 8000
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	c.resumeClock(w, int(audioRate), time.Now())
-	defer func() { c.sentAt = time.Now() }()
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
+	start := c.sendStart(time.Time{})
+	c.resumeClock(w, int(audioRate), start)
+	// Each packet is due 20 ms after the one before: a stall delays packets,
+	// never drops them, and the send ends when its last was due to.
+	next := start.Add(sendWait)
+	defer func() { c.sentAt = next }()
+	timer := time.NewTimer(time.Until(next))
+	defer timer.Stop()
 	for _, ch := range digits {
 		code, ok := sipmedia.DTMFCode(ch)
 		if !ok {
@@ -262,16 +262,15 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 				flags |= 0x80 // E bit
 			}
 			payload := []byte{code, flags, byte(dur >> 8), byte(dur)}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-ticker.C:
+			if err := waitDue(ctx, timer, next); err != nil {
+				return err
 			}
-			// A zero sample step keeps every packet of the event on its
-			// start timestamp.
-			if _, err := w.WriteSamples(payload, 0, i == 1, pt); err != nil {
+			// A zero sample step keeps every packet of the event on its start timestamp.
+			if err := writeDue(w, next, payload, 0, i == 1, pt); err != nil {
 				return fmt.Errorf("diago %q: write DTMF: %w", d.name, err)
 			}
+			next = next.Add(sendWait)
+			timer.Reset(time.Until(next))
 		}
 		w.DelayTimestamp(advance)
 	}

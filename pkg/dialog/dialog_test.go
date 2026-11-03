@@ -1600,3 +1600,23 @@ func TestEnsureBranchEarlyOfferHasNoLatch(t *testing.T) {
 	assert.False(t, b.DelayedOfferOut())
 	assert.Equal(t, OfferLocal, b.OfferState(), "branch still inherits OfferState")
 }
+
+// TestVisible: each named dialog once; a fork group under its parent's
+// name, the answered branch once promoted, its sibling branches hidden.
+func TestVisible(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	m.Set("other")
+	m.EnsureBranch("call", "p")
+	b := m.EnsureBranch("call", "answered")
+	m.EnsureBranch("call", "lost")
+
+	v := m.Visible()
+	assert.Len(t, v, 2)
+	assert.Same(t, m.Get("other"), v["other"])
+
+	m.Promote("call", "answered")
+	v = m.Visible()
+	assert.Len(t, v, 2, "the promoted branch shows under its parent's name only")
+	assert.Same(t, b, v["call"])
+}

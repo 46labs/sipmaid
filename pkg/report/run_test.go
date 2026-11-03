@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -460,4 +461,16 @@ func TestScenarioFailureBoundsReason(t *testing.T) {
 	s := ScenarioFailure("t.md", "x", "failed to start UAC: bind\n"+strings.Repeat("y", 500))
 	assert.NotContains(t, s.Reason, "\n")
 	assert.LessOrEqual(t, len([]rune(s.Reason)), maxDetailLen+1)
+}
+
+// TestSummarizeFunctionalCallIDs: the Call-IDs go into the report whether
+// the scenario passed or failed.
+func TestSummarizeFunctionalCallIDs(t *testing.T) {
+	ids := []CallID{{Participant: "UAC", Dialog: "default", CallID: "abc"}}
+	for _, passed := range []bool{true, false} {
+		s := SummarizeFunctional("x.md", FunctionalResult{Name: "x", Passed: passed, CallIDs: ids})
+		if !slices.Equal(s.Dialogs, ids) {
+			t.Errorf("passed=%v: Dialogs = %+v, want %+v", passed, s.Dialogs, ids)
+		}
+	}
 }

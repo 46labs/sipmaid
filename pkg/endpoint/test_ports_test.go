@@ -79,8 +79,11 @@ func freePort(t *testing.T, probe func(addr string) error) string {
 	t.Helper()
 	const maxAttempts = 256
 	for range maxAttempts {
-		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(testPortMin+rand.IntN(testPortMax-testPortMin+1)))
-		if probe(addr) != nil || !claimPort(addr) {
+		port := strconv.Itoa(testPortMin + rand.IntN(testPortMax-testPortMin+1))
+		addr := net.JoinHostPort("127.0.0.1", port)
+		// Probed on every address: a port a daemon holds on the host's
+		// other interfaces is free on loopback but not to a wildcard bind.
+		if probe(net.JoinHostPort("0.0.0.0", port)) != nil || !claimPort(addr) {
 			continue
 		}
 		return addr
