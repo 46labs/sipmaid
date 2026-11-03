@@ -124,7 +124,7 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 				fork.Mode = c.media.wish
 			}
 			capabilities = slices.Clone(fork.Codecs)
-			body = fork.LocalSDP()
+			body = renderSDP(fork)
 		}
 	}) {
 		return nil, false, fmt.Errorf("diago %q: %w", d.name, errMediaStopped)
@@ -140,7 +140,7 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 		wire := edit(body)
 		fork.Codecs = offeredCodecs(fork.Codecs, wire)
 		// The step's codec filter may have dropped CN from the wire.
-		again := setCN(d.localEdits(fork.LocalSDP(), SDPRoleOffer, nil), sdpCNPT(wire))
+		again := setCN(d.localEdits(renderSDP(fork), SDPRoleOffer, nil), sdpCNPT(wire))
 		if fork.SecureRTP != 0 {
 			// Each render keys anew: the last one is what the fork encrypts
 			// with, so it is the one sent.
@@ -198,7 +198,7 @@ func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir d
 		case c.media.wish != "":
 			fork.Mode = c.media.wish
 		}
-		if err := remoteSDP(fork, audio); err != nil {
+		if err := answerRemoteSDP(fork, audio); err != nil {
 			log.Printf("diago %q: re-INVITE CSeq %d offer not applicable: %v", d.name, cseq, err)
 			return
 		}
@@ -256,7 +256,7 @@ func answerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role, ask
 		}
 		x.wish = asked
 	}
-	x.forkRender = x.fork.LocalSDP()
+	x.forkRender = renderSDP(x.fork)
 	return x.forkRender, true
 }
 

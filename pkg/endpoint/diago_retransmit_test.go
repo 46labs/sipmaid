@@ -232,3 +232,36 @@ func TestAwaitRetransmitsWaitsForCopies(t *testing.T) {
 	}
 	require.Equal(t, 1, copies, "the copy is logged before AwaitRetransmits returns")
 }
+
+// TestStopEndsRetransmits: a copy writer still in its delay ends with the
+// endpoint, and Stop returns only after it has, so no copy is written
+// through the client Stop closes.
+func TestStopEndsRetransmits(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	peerAddr := freeUDPPort(t)
+	peer, err := net.ListenPacket("udp", peerAddr)
+	require.NoError(t, err)
+	defer func() { _ = peer.Close() }()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(string) string { return peerAddr })
+	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: freeUDPPort(t), Transport: "udp"}))
+
+	// The step's context outlives the endpoint; only Stop ends the copy.
+	require.NoError(t, uac.Send(context.Background(), types.Step{
+		From: "UAC", To: "UAS", Method: "OPTIONS", Type: types.StepTypeSend,
+		Retransmit: 1, RetransmitDelay: time.Hour,
+	}))
+	require.NoError(t, uac.Stop())
+
+	done := make(chan error, 1)
+	go func() { done <- uac.AwaitRetransmits() }()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled, "the copy ended with the endpoint, unwritten")
+	case <-ctx.Done():
+		t.Fatal("the copy writer outlived Stop")
+	}
+}

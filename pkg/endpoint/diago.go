@@ -170,6 +170,9 @@ type Diago struct {
 	// the moment Stop() runs without each goroutine needing its own
 	// shutdown channel.
 	ctx context.Context
+	// copyWriters are the @retransmit writers of every call; Stop waits for
+	// them, so none writes through the client it closes.
+	copyWriters sync.WaitGroup
 
 	// countCopies enables arrival counting (see CountCopies).
 	countCopies atomic.Bool
@@ -357,6 +360,7 @@ func (d *Diago) Stop() error {
 	if cnDone != nil {
 		<-cnDone
 	}
+	d.copyWriters.Wait()
 
 	d.currentCall.closeMedia()
 	if d.server != nil {

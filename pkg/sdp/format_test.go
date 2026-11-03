@@ -52,3 +52,26 @@ func TestKeep(t *testing.T) {
 	assert.Equal(t, "audio 4000 RTP/AVP", s.Line)
 	assert.Equal(t, []string{"a=rtcp-fb:* trr-int 0", "a=sendrecv"}, s.Attrs)
 }
+
+func TestSetFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		f          Format
+		want       []string
+	}{
+		{"replaces the rtpmap and fmtp in place, keeps rtcp-fb", "m=audio 1 RTP/AVP 0 96\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:96 opus/48000/2\r\na=fmtp:96 useinbandfec=0\r\na=rtcp-fb:96 nack\r\na=sendrecv\r\n",
+			Format{PT: 96, Name: "telephone-event", Clock: 8000, Fmtp: "0-16"},
+			[]string{"a=rtpmap:0 PCMU/8000", "a=rtpmap:96 telephone-event/8000", "a=fmtp:96 0-16", "a=rtcp-fb:96 nack", "a=sendrecv"}},
+		{"drops the fmtp the new format lacks", "m=audio 1 RTP/AVP 101\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-16\r\n",
+			Format{PT: 101, Name: "speex", Clock: 8000},
+			[]string{"a=rtpmap:101 speex/8000"}},
+		{"adds an rtpmap the section lacks", "m=audio 1 RTP/AVP 0\r\na=sendrecv\r\n",
+			Format{PT: 0, Name: "PCMU", Clock: 8000},
+			[]string{"a=sendrecv", "a=rtpmap:0 PCMU/8000"}},
+	} {
+		_, sections := Split([]byte(tc.body))
+		require.Len(t, sections, 1, tc.name)
+		sections[0].SetFormat(tc.f)
+		assert.Equal(t, tc.want, sections[0].Attrs, tc.name)
+	}
+}

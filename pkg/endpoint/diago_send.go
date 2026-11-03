@@ -220,7 +220,9 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	if step.Retransmit > 0 {
 		// In the background, so the step does not wait count x delay;
 		// AwaitRetransmits collects it, and the scenario context bounds it.
+		d.copyWriters.Add(1)
 		c.retransmits.Go(func() {
+			defer d.copyWriters.Done()
 			defer close(op.copiesDone)
 			if err := d.retransmit(ctx, c, step, op.req); err != nil {
 				c.mu.Lock()
@@ -1202,8 +1204,15 @@ func (op *sendOp) drainBuffered() {
 
 // retransmit writes step.Retransmit byte-exact copies of req straight to
 // the transport, RetransmitDelay before each: a copy through the client
-// transaction would be a new transaction.
+// transaction would be a new transaction. It stops with the step's context
+// or the endpoint's.
 func (d *Diago) retransmit(ctx context.Context, c *call, step types.Step, req *sip.Request) error {
+	// The endpoint's end stops it too: Stop waits for it (copyWriters).
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if d.ctx != nil {
+		defer context.AfterFunc(d.ctx, cancel)()
+	}
 	for range step.Retransmit {
 		timer := time.NewTimer(step.RetransmitDelay)
 		select {
