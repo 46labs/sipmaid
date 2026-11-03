@@ -326,6 +326,10 @@ A `@reliable` 1xx goes out unreliable when the peer's INVITE did not
 advertise 100rel (RFC 3262 §3). Add `@allow_illegal` to send it reliably
 anyway (`tests/reliable-183-unsolicited.md`).
 
+A PRACK carries the RAck of the last reliable 1xx received (RFC 3262
+§7.2). `%% @header RAck: 99 1 INVITE` on the PRACK step sends that one
+instead, to test the peer's 481 for an RAck it never sent.
+
 ### CANCEL and overlapping requests
 
 A controlled UAS's 200 to a CANCEL is sent by sipgo, which also sends
