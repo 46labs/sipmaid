@@ -448,6 +448,24 @@ func (c *call) requestCopies(key RequestCopy) int {
 	return c.arrivals[key]
 }
 
+// sendStart is when a send asked to start at at (zero for now) begins.
+// One that would start before the call's previous send was due to end
+// starts at that end, or now if it has passed: the sends run on one
+// schedule, and none waits out its last frame. The caller holds sendMu.
+func (c *call) sendStart(at time.Time) time.Time {
+	now := time.Now()
+	if at.IsZero() {
+		at = now
+	}
+	if at.Before(c.sentAt) {
+		at = c.sentAt
+		if at.Before(now) {
+			at = now
+		}
+	}
+	return at
+}
+
 // resumeClock runs the writer's RTP clock through the pause from the last
 // send's end to the first packet of a send starting at at (RFC 3550 §5.1).
 // The caller holds sendMu and sets sentAt when the send ends.

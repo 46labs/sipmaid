@@ -104,10 +104,7 @@ func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at ti
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	// A send held past its start by another one starts once it has the call.
-	if at.IsZero() || at.Before(c.sentAt) {
-		at = time.Now()
-	}
+	at = c.sendStart(at)
 	c.resumeClock(w, int(codec.SampleRate), at)
 	var end time.Time
 	var err error
@@ -250,13 +247,14 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	c.resumeClock(w, int(audioRate), time.Now())
+	start := c.sendStart(time.Time{})
+	c.resumeClock(w, int(audioRate), start)
 	// Each packet is due 20 ms after the one before was due: a stall delays
 	// the packets due in it rather than dropping them (send_lateness.go).
 	// The send ends when its last packet was due to, stall or not.
-	next := time.Now().Add(sendWait)
+	next := start.Add(sendWait)
 	defer func() { c.sentAt = next }()
-	timer := time.NewTimer(sendWait)
+	timer := time.NewTimer(time.Until(next))
 	defer timer.Stop()
 	for _, ch := range digits {
 		code, ok := sipmedia.DTMFCode(ch)
@@ -286,7 +284,5 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 		}
 		w.DelayTimestamp(advance)
 	}
-	// The last packet's 20 ms belongs to the send: what follows starts
-	// after it, on the clock resumeClock runs from sentAt.
-	return waitDue(ctx, timer, next)
+	return nil
 }
