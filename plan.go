@@ -500,7 +500,7 @@ func reportPlan(cfg *runConfig, rep *report.RunReport, res *planResult) bool {
 	if res.plan != nil {
 		chart, declared = res.plan.Chart, res.plan.Declared
 	}
-	dir := filepath.Join("results", "plans")
+	dir := filepath.Join(cfg.resultsDir, "plans")
 	path := filepath.Join(dir, pr.Name+".md")
 	fail := func(format string, args ...any) bool {
 		msg := fmt.Sprintf(format, args...)

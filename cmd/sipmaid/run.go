@@ -14,6 +14,7 @@ var (
 	runCalls    int
 	runDuration time.Duration
 	runJSON     string
+	runResults  string
 )
 
 var runCmd = &cobra.Command{
@@ -31,6 +32,7 @@ func init() {
 	runCmd.Flags().IntVar(&runCalls, "calls", 0, "override benchmark max call count (0 = use test file)")
 	runCmd.Flags().DurationVar(&runDuration, "duration", 0, "override benchmark duration, e.g. 30s (0 = use test file)")
 	runCmd.Flags().StringVar(&runJSON, "json", "", `write a machine-readable run report to this path ("-" for one prefixed line on stdout)`)
+	runCmd.Flags().StringVar(&runResults, "results-dir", "results", "directory for scenario reports, plan reports and pcaps")
 	rootCmd.AddCommand(runCmd)
 }
 
@@ -53,6 +55,7 @@ func runRun(cmd *cobra.Command, args []string) error {
 	if runJSON != "" {
 		opts = append(opts, sipmaid.WithJSON(runJSON))
 	}
+	opts = append(opts, sipmaid.WithResultsDir(runResults))
 	opts = append(opts, sipmaid.WithRegistry(sipmaid.GetRegistry()))
 
 	return sipmaid.Run(ctx, args, opts...)

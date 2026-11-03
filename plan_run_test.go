@@ -814,3 +814,36 @@ func TestRunPlanEntryReasonNotDeduped(t *testing.T) {
 	require.Len(t, rep.Plans, 1)
 	assert.Contains(t, rep.Plans[0].Entries[0].Reason, "teardown: restore failed")
 }
+
+// TestRunResultsDir: WithResultsDir moves the plan report and the scenario
+// report out of results/, so runs started at once from one directory keep
+// their own.
+func TestRunResultsDir(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []RunOption
+		dir  string
+	}{
+		{"default", nil, "results"},
+		{"set", []RunOption{WithResultsDir("out/a")}, filepath.Join("out", "a")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newPlanRig(t)
+			opts := append([]RunOption{WithRegistry(r.reg)}, tt.opts...)
+			_, _, err := runIn(t, context.Background(), map[string]string{
+				"p.md":    flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
+				"solo.md": loopScenario("solo", "x", r.a, r.b, false),
+			}, []string{"p.md", "solo.md"}, opts...)
+			require.NoError(t, err)
+			for _, f := range []string{filepath.Join(tt.dir, "plans", "p.md"), filepath.Join(tt.dir, "solo.md")} {
+				_, err := os.Stat(f)
+				assert.NoError(t, err, f)
+			}
+			if tt.dir != "results" {
+				_, err := os.Stat("results")
+				assert.True(t, os.IsNotExist(err), "results/ written despite WithResultsDir")
+			}
+		})
+	}
+}

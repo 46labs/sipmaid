@@ -34,6 +34,8 @@ type runConfig struct {
 	output   io.Writer
 	registry *setup.Registry
 	jsonPath string
+	// resultsDir holds scenario reports, plan reports and pcaps; "results".
+	resultsDir string
 
 	// Benchmark overrides. Non-zero values replace the matching field on a
 	// test's parsed BenchmarkConfig before validation. They tune existing
@@ -71,6 +73,14 @@ func WithOutput(w io.Writer) RunOption {
 func WithJSON(path string) RunOption {
 	return func(c *runConfig) {
 		c.jsonPath = path
+	}
+}
+
+// WithResultsDir sets where reports and pcaps are written, "results" by
+// default. Runs started at once from one directory each need their own.
+func WithResultsDir(dir string) RunOption {
+	return func(c *runConfig) {
+		c.resultsDir = dir
 	}
 }
 
@@ -131,6 +141,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 	cfg := &runConfig{
 		output:      os.Stdout,
 		registry:    registry,
+		resultsDir:  "results",
 		planReports: map[string]bool{},
 	}
 	for _, o := range opts {
@@ -544,7 +555,7 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	// outbound packet is recorded). On any open error we degrade to
 	// "no capture for this scenario" rather than failing the test —
 	// pcap export is a debug accelerator, not a correctness gate.
-	captureWriters := openCaptureWriters(td, endpoints, cfg.output)
+	captureWriters := openCaptureWriters(td, endpoints, cfg.resultsDir)
 	defer func() {
 		for _, w := range captureWriters {
 			_ = w.Close()
@@ -595,13 +606,13 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	md := report.RenderFunctional(result)
 	_, _ = fmt.Fprint(cfg.output, md)
 
-	mdPath := filepath.Join("results", td.Name+".md")
+	mdPath := filepath.Join(cfg.resultsDir, td.Name+".md")
 	switch {
 	case cfg.planReports[mdPath]:
 		_, _ = fmt.Fprintf(cfg.output, "✗ %s: report %s is a plan's report in this run; not written\n", path, mdPath)
 		rep.AddError("%s: report %s is a plan's report in this run; not written", path, mdPath)
 	default:
-		err := os.MkdirAll("results", 0o755)
+		err := os.MkdirAll(cfg.resultsDir, 0o755)
 		if err == nil {
 			err = os.WriteFile(mdPath, []byte(md), 0o644)
 		}
@@ -672,7 +683,7 @@ func hostOverrides(vars *variables.Variables) map[string]string {
 // `%% @capture none`). On any open error the per-endpoint writer is
 // skipped and a log line is emitted — capture is a debug accelerator
 // and must not fail the test.
-func openCaptureWriters(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, _ io.Writer) []*capture.Writer {
+func openCaptureWriters(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, resultsDir string) []*capture.Writer {
 	if td == nil || td.CaptureDisabled {
 		return nil
 	}
@@ -684,7 +695,7 @@ func openCaptureWriters(td *types.TestDefinition, endpoints map[string]endpoint.
 		// littering ./results with un-attributable files.
 		return nil
 	}
-	dir := filepath.Join("results", td.Name)
+	dir := filepath.Join(resultsDir, td.Name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		log.Printf("capture: mkdir %q: %v", dir, err)
 		return nil

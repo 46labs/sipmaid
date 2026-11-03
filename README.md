@@ -72,6 +72,9 @@ sipmaid run --tags smoke tests/
 # Machine-readable run report, for CI and alerting
 sipmaid run --json report.json tests/
 sipmaid run --json - tests/          # one prefixed line on stdout
+
+# Reports and pcaps somewhere other than results/ (one per concurrent run)
+sipmaid run --results-dir results/a tests/
 ```
 
 ### Machine-readable output
