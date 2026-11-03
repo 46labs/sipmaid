@@ -107,11 +107,14 @@ var participantRE = regexp.MustCompile(`(?m)@participant\.\S+ (.*)$`)
 func freeUDPAddr(t *testing.T, used map[string]bool) string {
 	t.Helper()
 	for range 256 {
-		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(25000+rand.IntN(5000)))
+		port := strconv.Itoa(25000 + rand.IntN(5000))
+		addr := net.JoinHostPort("127.0.0.1", port)
 		if used[addr] {
 			continue
 		}
-		conn, err := net.ListenPacket("udp", addr)
+		// Probed on every address: a port held on another interface is free
+		// on loopback but not to a wildcard bind.
+		conn, err := net.ListenPacket("udp", net.JoinHostPort("0.0.0.0", port))
 		if err != nil {
 			continue
 		}
