@@ -30,6 +30,8 @@ type demux struct {
 	// writeDeadline is the RTP side's, handed to the ICE conn once
 	// attached. RTCP shares that conn, so its deadline stays in rtpmux.
 	writeDeadline time.Time
+	// onRTPWrite sees each RTP datagram just before it is written.
+	onRTPWrite atomic.Pointer[func([]byte)]
 }
 
 func newDemux(local net.Addr, onClose func()) *demux {
@@ -84,7 +86,12 @@ func (d *demux) Close() error { return d.pair.Close() }
 
 // WriteRTP and WriteRTCP send on the ICE conn, ignoring diago's address
 // (ICE fixed the pair; RTCP's port+1 does not exist).
-func (d *demux) WriteRTP(p []byte, _ net.Addr) (int, error)  { return d.write(p) }
+func (d *demux) WriteRTP(p []byte, _ net.Addr) (int, error) {
+	if f := d.onRTPWrite.Load(); f != nil {
+		(*f)(p)
+	}
+	return d.write(p)
+}
 func (d *demux) WriteRTCP(p []byte, _ net.Addr) (int, error) { return d.write(p) }
 
 func (d *demux) write(p []byte) (int, error) {

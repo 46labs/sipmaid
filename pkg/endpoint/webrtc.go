@@ -102,6 +102,7 @@ func (d *Diago) newWebRTCMediaSession(bindIP, advertiseIP net.IP) (*media.MediaS
 	if err != nil {
 		return nil, nil, err
 	}
+	tr.OnRTPWrite(d.sendLedger.stamp)
 	cert, err := generateSelfSignedCert(d.advHost)
 	if err != nil {
 		_ = tr.Close()
@@ -135,6 +136,7 @@ func (d *Diago) newICEMediaSession(bindIP, advertiseIP net.IP) (*media.MediaSess
 	if err != nil {
 		return nil, nil, err
 	}
+	tr.OnRTPWrite(d.sendLedger.stamp)
 	sess := listenerSession(tr.RTP(), tr.RTCP())
 	sess.ExternalIP = advertiseIP
 	return sess, &webrtcLeg{transport: tr, plain: true, done: make(chan struct{})}, nil

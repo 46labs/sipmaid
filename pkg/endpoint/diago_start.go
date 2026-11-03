@@ -517,7 +517,7 @@ func (d *Diago) newPlainMediaSession() (*media.MediaSession, *rtpTransport, erro
 	if d.cfg.SRTP == "sdes" {
 		profile = d.sdesProfile()
 	}
-	cfg := transportConfig{mux: d.cfg.RTCPMux, silent: strings.EqualFold(d.cfg.RTCP, "off"), track: d.trackRTP.Load(), profile: profile}
+	cfg := transportConfig{mux: d.cfg.RTCPMux, silent: strings.EqualFold(d.cfg.RTCP, "off"), track: d.trackRTP.Load(), profile: profile, ledger: d.sendLedger}
 	if d.mediaIP == nil {
 		return nil, nil, errors.New("media session: local addr must be set") // as NewMediaSession
 	}

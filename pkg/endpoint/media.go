@@ -100,13 +100,16 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 				held.hold(frame, payloadType)
 			}
 			if held.left == 0 || errors.Is(readErr, io.EOF) {
-				if err := held.flush(writer, marker); err != nil {
+				if err := held.flush(writer, marker, next); err != nil {
 					return next, err
 				}
 				marker = false
 			}
 		case frame != nil:
-			if _, err := writer.WriteSamples(frame, uint32(len(frame)), marker, payloadType); err != nil { //nolint:gosec // a frame is 160 bytes
+			done := declare(writer.SSRC, next)
+			_, err := writer.WriteSamples(frame, uint32(len(frame)), marker, payloadType) //nolint:gosec // a frame is 160 bytes
+			done()
+			if err != nil {
 				return next, fmt.Errorf("write RTP: %w", err)
 			}
 			marker = false
@@ -159,7 +162,9 @@ func (b *burstFrames) hold(frame []byte, payloadType uint8) {
 
 // flush sends the held frames back to back, marker on the first when marker
 // is set, each advancing the timestamp its samples (a byte each in G.711).
-func (b *burstFrames) flush(w *media.RTPPacketWriter, marker bool) error {
+func (b *burstFrames) flush(w *media.RTPPacketWriter, marker bool, due time.Time) error {
+	// Due together at release: the burst is jitter the scenario asked for.
+	defer declare(w.SSRC, due)()
 	for i, f := range b.frames {
 		if _, err := w.WriteSamples(f.payload, uint32(len(f.payload)), marker && i == 0, f.payloadType); err != nil { //nolint:gosec // a frame is 160 bytes
 			return fmt.Errorf("write burst frame: %w", err)

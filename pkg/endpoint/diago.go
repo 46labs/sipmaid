@@ -69,6 +69,7 @@ type Diago struct {
 
 	logHeaders atomic.Bool // LogHeaders
 	trackRTP   atomic.Bool // TrackRTP
+	sendLedger *SendLedger // SetSendLedger
 	refreshes  atomic.Bool // AnswerRefreshes
 
 	// Inbound TLS config used by the SIP server (UAS-role handshakes).

@@ -38,7 +38,7 @@ func cat(runs ...[]pkt) []pkt {
 func feedContinuity(c *Continuity, pkts []pkt) {
 	t0 := time.Unix(1_700_000_000, 0)
 	for _, p := range pkts {
-		c.Packet(rtp.Header{SSRC: p.ssrc, SequenceNumber: p.seq, Timestamp: p.ts, PayloadType: p.pt}, t0.Add(time.Duration(p.ms)*time.Millisecond))
+		c.Packet(rtp.Header{SSRC: p.ssrc, SequenceNumber: p.seq, Timestamp: p.ts, PayloadType: p.pt}, t0.Add(time.Duration(p.ms)*time.Millisecond), 0)
 	}
 }
 
@@ -157,19 +157,19 @@ func TestContinuityGap(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var c Continuity
-			c.Packet(h(1, 0), at(-500)) // before the mark
+			c.Packet(h(1, 0), at(-500), 0) // before the mark
 			c.MarkGap()
 			for i, ms := range tt.arrive {
 				pt := uint8(0)
 				if i%2 == 1 {
 					pt = 13 // comfort noise counts
 				}
-				c.Packet(h(uint16(2+i), pt), at(ms))
+				c.Packet(h(uint16(2+i), pt), at(ms), 0)
 			}
 			w := c.TakeGap(at(tt.end))
 			assert.Equal(t, tt.packets, w.Packets)
 			assert.Equal(t, tt.max, w.Max)
-			c.Packet(h(99, 0), at(tt.end+5000))
+			c.Packet(h(99, 0), at(tt.end+5000), 0)
 			assert.Zero(t, c.TakeGap(at(tt.end+6000)).Packets, "a closed window counts nothing")
 		})
 	}
@@ -190,4 +190,73 @@ func TestEvaluateMaxGap(t *testing.T) {
 	} {
 		assert.Equal(t, tt.pass, EvaluateMaxGap(tt.bound, tt.w).Passed, "%s %+v", tt.bound, tt.w)
 	}
+}
+
+// TestContinuitySenderLateness: frames a sender wrote late by its own stall
+// arrive late together; with that lateness known they time as on schedule,
+// and a delay the path adds after the write still shows.
+func TestContinuitySenderLateness(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	// A 250 ms stall from 200 ms: the frames due in it go out when it ends.
+	const frames, stallStart, stallEnd = 60, 200 * time.Millisecond, 450 * time.Millisecond
+	run := func(known bool, pathDelay func(i int) time.Duration) (ContinuityWindow, GapWindow) {
+		c := &Continuity{}
+		c.MarkGap()
+		for i := range frames {
+			due := time.Duration(i) * 20 * time.Millisecond
+			write := due
+			if due >= stallStart && due < stallEnd {
+				write = stallEnd
+			}
+			late := time.Duration(0)
+			if known {
+				late = write - due
+			}
+			h := rtp.Header{SSRC: 7, SequenceNumber: uint16(i), Timestamp: uint32(i * 160), PayloadType: 0} //nolint:gosec // test values
+			c.Packet(h, t0.Add(write+time.Millisecond+pathDelay(i)), late)
+		}
+		return c.Take(), c.TakeGap(t0.Add(time.Duration(frames) * 20 * time.Millisecond))
+	}
+	none := func(int) time.Duration { return 0 }
+
+	w, g := run(false, none)
+	assert.Greater(t, w.Transit, 200*time.Millisecond, "unknown, the stall reads as transit")
+	assert.Greater(t, g.Max, 200*time.Millisecond)
+
+	w, g = run(true, none)
+	assert.Less(t, w.Transit, 5*time.Millisecond, "known, the stall is the sender's")
+	assert.Less(t, g.Max, 25*time.Millisecond)
+
+	w, _ = run(true, func(i int) time.Duration {
+		if i >= 40 {
+			return 250 * time.Millisecond
+		}
+		return 0
+	})
+	assert.Greater(t, w.Transit, 200*time.Millisecond, "a delay on the path after the write still shows")
+}
+
+// TestContinuityTailGap: the silence from the last packet to the step's end
+// is what the receiver had: a stall delaying the last frames and the end
+// alike makes none, and a late last frame shortens the silence after it.
+func TestContinuityTailGap(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	h := func(seq uint16) rtp.Header {
+		return rtp.Header{SSRC: 7, SequenceNumber: seq, Timestamp: uint32(seq) * 160}
+	}
+
+	c := &Continuity{}
+	c.MarkGap()
+	c.Packet(h(1), at(20), 0)
+	c.Packet(h(2), at(290), 250*time.Millisecond) // due at 40, written in a stall that ended at 290
+	g := c.TakeGap(at(300))
+	assert.Equal(t, 20*time.Millisecond, g.Max, "the frames' own spacing, not the stall; the tail is 10 ms: %s", g.Where)
+
+	c = &Continuity{}
+	c.MarkGap()
+	c.Packet(h(1), at(20), 0)
+	c.Packet(h(2), at(300), 100*time.Millisecond) // due at 200, written at 300
+	g = c.TakeGap(at(1000))
+	assert.Equal(t, 700*time.Millisecond, g.Max, "700 ms of silence followed the last packet: %s", g.Where)
 }

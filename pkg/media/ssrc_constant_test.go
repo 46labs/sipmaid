@@ -10,7 +10,7 @@ import (
 func TestContinuitySources(t *testing.T) {
 	var c Continuity
 	for _, ssrc := range []uint32{7, 7, 9, 7} {
-		c.Packet(rtp.Header{SSRC: ssrc, SequenceNumber: 1}, time.Now())
+		c.Packet(rtp.Header{SSRC: ssrc, SequenceNumber: 1}, time.Now(), 0)
 	}
 	c.Take()
 	got := c.Sources()

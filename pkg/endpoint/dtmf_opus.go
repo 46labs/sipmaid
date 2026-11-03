@@ -159,7 +159,10 @@ func playOpusToRTP(ctx context.Context, at time.Time, path string, loops int, w 
 			return next, fmt.Errorf("%s: codec changed mid-playback to payload type %d", path, pt)
 		}
 		step := uint32(dur.Seconds() * float64(media.CodecAudioOpus.SampleRate))
-		if _, err := w.WriteSamples(pkt, step, n == 0, payloadType); err != nil {
+		done := declare(w.SSRC, next)
+		_, err = w.WriteSamples(pkt, step, n == 0, payloadType)
+		done()
+		if err != nil {
 			return next, fmt.Errorf("write opus RTP: %w", err)
 		}
 		next = next.Add(dur)

@@ -2,7 +2,7 @@
 
 ## Goal
 
-Close five gaps found testing a carrier switch (PeerEdge) end to end:
+Six fixes, found testing a carrier switch (PeerEdge) end to end:
 
 1. A strict verifier (OpenSIPS) rejects the PASSporTs sipmaid signs.
 2. STIR settings cannot come from a setup hook.
