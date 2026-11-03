@@ -555,7 +555,8 @@ numbers:
   expiry. STIR defines no extended key usage, and none is required.
 - A SHAKEN PASSporT verifies only from a leaf whose TNAuthList (RFC 8226)
   names exactly one service provider code, upper-case letters and digits,
-  and no TN or range (ATIS-1000080). `@assert.identity.spc` checks it.
+  and no TN or range (ATIS-1000080). `@assert.identity.spc` checks it. A
+  CA in the chain with a TNAuthList must list that SPC (RFC 8226 §9).
 - The SHAKEN leaf must also meet the ATIS-1000080 profile: Key Usage with
   `digitalSignature`, a CRL distribution point, one Certificate Policies
   OID under the SHAKEN arc `2.16.840.1.114569.1.1`, and `SHAKEN <SPC>` in
@@ -564,7 +565,9 @@ numbers:
   fetched under the cert URL rules and cached until its `nextUpdate`. It
   must be signed by a cert of the chain or of `stir_trust_anchors` (add the
   STI-PA's CRL signer there), be current, and list neither the leaf nor an
-  intermediate. A CRL that cannot be fetched fails verification.
+  intermediate. A CRL that cannot be fetched fails verification, as does
+  one that proves nothing about the cert: a delta CRL, or a CRL or
+  distribution point limited to some revocation reasons (RFC 5280 §5.2).
 - The STIR settings take `{var}` from a setup hook.
 
 ```

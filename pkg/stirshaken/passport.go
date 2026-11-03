@@ -240,6 +240,9 @@ func (vr Verifier) Verify(token string) (*Verified, error) {
 			return nil, fmt.Errorf("cert chain validation: %w", err)
 		}
 		path = chains[0]
+		if err := checkTNAuthChain(path); err != nil {
+			return nil, fmt.Errorf("cert chain validation: %w", err)
+		}
 		pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
 		if !ok {
 			return nil, fmt.Errorf("cert public key is %T, want *ecdsa.PublicKey", cert.PublicKey)

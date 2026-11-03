@@ -171,6 +171,50 @@ func TestVerifyThroughIntermediate(t *testing.T) {
 	require.ErrorContains(t, err, "cert chain validation", "no intermediate, no chain")
 }
 
+// TestVerifyIntermediateTNAuthList: a CA's TNAuthList bounds the leaf's
+// SPC (RFC 8226 §9).
+func TestVerifyIntermediateTNAuthList(t *testing.T) {
+	newCert := func(tmpl, parent *x509.Certificate, pub, signer any) *x509.Certificate {
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, signer)
+		require.NoError(t, err)
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		return cert
+	}
+	rootKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	rootTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "STI root"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}
+	root := newCert(rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	trust := x509.NewCertPool()
+	trust.AddCert(root)
+	claims := PASSporT{Orig: OrigIdentity{TN: "15551234567"}, Dest: DestIdentity{TN: []string{"18005551234"}}, Attest: "A"}
+
+	for _, tc := range []struct{ name, caSPC, err string }{
+		{name: "the CA's list holds the leaf's SPC", caSPC: "709J"},
+		{name: "the CA's list leaves it out", caSPC: "123A", err: "outside CA"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ext := TNAuthListExtension(tc.caSPC)
+			ext.Critical = true
+			interKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			inter := newCert(&x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "STI-CA"},
+				NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), ExtraExtensions: []pkix.Extension{ext},
+				KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}, root, &interKey.PublicKey, rootKey)
+			leafKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			leaf := newCert(shakenLeaf(3, "709J"), inter, &leafKey.PublicKey, interKey)
+			tok, err := Sign(claims, leafKey, "https://test.example/cert.pem")
+			require.NoError(t, err)
+			_, err = Verify(tok, trust, testFetch(leaf, inter))
+			if tc.err == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.err)
+		})
+	}
+}
+
 func TestPASSporTTamperedSignatureFails(t *testing.T) {
 	root, leaf, leafKey := makeTestSTICA(t)
 	trust := x509.NewCertPool()

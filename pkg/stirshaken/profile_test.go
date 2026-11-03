@@ -115,10 +115,14 @@ func rawTLV(t *testing.T, class, tag int, compound bool, inner []byte) []byte {
 // indirectLeaf is a SHAKEN leaf the intermediate issued whose distribution
 // point names the root as cRLIssuer, as an STI-PA's indirect CRL is named.
 func indirectLeaf(t *testing.T, p pki) *x509.Certificate {
+	return dpLeaf(t, p, rawTLV(t, asn1.ClassContextSpecific, 2, true, rawTLV(t, asn1.ClassContextSpecific, 4, true, p.root.RawSubject)))
+}
+
+// dpLeaf is a SHAKEN leaf the intermediate issued whose distribution point
+// carries fields after its name.
+func dpLeaf(t *testing.T, p pki, fields []byte) *x509.Certificate {
 	uri := rawTLV(t, asn1.ClassContextSpecific, 6, false, []byte("https://test.example/crl"))
-	point := slices.Concat(
-		rawTLV(t, asn1.ClassContextSpecific, 0, true, rawTLV(t, asn1.ClassContextSpecific, 0, true, uri)),
-		rawTLV(t, asn1.ClassContextSpecific, 2, true, rawTLV(t, asn1.ClassContextSpecific, 4, true, p.root.RawSubject)))
+	point := slices.Concat(rawTLV(t, asn1.ClassContextSpecific, 0, true, rawTLV(t, asn1.ClassContextSpecific, 0, true, uri)), fields)
 	tmpl := shakenLeaf(4, "709J")
 	tmpl.CRLDistributionPoints = nil
 	tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pkix.Extension{Id: oidCRLDistributionPoints,
@@ -157,6 +161,7 @@ func indirectCRL(t *testing.T, p pki, entries ...x509.RevocationListEntry) *x509
 func TestCRLCheck(t *testing.T) {
 	p := newPKI(t)
 	indirect := indirectLeaf(t, p)
+	someReasons := dpLeaf(t, p, rawTLV(t, asn1.ClassContextSpecific, 1, false, []byte{0x06, 0x40})) // keyCompromise only
 	soon := time.Now().Add(time.Hour)
 	revoked := func(serial int64) x509.RevocationListEntry {
 		return x509.RevocationListEntry{SerialNumber: big.NewInt(serial), RevocationTime: time.Now()}
@@ -181,6 +186,16 @@ func TestCRLCheck(t *testing.T) {
 	}{
 		{name: "nothing revoked", leaf: p.leaf, crl: crl(t, p.inter, p.interKey, soon)},
 		{name: "leaf revoked", leaf: p.leaf, crl: crl(t, p.inter, p.interKey, soon, revoked(3)), err: "is revoked"},
+		{name: "a delta CRL", leaf: p.leaf, crl: func() *x509.RevocationList {
+			base, _ := asn1.Marshal(1)
+			der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(2),
+				ThisUpdate: time.Now().Add(-time.Minute), NextUpdate: soon,
+				ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 27}, Critical: true, Value: base}}}, p.inter, p.interKey)
+			require.NoError(t, err)
+			list, _ := x509.ParseRevocationList(der)
+			return list
+		}(), err: "is a delta CRL"},
+		{name: "the cert's distribution point covers some reasons only", leaf: someReasons, crl: crl(t, p.inter, p.interKey, soon), err: "covers only some revocation reasons"},
 		{name: "a CRL from another issuer is out of scope", leaf: p.leaf, crl: crl(t, p.root, p.rootKey, soon), err: "not the cert's issuer"},
 		{name: "indirect CRL, nothing revoked", leaf: indirect, crl: indirectCRL(t, p)},
 		{name: "indirect CRL naming the leaf's issuer", leaf: indirect, crl: indirectCRL(t, p, issuedBy(4, p.inter)), err: "is revoked"},

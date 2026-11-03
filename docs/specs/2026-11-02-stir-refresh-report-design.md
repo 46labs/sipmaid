@@ -74,7 +74,9 @@ RFC 8226 allows SPCs, TN ranges and single TNs; the SHAKEN profile
 (ATIS-1000080 §6.4.1.2) requires exactly one SPC entry, upper-case letters
 and digits, and no TN or range. Verification fails a SHAKEN cert whose
 TNAuthList is missing, malformed, or breaks that profile, and the result
-exposes the SPC: `%% @assert.identity.spc equals 1234`.
+exposes the SPC: `%% @assert.identity.spc equals 1234`. A CA on the
+verified path that carries a TNAuthList bounds the leaf: the leaf's SPC
+must be in it (RFC 8226 §9).
 
 ### 4a. Certificate profile and revocation
 
@@ -87,7 +89,9 @@ ATIS-1000080 §6.4.1 profile and its revocation status:
 - **Revocation:** the CRL at the leaf's distribution point, fetched under
   the x5u rules above and cached until its `nextUpdate`, its signature
   verified against the issuing chain. A revoked leaf, or a CRL that cannot be
-  fetched or verified, fails verification.
+  fetched or verified, fails verification. So does a CRL that is no proof
+  the cert is clean: a delta CRL, or a CRL or distribution point limited to
+  some revocation reasons (RFC 5280 §§4.2.1.13, 5.2.4, 5.2.5).
 
 Test certs gain these fields and a CRL the in-memory fetcher serves.
 

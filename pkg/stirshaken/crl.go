@@ -115,6 +115,10 @@ func validCRL(crl *x509.RevocationList, cert *x509.Certificate, signers []*x509.
 	if parsed == nil {
 		return nil, err // fatal; a non-fatal error comes with the list
 	}
+	// A delta lists only changes since its base (RFC 5280 §5.2.4).
+	if parsed.TBSCertList.BaseCRLNumber >= 0 {
+		return nil, errors.New("is a delta CRL, no proof the cert is clean")
+	}
 	crlIssuer, err := distributionPointIssuer(cert)
 	if err != nil {
 		return nil, err
@@ -149,7 +153,8 @@ type distributionPoint struct {
 }
 
 // distributionPointIssuer is the directoryName of the cRLIssuer of cert's
-// first CRL distribution point, "" when it names none.
+// first CRL distribution point, "" when it names none. A point limited to
+// some reasons is refused: its CRL is no proof the cert is clean.
 func distributionPointIssuer(cert *x509.Certificate) (string, error) {
 	for _, ext := range cert.Extensions {
 		if !ext.Id.Equal(oidCRLDistributionPoints) {
@@ -160,6 +165,9 @@ func distributionPointIssuer(cert *x509.Certificate) (string, error) {
 			return "", fmt.Errorf("CRL distribution points: malformed: %w", err)
 		} else if len(points) == 0 {
 			return "", errors.New("CRL distribution points: empty")
+		}
+		if points[0].Reasons.BitLength > 0 {
+			return "", errors.New("the cert's distribution point covers only some revocation reasons")
 		}
 		// GeneralNames, tagged implicitly: the names follow one another.
 		for rest := points[0].CRLIssuer.Bytes; len(rest) > 0; {
