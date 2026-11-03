@@ -448,10 +448,8 @@ func (c *call) requestCopies(key RequestCopy) int {
 	return c.arrivals[key]
 }
 
-// sendStart is when a send asked to start at at (zero for now) begins.
-// One that would start before the call's previous send was due to end
-// starts at that end, or now if it has passed: the sends run on one
-// schedule, and none waits out its last frame. The caller holds sendMu.
+// sendStart is when a send asked for at (zero for now) begins: no earlier
+// than the previous send was due to end, nor than now. The caller holds sendMu.
 func (c *call) sendStart(at time.Time) time.Time {
 	now := time.Now()
 	if at.IsZero() {

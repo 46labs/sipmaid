@@ -1,19 +1,16 @@
 package endpoint
 
 import (
-	"slices"
 	"sync"
 	"time"
 
+	"github.com/emiago/diago/media"
 	"github.com/pion/rtp"
 )
 
-// A sender declares each scheduled frame's due time before writing it
-// (declare, by SSRC); the transport stamps the write before it reaches the
-// wire into the run's SendLedger, so the record exists before the packet
-// can arrive; a receiver of the same run looks it up by the packet's header.
-// rtp_continuous and rtp_max_gap then time the path, not sipmaid's own
-// process stalls.
+// Senders declare each frame's due time, the transport stamps the write into
+// the run's SendLedger before it hits the wire, and receivers subtract that
+// lateness, so rtp_continuous and rtp_max_gap time the path, not our stalls.
 
 var declared = struct {
 	sync.Mutex
@@ -31,6 +28,13 @@ func declare(ssrc uint32, due time.Time) (done func()) {
 		delete(declared.due, ssrc)
 		declared.Unlock()
 	}
+}
+
+// writeDue writes one frame due at due, declared for the ledger.
+func writeDue(w *media.RTPPacketWriter, due time.Time, payload []byte, step uint32, marker bool, pt uint8) error {
+	defer declare(w.SSRC, due)()
+	_, err := w.WriteSamples(payload, step, marker, pt)
+	return err
 }
 
 // SendLedger keeps how late one run's endpoints wrote their scheduled RTP
@@ -111,16 +115,19 @@ func (l *SendLedger) lateness(h rtp.Header) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	recs := slices.DeleteFunc(slices.Clone(l.late[sentKey{h.SequenceNumber, h.Timestamp, h.PayloadType}]), func(r sentRecord) bool {
-		return now.Sub(r.at) >= sentTTL // pruned on the next write
-	})
-	for _, r := range recs {
+	var live int
+	var only time.Duration
+	for _, r := range l.late[sentKey{h.SequenceNumber, h.Timestamp, h.PayloadType}] {
+		if now.Sub(r.at) >= sentTTL {
+			continue // pruned on the next write
+		}
 		if r.ssrc == h.SSRC {
 			return r.late
 		}
+		live, only = live+1, r.late
 	}
-	if len(recs) == 1 {
-		return recs[0].late
+	if live == 1 {
+		return only
 	}
 	return 0
 }

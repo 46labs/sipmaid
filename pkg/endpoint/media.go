@@ -106,10 +106,7 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 				marker = false
 			}
 		case frame != nil:
-			done := declare(writer.SSRC, next)
-			_, err := writer.WriteSamples(frame, uint32(len(frame)), marker, payloadType) //nolint:gosec // a frame is 160 bytes
-			done()
-			if err != nil {
+			if err := writeDue(writer, next, frame, uint32(len(frame)), marker, payloadType); err != nil { //nolint:gosec // a frame is 160 bytes
 				return next, fmt.Errorf("write RTP: %w", err)
 			}
 			marker = false

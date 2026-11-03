@@ -156,10 +156,7 @@ func playOpusToRTP(ctx context.Context, at time.Time, path string, loops int, w 
 			return next, fmt.Errorf("%s: codec changed mid-playback to payload type %d", path, pt)
 		}
 		step := uint32(dur.Seconds() * float64(media.CodecAudioOpus.SampleRate))
-		done := declare(w.SSRC, next)
-		_, err = w.WriteSamples(pkt, step, n == 0, payloadType)
-		done()
-		if err != nil {
+		if err := writeDue(w, next, pkt, step, n == 0, payloadType); err != nil {
 			return next, fmt.Errorf("write opus RTP: %w", err)
 		}
 		next = next.Add(dur)
@@ -239,19 +236,16 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 	if audioRate == 0 {
 		audioRate = 8000
 	}
-	// Each event's timestamp follows the one before by the time its packets
-	// take on the wire, one per 20 ms, so the stream's clock keeps wall time
-	// (RFC 3550 §5.1); in the stream's clock, not the 8 kHz event clock (an
-	// Opus stream runs at 48 kHz).
+	// Each event advances the stream's clock (48 kHz on Opus) by its packets'
+	// wire time, so the clock keeps wall time (RFC 3550 §5.1).
 	advance := (dtmfUpdates + dtmfEnds) * dtmfStepSamples * audioRate / 8000
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
 	start := c.sendStart(time.Time{})
 	c.resumeClock(w, int(audioRate), start)
-	// Each packet is due 20 ms after the one before was due: a stall delays
-	// the packets due in it rather than dropping them (send_lateness.go).
-	// The send ends when its last packet was due to, stall or not.
+	// Each packet is due 20 ms after the one before: a stall delays packets,
+	// never drops them, and the send ends when its last was due to.
 	next := start.Add(sendWait)
 	defer func() { c.sentAt = next }()
 	timer := time.NewTimer(time.Until(next))
@@ -271,12 +265,8 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 			if err := waitDue(ctx, timer, next); err != nil {
 				return err
 			}
-			// A zero sample step keeps every packet of the event on its
-			// start timestamp.
-			done := declare(w.SSRC, next)
-			_, err := w.WriteSamples(payload, 0, i == 1, pt)
-			done()
-			if err != nil {
+			// A zero sample step keeps every packet of the event on its start timestamp.
+			if err := writeDue(w, next, payload, 0, i == 1, pt); err != nil {
 				return fmt.Errorf("diago %q: write DTMF: %w", d.name, err)
 			}
 			next = next.Add(sendWait)

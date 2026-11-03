@@ -46,10 +46,8 @@ func (d *Diago) startCNLoopLocked(ctx context.Context) {
 	base, start := rand.Uint32(), time.Now()
 	payload := []byte{cnSilenceLevel}
 
-	// Each packet is due cnInterval after the one before was due, and its
-	// timestamp is its due time on the 8 kHz G.711 clock CN shares here
-	// (RFC 3550 §5.1). A stall, or a playback holding sendMu, delays the
-	// packets due in it rather than dropping them (send_lateness.go).
+	// Each packet is due cnInterval after the one before and stamped with its
+	// due time on the 8 kHz clock (RFC 3550 §5.1): a stall delays, never drops.
 	go func() {
 		defer close(d.cnDone)
 		next := start.Add(cnInterval)
@@ -111,9 +109,8 @@ func (d *Diago) emitCN(ssrc uint32, seq *uint32, ts uint32, due time.Time, paylo
 	}
 
 	d.currentCall.sendMu.Lock()
-	// Held while this packet waited for the lock, or due before a send's
-	// audio was due to end: that audio covered the time, so CN for it is
-	// not owed, and takes no sequence number.
+	// Held while waiting for the lock, or covered by a send's audio: not
+	// owed, so it takes no sequence number.
 	if v.path != nil && v.path.muted.Load() || due.Before(d.currentCall.sentAt) {
 		d.currentCall.sendMu.Unlock()
 		return true
