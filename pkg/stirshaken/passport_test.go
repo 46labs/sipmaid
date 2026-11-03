@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -190,22 +191,43 @@ func TestVerifyIntermediateTNAuthList(t *testing.T) {
 	trust.AddCert(root)
 	claims := PASSporT{Orig: OrigIdentity{TN: "15551234567"}, Dest: DestIdentity{TN: []string{"18005551234"}}, Attest: "A"}
 
-	for _, tc := range []struct{ name, caSPC, err string }{
-		{name: "the CA's list holds the leaf's SPC", caSPC: "709J"},
-		{name: "the CA's list leaves it out", caSPC: "123A", err: "outside CA"},
+	tn, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, IsCompound: true, Bytes: []byte{0x16, 0x02, '1', '5'}})
+	require.NoError(t, err)
+	tnAuth := func(critical bool, entries ...[]byte) pkix.Extension {
+		v, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: slices.Concat(entries...)})
+		require.NoError(t, err)
+		return pkix.Extension{Id: OIDTNAuthList, Critical: critical, Value: v}
+	}
+	spc := func(code string) []byte {
+		var entries []asn1.RawValue
+		_, err := asn1.Unmarshal(TNAuthListExtension(code).Value, &entries)
+		require.NoError(t, err)
+		return entries[0].FullBytes
+	}
+	interKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	inter := func(serial int64, ext pkix.Extension) *x509.Certificate {
+		return newCert(&x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "STI-CA"},
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), ExtraExtensions: []pkix.Extension{ext},
+			KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}, root, &interKey.PublicKey, rootKey)
+	}
+	leafKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leaf := newCert(shakenLeaf(3, "709J"), inter(9, tnAuth(true, spc("709J"))), &leafKey.PublicKey, interKey)
+	tok, err := Sign(claims, leafKey, "https://test.example/cert.pem")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name  string
+		inter []*x509.Certificate
+		err   string
+	}{
+		{name: "the CA's list holds the leaf's SPC", inter: []*x509.Certificate{inter(2, tnAuth(true, spc("709J")))}},
+		{name: "the CA's list leaves it out", inter: []*x509.Certificate{inter(2, tnAuth(true, spc("123A")))}, err: "outside CA"},
+		{name: "a CA's list may name TNs besides", inter: []*x509.Certificate{inter(2, tnAuth(false, tn, spc("709J")))}},
+		{name: "an empty critical list stays unhandled", inter: []*x509.Certificate{inter(2, tnAuth(true))}, err: "unhandled critical extension"},
+		{name: "another verified path whose CA holds it", inter: []*x509.Certificate{inter(2, tnAuth(true, spc("123A"))), inter(4, tnAuth(true, spc("709J")))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ext := TNAuthListExtension(tc.caSPC)
-			ext.Critical = true
-			interKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			inter := newCert(&x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "STI-CA"},
-				NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), ExtraExtensions: []pkix.Extension{ext},
-				KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}, root, &interKey.PublicKey, rootKey)
-			leafKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			leaf := newCert(shakenLeaf(3, "709J"), inter, &leafKey.PublicKey, interKey)
-			tok, err := Sign(claims, leafKey, "https://test.example/cert.pem")
-			require.NoError(t, err)
-			_, err = Verify(tok, trust, testFetch(leaf, inter))
+			_, err := Verify(tok, trust, testFetch(append([]*x509.Certificate{leaf}, tc.inter...)...))
 			if tc.err == "" {
 				require.NoError(t, err)
 				return

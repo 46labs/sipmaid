@@ -239,8 +239,14 @@ func (vr Verifier) Verify(token string) (*Verified, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cert chain validation: %w", err)
 		}
-		path = chains[0]
-		if err := checkTNAuthChain(path); err != nil {
+		// The first path whose CAs' TNAuthLists hold the leaf's SPCs.
+		for _, chain := range chains {
+			if err = checkTNAuthChain(chain); err == nil {
+				path = chain
+				break
+			}
+		}
+		if path == nil {
 			return nil, fmt.Errorf("cert chain validation: %w", err)
 		}
 		pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
