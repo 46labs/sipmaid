@@ -30,4 +30,13 @@ func TestNoCommonCodec(t *testing.T) {
 		})
 	}
 	assert.Empty(t, noCommonCodec(nil, offer("m=audio 4000 RTP/AVP 8")), "no media session")
+
+	// A dynamic codec is matched on its name, clock and channels, not its
+	// type: the session adopts the offer's (adoptOfferPayloadTypes).
+	opus := &media.MediaSession{Codecs: []media.Codec{media.CodecAudioOpus, media.CodecTelephoneEvent8000}}
+	assert.Empty(t, noCommonCodec(opus, offer("m=audio 4000 RTP/AVP 102 101", "a=rtpmap:102 opus/48000/2", "a=rtpmap:101 telephone-event/8000")),
+		"opus on 102 is opus")
+	assert.Equal(t, "the offer carries opus, telephone-event, none of this participant's codecs (opus)",
+		noCommonCodec(opus, offer("m=audio 4000 RTP/AVP 102 101", "a=rtpmap:102 opus/48000", "a=rtpmap:101 telephone-event/8000")),
+		"mono opus is not the stereo opus diago takes")
 }

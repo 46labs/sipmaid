@@ -198,7 +198,7 @@ func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir d
 		case c.media.wish != "":
 			fork.Mode = c.media.wish
 		}
-		if err := remoteSDP(fork, audio); err != nil {
+		if err := answerRemoteSDP(fork, audio); err != nil {
 			log.Printf("diago %q: re-INVITE CSeq %d offer not applicable: %v", d.name, cseq, err)
 			return
 		}

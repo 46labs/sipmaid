@@ -396,7 +396,7 @@ func (d *Diago) forkKept(c *call, x *exchange, dir string) bool {
 	// Fork copies the running mode; diago answers from the fork's.
 	fork.Mode = dir
 	audio, _, _ := sdp.AudioOnly(x.offer)
-	if err := remoteSDP(fork, audio); err != nil {
+	if err := answerRemoteSDP(fork, audio); err != nil {
 		log.Printf("diago %q: re-INVITE CSeq %d offer not applicable: %v", d.name, x.cseq, err)
 		return false
 	}

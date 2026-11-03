@@ -264,27 +264,35 @@ func remoteSDP(sess *media.MediaSession, audio []byte) error {
 }
 
 // noCommonCodec says which codecs an offer's first audio section carries
-// when none is one of sess's, "" when one is. telephone-event and CN carry no audio, so
-// alone they answer nothing (RFC 3264 §6.1).
+// when none is one of sess's, "" when one is: the same name, clock rate and
+// channels, on the same type or both dynamic. telephone-event and CN carry
+// no audio, so alone they answer nothing (RFC 3264 §6.1).
 func noCommonCodec(sess *media.MediaSession, offer []byte) string {
 	if sess == nil {
 		return ""
 	}
-	ours := map[string]bool{}
+	audio := func(name string) bool {
+		n := strings.ToLower(name)
+		return n != "" && n != "telephone-event" && n != "cn"
+	}
+	var ours []media.Codec
 	var names []string
 	for _, c := range sess.Codecs {
-		if n := strings.ToLower(c.Name); n != "telephone-event" && n != "cn" && !ours[n] {
-			ours[n] = true
+		if audio(c.Name) && !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, c.Name) }) {
 			names = append(names, c.Name)
+		}
+		if audio(c.Name) {
+			ours = append(ours, c)
 		}
 	}
 	var offered []string
 	for _, f := range sdp.Formats(offer) {
-		n := codecName(f)
-		if ours[n] {
+		// Matched as the session will take it, the offer's dynamic types
+		// adopted (adoptOfferPayloadTypes).
+		if slices.ContainsFunc(ours, func(c media.Codec) bool { return formatIs(f, c) }) {
 			return ""
 		}
-		if n != "" {
+		if codecName(f) != "" {
 			offered = append(offered, f.Name)
 		}
 	}
@@ -454,7 +462,12 @@ func (d *Diago) applyRemoteSDP(c *call, body []byte, startLeg, controlling bool)
 	var err error
 	if !c.media.do(func() {
 		sess := c.media.load().sess
-		if err = remoteSDP(sess, audio); err == nil {
+		apply := remoteSDP
+		if !controlling {
+			// This side answers: on the offer's payload types.
+			apply = answerRemoteSDP
+		}
+		if err = apply(sess, audio); err == nil {
 			addPeerTelephoneEvent(sess, audio)
 			c.wire.follow(audio)
 			c.media.committed = audio
