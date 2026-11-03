@@ -54,11 +54,13 @@ func (s *ObservingRTPSession) ReadRTP(buf []byte, pkt *rtp.Packet) (int, error) 
 // The observer fires whatever the error: diago's RTPSession.WriteRTP sends
 // before its "unknown media codec" error (a payload type outside the
 // negotiated codecs, such as comfort noise), so suppressing it would lose
-// a real emission.
+// a real emission. The stamp precedes the write: a stall after it would
+// put the send after the peer's kernel stamped its arrival (onset).
 func (s *ObservingRTPSession) WriteRTP(pkt *rtp.Packet) error {
+	at := time.Now()
 	err := s.inner.WriteRTP(pkt)
 	if s.observer != nil {
-		s.observer.OnRTPWrite(pkt.Clone(), time.Now())
+		s.observer.OnRTPWrite(pkt.Clone(), at)
 	}
 	return err
 }
