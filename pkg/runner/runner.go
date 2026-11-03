@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -494,9 +495,10 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 		}
 	}
 
-	// Wait until no endpoint has logged a SIP message for auditQuiet: for
-	// the audit, and for @assert.refreshes whatever failed before.
-	if result.Passed || len(r.td.Refreshes) > 0 {
+	// Wait until no endpoint has logged a SIP message for auditQuiet: the
+	// audit, @assert.refreshes and the Call-IDs read what has settled. A
+	// benchmark role skips it on a failed call, which would hold its slot.
+	if result.Passed || !r.skipForeignSteps {
 		quiet, cancelQuiet := context.WithTimeout(context.Background(), auditQuietCeiling)
 		r.awaitQuiet(quiet, auditQuiet)
 		cancelQuiet()
@@ -520,7 +522,7 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 	}
 	// After the quiet wait, so a refresh late in the run counts; refresh
 	// answers still in flight finish here, before cleanup's BYEs.
-	result.Refreshes = r.refreshes()
+	result.Refreshes, result.CallIDs = r.refreshes(), r.callIDs()
 	for _, rf := range result.Refreshes {
 		if rf.Err != nil {
 			result.Passed = false
@@ -2334,6 +2336,29 @@ func isRTPNotReady(err error) bool {
 
 // refreshes lists the session refreshes each participant answered without a
 // step, in time order.
+// callIDs lists the Call-ID of every dialog a controlled participant
+// signaled on, by participant then dialog name; a dialog that never left
+// its initial phase never went on the wire (a challenged INVITE returns to
+// it, having been sent), and a fork group is listed once, under its
+// parent's name.
+func (r *Runner) callIDs() []report.CallID {
+	var out []report.CallID
+	for _, name := range slices.Sorted(maps.Keys(r.endpoints)) {
+		dm := r.endpoints[name].DialogManager()
+		if dm == nil {
+			continue
+		}
+		visible := dm.Visible()
+		for _, dialogName := range slices.Sorted(maps.Keys(visible)) {
+			ds := visible[dialogName]
+			if id := ds.Identity().CallID; id != "" && len(ds.History()) > 1 {
+				out = append(out, report.CallID{Participant: name, Dialog: dialogName, CallID: id})
+			}
+		}
+	}
+	return out
+}
+
 func (r *Runner) refreshes() []report.Refresh {
 	var out []report.Refresh
 	for name, ep := range r.endpoints {

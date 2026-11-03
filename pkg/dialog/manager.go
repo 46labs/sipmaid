@@ -254,6 +254,20 @@ func (m *Manager) Names() []string {
 	return names
 }
 
+// Visible returns each dialog a scenario names, by name: a fork group once,
+// under its parent's name, holding the answered branch once Promote ran.
+func (m *Manager) Visible() map[string]*State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]*State, len(m.dialogs))
+	for name, state := range m.dialogs {
+		if state.ForkParent == "" || state.ForkParent == name {
+			out[name] = state
+		}
+	}
+	return out
+}
+
 // Transitions returns a map of dialog name to a human-readable transition
 // string (e.g., "init -> dialing -> answered -> terminated"). Forked
 // branch States are excluded (see Names).

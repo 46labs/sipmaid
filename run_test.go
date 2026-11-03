@@ -586,3 +586,27 @@ func TestInheritDefaults(t *testing.T) {
 		t.Fatalf("a benchmark re-keys but sends no CN: %+v", bench.Participants)
 	}
 }
+
+// The run report names each participant's Call-ID, for finding the call in
+// the system under test's CDRs and captures.
+func TestRun_JSONReport_CallIDs(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "call.md")
+	if err := os.WriteFile(p, []byte(jsonScenario("call-ids", "", [2]int{16280, 16281})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := readReport(t, dir, []string{p})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(rep.Scenarios) != 1 {
+		t.Fatalf("scenarios = %d, want 1", len(rep.Scenarios))
+	}
+	got := rep.Scenarios[0].Dialogs
+	if len(got) != 2 || got[0].Participant != "A" || got[1].Participant != "B" || got[0].Dialog != "default" {
+		t.Fatalf("dialogs = %+v, want A's and B's default dialog", got)
+	}
+	if got[0].CallID == "" || got[0].CallID != got[1].CallID {
+		t.Fatalf("dialogs = %+v, want one Call-ID at both ends of a direct call", got)
+	}
+}

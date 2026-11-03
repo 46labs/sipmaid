@@ -107,6 +107,10 @@ type ScenarioReport struct {
 
 	// Plan names the plan the scenario ran in; empty when run alone.
 	Plan string `json:"plan,omitempty"`
+
+	// Dialogs are the Call-IDs the controlled participants' dialogs carried,
+	// by participant then dialog name.
+	Dialogs []CallID `json:"dialogs,omitempty"`
 }
 
 type StepReport struct {
@@ -279,6 +283,7 @@ func SummarizeFunctional(file string, fr FunctionalResult) ScenarioReport {
 		File:       file,
 		Passed:     fr.Passed,
 		DurationMS: fr.Duration.Milliseconds(),
+		Dialogs:    fr.CallIDs,
 	}
 	if fr.Passed {
 		return s

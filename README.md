@@ -114,6 +114,10 @@ never has to work out which step or assertion broke first:
       "failed_assertions": [
         {"step_index": 4, "dialog": "uac", "domain": "header", "subject": "status",
          "operator": "==", "expected": "200", "actual": "480"}
+      ],
+      "dialogs": [
+        {"participant": "UAC", "dialog": "uac", "call_id": "4c1a5e0f-9d3b"},
+        {"participant": "UAS", "dialog": "default", "call_id": "devdev01_6D4L"}
       ]
     }
   ]
@@ -128,6 +132,7 @@ never has to work out which step or assertion broke first:
 | `setup_error` | Recorded once, however many scenarios it aborted. A hook that caches its first failure returns it to every later scenario. |
 | `errors` | Run-level faults that are not a verdict: an unreadable file, a parse error, a validation error, a failed teardown. |
 | `reason` | One line naming the failure. A failed assertion wins over the step that carried it; the step is the fallback for a timeout or transport failure, which produces no assertion. |
+| `dialogs` | Each controlled participant's dialogs with their Call-IDs, passed or failed, to find the call in the system under test's CDRs and captures. Behind a B2BUA each end reports its own leg's. Not for benchmarks. |
 
 Durations are milliseconds, never Go's nanoseconds.
 
