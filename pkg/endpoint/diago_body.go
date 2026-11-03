@@ -246,6 +246,9 @@ func applySDP(body []byte, cfg *types.SDPConfig) []byte {
 		if len(cfg.Codecs) > 0 {
 			s.Keep(func(f sdp.Format) bool { return slices.ContainsFunc(cfg.Codecs, f.Is) })
 		}
+		if cfg.Ptime > 0 {
+			s.SetPtime(cfg.Ptime)
+		}
 	})
 }
 

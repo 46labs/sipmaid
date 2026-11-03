@@ -1073,6 +1073,7 @@ rather than the scenario file.
 | `@assert.header` | `Contact contains example.com`, `Record-Route[*].host equals {msg.Contact.host}` | Assert on a header, or a part of its values (`NAME[SEL].PART`) |
 | `@assert.ruri[.PART]` | `contains anonymous.invalid`, `.user format ^\+1` | Assert on the request's Request-URI or a part of it (request steps only) |
 | `@assert.reason` | `equals Network Blocked` | Assert on the response's reason phrase (response steps only) |
+| `@sdp.ptime` | `30` | Advertise this a=ptime (ms) in the step's SDP and drop a=maxptime. Signaling only: the endpoint keeps sending 20 ms packets |
 | `@sdp.preview` | (none) | On an unreliable 18x: carry the answer as an early-media preview and start RTP |
 | `@sdp.mode` | `delayed` | `early` (default), `delayed` (withhold the offer so it rides a later message) or `none` (withhold it with nothing later to carry it) |
 | `@assert.sdp.*` | `crypto AES_CM_128_HMAC_SHA1_80`, `video declined` | Assert on SDP attribute |
