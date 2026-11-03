@@ -117,12 +117,13 @@ func (d *Diago) emitCN(ssrc uint32, seq *uint32, ts uint32, due time.Time, paylo
 	}
 	pkt.SequenceNumber = uint16(atomic.AddUint32(seq, 1))
 	done := declare(ssrc, due)
+	at := time.Now() // before the write, as ObservingRTPSession stamps
 	_ = rtpSess.Sess.WriteRTP(pkt)
 	done()
 	d.currentCall.sendMu.Unlock()
 
 	if composite != nil {
-		composite.OnRTPWrite(pkt, time.Now())
+		composite.OnRTPWrite(pkt, at)
 	}
 	return true
 }
