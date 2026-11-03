@@ -71,7 +71,8 @@ servers to `0.0.0.0`; the reachable host is `10.77.77.227`.
 ./sipmaid run tests/plans/example.md   # a plan; needs its hooks registered (embedding binary)
 ```
 
-Functional `run` writes a markdown report per test to `results/<name>.md`.
+Functional `run` writes a markdown report per test to `results/<name>.md`
+(`--results-dir` / `WithResultsDir` moves `results/`).
 
 ## Test
 
