@@ -13,6 +13,10 @@ Close five gaps found testing a carrier switch (PeerEdge) end to end:
    call ends on the peer's 408 (the failure behind #65).
 5. A consumer of `--json` cannot find a functional scenario's calls in the
    system under test's records (CDRs, captures): the report names no Call-ID.
+6. A stall of the sipmaid process counts as network jitter: its sender
+   writes frames late, and `rtp_continuous` and `rtp_max_gap` measure that
+   lateness as transit (a 250 ms freeze fails `TestRun_RTPMaxGapPause` on
+   main every time).
 
 ## Design
 
@@ -115,6 +119,21 @@ dialog name, omitted when empty. A forked branch shares its parent's
 Call-ID and is listed once. Collected for passing and failing scenarios
 alike. Benchmarks are out: their calls carry no dialog record.
 
+### 8. Sender lateness is not transit
+
+Transit is kernel arrival minus RTP-timestamp time
+(`pkg/media/continuity.go:181-188`), so a frame sipmaid itself writes late
+reads as delay on the path. Each scheduled frame carries its due time
+(`media.go`, `dtmf_opus.go`) to `rtpPath.WriteRTP`; the write next to the
+UDP `WriteTo` records `actual - due` per packet, keyed by SSRC, sequence,
+timestamp and payload type. A receiver in the same run that finds the
+packet's record, by that key or the same key with another SSRC, feeds
+`rtp_continuous` and `rtp_max_gap` the arrival less that lateness. A planned
+gap (`playGap`) and a burst (`playBurst`) keep their due times, so they stay
+gaps and jitter. A packet with no record, from an external peer or a DUT
+that renumbers, is not corrected. Learning a renumbering offset is left
+until a DUT needs it.
+
 ## Out of scope
 
 Signing a response as a STIR signing service: a scenario attaches a
@@ -132,6 +151,7 @@ extensions other than SHAKEN (`div`, `rcd`). Call-IDs for benchmark calls.
 5. Refresh with a bumped version.
 6. `@assert.refreshes`.
 7. `dialogs` in the JSON report.
+8. Sender lateness subtracted from transit and gaps.
 
 ## Decisions
 
