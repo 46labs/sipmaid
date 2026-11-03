@@ -193,6 +193,15 @@ func TestVerifyIntermediateTNAuthList(t *testing.T) {
 
 	tn, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, IsCompound: true, Bytes: []byte{0x16, 0x02, '1', '5'}})
 	require.NoError(t, err)
+	rangeBody, err := asn1.Marshal(struct {
+		Start string `asn1:"ia5"`
+		Count int
+	}{"15550000000", 100})
+	require.NoError(t, err)
+	rng, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true, Bytes: rangeBody})
+	require.NoError(t, err)
+	unknown, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 3, IsCompound: true, Bytes: []byte{0x16, 0x01, '1'}})
+	require.NoError(t, err)
 	tnAuth := func(critical bool, entries ...[]byte) pkix.Extension {
 		v, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: slices.Concat(entries...)})
 		require.NoError(t, err)
@@ -222,7 +231,8 @@ func TestVerifyIntermediateTNAuthList(t *testing.T) {
 	}{
 		{name: "the CA's list holds the leaf's SPC", inter: []*x509.Certificate{inter(2, tnAuth(true, spc("709J")))}},
 		{name: "the CA's list leaves it out", inter: []*x509.Certificate{inter(2, tnAuth(true, spc("123A")))}, err: "outside CA"},
-		{name: "a CA's list may name TNs besides", inter: []*x509.Certificate{inter(2, tnAuth(false, tn, spc("709J")))}},
+		{name: "a CA's critical list may name TNs and ranges besides", inter: []*x509.Certificate{inter(2, tnAuth(true, tn, rng, spc("709J")))}},
+		{name: "an unknown entry is malformed", inter: []*x509.Certificate{inter(2, tnAuth(false, unknown, spc("709J")))}, err: "entry [3]"},
 		{name: "an empty critical list stays unhandled", inter: []*x509.Certificate{inter(2, tnAuth(true))}, err: "unhandled critical extension"},
 		{name: "another verified path whose CA holds it", inter: []*x509.Certificate{inter(2, tnAuth(true, spc("123A"))), inter(4, tnAuth(true, spc("709J")))}},
 	} {

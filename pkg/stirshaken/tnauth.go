@@ -51,23 +51,58 @@ func tnAuthSPCs(cert *x509.Certificate) (spcs []string, others int, err error) {
 		return nil, 0, errors.New("TNAuthList is empty (RFC 8226 §9)")
 	}
 	for _, e := range entries {
-		if e.Class != asn1.ClassContextSpecific || e.Tag != 0 {
-			others++
-			continue
+		if e.Class != asn1.ClassContextSpecific {
+			return nil, 0, fmt.Errorf("TNAuthList: malformed: entry of class %d", e.Class)
 		}
-		// The module tags explicitly; the IA5String's own bytes are taken
-		// as they are under implicit tagging.
-		spc := string(e.Bytes)
-		if e.IsCompound {
-			if rest, err := asn1.UnmarshalWithParams(e.Bytes, &spc, "ia5"); err != nil {
+		switch e.Tag {
+		case 0: // spc
+			spc, err := tnAuthString(e)
+			if err != nil {
 				return nil, 0, fmt.Errorf("TNAuthList SPC: malformed: %w", err)
-			} else if len(rest) > 0 {
-				return nil, 0, errors.New("TNAuthList SPC: malformed: trailing data")
 			}
+			spcs = append(spcs, spc)
+		case 1: // range
+			var r struct {
+				Start string `asn1:"ia5"`
+				Count int
+			}
+			rest, err := asn1.Unmarshal(e.Bytes, &r)
+			if err == nil && len(rest) > 0 {
+				err = errors.New("trailing data")
+			}
+			if err == nil && r.Count < 2 {
+				err = fmt.Errorf("count %d", r.Count)
+			}
+			if err != nil {
+				return nil, 0, fmt.Errorf("TNAuthList range: malformed: %w", err)
+			}
+			others++
+		case 2: // one
+			if _, err := tnAuthString(e); err != nil {
+				return nil, 0, fmt.Errorf("TNAuthList TN: malformed: %w", err)
+			}
+			others++
+		default:
+			return nil, 0, fmt.Errorf("TNAuthList: malformed: entry [%d]", e.Tag)
 		}
-		spcs = append(spcs, spc)
 	}
 	return spcs, others, nil
+}
+
+// tnAuthString is the IA5String of an SPC or TN entry. The module tags
+// explicitly; the string's own bytes are taken as they are under implicit
+// tagging.
+func tnAuthString(e asn1.RawValue) (string, error) {
+	if !e.IsCompound {
+		return string(e.Bytes), nil
+	}
+	var v string
+	if rest, err := asn1.UnmarshalWithParams(e.Bytes, &v, "ia5"); err != nil {
+		return "", err
+	} else if len(rest) > 0 {
+		return "", errors.New("trailing data")
+	}
+	return v, nil
 }
 
 // checkTNAuthChain keeps the leaf's SPCs within the TNAuthList of each CA
@@ -97,16 +132,17 @@ func checkTNAuthChain(path []*x509.Certificate) error {
 	return nil
 }
 
-// withTNAuthListHandled is cert with a TNAuthList of SPCs only left out of
-// its unhandled critical extensions: crypto/x509 would otherwise refuse a
-// chain that marks it critical. checkTNAuthChain then applies it. A list
-// naming TNs or ranges, a malformed list, and any other unknown critical
-// extension stay unhandled.
+// withTNAuthListHandled is cert with its TNAuthList left out of its
+// unhandled critical extensions: crypto/x509 would otherwise refuse a chain
+// that marks it critical. checkTNAuthChain then applies a CA's SPCs. A leaf
+// list naming TNs or ranges asserts authority sipmaid does not evaluate, so
+// it stays unhandled, as do a malformed list and any other unknown critical
+// extension.
 func withTNAuthListHandled(cert *x509.Certificate) *x509.Certificate {
 	if !slices.ContainsFunc(cert.UnhandledCriticalExtensions, OIDTNAuthList.Equal) {
 		return cert
 	}
-	if _, others, err := tnAuthSPCs(cert); err != nil || others > 0 {
+	if _, others, err := tnAuthSPCs(cert); err != nil || others > 0 && !cert.IsCA {
 		return cert
 	}
 	c := *cert
