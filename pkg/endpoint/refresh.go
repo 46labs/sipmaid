@@ -3,7 +3,9 @@ package endpoint
 import (
 	"context"
 	"log"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -72,8 +74,10 @@ func refreshSnapshot(c *call, ds *dialog.State) refreshCandidate {
 // with no body at all, an SDP offer whose o= session id and version repeat
 // the committed one's (RFC 3264 §8: an unchanged version is an unchanged
 // description), or one with the same session id, a higher version and the
-// same media (sameAudio). The last is an interop rule, not RFC 3264's: a
-// media anchor re-versions a body it forwards changed in form only (#65).
+// same media (sameAudio) with the m= payload types in any order. The last
+// is an interop rule, not RFC 3264's: a media anchor re-versions a body it
+// forwards changed in form only (#65), and FreeSWITCH re-offers a refresh
+// with the negotiated payload types first.
 func (r refreshCandidate) refresh(method string, role SDPRole, bodyless bool, offer []byte) bool {
 	switch {
 	case !r.idle:
@@ -89,7 +93,25 @@ func (r refreshCandidate) refresh(method string, role SDPRole, bodyless bool, of
 	}
 	next, ok := sdp.ParseOrigin(offer)
 	was, wasOK := sdp.ParseOrigin(r.committed)
-	return ok && wasOK && next.ID == was.ID && next.Version > was.Version && sameAudio(offer, r.committed)
+	return ok && wasOK && next.ID == was.ID && next.Version > was.Version && sameAudio(sortedFormats(offer), sortedFormats(r.committed))
+}
+
+// sortedFormats returns body with the payload types of each m= line in
+// ascending order.
+func sortedFormats(body []byte) []byte {
+	lines := strings.SplitAfter(string(body), "\n")
+	for i, l := range lines {
+		if !strings.HasPrefix(l, "m=") {
+			continue
+		}
+		end := len(strings.TrimRight(l, "\r\n"))
+		f := strings.Fields(l[:end])
+		if len(f) > 4 {
+			slices.Sort(f[3:])
+			lines[i] = strings.Join(f, " ") + l[end:]
+		}
+	}
+	return []byte(strings.Join(lines, ""))
 }
 
 // originKey is the session id and version of body's o= line, "" without a

@@ -20,6 +20,10 @@ func answeredDialog(t *testing.T) *dialog.State {
 
 func TestRefreshCandidate(t *testing.T) {
 	committed := cnBody("m=audio 4000 RTP/AVP 0", "a=rtpmap:0 PCMU/8000")
+	multi := cnBody("m=audio 4000 RTP/AVP 0 8 9 101", "a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000", "a=rtpmap:9 G722/8000", "a=rtpmap:101 telephone-event/8000")
+	multiIdle := refreshCandidate{idle: true, origin: originKey(multi), committed: multi}
+	reordered := []byte(strings.Replace(strings.Replace(string(multi), "o=- 1 1 ", "o=- 1 2 ", 1), "RTP/AVP 0 8 9 101", "RTP/AVP 0 8 101 9", 1))
+	dropped := []byte(strings.Replace(strings.Replace(string(multi), "o=- 1 1 ", "o=- 1 2 ", 1), "RTP/AVP 0 8 9 101", "RTP/AVP 0 8 101", 1))
 	bumped := []byte(strings.Replace(string(committed), "o=- 1 1 ", "o=- 1 2 ", 1))
 	idle := refreshCandidate{idle: true, origin: originKey(committed), committed: committed}
 	rewound := []byte(strings.Replace(string(committed), "o=- 1 1 ", "o=- 1 0 ", 1))
@@ -42,6 +46,8 @@ func TestRefreshCandidate(t *testing.T) {
 		{"UPDATE repeating the committed o=", idle, "UPDATE", SDPRoleOffer, false, committed, true},
 		{"UPDATE with a body that is not SDP", idle, "UPDATE", SDPRoleNone, false, nil, false},
 		{"new o= version, same media (#65)", idle, "INVITE", SDPRoleOffer, false, bumped, true},
+		{"new o= version, payload types reordered", multiIdle, "INVITE", SDPRoleOffer, false, reordered, true},
+		{"new o= version, a payload type dropped", multiIdle, "INVITE", SDPRoleOffer, false, dropped, false},
 		{"new o= version, media moved", idle, "INVITE", SDPRoleOffer, false, moved, false},
 		{"new o= version, put on hold", idle, "INVITE", SDPRoleOffer, false, held, false},
 		{"older o= version", idle, "INVITE", SDPRoleOffer, false, rewound, false},
