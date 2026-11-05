@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/46labs/sipmaid"
@@ -43,7 +46,11 @@ func init() {
 }
 
 func runRun(cmd *cobra.Command, args []string) error {
-	ctx := context.Background()
+	// The first SIGINT or SIGTERM stops the run, which still reports and
+	// tears down; a second kills it.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(ctx, stop)
 
 	var opts []sipmaid.RunOption
 	if runTags != "" {

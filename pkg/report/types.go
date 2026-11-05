@@ -203,6 +203,10 @@ type BenchmarkResult struct {
 	// the same threshold. No call is matched to a client call, so they are
 	// counted apart. Nil when no server call ran.
 	Server *BenchmarkResult
+
+	// ServerOnly marks a result served with no client on this host
+	// (`--as` without the client): the result is the server role's.
+	ServerOnly bool
 }
 
 // TimeSample is a ~1-second snapshot of the benchmark's cumulative counters.

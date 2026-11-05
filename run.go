@@ -448,11 +448,6 @@ func awaitAsync(ctx context.Context, res *setup.SetupResult) error {
 // calls share one socket without rebinding the port per call. It returns
 // whether the benchmark passed. base is a plan's variables, nil outside one.
 func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition, base *variables.Variables) (passed bool) {
-	if c := firstInviteSender(td); !td.Runs(c) {
-		_, _ = fmt.Fprintf(cfg.output, "✗ %s: --as without %s, the benchmark's client, is not supported\n", td.Name, c)
-		rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(path, td.Name, "--as without the benchmark's client"))
-		return false
-	}
 	setupFn, setupResult, vars, ok := runSetup(ctx, cfg, rep, path, td, base)
 	if !ok {
 		return false
@@ -461,6 +456,16 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 	overrides := hostOverrides(vars)
 
 	clientName := firstInviteSender(td)
+	// Without its client the process serves: a signal stops it judging new
+	// calls, not its listeners or the calls it has; the deferred Stop
+	// closes them after the drain.
+	serve := !td.Runs(clientName)
+	callCtx := ctx
+	var srv *runner.Server
+	if serve {
+		callCtx = context.WithoutCancel(ctx)
+		srv = runner.NewServer(td)
+	}
 	sharedEps := make(map[string]*endpoint.Diago)
 	var responders []*runner.Responder
 	// Every exit stops the shared endpoints and tears setup down.
@@ -468,7 +473,7 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 		for _, ep := range sharedEps {
 			_ = ep.Stop()
 		}
-		if err := callTeardown(ctx, setupFn, td.Teardown, cfg.registry); err != nil {
+		if err := callTeardown(context.WithoutCancel(ctx), setupFn, td.Teardown, cfg.registry); err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %v\n", err)
 			rep.AddError("%s: teardown: %s", path, err)
 			passed = false
@@ -489,13 +494,16 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 			// call its endpoint creates for an inbound INVITE.
 			rs := runner.NewResponder(td, p.Name, vars)
 			responders = append(responders, rs)
-			ep.OnNewCall(func(s *endpoint.Session) { rs.Serve(ctx, s) })
+			if srv != nil {
+				srv.Add(rs)
+			}
+			ep.OnNewCall(func(s *endpoint.Session) { rs.Serve(callCtx, s) })
 		}
 		pCfg := p
 		if pCfg.Bind == "" {
 			pCfg.Bind = "0.0.0.0:0"
 		}
-		if err := ep.Start(ctx, pCfg); err != nil {
+		if err := ep.Start(callCtx, pCfg); err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "✗ %s: start %s: %v\n", td.Name, p.Name, err)
 			rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(
 				path, td.Name, fmt.Sprintf("start %s: %v", p.Name, err)))
@@ -526,7 +534,13 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 
 	passed = true
 	var results []report.BenchmarkResult
-	if len(td.Benchmark.Tiers) > 0 {
+	switch {
+	case serve:
+		calls, duration := serveLimits(td, cfg.benchDuration)
+		res := srv.Serve(ctx, calls, duration)
+		_, _ = fmt.Fprint(cfg.output, report.RenderBenchmark(res))
+		results = []report.BenchmarkResult{res}
+	case len(td.Benchmark.Tiers) > 0:
 		// Ramp mode: run each tier in sequence over the shared
 		// endpoints, stopping at the first that fails.
 		results = runner.RunRamp(ctx, td, callFactory, gen, vars, td.Benchmark.Tiers, cfg.benchDuration, responders...)
@@ -545,7 +559,7 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 			rep.AddError("%s: ramp stopped after %d of %d tiers",
 				path, len(results), len(td.Benchmark.Tiers))
 		}
-	} else {
+	default:
 		br := runner.NewBenchmarkRunner(td, callFactory, gen).WithVars(vars).WithResponders(responders...)
 		benchResult := br.Run(ctx)
 
@@ -569,6 +583,23 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 		rep.Scenarios = append(rep.Scenarios, sr)
 	}
 	return passed
+}
+
+// serveLimits is the call cap and duration a server-only run stops on: the
+// benchmark's, or for a ramp, whose tier boundaries the server cannot see,
+// the tiers' durations summed (each durationOverride when set).
+func serveLimits(td *types.TestDefinition, durationOverride time.Duration) (calls int, duration time.Duration) {
+	if len(td.Benchmark.Tiers) == 0 {
+		return td.Benchmark.Calls, td.Benchmark.Duration
+	}
+	for _, t := range td.Benchmark.Tiers {
+		if durationOverride > 0 {
+			duration += durationOverride
+		} else {
+			duration += t.Duration
+		}
+	}
+	return 0, duration
 }
 
 // failAsync marks a scenario report failed by its async setup job.
@@ -646,7 +677,7 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	}
 	if startFailed {
 		stopEndpoints()
-		if err := callTeardown(ctx, setupFn, td.Teardown, cfg.registry); err != nil {
+		if err := callTeardown(context.WithoutCancel(ctx), setupFn, td.Teardown, cfg.registry); err != nil {
 			_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
 		}
 		return false, nil
@@ -697,7 +728,7 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	passed = result.Passed
 
 	stopEndpoints()
-	if err := callTeardown(ctx, setupFn, td.Teardown, cfg.registry); err != nil {
+	if err := callTeardown(context.WithoutCancel(ctx), setupFn, td.Teardown, cfg.registry); err != nil {
 		_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
 		rep.AddError("%s: teardown: %s", path, err)
 		passed = false
@@ -815,7 +846,7 @@ func rejectResolved(ctx context.Context, cfg *runConfig, rep *report.RunReport, 
 	if len(errs) == 0 {
 		return false
 	}
-	if err := callTeardown(ctx, setupFn, td.Teardown, cfg.registry); err != nil {
+	if err := callTeardown(context.WithoutCancel(ctx), setupFn, td.Teardown, cfg.registry); err != nil {
 		_, _ = fmt.Fprintf(cfg.output, "  teardown error: %s\n", err)
 	}
 	return true

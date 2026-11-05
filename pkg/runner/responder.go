@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/46labs/sipmaid/pkg/endpoint"
+	"github.com/46labs/sipmaid/pkg/report"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/46labs/sipmaid/pkg/variables"
 )
@@ -49,6 +50,7 @@ func (rs *Responder) Serve(ctx context.Context, s *endpoint.Session) {
 	if run != nil {
 		run.served.Add(1)
 		defer run.served.Done() // after Stop: a drained run has released its calls
+		run.beginServed()
 	}
 	rs.mu.Unlock()
 	defer func() { _ = s.Stop() }()
@@ -63,6 +65,6 @@ func (rs *Responder) Serve(ctx context.Context, s *endpoint.Session) {
 	}
 	result := runRole(ctx, td, map[string]endpoint.Endpoint{rs.name: s}, rs.vars, from, to, nil)
 	if run != nil {
-		run.server.Record(judge(result, withMedia, run.server))
+		run.endServed(func() report.CallResult { return judge(result, withMedia, run.server) })
 	}
 }

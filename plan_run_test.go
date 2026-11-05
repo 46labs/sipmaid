@@ -391,7 +391,8 @@ func TestRunPlanAsyncError(t *testing.T) {
 }
 
 // TestRunScenarioAsyncCancelled: a scenario waiting on an async job that never
-// sends returns when the run is cancelled, and is torn down.
+// sends returns when the run is cancelled, and is torn down on an
+// uncancelled context, as a plan is.
 func TestRunScenarioAsyncCancelled(t *testing.T) {
 	r := newPlanRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -405,7 +406,7 @@ func TestRunScenarioAsyncCancelled(t *testing.T) {
 		"solo.md": loopScenario("solo", "x", r.a, r.b, false, "%% @setup.run scen"),
 	}, []string{"solo.md"}, WithRegistry(r.reg))
 	require.Error(t, err)
-	assert.Equal(t, []string{"scen setup {}", "scen teardown ctx=context canceled"}, r.ev.all())
+	assert.Equal(t, []string{"scen setup {}", "scen teardown ctx=<nil>"}, r.ev.all())
 }
 
 // TestRunPlanDirectorySkipsPlans: a directory runs its scenarios, not its plans.

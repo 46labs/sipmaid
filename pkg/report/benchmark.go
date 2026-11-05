@@ -46,6 +46,9 @@ func RenderBenchmark(r BenchmarkResult) string {
 		b.WriteString("**Result:** FAIL\n")
 	}
 
+	if r.ServerOnly {
+		b.WriteString("**Role:** server only; its client runs elsewhere, the calls are the ones answered here\n")
+	}
 	fmt.Fprintf(&b, "**Duration:** %s\n", r.Duration)
 	fmt.Fprintf(&b, "**Pass Rate:** %.1f%% (threshold: %.1f%%)\n", r.PassPercent, r.Threshold)
 	fmt.Fprintf(&b, "**Total Calls:** %d (success: %d, failed: %d)\n", r.TotalCalls, r.Successful, r.Failed)

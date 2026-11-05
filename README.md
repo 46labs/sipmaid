@@ -115,6 +115,22 @@ sipmaid run --as UAS --var uas=10.0.0.5 call.md    # on 10.0.0.5, started first
 sipmaid run --as UAC --var uas=10.0.0.5 --var uac=10.0.0.4 call.md
 ```
 
+A benchmark splits the same way. The side without the client (the INVITE's
+sender) serves: it answers calls and judges its steps until the first of
+SIGINT or SIGTERM, `@calls` (or `--calls`) calls answered and ended, or
+`@duration` (or `--duration`) since its first INVITE, then waits for the
+calls in flight, the scenario's `@timeout` at most; one still running
+then fails. A call arriving after the stop is answered but not judged, and
+is cut off when the serve exits; the client's report counts it. A ramp is served as one
+run of its tiers' durations summed. Its report is the server role's, marked
+`server only` (`server_only` in `--json`), against `@pass.threshold`; the
+client's report counts its own side.
+
+```bash
+sipmaid run --as UAS --var uas=10.0.0.5 bench.md    # on 10.0.0.5, started first
+sipmaid run --as UAC --var uas=10.0.0.5 --var uac=10.0.0.4 bench.md
+```
+
 ### Machine-readable output
 
 `--json` writes a **run** report, not a list of scenario results. That
