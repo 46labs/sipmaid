@@ -1,6 +1,5 @@
 # Media Collectors and TLS Assertions Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Implement per-participant RTP/RTCP media collection and TLS transport assertion evaluation so that `@assert.media` checks and `@assert.tls.*` rules produce real PASS/FAIL results instead of "not yet implemented" stubs.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** Go 1.24+, diago v0.28.0 (`media.RTPSession`, `media.RTPReader`/`RTPWriter` interfaces), pion/rtp, pion/rtcp, diago/audio (G.711 decode), crypto/tls.
 
-**Spec:** `docs/superpowers/specs/2026-05-16-media-collectors-tls-assertions.md`
+**Spec:** `docs/specs/2026-05-16-media-collectors-tls-assertions-design.md`
 
 ---
 

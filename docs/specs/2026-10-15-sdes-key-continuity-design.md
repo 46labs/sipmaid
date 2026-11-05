@@ -1,6 +1,6 @@
 # SDES key continuity
 
-Status: Draft, 2026-10-15. Follows v0.1.49.
+Status: Implemented in `cfb6649` (#43, v0.1.51), 2026-10-15. Follows v0.1.49.
 
 ## Goal
 

@@ -1,6 +1,5 @@
 # Benchmark Runner Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Implement the parallel benchmark runner that executes SIP call templates at a configurable CPS rate with concurrency control, ramp-up, stats collection, and markdown report output.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** Go 1.24+, `golang.org/x/time/rate` (token bucket), diago v0.28.0 (ephemeral endpoints), existing `pkg/generate` (number generation), existing `pkg/runner` (step execution logic to reuse).
 
-**Spec:** `docs/superpowers/specs/2026-05-14-sipmaid-v2-design.md` (Benchmark mode section, lines 560-598)
+**Spec:** `docs/specs/2026-05-14-sipmaid-v2-design.md` (Benchmark mode section, lines 560-598)
 
 ---
 

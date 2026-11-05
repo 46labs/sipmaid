@@ -1,6 +1,6 @@
 # Teams cert gaps
 
-Status: Draft, 2026-10-15. Follows v0.1.47 (sipmaid #37, #38).
+Status: Implemented in `7390ced` (#40, v0.1.48) and `9631212` (#41, v0.1.49), 2026-10-15. Follows v0.1.47 (sipmaid #37, #38).
 
 ## Goal
 

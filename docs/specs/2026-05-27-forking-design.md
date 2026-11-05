@@ -1,7 +1,7 @@
 # Forking + Multi-Early-Dialog Design
 
 **Date:** 2026-05-27
-**Status:** Draft v3 — promotion rebinds parent name (survives runner reset); inviteAckKey gains To-tag; AST/parser changes enumerated (codex v2)
+**Status:** Implemented in `c37b72a` (v0.1.15). v3: promotion rebinds parent name (survives runner reset); inviteAckKey gains To-tag; AST/parser changes enumerated (codex v2)
 **Parent:** `docs/plans/2026-05-22-v2-roadmap.md` (cluster 6: A6 + E4 + E5)
 **Motivation:** Microsoft Teams Direct Routing SBC certification requires
 forking for ~10 Section-11 tests. The roadmap downgraded forking on the

@@ -1,6 +1,6 @@
 # Test plans: provision once, run scenarios in order
 
-Status: Draft v7, 2026-10-21. v7's `@include` reviewed by Codex in 4 rounds (9, 2, 2, 1 findings, all accepted). v1-v5 reviewed by Codex (13, 6, 3, 2 and 1 findings, all accepted; v5's constraint wording fixed in place). v7 adds `@include`. v6 replaces the `sipmaid-plan` block with a Mermaid flowchart and adds named params blocks; its Codex review (5 rounds: 8, 6, 4, 3 and 1 findings; one round-4 item queued to the simplification spec's G list) is applied.
+Status: Implemented in `97ef790` (#47, v0.2.1). v7, 2026-10-21. v7's `@include` reviewed by Codex in 4 rounds (9, 2, 2, 1 findings, all accepted). v1-v5 reviewed by Codex (13, 6, 3, 2 and 1 findings, all accepted; v5's constraint wording fixed in place). v7 adds `@include`. v6 replaces the `sipmaid-plan` block with a Mermaid flowchart and adds named params blocks; its Codex review (5 rounds: 8, 6, 4, 3 and 1 findings; one round-4 item queued to the simplification spec's G list) is applied.
 
 ## Goal
 

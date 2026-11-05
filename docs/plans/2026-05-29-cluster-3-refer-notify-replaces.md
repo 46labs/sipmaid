@@ -1,7 +1,7 @@
 # Cluster 3: REFER + NOTIFY + REPLACES
 
 **Date:** 2026-05-29
-**Status:** Draft v4 — codex v3 review folded (stale LastNotifyStatus text scrubbed, Supported:replaces opt-in, Referred-By coverage, probation reopen dropped, concurrent-NOTIFY race test added)
+**Status:** Implemented in `fcb87ce` (v0.1.19). v4: codex v3 review folded (stale LastNotifyStatus text scrubbed, Supported:replaces opt-in, Referred-By coverage, probation reopen dropped, concurrent-NOTIFY race test added)
 **Parent:** `2026-05-22-v2-roadmap.md` (cluster 3, reordered ahead of cluster 2)
 **Prerequisite:** `2026-05-29-callee-initiated-in-dialog-fix.md` (`v0.1.18`)
 **Target version:** `v0.1.19` (`v0.1.17` consumed by echo-mode-fix #5)

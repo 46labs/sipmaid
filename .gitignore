@@ -16,7 +16,7 @@ results/
 # Local Claude Code settings
 .claude/
 
-# git worktrees (superpowers:using-git-worktrees)
+# git worktrees
 .worktrees/
 
 # direnv

@@ -1,8 +1,8 @@
 # Concurrent-Dialog Endpoint for Benchmarking Design
 
 **Date:** 2026-07-21
-**Status:** Approved for implementation (v3; two codex design rounds + codex phasing review). Executing on `feat/benchmark-concurrent-dialog` per `rules/implementation-flow.md`.
-**Parent:** `docs/superpowers/plans/2026-05-16-benchmark-runner.md`, `docs/superpowers/specs/2026-05-14-sipmaid-v2-design.md` (Benchmark mode)
+**Status:** Implemented in `d9d95ab` (#19, v0.1.30), with `f2f7d8c` (#20) and `2e7af0e` (#21). v3; two codex design rounds + codex phasing review.
+**Parent:** `docs/plans/2026-05-16-benchmark-runner.md`, `docs/specs/2026-05-14-sipmaid-v2-design.md` (Benchmark mode)
 **Motivation:** Replace the SIPp docker load path in `../pee/e2e` (`just e2e bench [cps] [calls]`, scenarios `default_uac.xml` / `default_uas.xml`) with sipmaid's native benchmark runner. The runner exists but cannot place concurrent calls against a DUT: it rebinds each participant's fixed port per call and collides.
 
 ## Decision Record

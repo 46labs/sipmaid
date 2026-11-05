@@ -1,7 +1,7 @@
 # Cluster 2: PRACK + UPDATE + Arbitrary-Method Path
 
 **Date:** 2026-05-23 (updated 2026-05-29 for cluster-3 reconciliation)
-**Status:** Draft v9 — additive merge with cluster 3 capability headers; otherwise unchanged from v8
+**Status:** Implemented in `02b1a60` (v0.1.20). v9: additive merge with cluster 3 capability headers; otherwise unchanged from v8
 
 ## Decision Record
 

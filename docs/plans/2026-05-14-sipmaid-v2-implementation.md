@@ -1,6 +1,5 @@
 # Sipmaid v2 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Evolve sipmaid from single-dialog to multi-dialog with assertion framework, media analysis, and benchmark mode.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** Go 1.24+, diago v0.28.0, sipgo v1.3.0, pion/rtp, pion/srtp, pion/rtcp, cobra CLI, testify for tests.
 
-**Spec:** `docs/superpowers/specs/2026-05-14-sipmaid-v2-design.md`
+**Spec:** `docs/specs/2026-05-14-sipmaid-v2-design.md`
 
 **Plan structure:** Tasks 1-9 are fully prescriptive — test code, implementation code, exact commands. Tasks 10-16 are scope definitions with clear inputs/outputs but require a follow-up planning pass once the foundation is in place. An agent should not attempt Tasks 10-16 without first expanding them to the same detail level as Tasks 1-9. This split exists because Tasks 10-16 depend on implementation details that emerge from Tasks 1-9.
 

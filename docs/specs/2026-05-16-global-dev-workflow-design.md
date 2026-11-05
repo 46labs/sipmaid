@@ -130,7 +130,7 @@ Each rule file is auto-loaded by Claude Code. Individually editable.
 - Mermaid diagrams for architecture, flows, and sequences.
 - Writing style: no adjectives, no em-dashes, no filler, no AI prose.
 - Comments only where logic is not self-evident.
-- Specs produced via superpowers brainstorming/writing-plans flow.
+- Specs produced via the brainstorming/writing-plans flow.
 - Specs are living decision records, not throwaway artifacts.
 - Specs include the review thread history (via conflict protocol) until finalized.
 - READMEs: concise, practical, human-oriented. Setup, run, test, describe.
@@ -308,7 +308,7 @@ AGENTS.md is the cross-tool bridge. Codex and Cursor read it natively. Other too
 
 **What AGENTS.md contains:** Project description, architecture, commands, code conventions, git workflow, testing requirements. Universal guidance any tool can follow.
 
-**What AGENTS.md does not contain:** Claude-specific features (rule file references, agent definitions, skill invocations, superpowers workflow references). Those live in CLAUDE.md and `.claude/`.
+**What AGENTS.md does not contain:** Claude-specific features (rule file references, agent definitions, skill invocations, workflow skill references). Those live in CLAUDE.md and `.claude/`.
 
 **Lifecycle:** Scaffolded from template once. After that, the project owns the file. Template is a starting point, not a sync source.
 

@@ -1,6 +1,5 @@
 # Sipmaid v2 Integration Plan (Tasks 10-16)
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Wire the v2 packages (dialog, assert, validate, generate, report) into the functional runner and execution pipeline. After this plan, a test file with `@dialog`, `@assert.*`, and `@sdp.*` annotations will execute end-to-end with assertions evaluated and markdown reports produced.
 

@@ -1,7 +1,7 @@
 # Cluster: Forking + Multi-Early-Dialog Implementation Plan
 
 **Date:** 2026-05-27
-**Status:** Draft v7 — fork-group lifecycle scoped to sipmaid's no-cross-call-name-reuse invariant; reset hooks correct for all supported cases (codex v6)
+**Status:** Implemented in `c37b72a` (v0.1.15). v7: fork-group lifecycle scoped to sipmaid's no-cross-call-name-reuse invariant; reset hooks correct for all supported cases (codex v6)
 
 > Conflict-marker blocks below are intentional cross-agent decision
 > records per the project documentation convention; they are NOT

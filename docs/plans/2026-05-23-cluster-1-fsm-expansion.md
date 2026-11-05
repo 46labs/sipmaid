@@ -1,7 +1,7 @@
 # Cluster 1: Dialog FSM Expansion
 
 **Date:** 2026-05-23
-**Status:** Draft v6 — adds updatingDirection tracking for glare-safe re-INVITE reject gating
+**Status:** Implemented in `071fe09` (v0.1.12). v6: adds updatingDirection tracking for glare-safe re-INVITE reject gating
 **Parent:** `docs/plans/2026-05-22-v2-roadmap.md` (cluster 1)
 
 ## Decision Record

@@ -1,6 +1,5 @@
 # Sipmaid Phase 2: SDP & Media Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add SDP negotiation to SIP signaling and RTP media playback/recording so that sipmaid tests generate real media traffic visible in sngrep and verifiable with audio comparison.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** emiago/media (MediaSession, RTPSession, SDP), emiago/diago/audio (G.711 codec, WAV I/O, PCM encoder/decoder), go-audio/wav (for comparison)
 
-**Spec:** `docs/superpowers/specs/2026-04-02-sipmaid-design.md` — Phase 2 scope
+**Spec:** `docs/specs/2026-04-02-sipmaid-design.md` — Phase 2 scope
 
 ---
 
