@@ -90,7 +90,7 @@ func loopbackBench(t *testing.T, scenario string, edit ...func(*types.TestDefini
 		ep := endpoint.NewDiago(p.Name)
 		ep.SetTargetResolver(func(name string) string { return addrs[name] })
 		if p.Name == "UAS" {
-			rs := NewResponder(td, p.Name)
+			rs := NewResponder(td, p.Name, nil)
 			responders = append(responders, rs)
 			ep.OnNewCall(func(s *endpoint.Session) { rs.Serve(ctx, s) })
 		}

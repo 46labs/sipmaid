@@ -1267,6 +1267,52 @@ func TestOnsetAndPreviewRules(t *testing.T) {
 	assert.Contains(t, rules(media("100ms", "DUT")), "media_onset", "the peer must be controlled")
 	bench := &types.TestDefinition{Participants: parts, Steps: []types.Step{media("100ms", "UAS")}, Benchmark: &types.BenchmarkConfig{}}
 	assert.Contains(t, ruleNames(Validate(bench)), "media_onset", "a benchmark runs each leg in its own role")
+	split := &types.TestDefinition{Participants: parts, Steps: []types.Step{media("100ms", "UAS")}, Local: []string{"UAC"}}
+	assert.Contains(t, ruleNames(Validate(split)), "media_onset", "--as runs each leg in its own process")
+	both := &types.TestDefinition{Participants: parts, Steps: []types.Step{media("100ms", "UAS")}, Local: []string{"UAC", "UAS"}}
+	assert.NotContains(t, ruleNames(Validate(both)), "media_onset", "--as naming every controlled participant is no split")
+}
+
+// TestBindConflictAs: a participant that runs elsewhere binds on its own
+// host, so its bind conflicts with no local one.
+func TestBindConflictAs(t *testing.T) {
+	parts := []types.Participant{{Name: "UAC", Bind: "0.0.0.0:5060"}, {Name: "UAS", Bind: "0.0.0.0:5060"}}
+	for _, tc := range []struct {
+		local []string
+		want  bool
+	}{
+		{nil, true},
+		{[]string{"UAC", "UAS"}, true},
+		{[]string{"UAC"}, false},
+		{[]string{"UAS"}, false},
+	} {
+		rules := ruleNames(Validate(&types.TestDefinition{Participants: parts, Local: tc.local}))
+		if tc.want {
+			assert.Contains(t, rules, "bind_conflict", "%v", tc.local)
+		} else {
+			assert.NotContains(t, rules, "bind_conflict", "%v", tc.local)
+		}
+	}
+}
+
+// TestAsParticipant: --as names controlled participants only.
+func TestAsParticipant(t *testing.T) {
+	parts := []types.Participant{{Name: "UAC"}, {Name: "DUT", Type: types.ParticipantTypeDUT}}
+	for _, tc := range []struct {
+		local []string
+		want  bool
+	}{
+		{[]string{"UAC"}, false},
+		{[]string{"DUT"}, true},
+		{[]string{"UAS"}, true},
+	} {
+		rules := ruleNames(Validate(&types.TestDefinition{Participants: parts, Local: tc.local}))
+		if tc.want {
+			assert.Contains(t, rules, "as_participant", "%v", tc.local)
+		} else {
+			assert.NotContains(t, rules, "as_participant", "%v", tc.local)
+		}
+	}
 }
 
 // TestBenchmarkDelayedOffer: a benchmark tells a sampled call by its initial
@@ -1847,4 +1893,36 @@ func TestAssertRefreshes(t *testing.T) {
 		{"a {var} bound waits for setup", td("answer", rule(types.AssertCount, "{expected}")), nil, []string{"assert_refreshes"}},
 		{"a {var} bound on an unsupported operator", td("answer", rule(types.AssertEquals, "{expected}")), []string{"assert_refreshes"}, nil},
 	})
+}
+
+// TestAsSplitRules: a participant running elsewhere needs an address, and an
+// @assert.every in a split needs at=.
+func TestAsSplitRules(t *testing.T) {
+	every := []types.EveryAssertion{{Filter: []string{"INVITE"}}}
+	for _, tc := range []struct {
+		name  string
+		td    types.TestDefinition
+		rule  string
+		wants bool
+	}{
+		{"remote with no address", types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Local: []string{"UAC"}}, "as_remote_address", true},
+		{"remote with a target", types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS", Target: "{uas}:5060"}}, Local: []string{"UAC"}}, "as_remote_address", false},
+		{"no split, no address needed", types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}}, "as_remote_address", false},
+		{"every without at= in a split", types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS", Bind: "127.0.0.1:5062"}}, Local: []string{"UAC"}, Every: every}, "as_every_at", true},
+		{"every without at=, no split", types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Every: every}, "as_every_at", false},
+		{"refreshes in a split", types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS", Bind: "127.0.0.1:5062"}}, Local: []string{"UAC"}, Refreshes: []types.AssertRule{{}}}, "as_refreshes", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := ruleNames(Validate(&tc.td))
+			if tc.rule == "as_remote_address" {
+				assert.Equal(t, slices.Contains(rules, tc.rule), slices.Contains(ruleNames(Participants(&tc.td)), tc.rule),
+					"Participants reruns the address check after variables resolve")
+			}
+			if tc.wants {
+				assert.Contains(t, rules, tc.rule)
+			} else {
+				assert.NotContains(t, rules, tc.rule)
+			}
+		})
+	}
 }

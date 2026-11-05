@@ -68,6 +68,10 @@ type TestDefinition struct {
 	Every []EveryAssertion
 	// Refreshes holds the @assert.refreshes rules.
 	Refreshes []AssertRule
+	// Local names the participants this run controls (`--as`); the other
+	// controlled participants run elsewhere. Empty means every controlled
+	// participant.
+	Local []string
 
 	// CaptureDisabled is set when the scenario carries `%% @capture none`.
 	// When false (default), the runner opens a per-endpoint pcap file
@@ -226,6 +230,26 @@ func (p *Participant) Settings() []Setting {
 // (i.e. it is a SIP endpoint, not a DUT).
 func (p *Participant) IsControlled() bool {
 	return p.Type != ParticipantTypeDUT
+}
+
+// Runs reports whether this run starts participant name: a controlled
+// participant that Local names, or any controlled one without Local.
+func (td *TestDefinition) Runs(name string) bool {
+	i := slices.IndexFunc(td.Participants, func(p Participant) bool { return p.Name == name })
+	if i < 0 || !td.Participants[i].IsControlled() {
+		return false
+	}
+	return len(td.Local) == 0 || slices.Contains(td.Local, name)
+}
+
+// Split reports whether a controlled participant runs elsewhere (`--as`).
+func (td *TestDefinition) Split() bool {
+	for _, p := range td.Participants {
+		if p.IsControlled() && !td.Runs(p.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 // MediaDefaults holds default media configuration for the test.

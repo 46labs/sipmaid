@@ -39,6 +39,7 @@ func preflightPlan(cfg *runConfig, path string, data []byte) (*types.Plan, []pla
 	}
 	spliced, valErrs := validate.ValidatePlan(path, p, func(td *types.TestDefinition) {
 		applyBenchmarkOverrides(td, cfg)
+		applyAs(td, cfg.as)
 	})
 	var errs []string
 	for _, e := range valErrs {
@@ -221,6 +222,7 @@ func runPlan(ctx context.Context, cfg *runConfig, rep *report.RunReport, path st
 	if setupRes != nil {
 		planVars = setupRes.Vars
 	}
+	planVars = cfg.withCLIVars(planVars)
 
 	runPlanEntries(ctx, cfg, rep, res, planVars)
 

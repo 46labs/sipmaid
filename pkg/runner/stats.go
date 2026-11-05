@@ -87,6 +87,7 @@ func (a *StatsAggregator) Result(name string, cpsTarget, concurrency int, durati
 	results := make([]report.CallResult, len(a.results))
 	copy(results, a.results)
 	peakConc := a.peakConc
+	mediaSampled, mediaPassed, mediaFailed := a.mediaSampled, a.mediaPassed, a.mediaFailed
 	a.mu.Unlock()
 
 	total := len(results)
@@ -137,9 +138,9 @@ func (a *StatsAggregator) Result(name string, cpsTarget, concurrency int, durati
 		Latency:        latency,
 		Failures:       failures,
 		FailureDetails: rankDetails(detailHist),
-		MediaSampled:   a.mediaSampled,
-		MediaPassed:    a.mediaPassed,
-		MediaFailed:    a.mediaFailed,
+		MediaSampled:   mediaSampled,
+		MediaPassed:    mediaPassed,
+		MediaFailed:    mediaFailed,
 	}
 }
 

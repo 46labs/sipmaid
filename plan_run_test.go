@@ -238,6 +238,34 @@ func TestRunPlanVariables(t *testing.T) {
 	assert.NotContains(t, out, "✗ check")
 }
 
+// TestRunPlanWithVars: command-line variables win over the plan's and a
+// scenario hook's, in scenarios and in checks.
+func TestRunPlanWithVars(t *testing.T) {
+	r := newPlanRig(t)
+	good := freeUDPAddr(t, r.used)
+	r.hook.vars["b"] = "127.0.0.1:1" // unbindable: only the command line's b works
+	r.reg.Register("scen", &testHook{ev: r.ev, name: "scen", vars: map[string]string{"b": "127.0.0.1:2"}})
+	r.check.fn = func(_ context.Context, vars *variables.Variables) error {
+		if got := vars.Get("b"); got != good {
+			return fmt.Errorf("b = %q, want the command line's %q", got, good)
+		}
+		return nil
+	}
+	rep, out, err := runIn(t, context.Background(), map[string]string{
+		"plan.md": flow(
+			`%% @setup.run plan`,
+			`s1["plain"]`, `%% @run plain.md`,
+			`s2["hooked"]`, `%% @run hooked.md`,
+			`c1{{"vars"}}`, `%% @check verify`,
+		),
+		"plain.md":  loopScenario("plain", "x", "{a}", "{b}", false),
+		"hooked.md": loopScenario("hooked", "x", "{a}", "{b}", false, "%% @setup.run scen"),
+	}, []string{"plan.md"}, WithRegistry(r.reg), WithVars(map[string]string{"b": good}))
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"plain:true", "hooked:true"}, scenarioNames(rep))
+	assert.NotContains(t, out, "✗ check")
+}
+
 func TestEntryVars(t *testing.T) {
 	plan := variables.New()
 	plan.Set("a", "plan")
@@ -363,7 +391,8 @@ func TestRunPlanAsyncError(t *testing.T) {
 }
 
 // TestRunScenarioAsyncCancelled: a scenario waiting on an async job that never
-// sends returns when the run is cancelled, and is torn down.
+// sends returns when the run is cancelled, and is torn down on an
+// uncancelled context, as a plan is.
 func TestRunScenarioAsyncCancelled(t *testing.T) {
 	r := newPlanRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -377,7 +406,7 @@ func TestRunScenarioAsyncCancelled(t *testing.T) {
 		"solo.md": loopScenario("solo", "x", r.a, r.b, false, "%% @setup.run scen"),
 	}, []string{"solo.md"}, WithRegistry(r.reg))
 	require.Error(t, err)
-	assert.Equal(t, []string{"scen setup {}", "scen teardown ctx=context canceled"}, r.ev.all())
+	assert.Equal(t, []string{"scen setup {}", "scen teardown ctx=<nil>"}, r.ev.all())
 }
 
 // TestRunPlanDirectorySkipsPlans: a directory runs its scenarios, not its plans.

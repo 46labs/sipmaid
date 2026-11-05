@@ -1,6 +1,7 @@
 package types
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -190,5 +191,32 @@ func TestStatusReason(t *testing.T) {
 		"":                    "",
 	} {
 		assert.Equal(t, want, StatusReason(label), label)
+	}
+}
+
+func TestTestDefinitionRuns(t *testing.T) {
+	parts := []Participant{{Name: "UAC"}, {Name: "UAS"}, {Name: "DUT", Type: ParticipantTypeDUT}}
+	for _, tc := range []struct {
+		name      string
+		local     []string
+		runs      []string
+		wantSplit bool
+	}{
+		{"no --as runs every controlled participant", nil, []string{"UAC", "UAS"}, false},
+		{"one side", []string{"UAC"}, []string{"UAC"}, true},
+		{"every controlled participant is no split", []string{"UAS", "UAC"}, []string{"UAC", "UAS"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			td := &TestDefinition{Participants: parts, Local: tc.local}
+			var runs []string
+			for _, p := range append(parts, Participant{Name: "nobody"}) {
+				if td.Runs(p.Name) {
+					runs = append(runs, p.Name)
+				}
+			}
+			if !slices.Equal(runs, tc.runs) || td.Split() != tc.wantSplit {
+				t.Errorf("runs %v split %v, want %v %v", runs, td.Split(), tc.runs, tc.wantSplit)
+			}
+		})
 	}
 }

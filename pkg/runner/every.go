@@ -22,6 +22,9 @@ func (r *Runner) evaluateEvery() []report.AssertionResult {
 	slices.Sort(names)
 	var out []report.AssertionResult
 	for _, every := range r.td.Every {
+		if r.otherRole(every.At) {
+			continue // judged where that participant runs
+		}
 		res := assertpkg.Result{Rule: every.Rule, Passed: true}
 		matched := 0
 	check:

@@ -45,9 +45,31 @@ is still required.
 
 ## Install
 
+Releases carry binaries for Linux and macOS, amd64 and arm64, with
+`checksums.txt`, and a multi-arch image:
+
 ```bash
+# Binary, from https://github.com/46labs/sipmaid/releases
+tar xzf sipmaid_<version>_linux_amd64.tar.gz sipmaid
+./sipmaid version
+
+# Container: distroless, nonroot, working directory /work
+docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work" \
+  ghcr.io/46labs/sipmaid:<version> run tests/
+
+# From source
+go install github.com/46labs/sipmaid/cmd/sipmaid@latest
 go build ./cmd/sipmaid
 ```
+
+The container needs `--network host`: SIP and RTP bind host ports, and a
+port range published through Docker's NAT rewrites the addresses SDP and
+`Contact` carry. `--user` lets it write `results/` into the mounted
+directory. Paths in scenarios (audio, certificates) resolve under `/work`.
+
+A release is a `v*` tag: `.github/workflows/release.yml` runs GoReleaser
+(`.goreleaser.yaml`). `goreleaser release --snapshot --clean` builds the
+same archives and per-platform images locally, without publishing.
 
 ## Usage
 
@@ -75,6 +97,60 @@ sipmaid run --json - tests/          # one prefixed line on stdout
 
 # Reports and pcaps somewhere other than results/ (one per concurrent run)
 sipmaid run --results-dir results/a tests/
+
+# Set {key} in scenarios; wins over plan and setup hook variables
+sipmaid run --var uas=10.0.0.5 --var port=5060 bench.md
+
+# Run one side of a scenario; the other side runs on another host
+sipmaid run --as UAS call.md
+sipmaid run --as UAC --var uas=10.0.0.5 call.md
+```
+
+### Split across hosts
+
+`--as NAME[,NAME...]` starts only the named participants. The scenario's
+other controlled participants run elsewhere, with `--as` naming them: this
+process sends to their `target` (else their `bind`) and runs only the steps
+its own participants send or receive, as a role in a benchmark does. A step
+between two participants that run elsewhere is skipped. A step's
+assertions are judged where its receiver runs, on what arrived (an
+`@assert.identity` on a response where its sender, the verifier, runs); its
+`@action`s run where its sender runs (its receiver, when a DUT sends it; the
+first controlled participant, for a media step with no participants), so
+each runs once, and the variables an action sets reach only that side.
+`@assert.every` needs `at=`, judged where that participant runs, and
+`@assert.refreshes` is rejected. Checks that compare two legs (`onset`, `rtcp_passthrough`,
+`rtcp_terminated`) are rejected in any split, even one that runs both legs.
+Each side writes its own reports; the run
+report's `dialogs` carry the Call-IDs that join them.
+
+A participant meant to run elsewhere carries a `target` other hosts reach;
+on its own host it binds `bind` and the target is unused:
+
+```
+%% @participant.UAC bind=0.0.0.0:5060 advertise_sip={uac}
+%% @participant.UAS bind=0.0.0.0:5060 advertise_sip={uas} target={uas}:5060
+```
+
+```bash
+sipmaid run --as UAS --var uas=10.0.0.5 call.md    # on 10.0.0.5, started first
+sipmaid run --as UAC --var uas=10.0.0.5 --var uac=10.0.0.4 call.md
+```
+
+A benchmark splits the same way. The side without the client (the INVITE's
+sender) serves: it answers calls and judges its steps until the first of
+SIGINT or SIGTERM, `@calls` (or `--calls`) calls answered and ended, or
+`@duration` (or `--duration`) since its first INVITE, then waits for the
+calls in flight, the scenario's `@timeout` at most; one still running
+then fails. A call arriving after the stop is answered but not judged, and
+is cut off when the serve exits; the client's report counts it. A ramp is served as one
+run of its tiers' durations summed. Its report is the server role's, marked
+`server only` (`server_only` in `--json`), against `@pass.threshold`; the
+client's report counts its own side.
+
+```bash
+sipmaid run --as UAS --var uas=10.0.0.5 bench.md    # on 10.0.0.5, started first
+sipmaid run --as UAC --var uas=10.0.0.5 --var uac=10.0.0.4 bench.md
 ```
 
 ### Machine-readable output

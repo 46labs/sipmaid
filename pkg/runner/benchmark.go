@@ -39,6 +39,7 @@ type BenchmarkRunner struct {
 	callFactory CallFactory
 	generator   NumberGenerator
 	responders  []*Responder
+	vars        *variables.Variables // the run's, under each call's {from}/{to}
 }
 
 // NewBenchmarkRunner creates a BenchmarkRunner that runs td at the scale
@@ -51,6 +52,13 @@ func NewBenchmarkRunner(td *types.TestDefinition, factory CallFactory, gen Numbe
 		callFactory: factory,
 		generator:   gen,
 	}
+}
+
+// WithVars resolves {key} in each call's steps from vars, the run's
+// variables; a call's {from} and {to} win.
+func (br *BenchmarkRunner) WithVars(vars *variables.Variables) *BenchmarkRunner {
+	br.vars = vars
+	return br
 }
 
 // WithResponders records the server calls rs answer during each Run as the
@@ -170,8 +178,16 @@ type benchRun struct {
 	agg *StatsAggregator
 	// server tallies the server calls answered during the run; served
 	// counts those still running.
-	server  *StatsAggregator
-	served  sync.WaitGroup
+	server *StatsAggregator
+	served sync.WaitGroup
+	// srvMu guards open (the server calls in flight), first (the first
+	// one's arrival) and closed (Serve has stopped recording them).
+	srvMu  sync.Mutex
+	open   int
+	first  time.Time
+	closed bool
+	// arrived, set by Serve, wakes its loop as a server call starts or ends.
+	arrived chan struct{}
 	limiter *rate.Limiter
 	// sem limits in-flight calls to the concurrency: acquiring a slot sends
 	// one in, releasing drains one out. It is the authoritative in-flight gate.
@@ -185,6 +201,50 @@ type benchRun struct {
 	// inFlight counts the goroutines running calls; dispatched counts the
 	// calls handed to workers. The sampler reads both.
 	inFlight, dispatched atomic.Int64
+}
+
+// beginServed counts a server call in.
+func (run *benchRun) beginServed() {
+	run.srvMu.Lock()
+	run.open++
+	if run.first.IsZero() {
+		run.first = time.Now()
+	}
+	run.server.TrackConcurrency(run.open)
+	run.srvMu.Unlock()
+	run.signal()
+}
+
+// endServed counts a server call out, recording judged's result unless
+// Serve has closed the run.
+func (run *benchRun) endServed(judged func() report.CallResult) {
+	run.srvMu.Lock()
+	if !run.closed {
+		run.server.Record(judged())
+	}
+	run.open--
+	run.srvMu.Unlock()
+	run.signal()
+}
+
+// closeServed stops recording server calls and returns how many are still
+// in flight.
+func (run *benchRun) closeServed() int {
+	run.srvMu.Lock()
+	defer run.srvMu.Unlock()
+	run.closed = true
+	return run.open
+}
+
+// signal wakes Serve's loop, when it runs one.
+func (run *benchRun) signal() {
+	if run.arrived == nil {
+		return
+	}
+	select {
+	case run.arrived <- struct{}{}:
+	default:
+	}
 }
 
 // dispatch blocks on the rate limiter and a semaphore slot, then starts a
@@ -331,14 +391,18 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 	if sampleMedia {
 		td = br.td
 	}
-	return judge(runRole(ctx, td, eps, from, to, ended), sampleMedia, agg)
+	return judge(runRole(ctx, td, eps, br.vars, from, to, ended), sampleMedia, agg)
 }
 
 // runRole runs the steps of td that eps' participants own, for one call
-// placed from from to to.
-func runRole(ctx context.Context, td *types.TestDefinition, eps map[string]endpoint.Endpoint, from, to string, ended func()) report.FunctionalResult {
+// placed from from to to, with base (the run's variables, may be nil) under
+// them.
+func runRole(ctx context.Context, td *types.TestDefinition, eps map[string]endpoint.Endpoint, base *variables.Variables, from, to string, ended func()) report.FunctionalResult {
 	// A number left unset still warns, rather than resolving to "".
 	vars := variables.New()
+	if base != nil {
+		vars.Merge(base)
+	}
 	if from != "" {
 		vars.Set("from", from)
 	}

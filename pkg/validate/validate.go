@@ -62,6 +62,7 @@ func Validate(td *types.TestDefinition) []Error {
 	}
 
 	errs = append(errs, checkPassthrough(td)...)
+	errs = append(errs, checkLocal(td, ps)...)
 	errs = append(errs, checkMediaNeeds(td)...)
 	errs = append(errs, checkSRTPRekey(td)...)
 	errs = append(errs, checkEvery(td)...)
@@ -205,6 +206,7 @@ func Participants(td *types.TestDefinition) []Error {
 	errs = append(errs, checkSRTPRekey(td)...)
 	errs = append(errs, checkMediaVerifyOpus(td)...)
 	errs = append(errs, checkTrackedResolved(td)...)
+	errs = append(errs, checkRemoteAddress(td)...)
 	for i := range td.Participants {
 		p := &td.Participants[i]
 		for _, s := range p.Settings() {
@@ -497,6 +499,58 @@ func checkMediaVerifyMin(td *types.TestDefinition) []Error {
 	return errs
 }
 
+// checkLocal rejects an `--as` name that is not a controlled participant, a
+// participant running elsewhere with no address to reach it at, and, in a
+// split, where each side sees only its own messages, an @assert.every with
+// no at= and @assert.refreshes.
+func checkLocal(td *types.TestDefinition, ps participants) []Error {
+	var errs []Error
+	for _, name := range td.Local {
+		if !ps.controlled(name) {
+			errs = append(errs, Error{Rule: "as_participant", Message: fmt.Sprintf("--as %s: not a controlled participant", name)})
+		}
+	}
+	errs = append(errs, checkRemoteAddress(td)...)
+	if td.Split() {
+		for _, e := range td.Every {
+			if e.At == "" {
+				errs = append(errs, Error{Rule: "as_every_at", Message: "@assert.every needs at= when --as splits the scenario: each side judges only its own participants' messages"})
+			}
+		}
+		if len(td.Refreshes) > 0 {
+			errs = append(errs, Error{Rule: "as_refreshes", Message: "@assert.refreshes counts every participant's refreshes; --as splits the scenario"})
+		}
+	}
+	return errs
+}
+
+// checkRemoteAddress rejects a participant running elsewhere (`--as`) with no
+// target or bind to reach it at. Participants reruns it once variables
+// resolve, as one can resolve to "".
+func checkRemoteAddress(td *types.TestDefinition) []Error {
+	var errs []Error
+	for _, p := range td.Participants {
+		if p.IsControlled() && !td.Runs(p.Name) && p.Target == "" && p.Bind == "" {
+			errs = append(errs, Error{Rule: "as_remote_address", Message: fmt.Sprintf("participant %q runs elsewhere and has no target or bind to reach it at", p.Name)})
+		}
+	}
+	return errs
+}
+
+// roleScoped reports whether each participant runs in its own role, with no
+// other's collectors at hand: a benchmark, or a run split by `--as`.
+func roleScoped(td *types.TestDefinition) bool {
+	return td.Benchmark != nil || td.Split()
+}
+
+// roleScopedWhy says why td is role-scoped, for a rule's message.
+func roleScopedWhy(td *types.TestDefinition) string {
+	if td.Benchmark != nil {
+		return "a benchmark runs each participant in its own role"
+	}
+	return "--as runs " + strings.Join(td.Local, ",") + " only"
+}
+
 // checkPassthrough enforces that if no steps are defined, at least one participant
 // must be a DUT. A test with only controlled SIP endpoints and no defined flow has
 // nothing to exercise.
@@ -515,12 +569,13 @@ func checkPassthrough(td *types.TestDefinition) []Error {
 	}}
 }
 
-// checkBindConflicts rejects two controlled participants sharing the same bind address.
+// checkBindConflicts rejects two participants sharing a bind address. A
+// participant that runs elsewhere (`--as`) binds on its own host.
 func checkBindConflicts(td *types.TestDefinition) []Error {
 	seen := make(map[string]string) // bind -> first participant name
 	var errs []Error
 	for _, p := range td.Participants {
-		if p.Bind == "" {
+		if p.Bind == "" || p.IsControlled() && !td.Runs(p.Name) {
 			continue
 		}
 		if first, ok := seen[p.Bind]; ok {
@@ -826,8 +881,8 @@ func checkMediaAssertions(td *types.TestDefinition, ps participants, i int) []Er
 					errs = append(errs, stepErr(i, lineHint, "media_onset", "onset compares both legs' collectors; %q is not a controlled participant", leg))
 				}
 			}
-			if td.Benchmark != nil {
-				errs = append(errs, stepErr(i, lineHint, "media_onset", "onset compares both legs' collectors, and a benchmark runs each participant in its own role"))
+			if roleScoped(td) {
+				errs = append(errs, stepErr(i, lineHint, "media_onset", "onset compares both legs' collectors, and %s", roleScopedWhy(td)))
 			}
 		}
 		errs = append(errs, checkTracked(td, ps, i, mar)...)
@@ -847,9 +902,9 @@ func checkMediaAssertions(td *types.TestDefinition, ps participants, i int) []Er
 				errs = append(errs, stepErr(i, lineHint, "media_assert_crossleg_arity",
 					"cross-leg check %q requires '@assert.media both %s', not a single participant (%s)", check, check, mar.Participant))
 			}
-			if mediapkg.IsCrossLegCheck(check) && td.Benchmark != nil {
+			if mediapkg.IsCrossLegCheck(check) && roleScoped(td) {
 				errs = append(errs, stepErr(i, lineHint, "media_assert_crossleg_benchmark",
-					"cross-leg check %q compares two participants' collectors, and a benchmark runs each participant in its own role", check))
+					"cross-leg check %q compares two participants' collectors, and %s", check, roleScopedWhy(td)))
 			}
 		}
 	}

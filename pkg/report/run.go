@@ -149,6 +149,7 @@ type BenchmarkSummary struct {
 	LatencyP99  int64          `json:"latency_p99_ms"`
 	Failures    map[string]int `json:"failures,omitempty"`
 	Server      *ServerSummary `json:"server,omitempty"`
+	ServerOnly  bool           `json:"server_only,omitempty"`
 }
 
 // ServerSummary is a benchmark's server role: the calls its server
@@ -397,6 +398,7 @@ func SummarizeBenchmark(file string, br BenchmarkResult) ScenarioReport {
 			LatencyP95:  br.Latency.P95.Milliseconds(),
 			LatencyP99:  br.Latency.P99.Milliseconds(),
 			Failures:    failureCounts(br),
+			ServerOnly:  br.ServerOnly,
 		},
 	}
 	if srv := br.Server; srv != nil {
