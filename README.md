@@ -75,6 +75,9 @@ sipmaid run --json - tests/          # one prefixed line on stdout
 
 # Reports and pcaps somewhere other than results/ (one per concurrent run)
 sipmaid run --results-dir results/a tests/
+
+# Set {key} in scenarios; wins over plan and setup hook variables
+sipmaid run --var uas=10.0.0.5 --var port=5060 bench.md
 ```
 
 ### Machine-readable output

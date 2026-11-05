@@ -39,6 +39,7 @@ type BenchmarkRunner struct {
 	callFactory CallFactory
 	generator   NumberGenerator
 	responders  []*Responder
+	vars        *variables.Variables // the run's, under each call's {from}/{to}
 }
 
 // NewBenchmarkRunner creates a BenchmarkRunner that runs td at the scale
@@ -51,6 +52,13 @@ func NewBenchmarkRunner(td *types.TestDefinition, factory CallFactory, gen Numbe
 		callFactory: factory,
 		generator:   gen,
 	}
+}
+
+// WithVars resolves {key} in each call's steps from vars, the run's
+// variables; a call's {from} and {to} win.
+func (br *BenchmarkRunner) WithVars(vars *variables.Variables) *BenchmarkRunner {
+	br.vars = vars
+	return br
 }
 
 // WithResponders records the server calls rs answer during each Run as the
@@ -331,14 +339,18 @@ func (br *BenchmarkRunner) executeCall(ctx context.Context, from, to string, sam
 	if sampleMedia {
 		td = br.td
 	}
-	return judge(runRole(ctx, td, eps, from, to, ended), sampleMedia, agg)
+	return judge(runRole(ctx, td, eps, br.vars, from, to, ended), sampleMedia, agg)
 }
 
 // runRole runs the steps of td that eps' participants own, for one call
-// placed from from to to.
-func runRole(ctx context.Context, td *types.TestDefinition, eps map[string]endpoint.Endpoint, from, to string, ended func()) report.FunctionalResult {
+// placed from from to to, with base (the run's variables, may be nil) under
+// them.
+func runRole(ctx context.Context, td *types.TestDefinition, eps map[string]endpoint.Endpoint, base *variables.Variables, from, to string, ended func()) report.FunctionalResult {
 	// A number left unset still warns, rather than resolving to "".
 	vars := variables.New()
+	if base != nil {
+		vars.Merge(base)
+	}
 	if from != "" {
 		vars.Set("from", from)
 	}

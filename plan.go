@@ -221,6 +221,7 @@ func runPlan(ctx context.Context, cfg *runConfig, rep *report.RunReport, path st
 	if setupRes != nil {
 		planVars = setupRes.Vars
 	}
+	planVars = cfg.withCLIVars(planVars)
 
 	runPlanEntries(ctx, cfg, rep, res, planVars)
 

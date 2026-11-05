@@ -6,6 +6,7 @@ import (
 
 	"github.com/46labs/sipmaid/pkg/endpoint"
 	"github.com/46labs/sipmaid/pkg/types"
+	"github.com/46labs/sipmaid/pkg/variables"
 )
 
 // Responder runs a benchmark's server role: each call a server participant's
@@ -15,14 +16,16 @@ type Responder struct {
 	td   *types.TestDefinition
 	bulk *types.TestDefinition // td without media work, for unsampled calls
 	name string
+	vars *variables.Variables // the run's; may be nil
 
 	mu  sync.Mutex
 	run *benchRun // nil between runs
 }
 
-// NewResponder returns the server role of td for participant name.
-func NewResponder(td *types.TestDefinition, name string) *Responder {
-	return &Responder{td: td, bulk: stripMediaWork(td), name: name}
+// NewResponder returns the server role of td for participant name, with
+// vars (may be nil) the run's variables.
+func NewResponder(td *types.TestDefinition, name string, vars *variables.Variables) *Responder {
+	return &Responder{td: td, bulk: stripMediaWork(td), name: name, vars: vars}
 }
 
 func (rs *Responder) attach(run *benchRun) {
@@ -58,7 +61,7 @@ func (rs *Responder) Serve(ctx context.Context, s *endpoint.Session) {
 	if withMedia {
 		td = rs.td
 	}
-	result := runRole(ctx, td, map[string]endpoint.Endpoint{rs.name: s}, from, to, nil)
+	result := runRole(ctx, td, map[string]endpoint.Endpoint{rs.name: s}, rs.vars, from, to, nil)
 	if run != nil {
 		run.server.Record(judge(result, withMedia, run.server))
 	}

@@ -59,7 +59,7 @@ func TestRunRamp_AllTiersRun(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	results := RunRamp(ctx, minimalTD(), successFactory, nil, tiers, 0)
+	results := RunRamp(ctx, minimalTD(), successFactory, nil, nil, tiers, 0)
 	if len(results) != len(tiers) {
 		t.Fatalf("all tiers pass → expected %d results, got %d", len(tiers), len(results))
 	}
@@ -81,7 +81,7 @@ func TestRunRamp_StopsAtWall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	results := RunRamp(ctx, minimalTD(), failFactory, nil, rampTiers(), 0)
+	results := RunRamp(ctx, minimalTD(), failFactory, nil, nil, rampTiers(), 0)
 	if len(results) != 1 {
 		t.Fatalf("ramp must stop at the first failing tier → 1 result, got %d", len(results))
 	}

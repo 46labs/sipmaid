@@ -45,6 +45,10 @@ type runConfig struct {
 	benchCalls    int
 	benchDuration time.Duration
 
+	// vars are the command line's variables (WithVars); they win over a
+	// plan's and a setup hook's.
+	vars *variables.Variables
+
 	// planReports holds the plan reports this run wrote.
 	planReports map[string]bool
 
@@ -132,6 +136,33 @@ func applyBenchmarkOverrides(td *types.TestDefinition, cfg *runConfig) {
 	if cfg.benchDuration > 0 {
 		td.Benchmark.Duration = cfg.benchDuration
 	}
+}
+
+// WithVars sets {key} to value for the run, over the plan's and the setup
+// hook's variables.
+func WithVars(vars map[string]string) RunOption {
+	return func(c *runConfig) {
+		if c.vars == nil {
+			c.vars = variables.New()
+		}
+		for k, v := range vars {
+			c.vars.Set(k, v)
+		}
+	}
+}
+
+// withCLIVars is vars with the command line's variables merged on top, nil
+// when there are neither.
+func (c *runConfig) withCLIVars(vars *variables.Variables) *variables.Variables {
+	if c.vars == nil {
+		return vars
+	}
+	out := variables.New()
+	if vars != nil {
+		out.Merge(vars)
+	}
+	out.Merge(c.vars)
+	return out
 }
 
 // Run executes sipmaid test scenarios from the given file paths or
@@ -349,7 +380,7 @@ func runSetup(ctx context.Context, cfg *runConfig, rep *report.RunReport, path s
 	if res != nil {
 		vars = res.Vars
 	}
-	vars = entryVars(base, vars)
+	vars = cfg.withCLIVars(entryVars(base, vars))
 	if vars != nil {
 		resolveParticipants(td, vars)
 	}
@@ -430,7 +461,7 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 		if p.Name != clientName {
 			// A server participant: it runs its side of the test on each
 			// call its endpoint creates for an inbound INVITE.
-			rs := runner.NewResponder(td, p.Name)
+			rs := runner.NewResponder(td, p.Name, vars)
 			responders = append(responders, rs)
 			ep.OnNewCall(func(s *endpoint.Session) { rs.Serve(ctx, s) })
 		}
@@ -472,7 +503,7 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 	if len(td.Benchmark.Tiers) > 0 {
 		// Ramp mode: run each tier in sequence over the shared
 		// endpoints, stopping at the first that fails.
-		results = runner.RunRamp(ctx, td, callFactory, gen, td.Benchmark.Tiers, cfg.benchDuration, responders...)
+		results = runner.RunRamp(ctx, td, callFactory, gen, vars, td.Benchmark.Tiers, cfg.benchDuration, responders...)
 		_, _ = fmt.Fprint(cfg.output, report.RenderRamp(results, len(td.Benchmark.Tiers), ctx.Err() != nil))
 		// An incomplete ramp is a failure: it either hit a wall (a
 		// failing tier stops the loop) or was aborted. ctx.Err() also
@@ -489,7 +520,7 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 				path, len(results), len(td.Benchmark.Tiers))
 		}
 	} else {
-		br := runner.NewBenchmarkRunner(td, callFactory, gen).WithResponders(responders...)
+		br := runner.NewBenchmarkRunner(td, callFactory, gen).WithVars(vars).WithResponders(responders...)
 		benchResult := br.Run(ctx)
 
 		md := report.RenderBenchmark(benchResult)
