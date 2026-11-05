@@ -1,7 +1,7 @@
 # E2E DUT environment — design
 
 Date: 2026-05-17
-Status: design approved; `e2e/` tree stays gitignored (throw-away); the spec and plan are committed as design records; Task 9 cycle landed two real sipmaid v2 source fixes (`pkg/endpoint/diago.go` re-INVITE construction, `run.go` audit-error surfacing).
+Status: Implemented (v0.1.12). `e2e/` is tracked since `208f04d` and runs in CI (`.github/workflows/dut.yml`); Task 9 cycle landed two real sipmaid v2 source fixes (`pkg/endpoint/diago.go` re-INVITE construction, `run.go` audit-error surfacing).
 
 ## Purpose
 
@@ -73,7 +73,7 @@ sipmaid/
         └── dut-options.md
 ```
 
-The `e2e/` tree stays gitignored and untracked — it's throw-away validation infrastructure that doesn't ship. This spec and the implementation plan under `docs/plans/` ARE committed as design records (per the user's documentation rule: "Specs are living decision records, not throwaway artifacts"). Sipmaid v2 source fixes discovered while exercising the DUT (e.g. Task 9's `pkg/endpoint/diago.go` re-INVITE fix and `run.go` audit-error surfacing) are committed as standalone `fix:` commits, not bundled with the e2e work. `AGENTS.md:125` still names the legacy `docs/superpowers/specs/` path from earlier superpowers-driven work; refreshing it is out of scope for this spec.
+The `e2e/` tree started gitignored and untracked as throw-away validation infrastructure; `208f04d` tracked it, and it now runs in CI (`.github/workflows/dut.yml`). This spec and the implementation plan under `docs/plans/` ARE committed as design records (per the user's documentation rule: "Specs are living decision records, not throwaway artifacts"). Sipmaid v2 source fixes discovered while exercising the DUT (e.g. Task 9's `pkg/endpoint/diago.go` re-INVITE fix and `run.go` audit-error surfacing) are committed as standalone `fix:` commits, not bundled with the e2e work.
 
 ## Components
 

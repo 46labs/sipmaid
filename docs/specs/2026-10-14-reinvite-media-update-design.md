@@ -1,6 +1,6 @@
 # Re-INVITE media update
 
-Status: v3, accepted (Codex reviews 1 and 2 applied)
+Status: Implemented in `be6af00` (#36, v0.1.46). v3 (Codex reviews 1 and 2 applied).
 
 ## Goal
 

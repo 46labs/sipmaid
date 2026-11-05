@@ -1,7 +1,7 @@
 # Plan: CSeq-Based Signaling-Order Validation
 
 **Date:** 2026-05-22
-**Status:** Draft v6 — precise matchMsg insertion site and parser edge cases
+**Status:** Implemented in `a734b7d` (v0.1.12). v6: precise matchMsg insertion site and parser edge cases
 
 ## Decision Record
 

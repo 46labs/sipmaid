@@ -1,6 +1,6 @@
 # Assertion gaps before the PEE #1007 scenarios
 
-Status: Draft, 2026-10-15. Follows v0.1.46 (sipmaid #36).
+Status: Implemented in `ae12942` (#37, v0.1.47), 2026-10-15. Follows v0.1.46 (sipmaid #36).
 
 ## Goal
 

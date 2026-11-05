@@ -1,6 +1,6 @@
 # sipmaid simplification pass: design
 
-Status: Draft v3, 2026-10-17. Branch `refactor/simplify`, from `615d561` (`feat/cert-unblock`, PR #45).
+Status: Implemented in `7a720f4` (#46, v0.1.53); follow-ups queued in G. v3, 2026-10-17. Branch `refactor/simplify`, from `615d561` (`feat/cert-unblock`, PR #45).
 
 ## Goal
 

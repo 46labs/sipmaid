@@ -1,7 +1,7 @@
 # Cluster 5: Media Diagnostics + Cert Assertion Library
 
 **Date:** 2026-06-03 (updated 2026-06-04 for sub-cycle #1+#2 squash-merge to main; new branch for #3-#9)
-**Status:** In progress — 2 of 9 sub-cycles squash-merged to main as `4d3d6c4`; 7 remaining on `feat/cluster-5-remainder`
+**Status:** Closed. #1 and #2 in `4d3d6c4`; #3, #4, #5 and #7 (SDP-echo smoke) in `b1558b4` (v0.1.21). #6, #8, #9 and wire-side #7 deferred (see Revised closeout).
 **Branch:** `feat/cluster-5-remainder` (sub-cycles #3-#9). Prior branch `feat/cluster-5-media-diagnostics` is consumed.
 
 ## Decision Record
@@ -35,7 +35,7 @@ target.
 | 4 | DTMF telephone-event (RFC 2833) — receive-side detect + event-code parse; track per-event log on Collector | #13 | — | **SHIPPED** `8d8e691` on `feat/cluster-5-remainder` |
 | 5 | Comfort noise generation — extend the detect-only CN path to also send CN packets during silence windows | #14 | — | **SHIPPED** `a67d347` on `feat/cluster-5-remainder` |
 | 6 | SRTCP type-aware parsing — distinguish from SRTP, count separately, expose as `srtcp_recv` / `srtcp_sent` on Stats | #8 partial, #12 partial | 1 | deferred — future cluster-5 cycle |
-| 7 | rtcp-mux transport validation — SDP-echo smoke check only (wire-side validation deferred — diago v0.28.0 lacks mux support; see Known Limitations) | #11 partial | 1 | **IN PROGRESS** (scoped) on `feat/cluster-5-remainder` (uncommitted) |
+| 7 | rtcp-mux transport validation — SDP-echo smoke check only (wire-side validation deferred — diago v0.28.0 lacks mux support; see Known Limitations) | #11 partial | 1 | **SHIPPED** (scoped) main `b1558b4` |
 | 8 | SRTP-encryption verification — assert wire packets actually encrypted with SDES keys; negative: detect plain RTP when SRTP was negotiated | #8 | — | deferred — future cluster-5 cycle |
 | 9 | Codec edges — PCMA (A-law) decode parity with µ-law; codec-list configuration on scenario SDP; codec-priority assertion | roadmap B4 | — | deferred — future cluster-5 cycle |
 

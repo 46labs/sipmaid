@@ -1,7 +1,7 @@
 # Callee-Initiated In-Dialog Request Fix
 
 **Date:** 2026-05-29
-**Status:** Draft v4 — codex v3 review folded (forked-answer branch seeding, resolveTarget fallback test, actionable ownership diagnostic)
+**Status:** Implemented in `8de5e36` (v0.1.19). v4: codex v3 review folded (forked-answer branch seeding, resolveTarget fallback test, actionable ownership diagnostic)
 **Parent:** Cluster 3 prereq (`2026-05-29-cluster-3-refer-notify-replaces.md`)
 **Target version:** `v0.1.18` (standalone before cluster 3; `v0.1.17` consumed by echo-mode-fix #5)
 

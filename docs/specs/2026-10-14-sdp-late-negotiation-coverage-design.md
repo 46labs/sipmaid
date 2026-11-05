@@ -1,6 +1,6 @@
 # SDP late-negotiation coverage for PEE #1007
 
-Status: v2, accepted (Codex review 1 applied)
+Status: Implemented in `be6af00` (#36, v0.1.46). v2 (Codex review 1 applied).
 
 ## Goal
 

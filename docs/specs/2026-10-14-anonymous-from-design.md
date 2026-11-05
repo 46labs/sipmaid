@@ -1,6 +1,6 @@
 # Anonymous From and asserted identity
 
-Status: Draft v1
+Status: Implemented in `be6af00` (#36, v0.1.46). v1.
 
 ## Goal
 

@@ -16,7 +16,6 @@
 > - One sipmaid-side observation remains documented but NOT fixed (not a blocker): `runner.cleanupDialogs()` sends a follow-up BYE from every endpoint that can occasionally add unaccounted-for messages. (The previously-flagged `result.Error` gap was fixed in `run.go` during Task 9.)
 > - **Commit posture has partially shifted** (see `## Commit posture` below): the `e2e/` tree stays gitignored (throw-away), but the Task 9 cycle introduced real sipmaid v2 fixes (`pkg/endpoint/diago.go`, `run.go`) and committed the plan/spec docs themselves. `git status` after Task 9 should show only Task 10+ work in progress, not the Task 9 deltas.
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Stand up a static opensips + rtpengine DUT in Docker that sipmaid v2 can drive end-to-end, validating signaling forwarding, topology hiding, TLS, media anchoring, SDES, and CANCEL teardown.
 
@@ -1287,9 +1286,4 @@ Two annotation assumptions in Tasks 9 and 13 are flagged with explicit verificat
 
 Plan complete and saved to `docs/plans/2026-05-17-e2e-dut-environment.md`.
 
-Two execution options:
-
-1. **Subagent-driven (recommended)** — dispatch one fresh subagent per task, review the diff between each, fast iteration with clean context per task.
-2. **Inline execution** — execute tasks in this session using `superpowers:executing-plans`, batch through with checkpoints.
-
-Which approach?
+All 14 tasks complete (v0.1.12). `208f04d` tracked `e2e/`; it runs in CI (`.github/workflows/dut.yml`).
