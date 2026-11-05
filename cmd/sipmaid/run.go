@@ -18,6 +18,7 @@ var (
 	runJSON     string
 	runResults  string
 	runVars     []string
+	runAs       []string
 )
 
 var runCmd = &cobra.Command{
@@ -37,6 +38,7 @@ func init() {
 	runCmd.Flags().StringVar(&runJSON, "json", "", `write a machine-readable run report to this path ("-" for one prefixed line on stdout)`)
 	runCmd.Flags().StringVar(&runResults, "results-dir", "results", "directory for scenario reports, plan reports and pcaps")
 	runCmd.Flags().StringArrayVar(&runVars, "var", nil, "set {key} in scenarios, as key=value (repeatable; wins over plan and setup variables)")
+	runCmd.Flags().StringSliceVar(&runAs, "as", nil, "run only these participants (comma-separated); the others run elsewhere, reached at their target")
 	rootCmd.AddCommand(runCmd)
 }
 
@@ -65,6 +67,9 @@ func runRun(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		opts = append(opts, sipmaid.WithVars(vars))
+	}
+	if len(runAs) > 0 {
+		opts = append(opts, sipmaid.WithAs(runAs...))
 	}
 	opts = append(opts, sipmaid.WithResultsDir(runResults))
 	opts = append(opts, sipmaid.WithRegistry(sipmaid.GetRegistry()))

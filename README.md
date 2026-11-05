@@ -78,6 +78,41 @@ sipmaid run --results-dir results/a tests/
 
 # Set {key} in scenarios; wins over plan and setup hook variables
 sipmaid run --var uas=10.0.0.5 --var port=5060 bench.md
+
+# Run one side of a scenario; the other side runs on another host
+sipmaid run --as UAS call.md
+sipmaid run --as UAC --var uas=10.0.0.5 call.md
+```
+
+### Split across hosts
+
+`--as NAME[,NAME...]` starts only the named participants. The scenario's
+other controlled participants run elsewhere, with `--as` naming them: this
+process sends to their `target` (else their `bind`) and runs only the steps
+its own participants send or receive, as a role in a benchmark does. A step
+between two participants that run elsewhere is skipped. A step's
+assertions are judged where its receiver runs, on what arrived (an
+`@assert.identity` on a response where its sender, the verifier, runs); its
+`@action`s run where its sender runs (its receiver, when a DUT sends it; the
+first controlled participant, for a media step with no participants), so
+each runs once, and the variables an action sets reach only that side.
+`@assert.every` needs `at=`, judged where that participant runs, and
+`@assert.refreshes` is rejected. Checks that compare two legs (`onset`, `rtcp_passthrough`,
+`rtcp_terminated`) are rejected in any split, even one that runs both legs.
+Each side writes its own reports; the run
+report's `dialogs` carry the Call-IDs that join them.
+
+A participant meant to run elsewhere carries a `target` other hosts reach;
+on its own host it binds `bind` and the target is unused:
+
+```
+%% @participant.UAC bind=0.0.0.0:5060 advertise_sip={uac}
+%% @participant.UAS bind=0.0.0.0:5060 advertise_sip={uas} target={uas}:5060
+```
+
+```bash
+sipmaid run --as UAS --var uas=10.0.0.5 call.md    # on 10.0.0.5, started first
+sipmaid run --as UAC --var uas=10.0.0.5 --var uac=10.0.0.4 call.md
 ```
 
 ### Machine-readable output

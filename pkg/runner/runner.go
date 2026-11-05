@@ -144,9 +144,13 @@ func (r *Runner) WithActions(reg *setup.Registry) *Runner {
 	return r
 }
 
-// runActions runs the step's @action hooks in order, with the scenario's
-// variables; the first error stops them.
-func (r *Runner) runActions(ctx context.Context, step types.Step) error {
+// runOwnActions runs the step's @action hooks in order, with the scenario's
+// variables; the first error stops them. A step another role owns
+// (stepOwner) runs its actions there.
+func (r *Runner) runOwnActions(ctx context.Context, step types.Step) error {
+	if r.otherRole(r.stepOwner(step)) {
+		return nil
+	}
 	for _, call := range step.Actions {
 		var a setup.Action
 		ok := r.actions != nil
@@ -232,7 +236,8 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 
 		// Actions run first, so the step resolves the variables they set. A
 		// step whose action failed never runs: nothing to collect or assert.
-		if err := r.runActions(ctx, step); err != nil {
+		// The step's owner runs them, so a split runs each once.
+		if err := r.runOwnActions(ctx, step); err != nil {
 			sr := stepFail(step, time.Now(), err)
 			sr.Dialog = r.dm.ActiveName()
 			result.Steps = append(result.Steps, sr)
@@ -319,6 +324,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		// Evaluate assertions on this step. Skipped steps did not execute for
 		// this role (foreign leg in a shared-endpoint benchmark), so there is no
 		// message context to assert against — skip their assertions too.
+		// A step another role receives is judged there, on what arrived.
 		if len(resolvedStep.Assertions) > 0 && !sr.Skipped {
 			copiesChecks = append(copiesChecks, r.evaluateStepAssertions(step, resolvedStep, record)...)
 		}
@@ -346,6 +352,9 @@ func (r *Runner) evaluateStepAssertions(step, resolved types.Step, record func(a
 	headers, body := r.getAssertionContext(step)
 	var pending []copiesCheck
 	for _, rule := range resolved.Assertions {
+		if r.otherRole(assertJudge(step, rule)) {
+			continue
+		}
 		var ar assertpkg.Result
 		value, refErr := assertpkg.ResolveMessageRefs(rule.Value, headers)
 		if refErr == nil {
@@ -840,7 +849,7 @@ func (r *Runner) executeResponse(ctx context.Context, step types.Step, start tim
 		_, senderControlled := r.endpoints[step.From]
 		// sipgo's transaction layer writes a controlled UAS's 200 to a
 		// CANCEL, so the sender has nothing to assert on.
-		if senderControlled && step.StatusCode == 200 &&
+		if senderControlled && !r.otherRole(step.To) && step.StatusCode == 200 &&
 			strings.EqualFold(step.ExpectedCSeqMethod, "CANCEL") && len(step.Assertions) > 0 {
 			return stepFail(step, start, fmt.Errorf("%s: the 200 to a CANCEL is sent by the transaction layer; its assertions cannot be checked on the sender, assert where it is received", label))
 		}
@@ -2222,6 +2231,38 @@ func (r *Runner) roleMedia(step types.Step) *types.MediaConfig {
 	cp := *mc
 	cp.Assertions = slices.DeleteFunc(slices.Clone(mc.Assertions), others)
 	return &cp
+}
+
+// assertJudge is the participant whose side judges rule: the receiver,
+// except identity on a response, read from the verifier of the INVITE it
+// answers, the response's sender.
+func assertJudge(step types.Step, rule types.AssertRule) string {
+	if rule.Domain == types.AssertIdentity && step.Type == types.StepTypeResponse {
+		return step.From
+	}
+	return step.To
+}
+
+// stepOwner is the participant that runs a step's actions: its sender when
+// controlled, else its receiver; for a media step with neither, the first
+// controlled participant.
+func (r *Runner) stepOwner(step types.Step) string {
+	controlled := func(name string) bool {
+		i := slices.IndexFunc(r.td.Participants, func(p types.Participant) bool { return p.Name == name })
+		return i >= 0 && r.td.Participants[i].IsControlled()
+	}
+	if controlled(step.From) {
+		return step.From
+	}
+	if controlled(step.To) {
+		return step.To
+	}
+	for _, p := range r.td.Participants {
+		if p.IsControlled() {
+			return p.Name
+		}
+	}
+	return ""
 }
 
 // otherRole reports whether a role-scoped runner leaves name to another

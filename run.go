@@ -49,6 +49,10 @@ type runConfig struct {
 	// plan's and a setup hook's.
 	vars *variables.Variables
 
+	// as names the participants this process runs (WithAs); empty runs
+	// every controlled participant.
+	as []string
+
 	// planReports holds the plan reports this run wrote.
 	planReports map[string]bool
 
@@ -151,6 +155,15 @@ func WithVars(vars map[string]string) RunOption {
 	}
 }
 
+// WithAs runs only the named participants. The scenario's other controlled
+// participants run elsewhere: this process sends to their target (or bind)
+// and judges only its own side.
+func WithAs(names ...string) RunOption {
+	return func(c *runConfig) {
+		c.as = names
+	}
+}
+
 // withCLIVars is vars with the command line's variables merged on top, nil
 // when there are neither.
 func (c *runConfig) withCLIVars(vars *variables.Variables) *variables.Variables {
@@ -163,6 +176,13 @@ func (c *runConfig) withCLIVars(vars *variables.Variables) *variables.Variables 
 	}
 	out.Merge(c.vars)
 	return out
+}
+
+// applyAs sets td.Local to as, before validation.
+func applyAs(td *types.TestDefinition, as []string) {
+	if len(as) > 0 {
+		td.Local = as
+	}
 }
 
 // Run executes sipmaid test scenarios from the given file paths or
@@ -287,6 +307,7 @@ func Run(ctx context.Context, args []string, opts ...RunOption) (err error) {
 		// Apply benchmark overrides before validation so that, e.g., --calls
 		// can satisfy the stop-condition rule in place of @duration.
 		applyBenchmarkOverrides(td, cfg)
+		applyAs(td, cfg.as)
 
 		valErrs := validate.Validate(td)
 		if len(valErrs) > 0 {
@@ -427,6 +448,11 @@ func awaitAsync(ctx context.Context, res *setup.SetupResult) error {
 // calls share one socket without rebinding the port per call. It returns
 // whether the benchmark passed. base is a plan's variables, nil outside one.
 func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, path string, td *types.TestDefinition, base *variables.Variables) (passed bool) {
+	if c := firstInviteSender(td); !td.Runs(c) {
+		_, _ = fmt.Fprintf(cfg.output, "✗ %s: --as without %s, the benchmark's client, is not supported\n", td.Name, c)
+		rep.Scenarios = append(rep.Scenarios, report.ScenarioFailure(path, td.Name, "--as without the benchmark's client"))
+		return false
+	}
 	setupFn, setupResult, vars, ok := runSetup(ctx, cfg, rep, path, td, base)
 	if !ok {
 		return false
@@ -449,7 +475,7 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 		}
 	}()
 	for _, p := range td.Participants {
-		if p.Type == types.ParticipantTypeDUT {
+		if !td.Runs(p.Name) {
 			continue
 		}
 		ep := endpoint.NewDiago(p.Name)
@@ -569,7 +595,7 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	endpoints := make(map[string]endpoint.Endpoint)
 	ledger := endpoint.NewSendLedger()
 	for _, p := range td.Participants {
-		if p.IsControlled() {
+		if td.Runs(p.Name) {
 			ep := endpoint.NewDiago(p.Name)
 			ep.SetSendLedger(ledger)
 			// Before Start: a message can arrive as soon as it listens.
@@ -628,6 +654,9 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 
 	// Run the test.
 	r := runner.New(td, endpoints, setupVars).WithActions(cfg.registry)
+	if td.Split() {
+		r.SkipForeignSteps()
+	}
 	result := r.Run(ctx)
 
 	report.Console(cfg.output, result)
