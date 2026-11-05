@@ -11,7 +11,7 @@ just -f e2e/justfile resilience tls-reconnect-mid-dialog.md
 
 The adversarial DUT listens on **5070/5071** so it never collides with the
 normal DUT, and sits behind a compose profile so `up -d` and the smoke suite
-never start it. Its routing is the same `routes.cfg` the normal DUT includes —
+never start it. Its routing is the same `routes.cfg` the normal DUT includes;
 the routes key on `$(socket_in(proto))`, not on a listen port, so the two
 instances share them verbatim and differ only in globals.
 
@@ -26,7 +26,7 @@ instances share them verbatim and differ only in globals.
 Microsoft Teams closes idle Direct Routing connections at ~120s with a **bare
 TCP FIN and no TLS `close_notify`**, followed by an RST (measured in the packet
 capture on 46labs/pee#572). opensips expiring a connection on
-`tcp_connection_lifetime` does exactly the same — verified with tcpdump inside
+`tcp_connection_lifetime` does exactly the same, verified with tcpdump inside
 the container:
 
 ```
@@ -53,7 +53,7 @@ every later request is handed a corpse.
 
 A DUT bound to `0.0.0.0` advertises `0.0.0.0` in Record-Route/Contact, which is
 what puts the harness on that path. Both DUT configs therefore bind loopback
-explicitly. With that fixed, sipgo evicts and re-dials on its own — the scenario
+explicitly. With that fixed, sipgo evicts and re-dials on its own; the scenario
 here passes without any change to sipmaid's send path.
 
 **This is not a Teams exposure.** `Addr.String()` prefers the resolved IP when
@@ -63,14 +63,14 @@ The mismatch needs a wildcard address, which no real peer advertises.
 
 ## An important limitation
 
-`tcp_connection_lifetime` is an **idle** timer, refreshed by traffic — a
+`tcp_connection_lifetime` is an **idle** timer, refreshed by traffic: a
 connection under continuous load never expires. Confirmed from this rig's own
 logs: with `lifetime=1`, a connection survived nine seconds of unbroken 20 CPS
 and died the instant the tier drained.
 
 So this lane covers *"the connection died while idle and the next request must
 recover"*. It does **not** cover *"the connection died with N transactions in
-flight"* — the case where sipgo's `TCPConnection.Close()` force-zeroes the
+flight"*: the case where sipgo's `TCPConnection.Close()` force-zeroes the
 refcount and takes every in-flight transaction down with it. An idle timer
 cannot produce that; it needs something that severs a live connection on demand.
 Not built.

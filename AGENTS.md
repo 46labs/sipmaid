@@ -32,10 +32,12 @@ flowchart LR
 - `pkg/dialog`: per-dialog state machine (`Phase` x `Event` table in `state.go`). `@dialog` switches context; `{dialog.name.field}` resolves against it.
 - `pkg/assert`: one evaluator per domain (header, sdp, tls, body). `pkg/media` evaluates RTP/RTCP stream checks against collected stats.
 - `pkg/sipmime`: multipart body assembly and parsing. Named to avoid shadowing the stdlib `mime` it wraps. `SDPFromBody` is the single extraction point every SDP-consuming site funnels through; a multipart body with zero or 2+ SDP parts yields none by design.
+- `pkg/capture`: the pcap writer behind a functional run's per-endpoint captures (`results/<name>/<participant>.pcap`, off with `@capture none`): UDP SIP and plain RTP/RTCP as synthesized UDP packets; SIP over TCP/TLS/WS and SRTP media are not written.
+- `pkg/stirshaken`: STIR/SHAKEN (RFC 8224, 8225, 8226): PASSporT signing and verification, the Identity header, certificate fetch, CRLs and TNAuthList.
 - `pkg/setup`: `Registry` of named `setup.Func` hooks for DUT provisioning, plan `Check`s, and `Action`s a scenario runs between steps (`@action`, run before the step below it and before its `{var}` resolution). `pkg/variables`: `{var}` substitution. `pkg/generate`: benchmark number generation. `pkg/report`: the result types the runner fills (`FunctionalResult`), the console view, markdown, plus the `--json` run report (`run.go`). `pkg/audio`: PCM cross-correlation (best over a half-second lag window; repeated plays scored one by one through an FFT, `plays.go`) and Ogg Opus demuxing.
 - `pkg/sdp`: the one SDP reader and rewriter (`Split`/`Join`, `Formats`, `Direction`, `Cryptos`, `ParseOrigin`, `Has`, `EditAudio`, `EditOrigin`, the `Suites` table). Readers accept CRLF or LF, read the first audio section with a port, and take an attribute from that section or, failing that, the session (RFC 8866 §5.13); a payload type counts only when the `m=` line lists it, static types by RFC 3551, names compare in any case. Rewriters edit the audio section only and emit CRLF; `EditCryptos` on a body is the key normalizer and reaches every `a=crypto` line, since diago reads them all. `AudioOnly` keeps a sole declined audio section so an answer keeps the offer's `m=` count. `pkg/sdp/sdptest` holds the shared bodies every package pins its readers against (`-sdptest.update`). diago negotiates one audio section and reads every `a=` line as session-wide, so `applyRemoteSDP` hands it the audio section only; every received description is kept on the call per dialog (the media owner's `inbound`) and an answer declines the other sections of its dialog's offer with port 0 at their offered position, repeating the audio mid. `video=recvonly` adds the browser's receive-only video section to a WebRTC offer (`webrtc.Decorate`).
 - `pkg/endpoint` media: one `mediaOwner` goroutine per call runs every change to the call's media session, RTP session and received descriptions; readers load its published `mediaView`. The packet reader and writer ride a stable `rtpPath`, so observers swap in without rebuilding them (`media_owner.go`). A re-INVITE's SDP, or a new dialog's INVITE once RTP is armed, negotiates on a fork of the media session and the owner switches RTP to it at the commit point (`media_exchange.go`, spec `docs/specs/2026-10-14-reinvite-media-update-design.md`).
-- `pkg/rtpmux`: the RTP and RTCP `net.PacketConn` pair diago reads over one flow, fed by its owner: the WebRTC ICE conn, or for `rtcp_mux=true` the plain call's RTP socket (`pkg/endpoint/rtcpmux.go`). RTCP is told apart by payload type (RFC 5761 §4). The plain mux follows the committed remote description: `applyRemoteSDP`, and a re-INVITE's commit.
+- `pkg/rtpmux`: the RTP and RTCP `net.PacketConn` pair diago reads over one flow, fed by its owner: the WebRTC ICE conn, or for `rtcp_mux=true` the plain call's RTP socket (`pkg/endpoint/rtptransport.go`). RTCP is told apart by payload type (RFC 5761 §4). The plain mux follows the committed remote description: `applyRemoteSDP`, and a re-INVITE's commit.
 - `pkg/webrtc`: the media stack behind `media=webrtc` and `ice=true`. A pion/ice agent over one UDP socket, an RFC 7983 demux that turns the selected pair into the RTP and RTCP `net.PacketConn`s diago expects, and the SDP decoration/validation for ICE, DTLS-SRTP and rtcp-mux. diago keeps RTP, SRTP and RTCP; `pkg/endpoint/webrtc.go` wires the two. An `ice=true` call gets a plain leg (`webrtcLeg.plain`): no DTLS, RTP armed once ICE connects, re-INVITEs fork as on a plain call, and an ICE restart or drop fails the call. Against an `a=ice-lite` peer the full agent controls. WebRTC-side assertions (`srtp=dtls`, `ice=connected`) read endpoint state, not SDP.
 
 Two entry points: `cmd/sipmaid` is a thin cobra CLI with no logic; the root
@@ -96,7 +98,7 @@ go test . -run 'TestScenarios|TestReportGolden' -update             # rewrite te
 Integration tests carry `//go:build integration` and are excluded from the
 default run. `pkg/runner/integration_v2_test.go` is the inverse (`//go:build
 !integration`), running only in the default build. Each integration test
-package owns a disjoint loopback port range (endpoint `15070-15096`, runner
+package owns a disjoint loopback port range (endpoint `15078-15079`, runner
 `15080-15082`); keep them disjoint so `go test ./...` stays parallel-safe.
 `TestPlans` runs `tests/plans/example.md` (with `more.md` included) on
 loopback, registering the `example.provision` hook and `example.verify` check;
@@ -138,7 +140,7 @@ pkg/runner loopback benchmark tests 17000-17999.
 - `go 1.26.0` in go.mod (PEE `e2e/sip` imports sipmaid and pins 1.26), `toolchain go1.27.3`. The dev shell (`nix develop`, or direnv via `.envrc`) pins Go, golangci-lint and govulncheck.
 - Table-driven tests. `Mock`, `Diago` and `Session` satisfy compile-time `var _ Endpoint`.
 - New AST fields go in `pkg/types`; no execution logic in that package.
-- Integration tests use fixed loopback ports — keep package ranges disjoint (see Test).
+- Integration tests use fixed loopback ports; keep package ranges disjoint (see Test).
 
 ## Review Protocol
 

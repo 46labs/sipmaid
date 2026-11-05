@@ -95,6 +95,10 @@ sipmaid run --tags smoke tests/
 sipmaid run --json report.json tests/
 sipmaid run --json - tests/          # one prefixed line on stdout
 
+# Override a benchmark's rate, call count or duration (in a ramp, only
+# --duration applies, to every tier)
+sipmaid run --cps 200 --calls 10000 --duration 1m bench.md
+
 # Reports and pcaps somewhere other than results/ (one per concurrent run)
 sipmaid run --results-dir results/a tests/
 
@@ -213,7 +217,7 @@ never has to work out which step or assertion broke first:
 Durations are milliseconds, never Go's nanoseconds.
 
 With `--json -` the report is a single line prefixed `SIPMAID_JSON `, because
-the human output shares stdout — a container has no second stream. Cut it back
+the human output shares stdout, and a container has no second stream. Cut it back
 out with:
 
 ```bash
@@ -221,7 +225,7 @@ sed -n 's/^SIPMAID_JSON //p' suite.log | jq -r '
   if .phase == "setup" then "SETUP failed: \(.setup_error)"
   elif .totals.ran == 0 then "NOTHING RAN: \(.errors // ["no scenario matched the tag filter"] | join("; "))"
   else "\(.totals.failed)/\(.totals.ran) failed",
-       (.scenarios[] | select(.passed | not) | "• \(.name) — \(.reason)")
+       (.scenarios[] | select(.passed | not) | "• \(.name): \(.reason)")
   end'
 ```
 
@@ -457,8 +461,8 @@ other SDP leaves offer/answer state alone, so an UPDATE's open offer is
 not settled by it. Combining `delayed` or `none`
 with `@body.part application/sdp generated` is rejected at validation.
 
-To assert that a message carries no body at all — a DUT forwarding the
-bodyless INVITE rather than converting the call to early offer — use an
+To assert that a message carries no body at all (a DUT forwarding the
+bodyless INVITE rather than converting the call to early offer), use an
 empty expected value:
 
 ```
@@ -812,8 +816,21 @@ High-throughput parallel load testing with CPS rate control:
 %% @duration 5m
 %% @from random +1NXXNXXXXXX
 %% @to file numbers/destinations.csv
-%% @pass.threshold 95%
+%% @pass.threshold 95
 ```
+
+A test with `@cps`, `@concurrency`, `@calls`, `@duration`,
+`@pass.threshold`, `@tier` or `@media.sample` runs as a benchmark. `@cps`,
+`@concurrency`, `@from` and `@to` are required (a ramp's tiers carry their
+own rate). The run stops at `@duration` or after `@calls` calls, whichever
+comes first, and needs one of them. It passes when at least
+`@pass.threshold` percent of its calls passed (a number up to 100; unset
+or 0 means 95).
+
+`@from` and `@to` set each call's `{from}` and `{to}`. `random <pattern>`
+expands `N` to 2-9, `P` to 1-9 and `X` to 0-9; digits and `+` are kept
+as written, and any other character is rejected. `file <path>` takes one number per line, in order, wrapping at
+the end.
 
 Produces markdown reports with latency percentiles, failure categories, and media sampling results.
 
@@ -831,6 +848,25 @@ is judged. Checks that compare two legs (`rtcp_passthrough`,
 `rtcp_terminated`, `onset`) are rejected, as each participant runs in its own
 role, and so is `@sdp.mode delayed` on the initial INVITE: an unsampled call's
 INVITE carries no SDP, so the server role tells a sampled call by its offer.
+
+#### Ramps
+
+`@tier` lines replace the single run with a ramp: each tier is its own run
+at its own load, in file order, 5 s apart, stopping at the first that fails.
+
+```
+%% @tier cps=100 concurrency=50 duration=30s
+%% @tier cps=500 concurrency=200 duration=30s
+%% @tier cps=1000 duration=30s
+```
+
+`cps` and `duration` are required; `concurrency` defaults to `cps`. A tier
+passes when it meets `@pass.threshold` and completed at least 90% of
+`cps` x `duration` calls; below that the host could not generate the load.
+`--duration` replaces every tier's duration and `@duration` does not; a tier
+ignores `@calls`. The report has one row per tier run.
+
+#### Rate and host limits
 
 Calls start at the configured rate, at most 10 ms of them at once. Each
 SIP UDP listener asks the kernel for an 8 MiB receive buffer, which Linux
@@ -1156,7 +1192,18 @@ for the step, above 0 and at most 1, and needs `@media.verify`:
 | `@session.refresh` | `answer` | Answer session timer refreshes without a step |
 | `@assert.refreshes` | `count 2`, `range >=1` | Number of refreshes answered without a step (`range` is `>=N` or `LO-HI`); judged once the audit's quiet wait ends |
 | `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
-| `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook |
+| `@setup.params` | `{"trunk": "a"}` | JSON passed to the setup hook |
+| `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook (default: the setup hook's `Teardown`) |
+| `@teardown.params` | `{"trunk": "a"}` | JSON passed to a teardown hook that implements `setup.FuncWithTeardownParams` |
+| `@capture` | `none` | `none` turns off a functional run's per-endpoint pcaps, written to `results/<name>/<participant>.pcap` by default (needs `@name`; UDP SIP and plain RTP/RTCP only) |
+| `@cps` | `500` | Benchmark: calls started per second |
+| `@concurrency` | `200` | Benchmark: calls in flight at most |
+| `@calls` | `10000` | Benchmark: stop after this many calls |
+| `@duration` | `5m` | Benchmark: stop after this long |
+| `@pass.threshold` | `95` | Benchmark: percent of calls that must pass (default 95) |
+| `@tier` | `cps=100 concurrency=50 duration=30s` | Benchmark ramp tier, one per line |
+| `@from`, `@to` | `random +1NXXNXXXXXX`, `file numbers.csv` | Benchmark: each call's `{from}` and `{to}` |
+| `@media.sample` | `1` | Benchmark: percent of calls that run media (default 1) |
 
 ### Bind and advertised addresses
 
@@ -1175,18 +1222,49 @@ on the wire:
 ```
 
 An EC2 Elastic IP is the usual case: bind the private address, advertise the
-public one. Setting `advertise_sip` alone is enough when it is an address —
-media follows it,
-because an endpoint whose signaling is reached at a public address is behind
-NAT for media too. Set `advertise_media` only to send media somewhere else — or when
-`advertise_sip` is a hostname, which cannot go in a connection line, and which
-is refused without it rather than quietly leaving media on the bind address. A wildcard bind is the other: `bind=0.0.0.0:5060` reaches every
-interface but names none, so `advertise_sip` is **required** with it —
-validation and startup both refuse a wildcard bind that advertises nothing
+public one. Setting `advertise_sip` alone is enough when it is an address:
+media follows it, because an endpoint whose signaling is reached at a public
+address is behind NAT for media too. Set `advertise_media` only to send media
+somewhere else, or when `advertise_sip` is a hostname, which cannot go in a
+connection line and is refused without it rather than quietly leaving media
+on the bind address.
+
+A wildcard bind is the other case: `bind=0.0.0.0:5060` reaches every
+interface but names none, so `advertise_sip` is **required** with it.
+Validation and startup both refuse a wildcard bind that advertises nothing
 rather than put `0.0.0.0` in a Contact. `advertise_media` then defaults to the
-advertised SIP host. Both accept `{var}` placeholders
-resolved from setup variables, so the address can come from the environment
+advertised SIP host.
+
+All three accept `{var}` placeholders, resolved from `--var`, a plan's
+variables or a setup hook's, so the address can come from the environment
 rather than the scenario file.
+
+### Participant attributes
+
+`%% @participant.<name>` takes `key=value` pairs. An unknown key is warned
+about and ignored.
+
+| Attribute | Values | Meaning |
+|-----------|--------|---------|
+| `type` | `passthrough` (or `dut`) | A device under test: not run, its messages expected at the controlled peer |
+| `bind`, `advertise_sip`, `advertise_media` | see above | Socket and advertised addresses |
+| `target` | `host:port` | Where requests to this participant go; with `--as`, where other hosts reach it |
+| `transport` | `udp`, `tcp`, `tls`, `ws`, `wss` | SIP transport |
+| `tls_insecure` | `true` | Skip verifying the peer's certificate |
+| `tls_server_name` | `sbc.example.com` | SNI and the name the peer's certificate is verified against |
+| `origin` | `https://portal.test` | WebSocket `Origin` header ([SIP over WebSocket](#sip-over-websocket)) |
+| `domain`, `auth_user`, `auth_pass` | | SIP domain and digest credentials ([Domain and digest credentials](#domain-and-digest-credentials)) |
+| `codec` | `pcmu`, `pcma`, `opus` | Offered codec ([Codecs, Opus and DTMF](#codecs-opus-and-dtmf)) |
+| `media` | `webrtc` | ICE, DTLS-SRTP and rtcp-mux ([WebRTC media](#webrtc-media)) |
+| `video` | `recvonly` | Add a receive-only video section to a WebRTC offer |
+| `ice` | `true` | ICE on plain RTP ([ICE on plain RTP](#ice-on-plain-rtp)) |
+| `srtp` | `sdes` | SDES-keyed SRTP; `media=webrtc` keys through DTLS instead |
+| `srtp_crypto` | `AES_CM_128_HMAC_SHA1_80`, `AES_256_CM_HMAC_SHA1_80`, ... | SDES suite offered (default `AES_CM_128_HMAC_SHA1_80`) |
+| `rtcp` | `off` | Send no RTCP |
+| `rtcp_mux` | `true` | Multiplex RTCP on the RTP port ([RTCP multiplexing](#rtcp-multiplexing)) |
+| `cn`, `send_cn` | `true` | Offer comfort noise; send it in silence ([Comfort noise](#comfort-noise)) |
+| `reliable100rel` (or `reliable_100rel`) | `true` | Advertise 100rel; a 1xx marked `@reliable` is then sent reliably ([Reliable provisionals](#reliable-provisionals--update-prack--100rel--rfc-3311)) |
+| `stir_cert`, `stir_key`, `stir_cert_url`, `stir_attest`, `stir_trust_anchors` | | STIR/SHAKEN signing and verification ([STIR/SHAKEN](#stirshaken)) |
 
 ### Per-step annotations
 
@@ -1367,7 +1445,7 @@ The DUT sits between controlled endpoints. Sipmaid sends to it and expects forwa
 ## Architecture
 
 ```
-cmd/sipmaid/       CLI (validate, run)
+cmd/sipmaid/       CLI (validate, run, version)
 pkg/parser/        Mermaid → test definition AST
 pkg/types/         Core types (Step, AssertRule, BenchmarkConfig)
 pkg/validate/      Pre-run validation
@@ -1377,7 +1455,10 @@ pkg/media/         RTP/RTCP media collectors
 pkg/assert/        Assertion evaluation (header, SDP, TLS, body)
 pkg/dialog/        Multi-dialog state machine
 pkg/generate/      Number generation (patterns, file pools)
-pkg/report/        Markdown report rendering
+pkg/report/        Markdown and JSON reports
+pkg/capture/       Per-endpoint pcap writer
+pkg/sipmime/       Multipart body assembly and parsing
+pkg/stirshaken/    STIR/SHAKEN PASSporT signing and verification
 pkg/audio/         PCM audio comparison, Ogg Opus demuxing
 pkg/webrtc/        ICE transport, RTP/RTCP demux and WebRTC SDP for media=webrtc
 pkg/rtpmux/        RTP and RTCP PacketConns over one flow (WebRTC, rtcp_mux=true)
