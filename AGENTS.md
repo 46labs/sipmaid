@@ -71,6 +71,13 @@ servers to `0.0.0.0`; the reachable host is `10.77.77.227`.
 ./sipmaid run tests/plans/example.md   # a plan; needs its hooks registered (embedding binary)
 ```
 
+Releases: a `v*` tag runs `.github/workflows/release.yml`, GoReleaser
+(`.goreleaser.yaml`) building linux/darwin amd64/arm64 archives and the
+`ghcr.io/46labs/sipmaid` image (`Dockerfile`, distroless static nonroot by
+digest, fed GoReleaser's prebuilt binaries; not a standalone build). CI's
+`release-snapshot` job runs `goreleaser check` and `release --snapshot`.
+`sipmaid version` prints the ldflags version and commit.
+
 Functional `run` writes a markdown report per test to `results/<name>.md`
 (`--results-dir` / `WithResultsDir` moves `results/`).
 

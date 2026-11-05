@@ -45,9 +45,31 @@ is still required.
 
 ## Install
 
+Releases carry binaries for Linux and macOS, amd64 and arm64, with
+`checksums.txt`, and a multi-arch image:
+
 ```bash
+# Binary, from https://github.com/46labs/sipmaid/releases
+tar xzf sipmaid_<version>_linux_amd64.tar.gz sipmaid
+./sipmaid version
+
+# Container: distroless, nonroot, working directory /work
+docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work" \
+  ghcr.io/46labs/sipmaid:<version> run tests/
+
+# From source
+go install github.com/46labs/sipmaid/cmd/sipmaid@latest
 go build ./cmd/sipmaid
 ```
+
+The container needs `--network host`: SIP and RTP bind host ports, and a
+port range published through Docker's NAT rewrites the addresses SDP and
+`Contact` carry. `--user` lets it write `results/` into the mounted
+directory. Paths in scenarios (audio, certificates) resolve under `/work`.
+
+A release is a `v*` tag: `.github/workflows/release.yml` runs GoReleaser
+(`.goreleaser.yaml`). `goreleaser release --snapshot --clean` builds the
+same archives and per-platform images locally, without publishing.
 
 ## Usage
 

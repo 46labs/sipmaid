@@ -26,6 +26,7 @@
             pkgs.golangci-lint
             pkgs.govulncheck
             pkgs.just # e2e/justfile
+            pkgs.goreleaser # .goreleaser.yaml: goreleaser release --snapshot --clean
           ];
 
           shellHook = ''
