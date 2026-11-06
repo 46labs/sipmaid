@@ -39,11 +39,11 @@ func ComparePCM(reference, recorded []byte, sampleRate int) (float64, error) {
 	}
 
 	// Normalized cross-correlation, best over lags up to half a second
-	// either way. A recording starts whenever the first packet lands and
-	// loses packets along the way, so a pure tone compared at zero lag
-	// alone would score by its phase offset, not by its content.
+	// either way, finds where the recording starts: it starts whenever the
+	// first packet lands. The score then follows that lag frame by frame
+	// (trackedScore), since a far end may drop or repeat a frame on the way.
 	maxLag := min(sampleRate/2, n/2)
-	score, silentRef, silentRec := bestCorrelation(refSamples[:n], recSamples[:n], maxLag)
+	_, _, silentRef, silentRec := bestCorrelation(refSamples[:n], recSamples[:n], 0)
 	if silentRef && silentRec {
 		// Both signals are silent — they match perfectly.
 		return 1.0, nil
@@ -52,6 +52,7 @@ func ComparePCM(reference, recorded []byte, sampleRate int) (float64, error) {
 		// One signal is silent and the other is not — no similarity.
 		return 0.0, nil
 	}
+	score := bestTrackedScore(refSamples, recSamples, maxLag)
 
 	// Length penalty: if the recording covers less than 80% of the reference,
 	// scale the score proportionally. A longer recording is not penalized:
@@ -75,14 +76,14 @@ func ComparePCM(reference, recorded []byte, sampleRate int) (float64, error) {
 // bestCorrelation returns the highest normalized cross-correlation of a and
 // b over lags in [-maxLag, maxLag], and whether either signal is silent.
 // Each lag correlates the overlapping samples only.
-func bestCorrelation(a, b []float64, maxLag int) (best float64, silentA, silentB bool) {
+func bestCorrelation(a, b []float64, maxLag int) (best float64, bestLag int, silentA, silentB bool) {
 	var energyA, energyB float64
 	for i := range a {
 		energyA += a[i] * a[i]
 		energyB += b[i] * b[i]
 	}
 	if energyA == 0 || energyB == 0 {
-		return 0, energyA == 0, energyB == 0
+		return 0, 0, energyA == 0, energyB == 0
 	}
 	n := len(a)
 	best = -1
@@ -102,11 +103,84 @@ func bestCorrelation(a, b []float64, maxLag int) (best float64, silentA, silentB
 		}
 		if denom := math.Sqrt(sumAA * sumBB); denom > 0 {
 			if c := sumAB / denom; c > best {
-				best = c
+				best, bestLag = c, lag
 			}
 		}
 	}
-	return best, false, false
+	return best, bestLag, false, false
+}
+
+// bestTrackedScore is the best trackedScore over starts within maxLag of
+// zero. A periodic sound matches a cycle away too, and the one lag that
+// correlates best over the whole window can be one whose overlap leaves out
+// a third of either side, so every 160-sample span of lags offers its best
+// start and each is scored in full; ties go to more overlap, then to the
+// smaller lag.
+func bestTrackedScore(ref, rec []float64, maxLag int) float64 {
+	refSq, recSq := prefixSquares(ref), prefixSquares(rec)
+	n := len(ref)
+	type candidate struct {
+		lag, overlap int
+		c            float64
+	}
+	cands := make([]candidate, 2*maxLag/candidateSpan+1)
+	for j, num := range crossCorrelate(ref, rec, -maxLag, maxLag) {
+		lag := j - maxLag
+		k0, k1 := max(0, -lag), min(n, len(rec)-lag)
+		if 2*(k1-k0) < min(n, len(rec)) {
+			continue
+		}
+		a, b := refSq[k1]-refSq[k0], recSq[lag+k1]-recSq[lag+k0]
+		if a <= 0 || b <= 0 {
+			continue
+		}
+		c := num / math.Sqrt(a*b)
+		if cand := &cands[j/candidateSpan]; cand.overlap == 0 || c > cand.c {
+			*cand = candidate{lag, k1 - k0, c}
+		}
+	}
+	const tie = 1e-6
+	best, pick := -1.0, candidate{}
+	for _, cand := range cands {
+		if cand.overlap == 0 {
+			continue
+		}
+		s := trackedScore(ref, rec, cand.lag)
+		if s > best+tie || (s > best-tie && (cand.overlap > pick.overlap ||
+			cand.overlap == pick.overlap && abs(cand.lag) < abs(pick.lag))) {
+			best, pick = s, cand
+		}
+	}
+	return best
+}
+
+// trackedScore correlates ref with rec from lag, following frame slips
+// (trackedSums), over the span of ref from the first sample a frame copies to
+// the last: a frame missing inside it counts as silence.
+func trackedScore(ref, rec []float64, lag int) float64 {
+	ab, bb := trackedSums(ref, rec, lag, 0, len(ref))
+	first, last := -1, -1
+	var sab, sbb float64
+	for i := range ab {
+		if ab[i] != 0 || bb[i] != 0 {
+			if first < 0 {
+				first = i
+			}
+			last = i
+		}
+		sab, sbb = sab+ab[i], sbb+bb[i]
+	}
+	if first < 0 {
+		return 0
+	}
+	var saa float64
+	for _, x := range ref[first : last+1] {
+		saa += x * x
+	}
+	if saa == 0 || sbb == 0 {
+		return 0
+	}
+	return sab / math.Sqrt(saa*sbb)
 }
 
 // Playback is how a reference was played: Count times (0 means once), Gap
