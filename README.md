@@ -742,6 +742,21 @@ of that suite's key‖salt length, each with an optional lifetime and MKI.
 `format rfc4568 lifetime` also requires a lifetime on every key. No
 `a=crypto` line fails.
 
+`@assert.sdp.media stable` checks that a re-offer or re-answer keeps the
+session's media where it was: the audio section's connection address (its own
+`c=` line, or the session's) and its `m=` port equal those of the SDP the
+same sender last sent the same receiver on the dialog. A peer that does not
+support media retargeting, as Microsoft's SIP proxy, needs this of every
+re-INVITE after the first. The first SDP in that direction has nothing to
+compare with and fails; a message without a body leaves the comparison where
+it was.
+
+```
+DUT->>TEAMS: INVITE
+%% @assert.sdp.direction equals sendrecv
+%% @assert.sdp.media stable
+```
+
 Header names match in any case. A list header (Via, Route, Record-Route,
 Contact, History-Info, …) that appears more than once, in separate rows or
 as a comma list, reads as one value joined by `, ` in message order (RFC

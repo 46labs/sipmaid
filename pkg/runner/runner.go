@@ -91,6 +91,9 @@ type Runner struct {
 	mediaDiagnostic bool
 	// onCallEnd, when set, runs once the call is over (see finish).
 	onCallEnd func()
+	// lastSDP is the SDP each sender last sent each receiver on a dialog,
+	// for `@assert.sdp.media stable`.
+	lastSDP map[sdpKey]sdpBody
 }
 
 // SkipForeignSteps marks this runner as role-scoped (see skipForeignSteps) and
@@ -131,6 +134,7 @@ func New(td *types.TestDefinition, endpoints map[string]endpoint.Endpoint, vars 
 		dm:                 dialog.NewManager(),
 		vars:               vars,
 		dialogParticipants: make(map[string]map[string]bool),
+		lastSDP:            make(map[sdpKey]sdpBody),
 		cseqPending:        make(map[cseqKey][]pendingRequest),
 		requestsTo:         make(map[requestScope]int),
 		finalsAwaitingAck:  make(map[cseqKey]int),
@@ -328,6 +332,10 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		if len(resolvedStep.Assertions) > 0 && !sr.Skipped {
 			copiesChecks = append(copiesChecks, r.evaluateStepAssertions(step, resolvedStep, record)...)
 		}
+		// After the step's own assertions, so the next message compares with it.
+		if step.Type != types.StepTypeMedia && !sr.Skipped && sr.Passed {
+			r.rememberSDP(step)
+		}
 
 		// Evaluate media assertions on this step.
 		if step.Type == types.StepTypeMedia && step.Media != nil && len(step.Media.Assertions) > 0 {
@@ -371,6 +379,9 @@ func (r *Runner) evaluateStepAssertions(step, resolved types.Step, record func(a
 				allow = headerValue(headers, "Allow")
 			}
 			ar = assertpkg.EvaluateAllow(rule, allow)
+		case rule.Domain == types.AssertSDP && rule.Subject == "media":
+			prev := r.lastSDP[r.sdpKeyOf(step)]
+			ar = assertpkg.EvaluateSDPMediaStable(rule, headerValue(headers, "Content-Type"), body, prev.contentType, prev.body)
 		case rule.Domain == types.AssertSDP:
 			ct := ""
 			if headers != nil {
@@ -1740,6 +1751,30 @@ func isG711(codec string) bool {
 func headerValue(headers map[string]string, name string) string {
 	v, _ := assertpkg.HeaderValue(headers, name)
 	return v
+}
+
+// sdpKey names a direction on a dialog: what From sends To.
+type sdpKey struct{ dialog, from, to string }
+
+// sdpBody is a message's body with the Content-Type to read it by.
+type sdpBody struct {
+	contentType string
+	body        []byte
+}
+
+func (r *Runner) sdpKeyOf(step types.Step) sdpKey {
+	return sdpKey{dialog: r.dm.ActiveName(), from: step.From, to: step.To}
+}
+
+// rememberSDP keeps the SDP a message step carried, by direction and
+// dialog. A message without a body leaves the last one in place.
+func (r *Runner) rememberSDP(step types.Step) {
+	headers, body := r.getAssertionContext(step)
+	ct := headerValue(headers, "Content-Type")
+	if sipmime.SDPFromBody(ct, body) == nil {
+		return
+	}
+	r.lastSDP[r.sdpKeyOf(step)] = sdpBody{contentType: ct, body: slices.Clone(body)}
 }
 
 // getAssertionContext returns the headers and body to evaluate assertions
