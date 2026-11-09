@@ -54,6 +54,7 @@ type refreshCandidate struct {
 	idle      bool   // confirmed, no update owner, no offer open either way
 	origin    string // the committed remote description's o= id and version
 	committed []byte // the committed remote description
+	noMux     bool   // rtcp_mux is off: the answer leaves an offered a=rtcp-mux out
 }
 
 // refreshSnapshot reads ds and the call before the request touches them.
@@ -77,7 +78,10 @@ func refreshSnapshot(c *call, ds *dialog.State) refreshCandidate {
 // same media (sameAudio) with the m= payload types in any order. The last
 // is an interop rule, not RFC 3264's: a media anchor re-versions a body it
 // forwards changed in form only (#65), and FreeSWITCH re-offers a refresh
-// with the negotiated payload types first.
+// with the negotiated payload types first. A participant without rtcp_mux
+// also takes an a=rtcp-mux the committed description lacks as the same
+// media: its answer declines it (RFC 5761 §5.1.1), as the first answer did,
+// and FreeSWITCH offers it again in a refresh after a re-INVITE it answered.
 func (r refreshCandidate) refresh(method string, role SDPRole, bodyless bool, offer []byte) bool {
 	switch {
 	case !r.idle:
@@ -90,6 +94,9 @@ func (r refreshCandidate) refresh(method string, role SDPRole, bodyless bool, of
 	}
 	if originKey(offer) == r.origin {
 		return true
+	}
+	if r.noMux && !sdp.Has(r.committed, "a=rtcp-mux") {
+		offer = applySDP(offer, &types.SDPConfig{RTCPMux: new(false)})
 	}
 	next, ok := sdp.ParseOrigin(offer)
 	was, wasOK := sdp.ParseOrigin(r.committed)

@@ -555,7 +555,10 @@ version and the same media (session lines apart from `o=`, and the audio
 section), or an UPDATE with no body, on a confirmed dialog whose Call-ID and
 tags it carries, while no offer is open either way. The higher version is an
 interop rule: a media anchor re-versions a body it forwards when its form
-changes, though the media does not.
+changes, though the media does not. So is the same media with an
+`a=rtcp-mux` the committed description lacks, for a participant without
+`rtcp_mux`: its answer declines it again (RFC 5761 §5.1.1). FreeSWITCH offers
+it in a refresh after a re-INVITE it answered without it, such as a hold.
 Anything else, a re-INVITE that holds or changes codec included, goes to the
 scenario as before. The 200 is built as a scripted one is: its answer comes
 from the call's media, a refresh during a hold answers on hold, and an SDES
