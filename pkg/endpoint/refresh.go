@@ -96,9 +96,7 @@ func (r refreshCandidate) refresh(method string, role SDPRole, bodyless bool, of
 		return true
 	}
 	if r.noMux && !sdp.Has(r.committed, "a=rtcp-mux") {
-		offer = sdp.EditAudio(offer, func(s *sdp.Section) {
-			s.Attrs = slices.DeleteFunc(s.Attrs, func(a string) bool { return a == "a=rtcp-mux" })
-		})
+		offer = applySDP(offer, &types.SDPConfig{RTCPMux: new(false)})
 	}
 	next, ok := sdp.ParseOrigin(offer)
 	was, wasOK := sdp.ParseOrigin(r.committed)
