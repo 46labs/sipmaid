@@ -86,6 +86,28 @@ func TestCompareFrameSlipsStillFail(t *testing.T) {
 		require.NoError(t, err)
 		assert.Less(t, got, 0.85)
 	})
+	half := len(tone) / 2
+	t.Run("the tone cuts out halfway", func(t *testing.T) {
+		rec := append(append([]int16{}, tone[:half]...), make([]int16, len(tone)-half)...)
+		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
+		require.NoError(t, err)
+		assert.Less(t, got, 0.9)
+	})
+	t.Run("the tone starts halfway", func(t *testing.T) {
+		rec := append(make([]int16, half), tone[half:]...)
+		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
+		require.NoError(t, err)
+		assert.Less(t, got, 0.9)
+	})
+	t.Run("one frame looped", func(t *testing.T) {
+		var rec []int16
+		for len(rec) < len(tone) {
+			rec = append(rec, tone[:160]...)
+		}
+		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
+		require.NoError(t, err)
+		assert.Less(t, got, 0.3)
+	})
 	t.Run("another tone", func(t *testing.T) {
 		got, err := ComparePCM(ref, samplesToBytes(generateSine(880, playsRate, 1.5)), playsRate)
 		require.NoError(t, err)

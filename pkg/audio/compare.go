@@ -43,7 +43,7 @@ func ComparePCM(reference, recorded []byte, sampleRate int) (float64, error) {
 	// first packet lands. The score then follows that lag frame by frame
 	// (trackedScore), since a far end may drop or repeat a frame on the way.
 	maxLag := min(sampleRate/2, n/2)
-	_, _, silentRef, silentRec := bestCorrelation(refSamples[:n], recSamples[:n], 0)
+	_, silentRef, silentRec := bestCorrelation(refSamples[:n], recSamples[:n], 0)
 	if silentRef && silentRec {
 		// Both signals are silent — they match perfectly.
 		return 1.0, nil
@@ -76,14 +76,14 @@ func ComparePCM(reference, recorded []byte, sampleRate int) (float64, error) {
 // bestCorrelation returns the highest normalized cross-correlation of a and
 // b over lags in [-maxLag, maxLag], and whether either signal is silent.
 // Each lag correlates the overlapping samples only.
-func bestCorrelation(a, b []float64, maxLag int) (best float64, bestLag int, silentA, silentB bool) {
+func bestCorrelation(a, b []float64, maxLag int) (best float64, silentA, silentB bool) {
 	var energyA, energyB float64
 	for i := range a {
 		energyA += a[i] * a[i]
 		energyB += b[i] * b[i]
 	}
 	if energyA == 0 || energyB == 0 {
-		return 0, 0, energyA == 0, energyB == 0
+		return 0, energyA == 0, energyB == 0
 	}
 	n := len(a)
 	best = -1
@@ -103,11 +103,11 @@ func bestCorrelation(a, b []float64, maxLag int) (best float64, bestLag int, sil
 		}
 		if denom := math.Sqrt(sumAA * sumBB); denom > 0 {
 			if c := sumAB / denom; c > best {
-				best, bestLag = c, lag
+				best = c
 			}
 		}
 	}
-	return best, bestLag, false, false
+	return best, false, false
 }
 
 // bestTrackedScore is the best trackedScore over starts within maxLag of
@@ -155,26 +155,16 @@ func bestTrackedScore(ref, rec []float64, maxLag int) float64 {
 }
 
 // trackedScore correlates ref with rec from lag, following frame slips
-// (trackedSums), over the span of ref from the first sample a frame copies to
-// the last: a frame missing inside it counts as silence.
+// (trackedSums), over all of ref that rec spans at lag: ref audio no frame
+// copies, missing, silent or replaced by a repeat, counts as silence.
 func trackedScore(ref, rec []float64, lag int) float64 {
 	ab, bb := trackedSums(ref, rec, lag, 0, len(ref))
-	first, last := -1, -1
 	var sab, sbb float64
 	for i := range ab {
-		if ab[i] != 0 || bb[i] != 0 {
-			if first < 0 {
-				first = i
-			}
-			last = i
-		}
 		sab, sbb = sab+ab[i], sbb+bb[i]
 	}
-	if first < 0 {
-		return 0
-	}
 	var saa float64
-	for _, x := range ref[first : last+1] {
+	for _, x := range ref[max(0, -lag):max(0, min(len(ref), len(rec)-lag))] {
 		saa += x * x
 	}
 	if saa == 0 || sbb == 0 {
