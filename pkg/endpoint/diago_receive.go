@@ -112,6 +112,7 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 	if refreshCheck {
 		c.offerMu.Lock()
 		candidate = refreshSnapshot(c, originDialog)
+		candidate.noMux = !d.cfg.RTCPMux
 	}
 	inboundRole := SDPRoleNone
 	if !laterOverlap {

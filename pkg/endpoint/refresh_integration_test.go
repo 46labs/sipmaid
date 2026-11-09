@@ -4,6 +4,7 @@ package endpoint
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
@@ -63,6 +65,30 @@ func TestRefreshReInviteAnswered(t *testing.T) {
 	_, err = uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
 	require.NoError(t, err)
 	require.Len(t, uas.AutoAnswered(), 1)
+}
+
+// TestRefreshAddingRTCPMuxAnswered: a refresh with a new o= version that
+// adds a=rtcp-mux, as FreeSWITCH re-offers one after a re-INVITE it
+// answered, is answered without a step by a participant without rtcp_mux,
+// and its answer leaves a=rtcp-mux out.
+func TestRefreshAddingRTCPMuxAnswered(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p := newMediaPair(t, ctx)
+	uas := p.UAS
+	uas.AnswerRefreshes(true)
+	committed := string(uas.RemoteNegotiatedSDP())
+	require.NotContains(t, committed, "a=rtcp-mux")
+	o, ok := sdp.ParseOrigin([]byte(committed))
+	require.True(t, ok)
+	offer := strings.Replace(committed, fmt.Sprintf(" %d %d ", o.ID, o.Version), fmt.Sprintf(" %d %d ", o.ID, o.Version+1), 1)
+	offer = strings.Replace(offer, "a=rtpmap:0 PCMU/8000\r\n", "a=rtpmap:0 PCMU/8000\r\na=rtcp-mux\r\n", 1)
+	require.Contains(t, offer, "a=rtcp-mux")
+
+	answer := p.refresh("INVITE", []byte(offer))
+	require.NotContains(t, string(answer), "a=rtcp-mux")
+	require.Eventually(t, func() bool { return len(uas.AutoAnswered()) == 1 }, 5*time.Second, 5*time.Millisecond)
+	require.NoError(t, uas.AutoAnswered()[0].Err)
 }
 
 // TestRefreshUpdateAnswered: a bodyless UPDATE is answered 200 without a

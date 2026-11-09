@@ -31,6 +31,12 @@ func TestRefreshCandidate(t *testing.T) {
 	moved := []byte(strings.Replace(string(bumped), "m=audio 4000", "m=audio 5000", 1))
 	held := []byte(strings.Replace(string(bumped), "a=rtpmap:0 PCMU/8000", "a=rtpmap:0 PCMU/8000\r\na=sendonly", 1))
 	readdressed := []byte(strings.Replace(string(committed), "o=- 1 1 IN IP4 127.0.0.1", "o=sbc 1 1 IN IP4 192.0.2.7", 1))
+	noMux := refreshCandidate{idle: true, origin: originKey(committed), committed: committed, noMux: true}
+	addsMux := []byte(strings.Replace(string(bumped), "a=rtpmap:0 PCMU/8000", "a=rtpmap:0 PCMU/8000\r\na=rtcp-mux", 1))
+	heldAddsMux := []byte(strings.Replace(string(held), "a=sendonly", "a=rtcp-mux\r\na=sendonly", 1))
+	recvonly := []byte(strings.Replace(string(committed), "a=rtpmap:0 PCMU/8000", "a=rtpmap:0 PCMU/8000\r\na=recvonly", 1))
+	recvonlyAddsMux := []byte(strings.Replace(strings.Replace(string(recvonly), "o=- 1 1 ", "o=- 1 2 ", 1), "a=recvonly", "a=rtcp-mux\r\na=recvonly", 1))
+	heldNoMux := refreshCandidate{idle: true, origin: originKey(recvonly), committed: recvonly, noMux: true}
 	tests := []struct {
 		name     string
 		c        refreshCandidate
@@ -50,6 +56,10 @@ func TestRefreshCandidate(t *testing.T) {
 		{"new o= version, a payload type dropped", multiIdle, "INVITE", SDPRoleOffer, false, dropped, false},
 		{"new o= version, media moved", idle, "INVITE", SDPRoleOffer, false, moved, false},
 		{"new o= version, put on hold", idle, "INVITE", SDPRoleOffer, false, held, false},
+		{"new o= version, a=rtcp-mux added, rtcp_mux off", noMux, "INVITE", SDPRoleOffer, false, addsMux, true},
+		{"new o= version, a=rtcp-mux added during a hold, rtcp_mux off", heldNoMux, "INVITE", SDPRoleOffer, false, recvonlyAddsMux, true},
+		{"new o= version, a=rtcp-mux added, rtcp_mux on", idle, "INVITE", SDPRoleOffer, false, addsMux, false},
+		{"new o= version, a=rtcp-mux added and put on hold", noMux, "INVITE", SDPRoleOffer, false, heldAddsMux, false},
 		{"older o= version", idle, "INVITE", SDPRoleOffer, false, rewound, false},
 		{"new o= session id", idle, "INVITE", SDPRoleOffer, false, rekeyed, false},
 		{"bodyless re-INVITE", idle, "INVITE", SDPRoleNone, true, nil, false},
