@@ -1,8 +1,10 @@
 package audio
 
 import (
+	"cmp"
 	"math"
 	"math/cmplx"
+	"slices"
 	"time"
 
 	"gonum.org/v1/gonum/dsp/fourier"
@@ -22,6 +24,8 @@ const (
 	block     = 250 * time.Millisecond
 	// candidateSpan is the slice of starts, in samples, that offers one candidate.
 	candidateSpan = 160
+	// playShortlist is how many starts, best at one lag, are tracked.
+	playShortlist = 2
 )
 
 // ComparePlays scores a recording of ref played p.Count times in [0, 1]: each play
@@ -124,12 +128,30 @@ func bestPlay(ref, rec, refSq, recSq []float64, lo, hi, want, blockLen int, allo
 			*cand = candidate{lag, k1 - k0, c}
 		}
 	}
-	const tie = 1e-6
-	pick, best := candidate{lag: lo}, -1.0
+	// Following frame slips (blocksScore) costs a track per start, so the
+	// starts that score best at one lag (fixedBlocksScore) and the one
+	// nearest want are the ones tracked: a slip can push the true start down
+	// the fixed ranking, but it stays nearest want.
+	var shortlist []candidate
+	near := -1
 	for _, cand := range cands {
 		if cand.overlap == 0 {
 			continue
 		}
+		cand.c = fixedBlocksScore(ref, rec, cand.lag, blockLen, allow)
+		shortlist = append(shortlist, cand)
+		if near < 0 || abs(cand.lag-want) < abs(shortlist[near].lag-want) {
+			near = len(shortlist) - 1
+		}
+	}
+	if near >= 0 {
+		nearest := shortlist[near]
+		slices.SortStableFunc(shortlist, func(a, b candidate) int { return cmp.Compare(b.c, a.c) })
+		shortlist = append(shortlist[:min(playShortlist, len(shortlist))], nearest)
+	}
+	const tie = 1e-6
+	pick, best := candidate{lag: lo}, -1.0
+	for _, cand := range shortlist {
 		s := blocksScore(ref, rec, cand.lag, blockLen, allow)
 		better := s > best+tie || (s > best-tie &&
 			(cand.overlap > pick.overlap || cand.overlap == pick.overlap && abs(cand.lag-want) < abs(pick.lag-want)))
@@ -140,9 +162,40 @@ func bestPlay(ref, rec, refSq, recSq []float64, lo, hi, want, blockLen int, allo
 	return pick.lag, max(best, 0)
 }
 
-// blocksScore is the lowest block correlation of ref against rec from lag; silence on
-// both sides matches, and a play missing more than allow from the recording scores 0.
+// blocksScore is the lowest block correlation of ref against rec from lag,
+// following frame slips (trackedSums); silence on both sides matches, and a
+// play missing more than allow from the recording scores 0.
 func blocksScore(ref, rec []float64, lag, size int, allow edges) float64 {
+	if max(0, -lag) > allow.head || max(0, lag+len(ref)-len(rec)) > allow.tail {
+		return 0
+	}
+	abs, bbs := trackedSums(ref, rec, lag, 0, len(ref))
+	score := 1.0
+	for k := 0; k < len(ref); k += size {
+		end := min(k+size, len(ref))
+		if len(ref)-end < size/2 {
+			end = len(ref)
+		}
+		var ab, aa, bb float64
+		for i := max(k, -lag); i < min(end, len(rec)-lag); i++ {
+			ab, aa, bb = ab+abs[i], aa+ref[i]*ref[i], bb+bbs[i]
+		}
+		switch {
+		case aa > 0 && bb > 0:
+			score = min(score, ab/math.Sqrt(aa*bb))
+		case aa > 0 || bb > 0:
+			score = 0
+		}
+		if end == len(ref) {
+			break
+		}
+	}
+	return score
+}
+
+// fixedBlocksScore is blocksScore at lag alone, without following slips:
+// cheap, for ranking starts.
+func fixedBlocksScore(ref, rec []float64, lag, size int, allow edges) float64 {
 	if max(0, -lag) > allow.head || max(0, lag+len(ref)-len(rec)) > allow.tail {
 		return 0
 	}

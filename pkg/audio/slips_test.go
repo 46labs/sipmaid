@@ -1,0 +1,149 @@
+package audio
+
+import (
+	"math"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// slipped is tone as a far end records it after a B2BUA dropped or
+// repeated whole 20 ms frames and kept its outbound RTP timestamps
+// contiguous, so the recorder has no gap to fill: drop lists frames left
+// out, repeat frames sent twice.
+func slipped(tone []int16, drop, repeat []int) []int16 {
+	const frame = 160
+	var out []int16
+	for f := 0; f*frame < len(tone); f++ {
+		chunk := tone[f*frame : min((f+1)*frame, len(tone))]
+		if slices.Contains(drop, f) {
+			continue
+		}
+		out = append(out, chunk...)
+		if slices.Contains(repeat, f) {
+			out = append(out, chunk...)
+		}
+	}
+	return out
+}
+
+// A frame slip shifts the phase of a pure tone for the rest of the
+// recording. The score follows the slip; it does not depend on where in
+// the window the slip lands.
+func TestCompareFrameSlips(t *testing.T) {
+	for _, freq := range []float64{440, 880} {
+		tone := generateSine(freq, playsRate, 1.5)
+		ref := samplesToBytes(tone)
+		lead := make([]int16, 480) // the recording starts a few frames early
+		for _, tc := range []struct {
+			name         string
+			drop, repeat []int
+		}{
+			{name: "one frame dropped mid-tone", drop: []int{37}},
+			{name: "one frame repeated mid-tone", repeat: []int{37}},
+			{name: "one frame dropped near the start", drop: []int{5}},
+			{name: "one frame dropped near the end", drop: []int{70}},
+			{name: "three frames dropped", drop: []int{18, 37, 56}},
+			{name: "a drop and a repeat", drop: []int{20}, repeat: []int{50}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := append(append([]int16{}, lead...), slipped(tone, tc.drop, tc.repeat)...)
+				got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
+				require.NoError(t, err)
+				assert.Greater(t, got, 0.95, "%v Hz", freq)
+
+				plays := recordPlays(slipped(tone, tc.drop, tc.repeat), 2, func(int) int { return 160 })
+				got, err = ComparePlays(ref, plays, playsRate, Playback{Count: 2})
+				require.NoError(t, err)
+				assert.Greater(t, got, 0.9, "%v Hz, two plays", freq)
+			})
+		}
+	}
+}
+
+// Following slips does not excuse audio that is missing or wrong.
+func TestCompareFrameSlipsStillFail(t *testing.T) {
+	tone := generateSine(440, playsRate, 1.5)
+	ref := samplesToBytes(tone)
+	var drop []int
+	for f := 0; f < 75; f += 3 {
+		drop = append(drop, f) // a third of the frames
+	}
+	t.Run("a third of the frames dropped", func(t *testing.T) {
+		got, err := ComparePCM(ref, samplesToBytes(slipped(tone, drop, nil)), playsRate)
+		require.NoError(t, err)
+		assert.Less(t, got, 0.85)
+	})
+	t.Run("a third of the frames silent", func(t *testing.T) {
+		rec := append([]int16{}, tone...)
+		for _, f := range drop {
+			clear(rec[f*160 : (f+1)*160])
+		}
+		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
+		require.NoError(t, err)
+		assert.Less(t, got, 0.85)
+	})
+	half := len(tone) / 2
+	t.Run("the tone cuts out halfway", func(t *testing.T) {
+		rec := append(append([]int16{}, tone[:half]...), make([]int16, len(tone)-half)...)
+		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
+		require.NoError(t, err)
+		assert.Less(t, got, 0.9)
+	})
+	t.Run("the tone starts halfway", func(t *testing.T) {
+		rec := append(make([]int16, half), tone[half:]...)
+		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
+		require.NoError(t, err)
+		assert.Less(t, got, 0.9)
+	})
+	t.Run("one frame looped", func(t *testing.T) {
+		var rec []int16
+		for len(rec) < len(tone) {
+			rec = append(rec, tone[:160]...)
+		}
+		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
+		require.NoError(t, err)
+		assert.Less(t, got, 0.3)
+	})
+	t.Run("another tone", func(t *testing.T) {
+		got, err := ComparePCM(ref, samplesToBytes(generateSine(880, playsRate, 1.5)), playsRate)
+		require.NoError(t, err)
+		assert.Less(t, got, 0.3)
+	})
+	t.Run("the second half another tone", func(t *testing.T) {
+		rec := append(append([]int16{}, tone[:6000]...), generateSine(880, playsRate, 0.75)...)
+		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
+		require.NoError(t, err)
+		assert.Less(t, got, 0.8)
+	})
+}
+
+// A far end that generates the tone itself, as a media server's dial tone,
+// starts at its own phase and a few frames into the recording; following
+// slips must not cost it anything against the reference file.
+func TestCompareGeneratedTone(t *testing.T) {
+	dial := func(seconds, phase float64) []int16 {
+		n := int(playsRate * seconds)
+		out := make([]int16, n)
+		for i := range n {
+			t := float64(i)/playsRate + phase
+			out[i] = int16(8000 * (math.Sin(2*math.Pi*350*t) + math.Sin(2*math.Pi*440*t)) / 2)
+		}
+		return out
+	}
+	ref := samplesToBytes(dial(4, 0))
+	for _, phase := range []float64{0, 0.0013, 0.37} {
+		for _, lead := range []int{0, 480, 1000} {
+			rec := samplesToBytes(append(make([]int16, lead), dial(4.2, phase)...))
+			got, err := ComparePlays(ref, rec, playsRate, Playback{Count: 3, Window: 4 * time.Second})
+			require.NoError(t, err)
+			assert.Greater(t, got, 0.99, "phase %v lead %d", phase, lead)
+			got, err = ComparePCM(ref, rec, playsRate)
+			require.NoError(t, err)
+			assert.Greater(t, got, 0.99, "phase %v lead %d, one play", phase, lead)
+		}
+	}
+}

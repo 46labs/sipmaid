@@ -1123,7 +1123,12 @@ delivering after the sender is done.
 With per-side `@media.play` files, `@media.verify both` compares each
 side's recording with the tone the other side played (best cross-correlation
 over a half-second lag window, so packet loss and start offsets do not
-score a tone by its phase). A recording covers only the RTP that arrived
+score a tone by its phase). The comparison follows frame slips: a B2BUA that
+drops or repeats a whole 20 ms frame and keeps its RTP timestamps contiguous
+leaves the recorder no gap to fill, and each frame of the recording is
+matched where it copies the reference, the lag of the frame before or whole
+frames either side. A dropped frame then counts as 20 ms of missing audio,
+not as a phase shift of everything after it. A recording covers only the RTP that arrived
 during the step, and RTP after the tone (a DUT's comfort noise) does not
 lower the score; one shorter than 80% of the tone does. Playing a different
 tone per side, as above, is what proves the DUT bridged the legs rather
@@ -1151,8 +1156,9 @@ flows in it, and each play after a pause starts a talkspurt (marker bit).
 `@media.playGap 0s` plays them back to back as one stream, as a phone keeps
 sending, muted or not. Verify finds each play in the recording on its own,
 near where the previous one ended, and scores it by its lowest 250 ms block,
-so the pause between repeats cannot drift a tone's phase and a play that is
-partly silent or wrong fails; the step scores its lowest play.
+following frame slips as above, so the pause between repeats cannot drift a
+tone's phase and a play that is partly silent or wrong fails; the step scores
+its lowest play.
 
 `@media.playBurst N` holds the first N frames of each talkspurt until the
 last of them is due, then sends them back to back, marker on the first, each

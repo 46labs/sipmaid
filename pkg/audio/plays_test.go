@@ -38,10 +38,11 @@ func TestComparePlays(t *testing.T) {
 		got, err := ComparePlays(ref, rec, playsRate, p)
 		require.NoError(t, err)
 		assert.Greater(t, got, 0.95)
-		// One lag over the whole recording cannot follow the pauses.
+		// A pause of whole frames is what a frame slip looks like, so the
+		// whole recording scored as one stream follows them too.
 		whole, err := ComparePCM(p.Expected(ref, playsRate), rec, playsRate)
 		require.NoError(t, err)
-		assert.Less(t, whole, 0.7)
+		assert.Greater(t, whole, 0.95)
 	})
 	t.Run("a filled gap", func(t *testing.T) {
 		rec := recordPlays(tone, 4, func(int) int { return 2000 + 160 })
