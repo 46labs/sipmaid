@@ -72,9 +72,7 @@ func TestPlayWAVBurst(t *testing.T) {
 			for i := 1; i < tc.burst; i++ {
 				assert.Equal(t, sink.due[0], sink.due[i], "burst packet %d is released with the first", i)
 			}
-			for i := range frames {
-				assert.False(t, sink.at[i].Before(sink.due[i]), "packet %d goes out no earlier than due", i)
-			}
+			assertSentOnTime(t, sink.at, sink.due)
 			// After the burst the cadence resumes: the next frame waits until it
 			// is due, frame k at start+(k+1)*20 ms. Measured from start, not from
 			// the packet before, which a stall can write late.

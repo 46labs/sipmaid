@@ -112,16 +112,24 @@ adding one:
 GOMAXPROCS=4 go test . -race -count=10 -run TestScenarios
 ```
 
-If one flakes, make it a serial subtest with its reason. Do not loosen its
-bound.
+If one flakes, move it to a serial top-level test carrying
+`//nolint:paralleltest // <reason>`, as `TestComparePlaysLongWindowIsFast`
+(`pkg/audio/plays_test.go`) does. Do not loosen its bound. A subtest without
+`t.Parallel()` does not isolate it: Go releases the package's parallel tests
+once the serial top-level tests are done, and a serial subtest of a parallel
+parent runs alongside all of them.
 
 A sender-side test judges timing against the schedule, not against the wall
 time between two writes. The process running the test can stall, since other
 packages run alongside it, and a stall writes one frame late and the next on
 time. Record each frame's declared due time (`declaredDue`, read inside the
-write) and assert spacing and the RTP clock between due times, plus that no
-packet goes out before it is due. A lower bound measured from the play's
-start is stall-safe as it is.
+write) and assert spacing and the RTP clock between due times. Bound each
+packet's write against its own due time both ways (`assertSentOnTime`,
+`send_lateness_test.go`): never early, and never more than `sendCeiling`
+(250 ms) late, which a stall stays under and a pacer that drifts or runs
+slow crosses within one play. Without the ceiling, a pacer writing every
+frame late passes. A lower bound measured from the play's start is
+stall-safe as it is.
 
 ## Converting a package
 

@@ -72,8 +72,8 @@ func TestPlayRepeats(t *testing.T) {
 			assert.Equal(t, sent.hdrs[i-1].Timestamp+frame, sent.hdrs[i].Timestamp, "packet %d", i)
 			assert.False(t, sent.hdrs[i].Marker, "packet %d", i)
 			assert.Equal(t, 20*time.Millisecond, sent.due[i].Sub(sent.due[i-1]), "packet %d is due a frame after the one before", i)
-			assert.False(t, sent.at[i].Before(sent.due[i]), "packet %d goes out no earlier than due", i)
 		}
+		assertSentOnTime(t, sent.at, sent.due)
 	})
 	t.Run("with a gap", func(t *testing.T) {
 		t.Parallel()
@@ -93,8 +93,8 @@ func TestPlayRepeats(t *testing.T) {
 		assert.Less(t, jump, uint32(frame+int((gap+100*time.Millisecond).Seconds()*8000)))
 		slot := sent.due[frames].Sub(sent.due[frames-1])
 		assert.GreaterOrEqual(t, slot, gap)
-		assert.False(t, sent.at[frames].Before(sent.due[frames]), "the second repeat goes out no earlier than due")
 		assert.InDelta(t, slot.Seconds()*8000, float64(jump), 64, "the RTP clock follows the schedule within 8 ms")
+		assertSentOnTime(t, sent.at, sent.due)
 	})
 	t.Run("a stall into a gap", func(t *testing.T) {
 		t.Parallel()
@@ -160,8 +160,8 @@ func TestPlayRepeats(t *testing.T) {
 		jump := second.Timestamp - sent.hdrs[half-1].Timestamp
 		assert.GreaterOrEqual(t, jump, uint32(gap.Seconds()*48000), "the RTP clock runs through the pause")
 		slot := sent.due[half].Sub(sent.due[half-1])
-		assert.False(t, sent.at[half].Before(sent.due[half]), "the second repeat goes out no earlier than due")
 		assert.InDelta(t, slot.Seconds()*48000, float64(jump), 384, "the RTP clock follows the schedule within 8 ms")
+		assertSentOnTime(t, sent.at, sent.due)
 	})
 	t.Run("cancelled in a gap", func(t *testing.T) {
 		t.Parallel()

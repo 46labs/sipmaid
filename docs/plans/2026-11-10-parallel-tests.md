@@ -184,7 +184,9 @@ Steps:
 - Stress the timing tests at CI's size before committing:
   `GOMAXPROCS=4 go test ./pkg/endpoint/ -race -tags integration -count=5
   -run 'TestPlayRepeats|TestPlayWAV|TestCNStallIsNotAGap|TestBurstKeepsWriterClock|TestComfortNoiseAcrossCommit|TestDiagoSendDTMF'`.
-  A flake becomes a serial subtest with its reason, never a looser bound.
+  A flake becomes a serial top-level test (`//nolint:paralleltest` with its
+  reason), never a looser bound; a serial subtest of a parallel test still
+  runs alongside the package's other parallel tests.
 - Remove `pkg/endpoint` from the exclusion list.
 
 Result (2026-11-10, `-race -tags integration`): 100.8 s to 7.1-7.3 s on 32
@@ -305,8 +307,9 @@ The timing checks are what parallel load can break: `rtp_continuous`,
 `rtp_max_gap`, `onset`, and `media-play-count`'s verify window. Under
 `-race`, 42 scenarios use about 7 s of CPU over 139 s, so contention should
 be low, and the send-lateness ledger already corrects a stalled sender. If
-the 4-core stress run flakes, the affected scenarios run as serial subtests
-(`timingSensitive`, each with its reason), never with a looser bound.
+the 4-core stress run flakes, the affected scenarios run from a serial
+top-level test (`//nolint:paralleltest`, each with its reason), never with a
+looser bound.
 
 ## Out of scope
 

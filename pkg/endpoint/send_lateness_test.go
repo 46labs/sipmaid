@@ -21,6 +21,23 @@ func declaredDue(ssrc uint32) time.Time {
 	return declared.due[ssrc]
 }
 
+// sendCeiling bounds how late a scheduled frame may go out. It leaves room
+// for a process stall under -race on a loaded machine, and a pacer that
+// drifts a few ms a frame still crosses it within one 1.5 s play.
+const sendCeiling = 250 * time.Millisecond
+
+// assertSentOnTime: every packet went out no earlier than it was due and
+// within sendCeiling after.
+func assertSentOnTime(t *testing.T, at, due []time.Time) {
+	t.Helper()
+	require.Len(t, due, len(at))
+	for i := range at {
+		late := at[i].Sub(due[i])
+		assert.GreaterOrEqual(t, late, time.Duration(0), "packet %d goes out no earlier than due", i)
+		assert.Less(t, late, sendCeiling, "packet %d goes out within %v of due", i, sendCeiling)
+	}
+}
+
 func TestSendLedger(t *testing.T) {
 	t.Parallel()
 
