@@ -262,16 +262,11 @@ func TestDelayedOfferINVITE(t *testing.T) {
 		"offer/answer cycle closed on the answering side")
 	assert.True(t, uac.RTPReady(), "UAC RTP not armed")
 
-	// The UAS applies the ACK answer in OnAck, which is not driven by an
-	// Expect on a request step, so poll the observable end state rather
-	// than racing the handler.
-	require.Eventually(t, func() bool {
-		return uas.RTPReady() &&
-			uas.DialogManager().Active().OfferState() == dialog.OfferNone &&
-			len(uas.RemoteNegotiatedSDP()) > 0
-	}, 5*time.Second, 20*time.Millisecond,
-		"UAS did not apply the ACK answer: rtpReady=%v offer=%v remoteSDP=%d bytes",
-		uas.RTPReady(), uas.DialogManager().Active().OfferState(), len(uas.RemoteNegotiatedSDP()))
+	// The UAS applies the ACK answer in OnAck, on its own goroutine;
+	// AwaitAck returns once it has.
+	require.NoError(t, uas.AwaitAck(ctx, uac.LastRequestCopy(true)))
+	assert.True(t, uas.RTPReady(), "UAS RTP not armed")
+	assert.Equal(t, dialog.OfferNone, uas.DialogManager().Active().OfferState())
 
 	assert.Contains(t, string(uas.RemoteNegotiatedSDP()), "v=0",
 		"UAS must latch the ACK answer as the remote description")

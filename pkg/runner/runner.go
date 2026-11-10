@@ -835,6 +835,15 @@ func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Ti
 	if err := ep.Send(ctx, step); err != nil {
 		return stepFail(step, start, fmt.Errorf("send failed: %w", err))
 	}
+	// A controlled receiver handles an ACK on its own goroutine: the step
+	// ends once it has, so the next step finds its answer applied.
+	if recv, ok := r.endpoints[step.To]; ok && strings.EqualFold(step.Method, "ACK") {
+		waitCtx, cancel := context.WithDeadline(ctx, start.Add(stepTimeout(step)))
+		defer cancel()
+		if err := recv.AwaitAck(waitCtx, ep.LastRequestCopy(true)); err != nil {
+			return stepFail(step, start, fmt.Errorf("%s: %w", step.To, err))
+		}
+	}
 	return stepPass(step, start)
 }
 

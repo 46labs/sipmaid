@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -194,6 +195,10 @@ type call struct {
 	// arrivals counts requests by RequestCopy as the transport read them,
 	// retransmissions included. Guarded by call.mu.
 	arrivals map[RequestCopy]int
+	// acksHandled holds the ACKs this call's handlers have finished with;
+	// ackSignal, when set, is closed on the next one. Guarded by call.mu.
+	acksHandled map[RequestCopy]bool
+	ackSignal   chan struct{}
 	// retransmits tracks @retransmit writers still running; retransmitErr
 	// is the first one's error, under call.mu.
 	retransmits   sync.WaitGroup
@@ -446,6 +451,41 @@ func (c *call) requestCopies(key RequestCopy) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.arrivals[key]
+}
+
+// ackHandled records an ACK as handled: its answer applied and RTP armed.
+func (c *call) ackHandled(key RequestCopy) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.acksHandled == nil {
+		c.acksHandled = map[RequestCopy]bool{}
+	}
+	c.acksHandled[key] = true
+	if c.ackSignal != nil {
+		close(c.ackSignal)
+		c.ackSignal = nil
+	}
+}
+
+// awaitAck waits until the ACK key is handled, or ctx ends.
+func (c *call) awaitAck(ctx context.Context, key RequestCopy) error {
+	for {
+		c.mu.Lock()
+		if c.acksHandled[key] {
+			c.mu.Unlock()
+			return nil
+		}
+		if c.ackSignal == nil {
+			c.ackSignal = make(chan struct{})
+		}
+		signal := c.ackSignal
+		c.mu.Unlock()
+		select {
+		case <-signal:
+		case <-ctx.Done():
+			return fmt.Errorf("ACK CSeq %d branch %s not handled: %w", key.CSeq, key.Branch, ctx.Err())
+		}
+	}
 }
 
 // sendStart is when a send asked for at (zero for now) begins: no earlier

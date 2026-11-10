@@ -143,6 +143,11 @@ func (s *Session) CountCopies() { s.d.CountCopies() }
 // call sent (sent=true) or received.
 func (s *Session) LastRequestCopy(sent bool) RequestCopy { return s.c.lastRequestCopy(sent) }
 
+// AwaitAck waits until this session's call has handled the ACK key.
+func (s *Session) AwaitAck(ctx context.Context, key RequestCopy) error {
+	return s.c.awaitAck(ctx, key)
+}
+
 // CommittedCodecs returns this session's call's committed negotiated codecs.
 func (s *Session) CommittedCodecs() []mediapkg.CodecPT { return s.c.committedCodecs() }
 
