@@ -23,6 +23,8 @@ func makeINVITE(fromUser, toUser string) *sip.Request {
 // a PASSporT whose orig/dest does not match the INVITE's From/To must
 // be rejected even if the signature and cert chain are valid.
 func TestBindPASSporTToRequest(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name      string
 		passport  stirshaken.PASSporT
@@ -217,6 +219,8 @@ func TestBindPASSporTToRequest(t *testing.T) {
 // TestAssertedTNs: the E.164 numbers of P-Asserted-Identity, from sip and
 // tel URIs, in one header or several, two at most.
 func TestAssertedTNs(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name    string
 		headers []string
@@ -246,6 +250,8 @@ func TestAssertedTNs(t *testing.T) {
 // TestBindAssertedIdentity: orig.tn binds to a P-Asserted-Identity TN, any
 // of them, before From (ATIS-1000074 §5.3.1).
 func TestBindAssertedIdentity(t *testing.T) {
+	t.Parallel()
+
 	passport := func(orig string) *stirshaken.PASSporT {
 		return &stirshaken.PASSporT{Orig: stirshaken.OrigIdentity{TN: orig}, Dest: stirshaken.DestIdentity{TN: []string{"18005551234"}}}
 	}

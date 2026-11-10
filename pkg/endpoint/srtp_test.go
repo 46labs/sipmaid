@@ -28,6 +28,8 @@ func sdesAudio(keyParams string) []byte {
 }
 
 func TestSDESContext(t *testing.T) {
+	t.Parallel()
+
 	key := base64.StdEncoding.EncodeToString(testKey)
 	p80 := srtp.ProtectionProfileAes128CmHmacSha1_80
 	for _, tt := range []struct {
@@ -54,6 +56,8 @@ func TestSDESContext(t *testing.T) {
 // TestSDESKeysForDiago: diago fails a key carrying a lifetime; the
 // normalized description is one it accepts.
 func TestSDESKeysForDiago(t *testing.T) {
+	t.Parallel()
+
 	key := base64.StdEncoding.EncodeToString(testKey)
 	in := sdesAudio(key + "|2^31|1:1")
 	out := sdesKeysForDiago(in)
@@ -79,6 +83,8 @@ func TestSDESKeysForDiago(t *testing.T) {
 // TestRTPTransportVerifiesSRTP: inbound RTP and RTCP count as authenticated
 // under the committed remote key, plaintext and other keys as not.
 func TestRTPTransportVerifiesSRTP(t *testing.T) {
+	t.Parallel()
+
 	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{profile: srtp.ProtectionProfileAes128CmHmacSha1_80})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = m.pair.Close() })
@@ -123,6 +129,8 @@ func TestRTPTransportVerifiesSRTP(t *testing.T) {
 
 // TestSDESContextMKI: a key with an MKI authenticates packets carrying it.
 func TestSDESContextMKI(t *testing.T) {
+	t.Parallel()
+
 	ctx := sdesContext(sdesAudio(base64.StdEncoding.EncodeToString(testKey)+"|2^31|5:2"), srtp.ProtectionProfileAes128CmHmacSha1_80)
 	require.NotNil(t, ctx)
 	sender, err := srtp.CreateContext(testKey[:16], testKey[16:30], srtp.ProtectionProfileAes128CmHmacSha1_80, srtp.MasterKeyIndicator([]byte{0, 5}))
@@ -139,6 +147,8 @@ func TestSDESContextMKI(t *testing.T) {
 // socket; an srtp=sdes participant is refused as a plain one is, rather
 // than binding the wildcard.
 func TestSDESHostnameBindRejected(t *testing.T) {
+	t.Parallel()
+
 	for _, srtpMode := range []string{"", "sdes"} {
 		port := strings.TrimPrefix(freeUDPPort(t), "127.0.0.1:")
 		d := NewDiago("UAC")
@@ -154,6 +164,8 @@ func TestSDESHostnameBindRejected(t *testing.T) {
 // under the key diago holds, with the rollover counter diago's context
 // reached; datagrams still under the old key are dropped.
 func TestRTPTransportFollowsPeerKey(t *testing.T) {
+	t.Parallel()
+
 	p80 := srtp.ProtectionProfileAes128CmHmacSha1_80
 	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{profile: p80})
 	require.NoError(t, err)
@@ -286,6 +298,8 @@ func TestRTPTransportFollowsPeerKey(t *testing.T) {
 // TestHeldKey: the highest index per SSRC ignores late packets, and a
 // fresh context is seeded from it once.
 func TestHeldKey(t *testing.T) {
+	t.Parallel()
+
 	k := newHeldKey("KEY|2^31|1:2")
 	assert.Equal(t, 2, k.mkiLen)
 	for _, seq := range []uint16{65000, 65535, 10, 65530, 5} {

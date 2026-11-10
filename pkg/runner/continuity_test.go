@@ -25,6 +25,8 @@ func (m *takingMock) TakeContinuity() (mediapkg.ContinuityWindow, bool) {
 // TestTakeContinuity: a step takes each participant's window once, however
 // many of its assertions read it, and only on the participants it names.
 func TestTakeContinuity(t *testing.T) {
+	t.Parallel()
+
 	uac, uas := &takingMock{Mock: endpoint.NewMock("UAC")}, &takingMock{Mock: endpoint.NewMock("UAS")}
 	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, variables.New())
 	step := types.Step{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{

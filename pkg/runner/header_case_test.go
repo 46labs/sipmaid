@@ -15,6 +15,8 @@ import (
 // TestRunnerHeaderLookupFoldsCase: headers captured in another case reach
 // the header and Allow evaluators (RFC 3261 §7.3.1).
 func TestRunnerHeaderLookupFoldsCase(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "header-case",
 		Timeout: 5 * time.Second,

@@ -20,6 +20,8 @@ type loggedMock struct {
 func (m loggedMock) MessageLog() []endpoint.LoggedMessage { return m.log }
 
 func TestMatchesEvery(t *testing.T) {
+	t.Parallel()
+
 	invite := endpoint.LoggedMessage{Direction: "inbound", Method: "INVITE"}
 	ok200 := endpoint.LoggedMessage{Direction: "inbound", Status: 200}
 	ringing := endpoint.LoggedMessage{Direction: "inbound", Status: 180}
@@ -43,6 +45,8 @@ func TestMatchesEvery(t *testing.T) {
 }
 
 func TestEvaluateEvery(t *testing.T) {
+	t.Parallel()
+
 	msg := func(method string, status int, contact string) endpoint.LoggedMessage {
 		return endpoint.LoggedMessage{Direction: "inbound", Method: method, Status: status, RequestURI: "sip:+15551234567@sbc.example.com",
 			Headers: map[string]string{"Contact": contact, "X-MS-SBC": "46labs/PEE/1"}}

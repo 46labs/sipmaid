@@ -16,6 +16,8 @@ import (
 // the sender's for a request (the receiver never consumes it) and the
 // receiver's for a response.
 func TestAssertionContext(t *testing.T) {
+	t.Parallel()
+
 	uac, uas := endpoint.NewMock("UAC"), endpoint.NewMock("UAS")
 	uac.SetLastSent(nil, []byte("uac sent"))
 	uac.SetLastReceived(nil, []byte("uac received"))
@@ -62,6 +64,8 @@ func (m tlsMock) LastReceivedTransport() endpoint.TransportContext {
 // TestRTCPMuxStatsAudioOnly: a=rtcp-mux under video does not count as the
 // audio section's, which is what the transport follows.
 func TestRTCPMuxStatsAudioOnly(t *testing.T) {
+	t.Parallel()
+
 	uac := endpoint.NewMock("UAC")
 	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": uac}, variables.New())
 	audio := "v=0\r\nm=audio 4000 RTP/AVP 0\r\na=rtcp-mux\r\n"

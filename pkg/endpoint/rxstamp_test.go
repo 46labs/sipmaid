@@ -13,6 +13,8 @@ import (
 
 // The stamp is the kernel's receive time, not the read's.
 func TestRxStampIsReceiptTime(t *testing.T) {
+	t.Parallel()
+
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()

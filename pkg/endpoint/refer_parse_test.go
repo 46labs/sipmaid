@@ -11,6 +11,8 @@ import (
 // --- Cluster 3 helper-parsing tests (pure functions, no wire setup) ---
 
 func TestParseEventHeader(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		in      string
 		wantPkg string
@@ -34,6 +36,8 @@ func TestParseEventHeader(t *testing.T) {
 }
 
 func TestParseSubscriptionStateHeader(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		in         string
 		wantToken  string
@@ -57,6 +61,8 @@ func TestParseSubscriptionStateHeader(t *testing.T) {
 }
 
 func TestSubscriptionStateFromToken(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		token string
 		want  dialog.SubscriptionState
@@ -73,6 +79,8 @@ func TestSubscriptionStateFromToken(t *testing.T) {
 }
 
 func TestSipfragStatus(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		body string
 		want int
@@ -92,6 +100,8 @@ func TestSipfragStatus(t *testing.T) {
 }
 
 func TestSipfragEventFromBody(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		body string
 		want dialog.Event
@@ -110,6 +120,8 @@ func TestSipfragEventFromBody(t *testing.T) {
 }
 
 func TestAllowHeaderValueDefaults(t *testing.T) {
+	t.Parallel()
+
 	// Empty config falls back to the cumulative method set
 	// (cluster 3 REFER+NOTIFY + cluster 2 PRACK+UPDATE — additive).
 	got := allowHeaderValue(nil)
@@ -120,16 +132,22 @@ func TestAllowHeaderValueDefaults(t *testing.T) {
 }
 
 func TestSupportedHeaderValueEmpty(t *testing.T) {
+	t.Parallel()
+
 	assert.Equal(t, "", supportedHeaderValue(nil))
 	assert.Equal(t, "", supportedHeaderValue(&types.Participant{}))
 }
 
 func TestSupportedHeaderValueReplaces(t *testing.T) {
+	t.Parallel()
+
 	p := &types.Participant{SupportedOptionTags: []string{"replaces"}}
 	assert.Equal(t, "replaces", supportedHeaderValue(p))
 }
 
 func TestSupportedHeaderValueReliable100rel(t *testing.T) {
+	t.Parallel()
+
 	// Reliable100rel=true adds "100rel" implicitly.
 	p := &types.Participant{Reliable100rel: true}
 	assert.Equal(t, "100rel", supportedHeaderValue(p))

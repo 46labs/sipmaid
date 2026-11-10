@@ -18,8 +18,12 @@ import (
 // (dut-advertise-wildcard-bind follows a 127.0.0.1 scenario on the same ports
 // in the DUT suite).
 func TestStopReleasesListener(t *testing.T) {
+	t.Parallel()
+
 	for _, transport := range []string{types.TransportUDP, types.TransportTCP, types.TransportTLS, types.TransportWS, types.TransportWSS} {
 		t.Run(transport, func(t *testing.T) {
+			t.Parallel()
+
 			free, rebind := freeTCPPort, func(addr string) (io.Closer, error) { return net.Listen("tcp", addr) }
 			if transport == types.TransportUDP {
 				free, rebind = freeUDPPort, func(addr string) (io.Closer, error) { return net.ListenPacket("udp", addr) }
@@ -57,6 +61,8 @@ func TestStopReleasesListener(t *testing.T) {
 // TestStartFailsFastOnBusyPort: a listener that cannot bind fails Start with
 // its own error at once, not after the five-second readiness wait.
 func TestStartFailsFastOnBusyPort(t *testing.T) {
+	t.Parallel()
+
 	addr := freeUDPPort(t)
 	_, port, err := net.SplitHostPort(addr)
 	require.NoError(t, err)
@@ -76,6 +82,8 @@ func TestStartFailsFastOnBusyPort(t *testing.T) {
 // TestStartIPv6Bind: every transport starts on an IPv6 bind; the stream
 // transports' client port is bracketed with it.
 func TestStartIPv6Bind(t *testing.T) {
+	t.Parallel()
+
 	probe, err := net.Listen("tcp", "[::1]:0")
 	if err != nil {
 		t.Skipf("no IPv6 loopback: %v", err)
@@ -95,6 +103,8 @@ func TestStartIPv6Bind(t *testing.T) {
 // TestStartCancelled: a context that has ended fails Start on every
 // transport, not only on UDP's pool wait.
 func TestStartCancelled(t *testing.T) {
+	t.Parallel()
+
 	for _, transport := range []string{types.TransportUDP, types.TransportTCP, types.TransportTLS, types.TransportWS, types.TransportWSS} {
 		t.Run(transport, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())

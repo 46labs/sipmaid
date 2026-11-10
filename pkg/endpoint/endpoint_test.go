@@ -18,6 +18,8 @@ import (
 )
 
 func TestMockEndpointSendAndExpect(t *testing.T) {
+	t.Parallel()
+
 	ep := NewMock("UAC")
 
 	ep.QueueResponse(types.Step{
@@ -50,6 +52,8 @@ func TestMockEndpointSendAndExpect(t *testing.T) {
 }
 
 func TestMockEndpointExpectTimeout(t *testing.T) {
+	t.Parallel()
+
 	ep := NewMock("UAC")
 
 	_, err := ep.Expect(context.Background(), types.Step{
@@ -62,6 +66,8 @@ func TestMockEndpointExpectTimeout(t *testing.T) {
 }
 
 func TestMockNegotiatedSDP(t *testing.T) {
+	t.Parallel()
+
 	ep := NewMock("UAC")
 	if ep.RemoteNegotiatedSDP() != nil {
 		t.Fatal("expected nil negotiated SDP initially")
@@ -75,6 +81,8 @@ func TestMockNegotiatedSDP(t *testing.T) {
 }
 
 func TestApplySDP(t *testing.T) {
+	t.Parallel()
+
 	sdp := []byte("v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n")
 	cfg := &types.SDPConfig{Direction: "inactive"}
 
@@ -89,6 +97,8 @@ func TestApplySDP(t *testing.T) {
 }
 
 func TestApplySDPNoDirection(t *testing.T) {
+	t.Parallel()
+
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=sendrecv\r\n")
 	cfg := &types.SDPConfig{} // no direction override
 
@@ -99,6 +109,8 @@ func TestApplySDPNoDirection(t *testing.T) {
 }
 
 func TestApplySDPPtime(t *testing.T) {
+	t.Parallel()
+
 	// @sdp.ptime replaces a=ptime and drops a=maxptime, which a peer would clamp the new value to.
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=ptime:20\r\na=maxptime:20\r\na=sendrecv\r\n")
 	result := string(applySDP(sdp, &types.SDPConfig{Ptime: 30}))
@@ -111,6 +123,8 @@ func TestApplySDPPtime(t *testing.T) {
 }
 
 func TestApplySDPCrypto(t *testing.T) {
+	t.Parallel()
+
 	// @sdp.crypto replaces the suite in an existing crypto line, preserving key material.
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/SAVP 0\r\na=rtpmap:0 PCMU/8000\r\na=crypto:1 AES_CM_128_HMAC_SHA1_32 inline:realbase64key\r\na=sendrecv\r\n")
 	cfg := &types.SDPConfig{Crypto: "AES_CM_128_HMAC_SHA1_80"}
@@ -131,6 +145,8 @@ func TestApplySDPCrypto(t *testing.T) {
 }
 
 func TestApplySDPCryptoNoopWithoutExisting(t *testing.T) {
+	t.Parallel()
+
 	// If no crypto line exists, @sdp.crypto is a no-op.
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n")
 	cfg := &types.SDPConfig{Crypto: "AES_CM_128_HMAC_SHA1_80"}
@@ -141,6 +157,8 @@ func TestApplySDPCryptoNoopWithoutExisting(t *testing.T) {
 }
 
 func TestApplySDPRtcpMuxTrue(t *testing.T) {
+	t.Parallel()
+
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n")
 	b := true
 	cfg := &types.SDPConfig{RTCPMux: &b}
@@ -151,6 +169,8 @@ func TestApplySDPRtcpMuxTrue(t *testing.T) {
 }
 
 func TestApplySDPRtcpMuxFalse(t *testing.T) {
+	t.Parallel()
+
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=rtcp-mux\r\n")
 	b := false
 	cfg := &types.SDPConfig{RTCPMux: &b}
@@ -161,6 +181,8 @@ func TestApplySDPRtcpMuxFalse(t *testing.T) {
 }
 
 func TestApplySDPCodecFilter(t *testing.T) {
+	t.Parallel()
+
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0 8 101\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:101 telephone-event/8000\r\n")
 	cfg := &types.SDPConfig{Codecs: []string{"PCMU", "telephone-event"}}
 	result := applySDP(sdp, cfg)
@@ -180,6 +202,8 @@ func TestApplySDPCodecFilter(t *testing.T) {
 }
 
 func TestApplySDPCodecFilterWithFmtp(t *testing.T) {
+	t.Parallel()
+
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0 8 101\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=fmtp:8 annexb=no\r\n")
 	cfg := &types.SDPConfig{Codecs: []string{"PCMU", "telephone-event"}}
 	result := applySDP(sdp, cfg)
@@ -196,6 +220,8 @@ func TestApplySDPCodecFilterWithFmtp(t *testing.T) {
 }
 
 func TestApplySDPCodecFilterWithRtcpFb(t *testing.T) {
+	t.Parallel()
+
 	sdp := []byte("v=0\r\nm=audio 49170 RTP/AVP 0 96\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:96 opus/48000\r\na=rtcp-fb:96 nack\r\na=rtcp-fb:* trr-int 0\r\n")
 	cfg := &types.SDPConfig{Codecs: []string{"PCMU"}}
 	result := applySDP(sdp, cfg)
@@ -216,6 +242,8 @@ func payloadRequest(step types.Step, generated []byte) (*sip.Request, error) {
 }
 
 func TestApplyStepPayloadRepeatedHeaderRows(t *testing.T) {
+	t.Parallel()
+
 	step := types.Step{Headers: map[string]string{
 		"Diversion": "<sip:a@a.example>;reason=unconditional" + types.HeaderRowSep + "<sip:b@b.example>;reason=user-busy",
 		"From-User": "+15551234567",
@@ -239,6 +267,8 @@ func TestApplyStepPayloadRepeatedHeaderRows(t *testing.T) {
 }
 
 func TestApplyStepPayloadDoesNotTouchBody(t *testing.T) {
+	t.Parallel()
+
 	// applyStepPayload no longer handles SDP overrides at all.
 	// Even with step.SDP set, it must not modify any existing body —
 	// SDP overrides are applied at the generation site (sendRequest/sendResponse).
@@ -256,6 +286,8 @@ func TestApplyStepPayloadDoesNotTouchBody(t *testing.T) {
 }
 
 func TestApplyStepPayloadNonSDPBodyNotRewritten(t *testing.T) {
+	t.Parallel()
+
 	// A step with both @body.content (non-SDP) and @sdp.direction should
 	// produce the literal body content without SDP rewriting. This is now
 	// structurally guaranteed since applyStepPayload doesn't know about SDP.
@@ -274,6 +306,8 @@ func TestApplyStepPayloadNonSDPBodyNotRewritten(t *testing.T) {
 }
 
 func TestApplyStepPayloadStructuredBody(t *testing.T) {
+	t.Parallel()
+
 	// Structured body is applied correctly and SDP field is ignored.
 	// Content-Type goes through replaceHeader, NOT appendHeader, so it
 	// upserts (no duplicate when caller already added a default one).
@@ -299,6 +333,8 @@ func TestApplyStepPayloadStructuredBody(t *testing.T) {
 }
 
 func TestResolveBodyContent(t *testing.T) {
+	t.Parallel()
+
 	// Nil config.
 	content, err := resolveBodyContent(nil)
 	if err != nil {
@@ -365,6 +401,8 @@ func searchSubstring(s, substr string) bool {
 // can iterate or mutate without affecting stored state and without
 // racing the next capture.
 func TestMockLastReceivedDefensiveCopy(t *testing.T) {
+	t.Parallel()
+
 	m := NewMock("ep")
 	original := map[string]string{"Call-ID": "abc-123"}
 	originalBody := []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1")
@@ -409,6 +447,8 @@ func TestMockLastReceivedDefensiveCopy(t *testing.T) {
 }
 
 func TestMockLastSentDefensiveCopy(t *testing.T) {
+	t.Parallel()
+
 	m := NewMock("ep")
 	m.SetLastSent(map[string]string{"From": "<sip:uac@example.com>"}, []byte("sdp"))
 
@@ -428,6 +468,8 @@ func TestMockLastSentDefensiveCopy(t *testing.T) {
 }
 
 func TestMockNegotiatedSDPDefensiveCopy(t *testing.T) {
+	t.Parallel()
+
 	m := NewMock("ep")
 	m.SetNegotiatedSDP([]byte("v=0\r\nm=audio 30000 RTP/AVP 0"))
 
@@ -444,6 +486,8 @@ func TestMockNegotiatedSDPDefensiveCopy(t *testing.T) {
 // for transaction matching), From (with tag), To (without tag), Call-ID,
 // and CSeq number — but with method=CANCEL.
 func TestBuildCancelRequest(t *testing.T) {
+	t.Parallel()
+
 	// Build a representative INVITE via sipgo's own constructors.
 	rUri := sip.Uri{Scheme: "sip", User: "+18005551234", Host: "127.0.0.1", Port: 5060}
 	invite := sip.NewRequest(sip.INVITE, rUri)
@@ -534,6 +578,8 @@ func TestBuildCancelRequest(t *testing.T) {
 }
 
 func TestBuildCancelRequest_PreservesRouteHeaders(t *testing.T) {
+	t.Parallel()
+
 	rUri := sip.Uri{Scheme: "sip", User: "+18005551234", Host: "proxy.test", Port: 5060}
 	invite := sip.NewRequest(sip.INVITE, rUri)
 
@@ -564,6 +610,8 @@ func TestBuildCancelRequest_PreservesRouteHeaders(t *testing.T) {
 }
 
 func TestBuildCancelRequest_PreservesLaddr(t *testing.T) {
+	t.Parallel()
+
 	rUri := sip.Uri{Scheme: "sip", User: "callee", Host: "127.0.0.1", Port: 5060}
 	invite := sip.NewRequest(sip.INVITE, rUri)
 	// Minimal headers.
@@ -593,6 +641,8 @@ func TestBuildCancelRequest_PreservesLaddr(t *testing.T) {
 // wiring: a=inactive/sendonly/recvonly are "held" semantics; a=sendrecv
 // or no direction attribute is "active" (resumed).
 func TestDirectionIsHeld(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name string
 		body string
@@ -621,6 +671,8 @@ func TestDirectionIsHeld(t *testing.T) {
 // source, else the one this endpoint dialed; the sent transport is always
 // the dialed one.
 func TestDiagoLastTransportSplit(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("ep")
 	d.acceptedTLS = map[string]*tls.ConnectionState{"10.0.0.2:40000": {ServerName: "inbound.test"}}
 	d.lastSentTLSState = &tls.ConnectionState{ServerName: "outbound.test"}
@@ -645,6 +697,8 @@ func TestDiagoLastTransportSplit(t *testing.T) {
 // exercises the helper directly because constructing a fully-formed
 // Diago with a real TLS handshake is out of scope for a unit test.
 func TestCloneTLSStatePtr(t *testing.T) {
+	t.Parallel()
+
 	t.Run("nil input returns nil", func(t *testing.T) {
 		if got := cloneTLSStatePtr(nil); got != nil {
 			t.Fatalf("expected nil for nil input, got %v", got)
@@ -666,6 +720,8 @@ func TestCloneTLSStatePtr(t *testing.T) {
 }
 
 func TestApplyStepPayloadBuildsMultipart(t *testing.T) {
+	t.Parallel()
+
 	generated := []byte("v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\nm=audio 4000 RTP/AVP 0\r\n")
 	step := types.Step{
 		StructuredBody: &types.BodyConfig{
@@ -716,6 +772,8 @@ func TestApplyStepPayloadBuildsMultipart(t *testing.T) {
 // A generated part with no runtime SDP is an authoring error, not a
 // silently empty part.
 func TestApplyStepPayloadGeneratedPartWithoutSDP(t *testing.T) {
+	t.Parallel()
+
 	step := types.Step{
 		StructuredBody: &types.BodyConfig{
 			Parts: []types.BodyPart{{ContentType: "application/sdp", Generated: true}},
@@ -729,6 +787,8 @@ func TestApplyStepPayloadGeneratedPartWithoutSDP(t *testing.T) {
 // A multipart step carrying only PIDF-LO must not report SDP, or the
 // OfferState gate would record an offer that was never sent.
 func TestMultipartWithoutSDPPartYieldsNoSDP(t *testing.T) {
+	t.Parallel()
+
 	step := types.Step{
 		StructuredBody: &types.BodyConfig{
 			Parts: []types.BodyPart{
@@ -749,6 +809,8 @@ func TestMultipartWithoutSDPPartYieldsNoSDP(t *testing.T) {
 // A multipart response can carry SDP from a file= part with no
 // generated part at all. The wire body is what decides offer state.
 func TestMultipartSDPFromFilePartIsDetected(t *testing.T) {
+	t.Parallel()
+
 	step := types.Step{
 		StructuredBody: &types.BodyConfig{
 			Parts: []types.BodyPart{

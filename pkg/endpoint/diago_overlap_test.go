@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -17,6 +15,8 @@ import (
 // §14.2), answered by paired ordinal as the runner does. The 500 reaches the
 // newer, the 200 the older, whose ACK (and delayed-offer answer) follows.
 func TestOverlappingReInvite(t *testing.T) {
+	t.Parallel()
+
 	for _, delayed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "early offer", true: "delayed offer"}[delayed], func(t *testing.T) {
 			testOverlappingReInvite(t, delayed)
@@ -90,6 +90,8 @@ func testOverlappingReInvite(t *testing.T, delayed bool) {
 // TestCancelAfterOverlappingReInvite: once the overlapping re-INVITE has its
 // final, a CANCEL targets the re-INVITE still open, not the one answered.
 func TestCancelAfterOverlappingReInvite(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -141,6 +143,8 @@ func TestCancelAfterOverlappingReInvite(t *testing.T) {
 // TestOverlapRejectedAfterOwner: the open re-INVITE gets its 200 before the
 // overlapping one gets its 500. The 500 must leave both dialogs established.
 func TestOverlapRejectedAfterOwner(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

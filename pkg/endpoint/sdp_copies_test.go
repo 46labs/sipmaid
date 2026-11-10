@@ -58,6 +58,8 @@ var sharedCodecs = []media.Codec{
 // TestSharedSDP_directionIsHeld is true when the audio direction is not
 // sendrecv.
 func TestSharedSDP_directionIsHeld(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "directionIsHeld", sdptest.Direction, func(b []byte) string {
 		return strconv.FormatBool(directionIsHeld(b))
 	})
@@ -66,6 +68,8 @@ func TestSharedSDP_directionIsHeld(t *testing.T) {
 // TestSharedSDP_offeredCodecs keeps the codecs whose payload type the audio m=
 // line lists, in the line's order, and never reads an rtpmap.
 func TestSharedSDP_offeredCodecs(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "offeredCodecs", sdptest.Rtpmap, func(b []byte) string {
 		codecs := offeredCodecs(sharedCodecs, b)
 		pts := make([]uint8, 0, len(codecs))
@@ -79,6 +83,8 @@ func TestSharedSDP_offeredCodecs(t *testing.T) {
 // TestSharedSDP_sdpCNPT is 13 when the m= line lists it, else a listed type
 // 96..127 whose rtpmap is CN/8000.
 func TestSharedSDP_sdpCNPT(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "sdpCNPT", sdptest.Rtpmap, func(b []byte) string {
 		return strconv.Itoa(sdpCNPT(b))
 	})
@@ -87,6 +93,8 @@ func TestSharedSDP_sdpCNPT(t *testing.T) {
 // TestSharedSDP_telephoneEventPT is the audio section's listed
 // telephone-event/8000 type in 96..127.
 func TestSharedSDP_telephoneEventPT(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "telephoneEventPT", sdptest.Rtpmap, func(b []byte) string {
 		return strconv.FormatUint(uint64(telephoneEventPT(b)), 10)
 	})
@@ -95,6 +103,8 @@ func TestSharedSDP_telephoneEventPT(t *testing.T) {
 // TestSharedSDP_sdesInline80 is the key and MKI of the first 80-bit a=crypto
 // line, lifetime dropped.
 func TestSharedSDP_sdesInline80(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "sdesInline80", sdptest.Crypto, func(b []byte) string {
 		return fmt.Sprintf("%q", sdesInline(b, srtp.ProtectionProfileAes128CmHmacSha1_80))
 	})
@@ -102,6 +112,8 @@ func TestSharedSDP_sdesInline80(t *testing.T) {
 
 // TestSharedSDP_sdesInline32 is the same for the 32-bit suite.
 func TestSharedSDP_sdesInline32(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "sdesInline32", sdptest.Crypto, func(b []byte) string {
 		return fmt.Sprintf("%q", sdesInline(b, srtp.ProtectionProfileAes128CmHmacSha1_32))
 	})
@@ -110,6 +122,8 @@ func TestSharedSDP_sdesInline32(t *testing.T) {
 // TestSharedSDP_sdesInlineAes256 accepts both the AES_256_CM and AES_CM_256
 // spellings of the 256-bit suite.
 func TestSharedSDP_sdesInlineAes256(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "sdesInlineAes256", sdptest.Crypto, func(b []byte) string {
 		return fmt.Sprintf("%q", sdesInline(b, srtp.ProtectionProfileAes256CmHmacSha1_80))
 	})
@@ -117,6 +131,8 @@ func TestSharedSDP_sdesInlineAes256(t *testing.T) {
 
 // TestSharedSDP_sdesKeysForDiago drops a key's lifetime and keeps its MKI.
 func TestSharedSDP_sdesKeysForDiago(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "sdesKeysForDiago", sdptest.Crypto, func(b []byte) string {
 		return sdpDiff(b, sdesKeysForDiago(b))
 	})
@@ -125,6 +141,8 @@ func TestSharedSDP_sdesKeysForDiago(t *testing.T) {
 // TestSharedSDP_withoutCrypto drops the key material of the audio section's
 // a=crypto lines.
 func TestSharedSDP_withoutCrypto(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "withoutCrypto", sdptest.Crypto, func(b []byte) string {
 		return sdpDiff(b, withoutCrypto(b))
 	})
@@ -133,6 +151,8 @@ func TestSharedSDP_withoutCrypto(t *testing.T) {
 // TestSharedSDP_stampOrigin_state keeps the call's id and counts the version up
 // from the first body's.
 func TestSharedSDP_stampOrigin_state(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "stampOrigin-state", sdptest.Origin, func(b []byte) string {
 		o := &mediaOwner{}
 		o.stampOrigin(b)
@@ -144,6 +164,8 @@ func TestSharedSDP_stampOrigin_state(t *testing.T) {
 // TestSharedSDP_stampOrigin_bytes rebuilds the body through sdp.Join: CRLF
 // throughout, blank lines gone, a final terminator added.
 func TestSharedSDP_stampOrigin_bytes(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "stampOrigin-bytes", sdptest.LineEndings, func(b []byte) string {
 		return fmt.Sprintf("%q", (&mediaOwner{}).stampOrigin(b))
 	})
@@ -152,6 +174,8 @@ func TestSharedSDP_stampOrigin_bytes(t *testing.T) {
 // TestSharedSDP_advertiseSDPOrigin rewrites the address of the session's o=
 // line and rebuilds the body through sdp.Join.
 func TestSharedSDP_advertiseSDPOrigin(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "advertiseSDPOrigin", sdptest.Origin, func(b []byte) string {
 		d := &Diago{name: "UAC", mediaIP: net.ParseIP("127.0.0.1"), advMediaIP: net.ParseIP("203.0.113.9")}
 		return sdpDiff(b, d.advertiseSDPOrigin(b))
@@ -161,6 +185,8 @@ func TestSharedSDP_advertiseSDPOrigin(t *testing.T) {
 // TestSharedSDP_advertiseSDPOrigin_ipv6 also moves the address type with the
 // address.
 func TestSharedSDP_advertiseSDPOrigin_ipv6(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "advertiseSDPOrigin-v6", []string{"audio-crlf", "origin-ipv6", "origin-five-fields", "tests-update-offer"}, func(b []byte) string {
 		d := &Diago{name: "UAC", mediaIP: net.ParseIP("127.0.0.1"), advMediaIP: net.ParseIP("2001:db8::1")}
 		return sdpDiff(b, d.advertiseSDPOrigin(b))
@@ -170,6 +196,8 @@ func TestSharedSDP_advertiseSDPOrigin_ipv6(t *testing.T) {
 // TestSharedSDP_setCN_13 puts CN/8000 on type 13 before telephone-event and
 // rebuilds the body in CRLF; a declined audio section is not the audio section.
 func TestSharedSDP_setCN_13(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "setCN13", sdptest.Rtpmap, func(b []byte) string {
 		return sdpDiff(b, setCN(b, 13))
 	})
@@ -178,6 +206,8 @@ func TestSharedSDP_setCN_13(t *testing.T) {
 // TestSharedSDP_setCN_none removes CN whatever the case of its name, and returns
 // a body without CN as it came.
 func TestSharedSDP_setCN_none(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "setCNnone", sdptest.Rtpmap, func(b []byte) string {
 		return sdpDiff(b, setCN(b, -1))
 	})
@@ -186,6 +216,8 @@ func TestSharedSDP_setCN_none(t *testing.T) {
 // TestSharedSDP_applySDP_direction replaces the audio section's direction
 // lines with the new one, last, and rebuilds the body in CRLF.
 func TestSharedSDP_applySDP_direction(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "applySDP-sendonly", sdptest.Direction, func(b []byte) string {
 		return sdpDiff(b, applySDP(b, &types.SDPConfig{Direction: "sendonly"}))
 	})
@@ -194,6 +226,8 @@ func TestSharedSDP_applySDP_direction(t *testing.T) {
 // TestSharedSDP_applySDP_crypto swaps the suite of the audio section's
 // a=crypto lines, key material kept.
 func TestSharedSDP_applySDP_crypto(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "applySDP-crypto32", sdptest.Crypto, func(b []byte) string {
 		return sdpDiff(b, applySDP(b, &types.SDPConfig{Crypto: "AES_CM_128_HMAC_SHA1_32"}))
 	})
@@ -203,6 +237,8 @@ func TestSharedSDP_applySDP_crypto(t *testing.T) {
 // any case, static types by their RFC 3551 names, with their rtpmap, fmtp and
 // rtcp-fb lines.
 func TestSharedSDP_applySDP_codecs(t *testing.T) {
+	t.Parallel()
+
 	sdptest.Pin(t, "applySDP-PCMU", sdptest.Rtpmap, func(b []byte) string {
 		return sdpDiff(b, applySDP(b, &types.SDPConfig{Codecs: []string{"pcmu"}}))
 	})

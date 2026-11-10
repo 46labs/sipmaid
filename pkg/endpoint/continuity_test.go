@@ -77,6 +77,8 @@ const continuousMax = 100 * time.Millisecond
 // TestTransportContinuity: the transport tracks what arrives between takes,
 // so a splice sent between two takes (during signaling) lands in the next.
 func TestTransportContinuity(t *testing.T) {
+	t.Parallel()
+
 	p := newContinuityPeer(t, transportConfig{mux: true})
 	p.pt = 96 // no static clock: its clock comes from the rtpmap follow reads
 	p.m.follow([]byte("v=0\r\nm=audio 4000 RTP/AVP 96\r\na=rtpmap:96 G726-32/8000\r\n"))
@@ -106,6 +108,8 @@ func TestTransportContinuity(t *testing.T) {
 // TestTransportContinuitySDES: only authenticated SRTP is tracked, so a
 // spoofed plaintext packet with a jumped timestamp is not a splice.
 func TestTransportContinuitySDES(t *testing.T) {
+	t.Parallel()
+
 	p80 := srtp.ProtectionProfileAes128CmHmacSha1_80
 	p := newContinuityPeer(t, transportConfig{profile: p80})
 	p.send(9, 1, 0, 3, true) // before a key: nothing to authenticate against
@@ -131,6 +135,8 @@ func (r *rtpCapture) WriteRTP(p *rtp.Packet) error { r.ts = append(r.ts, p.Times
 // clock (RFC 3550 §5.1), plus the frame every send waits before its first
 // packet; the first send has no pause to make up.
 func TestResumeClock(t *testing.T) {
+	t.Parallel()
+
 	out := &rtpCapture{}
 	w := media.NewRTPPacketWriter(out, media.CodecAudioUlaw)
 	c := &call{}

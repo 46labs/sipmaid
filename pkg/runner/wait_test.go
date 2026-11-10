@@ -19,6 +19,8 @@ import (
 // TestDrainJudges: a media step judges its media, and so keeps collecting
 // for mediaTail, when it has media assertions or a recording to verify.
 func TestDrainJudges(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name       string
 		assertions []types.MediaAssertRule
@@ -44,6 +46,8 @@ type quietMock struct {
 func (m *quietMock) LastMessage() time.Time { return m.last() }
 
 func TestAwaitQuiet(t *testing.T) {
+	t.Parallel()
+
 	runner := func(last func() time.Time) *Runner {
 		ep := &quietMock{Mock: endpoint.NewMock("UAC"), last: last}
 		return New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": ep}, variables.New())
@@ -114,6 +118,8 @@ func (m *finalMock) AwaitFinal(ctx context.Context, _ endpoint.RequestCopy) erro
 // re-INVITE leaves the dialog in PhaseUpdating, so the phase cannot be the
 // signal.
 func TestCleanupWaitsForByeFinal(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name     string
 		updating bool
@@ -157,6 +163,8 @@ func TestCleanupWaitsForByeFinal(t *testing.T) {
 // TestAuditBeforeCleanup: a scenario that leaves its call up passes the
 // audit, and cleanup still sends its BYE once the audit has run (#6).
 func TestAuditBeforeCleanup(t *testing.T) {
+	t.Parallel()
+
 	uacAddr, uasAddr := loopbackAddr(t), loopbackAddr(t)
 	td, err := parser.Parse(fmt.Sprintf(`sequenceDiagram
   %%%% @name no-bye
@@ -192,6 +200,8 @@ func TestAuditBeforeCleanup(t *testing.T) {
 }
 
 func TestWaitForSubscriptionTermination(t *testing.T) {
+	t.Parallel()
+
 	t.Run("returns on NOTIFY-terminated", func(t *testing.T) {
 		ds := dialog.NewState("call")
 		ds.CreateSubscription("refer", 1)

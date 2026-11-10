@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -20,6 +18,8 @@ import (
 // at their NewState defaults (random Call-ID, empty tags/URI/routes,
 // Established=false).
 func TestUASEstablishedDialogIdentity(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -175,6 +175,8 @@ func TestUASEstablishedDialogIdentity(t *testing.T) {
 // the 200 — proving Call-ID, tag, and remote-target consistency end
 // to end.
 func TestUASInitiatedBYERoundTrip(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -300,6 +302,8 @@ func TestUASInitiatedBYERoundTrip(t *testing.T) {
 // rather than participant-name resolution. Without the v3 fallback,
 // sendRequest hard-fails at "cannot resolve target".
 func TestUASInitiatedBYENoResolver(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -376,6 +380,8 @@ func TestUASInitiatedBYENoResolver(t *testing.T) {
 // → SetRemoteAddr race documented in cluster-2 v8. Cluster 3's REFER
 // and NOTIFY also carry no SDP and will ride this same primitive.
 func TestUASInitiatedINFO(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -464,6 +470,8 @@ func TestUASInitiatedINFO(t *testing.T) {
 // headers from that ordered RouteSet (sendRequest's appendRoute loop
 // iterates id.RouteSet in order).
 func TestUASInitiatedBYEThroughProxy(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -577,6 +585,8 @@ func TestUASInitiatedBYEThroughProxy(t *testing.T) {
 // promoted branches inherit the request-derived identity captured by
 // the parent at INVITE receipt.
 func TestUASInitiatedBYEFromPromotedBranch(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

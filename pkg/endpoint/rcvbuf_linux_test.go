@@ -10,6 +10,8 @@ import (
 
 // The SIP listener asks for sipReadBuffer and gets it, up to rmem_max.
 func TestSIPListenerReadBuffer(t *testing.T) {
+	t.Parallel()
+
 	raw, err := os.ReadFile("/proc/sys/net/core/rmem_max")
 	if err != nil {
 		t.Skip(err)

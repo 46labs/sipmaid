@@ -32,6 +32,8 @@ func signTokenWithX5U(t *testing.T, leafKey *ecdsa.PrivateKey, x5u string, origT
 // Without these checks, a malicious sender could publish a benign URL
 // in SIP while pointing the JWT at a different cert.
 func TestSIPJWTHeaderCrossCheck(t *testing.T) {
+	t.Parallel()
+
 	leaf, leafKey, trust := makeSTIROnPath(t)
 	const certURL = "https://test.example/leaf.pem"
 
@@ -117,6 +119,8 @@ func TestSIPJWTHeaderCrossCheck(t *testing.T) {
 // ES256 if present, ppt must be "shaken" if present, malformed params
 // (no '=') are rejected outright instead of silently dropped.
 func TestDecodeIdentityHeaderTightens(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name      string
 		raw       string

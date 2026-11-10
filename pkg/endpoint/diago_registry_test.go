@@ -11,6 +11,8 @@ import (
 // from attaching an SDP offer (the SDP-attach path gates on mediaSess != nil).
 // A sampled (withMedia=true) call still binds one.
 func TestOpenCall_MediaGating(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("t")
 	d.mediaIP = net.ParseIP("127.0.0.1") // Start normally sets this; set directly for the unit test.
 
@@ -26,6 +28,8 @@ func TestOpenCall_MediaGating(t *testing.T) {
 }
 
 func TestCallRegistry_RegisterResolveRemove(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("t")
 
 	// Unknown Call-ID falls back to currentCall.

@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -22,6 +20,8 @@ func awaitPhase(ctx context.Context, ds *dialog.State, want dialog.Phase) {
 // TestDiagoUACRoleSetOnInviteSend confirms the new Role field gets
 // stamped at first Transition out of Init (cluster 1 FSM expansion).
 func TestDiagoUACRoleSetOnInviteSend(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -77,6 +77,8 @@ func TestDiagoUACRoleSetOnInviteSend(t *testing.T) {
 // and confirms the dialog hits PhaseTrying, PhaseRinging, PhaseEarly
 // in that order (cluster 1 FSM expansion).
 func TestDiagoTryingRingingEarly(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -200,6 +202,8 @@ func TestDiagoTryingRingingEarly(t *testing.T) {
 // Synchronization: State.WaitForPhase (channel-based, no polling)
 // observes the transition deterministically.
 func TestDiagoUASReinviteReceived(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

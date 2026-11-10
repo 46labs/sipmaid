@@ -20,8 +20,7 @@ import (
 // `LastReceivedBody` directly.
 //
 // These tests pin the Mock stubs. The Diago sticky-ness is verified
-// by an integration test in diago_integration_test.go (guarded by
-// -tags=integration).
+// over loopback in diago_integration_test.go.
 
 func TestMock_LocalNegotiatedSDP_DefensiveCopy(t *testing.T) {
 	t.Parallel()

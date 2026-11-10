@@ -9,6 +9,7 @@ import (
 // the UAC's SRs, and rtcp_round_trip fails once the collectors ran to the
 // ceiling.
 func TestRun_RTCPRoundTripOneWay(t *testing.T) {
+	t.Parallel()
 	tone := audioFile(t, "tone-440.wav")
 	s := runScenario(t, "```mermaid\nsequenceDiagram\n"+
 		"  %% @name rtcp-one-way\n"+

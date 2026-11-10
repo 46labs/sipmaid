@@ -43,6 +43,8 @@ func (w *stalledWriter) WriteRTP(*rtp.Packet) error {
 // packet reached the wire, however late the write returns, so a peer's
 // arrival never precedes it (onset).
 func TestObserverStampsBeforeTheWrite(t *testing.T) {
+	t.Parallel()
+
 	log, w := &ptLog{}, &stalledWriter{}
 	s := ObservingRTPSession{inner: w, observer: log}
 	_ = s.WriteRTP(&rtp.Packet{})
@@ -52,6 +54,8 @@ func TestObserverStampsBeforeTheWrite(t *testing.T) {
 // TestObserverSeesUnknownPayloadType: a packet diago parses but drops for an
 // unknown payload type still reaches the observer.
 func TestObserverSeesUnknownPayloadType(t *testing.T) {
+	t.Parallel()
+
 	log := &ptLog{}
 	s := ObservingRTPSession{inner: unknownPTReader{}, observer: log}
 	var pkt rtp.Packet

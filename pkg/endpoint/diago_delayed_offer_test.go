@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -20,6 +18,8 @@ import (
 // SDP went out so the delayed-offer rows of the role table apply to the
 // peer's response.
 func TestSDPModeOnOutboundINVITE(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name         string
 		sdp          *types.SDPConfig
@@ -129,6 +129,8 @@ func TestSDPModeOnOutboundINVITE(t *testing.T) {
 // same dialog must clear it. Without the reset a delayed first INVITE
 // would keep arming answer-in-ACK for every subsequent re-INVITE.
 func TestSDPModeDelayedLatchResetsPerINVITE(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -193,6 +195,8 @@ func TestSDPModeDelayedLatchResetsPerINVITE(t *testing.T) {
 // is the one that had no media at all before this change, because
 // initRTP bails while Raddr.IP is nil.
 func TestDelayedOfferINVITE(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -287,6 +291,8 @@ func TestDelayedOfferINVITE(t *testing.T) {
 // goes out bodyless (an RFC 3264 §4 breach): the dialog records the
 // unanswered offer, no RTP arms, and the far end's BYE still ends the call.
 func TestDelayedOfferACKWithoutAnswer(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{types.SDPModeNone, types.SDPModeDelayed} {
 		t.Run(mode, func(t *testing.T) { testDelayedOfferACKWithoutAnswer(t, mode) })
 	}
@@ -349,6 +355,8 @@ func testDelayedOfferACKWithoutAnswer(t *testing.T, ackMode string) {
 // OfferNone at ACK time, so the role table returns None and the latch is
 // clear either way. Regression guard for the phase-2 gates.
 func TestEarlyOfferACKStaysBodyless(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -410,6 +418,8 @@ func TestEarlyOfferACKStaysBodyless(t *testing.T) {
 // this flow left the UAS with no remote address and initRTP bailed:
 // tests/media-call.md failed for exactly this reason.
 func TestInboundInviteSDPAppliedWithoutExpect(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -472,6 +482,8 @@ func TestInboundInviteSDPAppliedWithoutExpect(t *testing.T) {
 // RemoteNegotiatedSDP, or media assertions would pass on an offer that
 // was never accepted.
 func TestRejectedInboundOfferIsNotLatched(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 

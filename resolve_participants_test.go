@@ -11,6 +11,7 @@ import (
 // joined the list with wss support; a literal "{realm}" on the wire is the
 // failure this pins.
 func TestResolveParticipantsFields(t *testing.T) {
+	t.Parallel()
 	vars := variables.New()
 	vars.Set("sip_transport", "wss")
 	vars.Set("realm", "portal.test")

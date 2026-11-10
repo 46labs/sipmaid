@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -19,6 +17,8 @@ import (
 // NOTIFYs on the first; the 200 must echo the first dialog's To-tag, or the
 // peer never matches it to its NOTIFY and retransmits.
 func TestDiagoInDialogRequestRoutesByCallID(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

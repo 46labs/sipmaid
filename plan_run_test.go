@@ -122,17 +122,25 @@ func flow(lines ...string) string {
 // and the console output.
 func runIn(t *testing.T, ctx context.Context, files map[string]string, args []string, opts ...RunOption) (report.RunReport, string, error) {
 	t.Helper()
-	dir := t.TempDir()
+	return runInDir(t, ctx, t.TempDir(), files, args, opts...)
+}
+
+// runInDir writes files to dir and runs args, relative to dir, with reports
+// under dir/results unless opts set another results dir. Paths in the report
+// and the output are dir-prefixed.
+func runInDir(t *testing.T, ctx context.Context, dir string, files map[string]string, args []string, opts ...RunOption) (report.RunReport, string, error) {
+	t.Helper()
 	for name, body := range files {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644))
 	}
-	origCwd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(origCwd) })
-	require.NoError(t, os.Chdir(dir))
+	abs := make([]string, len(args))
+	for i, a := range args {
+		abs[i] = filepath.Join(dir, a)
+	}
 
 	var out bytes.Buffer
-	opts = append(opts, WithOutput(&out), WithJSON("-"))
-	runErr := Run(ctx, args, opts...)
+	opts = append(append([]RunOption{WithResultsDir(filepath.Join(dir, "results"))}, opts...), WithOutput(&out), WithJSON("-"))
+	runErr := Run(ctx, abs, opts...)
 	var line string
 	for l := range strings.SplitSeq(out.String(), "\n") {
 		if after, ok := strings.CutPrefix(l, report.StdoutPrefix); ok {
@@ -152,12 +160,11 @@ type planRig struct {
 	hook  *testHook
 	check *testCheck
 	a, b  string
-	used  map[string]bool
 }
 
 func newPlanRig(t *testing.T) *planRig {
-	r := &planRig{ev: &events{}, reg: setup.NewRegistry(), used: map[string]bool{}}
-	r.a, r.b = freeUDPAddr(t, r.used), freeUDPAddr(t, r.used)
+	r := &planRig{ev: &events{}, reg: setup.NewRegistry()}
+	r.a, r.b = freeUDPAddr(t), freeUDPAddr(t)
 	r.hook = &testHook{ev: r.ev, name: "plan", vars: map[string]string{"a": r.a, "b": r.b}}
 	r.check = &testCheck{ev: r.ev, name: "verify"}
 	r.reg.Register("plan", r.hook)
@@ -177,6 +184,7 @@ func scenarioNames(rep report.RunReport) []string {
 // order; a named params block reaches the hook as its body; a check after a
 // failed scenario is skipped.
 func TestRunPlanSetupOnce(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	rep, out, err := runIn(t, context.Background(), map[string]string{
 		"plan.md": flow(
@@ -209,8 +217,9 @@ func TestRunPlanSetupOnce(t *testing.T) {
 // hook, a scenario hook's variables win for its own entry and leak into no
 // later one, and a check's copy is its own.
 func TestRunPlanVariables(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
-	good := freeUDPAddr(t, r.used)
+	good := freeUDPAddr(t)
 	r.hook.vars["b"] = "127.0.0.1:1" // unbindable: only the scenario hook's b works
 	r.hook.vars["c"] = good
 	r.reg.Register("scen", &testHook{ev: r.ev, name: "scen", vars: map[string]string{"b": good}})
@@ -241,8 +250,9 @@ func TestRunPlanVariables(t *testing.T) {
 // TestRunPlanWithVars: command-line variables win over the plan's and a
 // scenario hook's, in scenarios and in checks.
 func TestRunPlanWithVars(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
-	good := freeUDPAddr(t, r.used)
+	good := freeUDPAddr(t)
 	r.hook.vars["b"] = "127.0.0.1:1" // unbindable: only the command line's b works
 	r.reg.Register("scen", &testHook{ev: r.ev, name: "scen", vars: map[string]string{"b": "127.0.0.1:2"}})
 	r.check.fn = func(_ context.Context, vars *variables.Variables) error {
@@ -267,6 +277,7 @@ func TestRunPlanWithVars(t *testing.T) {
 }
 
 func TestEntryVars(t *testing.T) {
+	t.Parallel()
 	plan := variables.New()
 	plan.Set("a", "plan")
 	plan.Set("b", "plan")
@@ -285,8 +296,10 @@ func TestEntryVars(t *testing.T) {
 // TestRunPlanStop: after a failed entry, on_failure stop skips the rest and
 // teardown still runs.
 func TestRunPlanStop(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
-	rep, out, err := runIn(t, context.Background(), map[string]string{
+	dir := t.TempDir()
+	rep, out, err := runInDir(t, context.Background(), dir, map[string]string{
 		"plan.md": flow(
 			`%% @setup.run plan`, `%% @on_failure stop`,
 			`s1["bad"]`, `%% @run bad.md`,
@@ -300,12 +313,13 @@ func TestRunPlanStop(t *testing.T) {
 	assert.Equal(t, []string{"plan setup {}", "plan teardown ctx=<nil>"}, r.ev.all())
 	assert.Equal(t, []string{"bad:false"}, scenarioNames(rep))
 	assert.Equal(t, 2, rep.Totals.Selected, "the stopped scenario was meant to run")
-	assert.Contains(t, out, "— ok.md: skipped (on_failure stop: an earlier entry failed)")
+	assert.Contains(t, out, "— "+filepath.Join(dir, "ok.md")+": skipped (on_failure stop: an earlier entry failed)")
 }
 
 // TestRunPlanSetupFailure: no entry runs, nothing is torn down, and a run
 // whose only plan died in setup reports the setup phase.
 func TestRunPlanSetupFailure(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	r.hook.setupErr = errors.New("auth: 401")
 	rep, _, err := runIn(t, context.Background(), map[string]string{
@@ -321,6 +335,7 @@ func TestRunPlanSetupFailure(t *testing.T) {
 
 // TestRunPlanPreflightFailure: an unregistered check calls no hook.
 func TestRunPlanPreflightFailure(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	_, out, err := runIn(t, context.Background(), map[string]string{
 		"plan.md": flow(`%% @setup.run plan`, `s1["ok"]`, `%% @run ok.md`, `c{{"c"}}`, `%% @check missing`),
@@ -334,10 +349,12 @@ func TestRunPlanPreflightFailure(t *testing.T) {
 // TestRunPlanTeardownTimeout: a teardown that ignores its context is
 // abandoned at the bound, and the run starts nothing more.
 func TestRunPlanTeardownTimeout(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	r.hook.block = make(chan struct{})
 	t.Cleanup(func() { close(r.hook.block) })
-	rep, out, err := runIn(t, context.Background(), map[string]string{
+	dir := t.TempDir()
+	rep, out, err := runInDir(t, context.Background(), dir, map[string]string{
 		"plan.md":  flow(`%% @setup.run plan`, `%% @teardown.timeout 100ms`, `c{{"c"}}`, `%% @check verify`),
 		"later.md": flow(`%% @name later`, `%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
 		"solo.md":  loopScenario("solo", "x", r.a, r.b, false),
@@ -345,29 +362,31 @@ func TestRunPlanTeardownTimeout(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, []string{"plan setup {}", "verify {}", "plan teardown ctx=<nil>"}, r.ev.all())
 	assert.Contains(t, out, "teardown: teardown timed out after 100ms")
-	assert.Contains(t, out, "— later.md: skipped (previous plan teardown still running)")
+	assert.Contains(t, out, "— "+filepath.Join(dir, "later.md")+": skipped (previous plan teardown still running)")
 	require.Len(t, rep.Plans, 2)
 	assert.Equal(t, "later", rep.Plans[1].Name)
 	assert.Equal(t, "skipped: previous plan teardown still running", rep.Plans[1].Error)
 	assert.False(t, rep.Plans[1].Passed)
-	assert.Contains(t, out, "— solo.md: skipped (previous plan teardown still running)")
+	assert.Contains(t, out, "— "+filepath.Join(dir, "solo.md")+": skipped (previous plan teardown still running)")
 }
 
 // TestRunPlanCancelled: a cancel skips the remaining entries, stops waiting
 // on the plan's async job, and teardown still runs on a live context.
 func TestRunPlanCancelled(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	r.hook.async = func() chan error { return make(chan error) } // never sends
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r.check.fn = func(context.Context, *variables.Variables) error { cancel(); return nil }
-	rep, out, err := runIn(t, ctx, map[string]string{
+	dir := t.TempDir()
+	rep, out, err := runInDir(t, ctx, dir, map[string]string{
 		"plan.md": flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`, `s["ok"]`, `%% @run ok.md`),
 		"ok.md":   loopScenario("ok", "x", "{a}", "{b}", false),
 	}, []string{"plan.md"}, WithRegistry(r.reg))
 	require.Error(t, err)
 	assert.Equal(t, []string{"plan setup {}", "verify {}", "plan teardown ctx=<nil>"}, r.ev.all())
-	assert.Contains(t, out, "— ok.md: skipped (run cancelled)")
+	assert.Contains(t, out, "— "+filepath.Join(dir, "ok.md")+": skipped (run cancelled)")
 	assert.Contains(t, out, "async setup job: async job: cancelled")
 	require.Len(t, rep.Plans, 1)
 	assert.False(t, rep.Plans[0].Passed)
@@ -375,6 +394,7 @@ func TestRunPlanCancelled(t *testing.T) {
 
 // TestRunPlanAsyncError: a failed async job fails the plan; teardown follows.
 func TestRunPlanAsyncError(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	r.hook.async = func() chan error {
 		ch := make(chan error, 1)
@@ -394,6 +414,7 @@ func TestRunPlanAsyncError(t *testing.T) {
 // sends returns when the run is cancelled, and is torn down on an
 // uncancelled context, as a plan is.
 func TestRunScenarioAsyncCancelled(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -411,6 +432,7 @@ func TestRunScenarioAsyncCancelled(t *testing.T) {
 
 // TestRunPlanDirectorySkipsPlans: a directory runs its scenarios, not its plans.
 func TestRunPlanDirectorySkipsPlans(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	rep, out, err := runIn(t, context.Background(), map[string]string{
 		"plan.md": flow(`%% @setup.run plan`, `s["ok"]`, `%% @run ok.md`),
@@ -425,6 +447,7 @@ func TestRunPlanDirectorySkipsPlans(t *testing.T) {
 // TestRunPlanTags: the filter selects scenarios by their tags and checks by
 // tags= or their after= scenarios.
 func TestRunPlanTags(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	rep, out, err := runIn(t, context.Background(), map[string]string{
 		"plan.md": flow(
@@ -448,8 +471,10 @@ func TestRunPlanTags(t *testing.T) {
 // TestRunPlanInclude: an included plan's entries run on the top-level plan's
 // one provision, under its on_failure.
 func TestRunPlanInclude(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
-	rep, out, err := runIn(t, context.Background(), map[string]string{
+	dir := t.TempDir()
+	rep, out, err := runInDir(t, context.Background(), dir, map[string]string{
 		"plan.md": flow(
 			`%% @setup.run plan`, `%% @on_failure stop`,
 			`i[["child"]]`, `%% @include child.md`,
@@ -467,7 +492,7 @@ func TestRunPlanInclude(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, []string{"plan setup {}", "plan teardown ctx=<nil>"}, r.ev.all())
 	assert.Equal(t, []string{"ok1:true", "bad:false"}, scenarioNames(rep))
-	assert.Contains(t, out, "— ok2.md: skipped (on_failure stop")
+	assert.Contains(t, out, "— "+filepath.Join(dir, "ok2.md")+": skipped (on_failure stop")
 }
 
 // benchScenario is a one-call loopback benchmark between binds a and b.
@@ -485,6 +510,7 @@ func benchScenario(name, a, b string, extra ...string) string {
 // TestRunBenchmarkCleanup: a benchmark tears setup down on every exit, and its
 // async and teardown errors fail it.
 func TestRunBenchmarkCleanup(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		hook  func(*testHook)
@@ -534,6 +560,7 @@ func TestRunBenchmarkCleanup(t *testing.T) {
 
 // TestRunPlanBenchmarkEntry: a benchmark entry runs on the plan's variables.
 func TestRunPlanBenchmarkEntry(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	rep, out, err := runIn(t, context.Background(), map[string]string{
 		"plan.md":  flow(`%% @setup.run plan`, `b["bench"]`, `%% @run bench.md`),
@@ -545,6 +572,7 @@ func TestRunPlanBenchmarkEntry(t *testing.T) {
 
 // TestRunPlanNotProvisionedAfterCancel: a plan after a cancel calls no hook.
 func TestRunPlanNotProvisionedAfterCancel(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -562,6 +590,7 @@ func TestRunPlanNotProvisionedAfterCancel(t *testing.T) {
 // TestRunPlanFailureFailsReport: a passing scenario beside a failed plan does
 // not make the report green.
 func TestRunPlanFailureFailsReport(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	r.check.fn = func(context.Context, *variables.Variables) error { return errors.New("no CDR") }
 	rep, _, err := runIn(t, context.Background(), map[string]string{
@@ -579,8 +608,10 @@ func TestRunPlanFailureFailsReport(t *testing.T) {
 // TestRunPlanReport: the plan's JSON entry, the scenarios it ran, the check
 // totals and its markdown report.
 func TestRunPlanReport(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
-	rep, out, err := runIn(t, context.Background(), map[string]string{
+	dir := t.TempDir()
+	rep, out, err := runInDir(t, context.Background(), dir, map[string]string{
 		"plan.md": flow(
 			`%% @name regress`, `%% @setup.run plan`,
 			`setup(["p"])`,
@@ -598,7 +629,7 @@ func TestRunPlanReport(t *testing.T) {
 
 	require.Len(t, rep.Plans, 1)
 	pr := rep.Plans[0]
-	assert.Equal(t, "plan.md", pr.Path)
+	assert.Equal(t, filepath.Join(dir, "plan.md"), pr.Path)
 	assert.Equal(t, "complete", pr.Phase)
 	assert.Equal(t, report.StatusPassed, pr.SetupStatus)
 	assert.Equal(t, report.StatusPassed, pr.TeardownStatus)
@@ -616,9 +647,9 @@ func TestRunPlanReport(t *testing.T) {
 	}, pr.Entries)
 	assert.Equal(t, report.CheckTotals{Ran: 1, Passed: 1, Skipped: 1}, rep.Totals.Checks)
 	assert.Equal(t, "regress", rep.Scenarios[0].Plan)
-	assert.Equal(t, "ok.md", rep.Scenarios[0].File)
+	assert.Equal(t, filepath.Join(dir, "ok.md"), rep.Scenarios[0].File)
 
-	md, err := os.ReadFile(filepath.Join("results", "plans", "regress.md"))
+	md, err := os.ReadFile(filepath.Join(dir, "results", "plans", "regress.md"))
 	require.NoError(t, err)
 	assert.Contains(t, string(md), "  class setup,s1,c1,teardown sipmaid_pass\n  class i sipmaid_fail\n")
 }
@@ -626,6 +657,7 @@ func TestRunPlanReport(t *testing.T) {
 // TestRunPlanCheckOnly: a selection of only a passing check passes; one that
 // selects nothing fails.
 func TestRunPlanCheckOnly(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	files := map[string]string{
 		"plan.md": flow(`%% @setup.run plan`, `s["ok"]`, `%% @run ok.md`, `c{{"c"}}`, `%% @check verify tags=cdr`),
@@ -645,44 +677,53 @@ func TestRunPlanCheckOnly(t *testing.T) {
 // TestRunPlanReportCollision: a plan report never overwrites a report this
 // run wrote.
 func TestRunPlanReportCollision(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
-	rep, _, err := runIn(t, context.Background(), map[string]string{
+	dir := t.TempDir()
+	rep, out, err := runInDir(t, context.Background(), dir, map[string]string{
 		"solo.md": loopScenario("plans/p", "x", r.a, r.b, false),
 		"p.md":    flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
 	}, []string{"solo.md", "p.md"}, WithRegistry(r.reg))
 	require.Error(t, err)
-	assert.Contains(t, rep.Errors, filepath.FromSlash("p.md: results/plans/p.md exists and is not a plan report; not written"))
+	// The report truncates a long error; the console line is whole.
+	assert.Contains(t, out, filepath.Join(dir, "p.md")+": "+filepath.Join(dir, "results", "plans", "p.md")+" exists and is not a plan report; not written")
+	require.Len(t, rep.Errors, 1)
+	assert.True(t, strings.HasPrefix(rep.Errors[0], filepath.Join(dir, "p.md")+": "), rep.Errors[0])
 }
 
 // TestRunPlanDuplicateName: a second plan with a name already used fails
 // preflight and calls no hook.
 func TestRunPlanDuplicateName(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
-	rep, out, err := runIn(t, context.Background(), map[string]string{
+	dir := t.TempDir()
+	rep, out, err := runInDir(t, context.Background(), dir, map[string]string{
 		"one.md": flow(`%% @name same`, `%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
 		"two.md": flow(`%% @name same`, `%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
 	}, []string{"one.md", "two.md"}, WithRegistry(r.reg))
 	require.Error(t, err)
 	assert.Equal(t, []string{"plan setup {}", "verify {}", "plan teardown ctx=<nil>"}, r.ev.all())
-	assert.Contains(t, out, `preflight: plan name "same" is already used by one.md`)
+	assert.Contains(t, out, `preflight: plan name "same" is already used by `+filepath.Join(dir, "one.md"))
 	require.Len(t, rep.Plans, 2)
 	assert.Equal(t, "preflight", rep.Plans[1].Phase)
 	assert.Empty(t, rep.Plans[1].Entries)
-	assert.Contains(t, out, "plan report results/plans/same.md was written earlier in this run; not written")
+	assert.Contains(t, out, "plan report "+filepath.Join(dir, "results", "plans", "same.md")+" was written earlier in this run; not written")
 }
 
 // TestRunScenarioKeepsPlanReport: a scenario report never overwrites a plan
 // report this run wrote.
 func TestRunScenarioKeepsPlanReport(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
-	rep, out, err := runIn(t, context.Background(), map[string]string{
+	dir := t.TempDir()
+	rep, out, err := runInDir(t, context.Background(), dir, map[string]string{
 		"p.md":    flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
 		"solo.md": loopScenario("plans/p", "x", r.a, r.b, false),
 	}, []string{"p.md", "solo.md"}, WithRegistry(r.reg))
 	require.Error(t, err)
 	assert.Contains(t, out, "is a plan's report in this run; not written")
 	assert.False(t, rep.Passed)
-	md, err := os.ReadFile(filepath.Join("results", "plans", "p.md"))
+	md, err := os.ReadFile(filepath.Join(dir, "results", "plans", "p.md"))
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(string(md), report.PlanReportMarker+"# Plan p\n"))
 }
@@ -690,13 +731,15 @@ func TestRunScenarioKeepsPlanReport(t *testing.T) {
 // TestRunPlanReportKeepsChartOnParseError: a plan that does not parse still
 // reports its chart as written.
 func TestRunPlanReportKeepsChartOnParseError(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
-	_, _, err := runIn(t, context.Background(), map[string]string{
+	dir := t.TempDir()
+	_, _, err := runInDir(t, context.Background(), dir, map[string]string{
 		"p.md": flow(`%% @setup.run plan`, `%% @bogus x`, `setup(["s"])`, `a["A"]`),
 	}, []string{"p.md"}, WithRegistry(r.reg))
 	require.Error(t, err)
 	assert.Empty(t, r.ev.all())
-	md, err := os.ReadFile(filepath.Join("results", "plans", "p.md"))
+	md, err := os.ReadFile(filepath.Join(dir, "results", "plans", "p.md"))
 	require.NoError(t, err)
 	assert.Contains(t, string(md), "**Preflight error:** line 4: unknown plan annotation @bogus")
 	assert.Contains(t, string(md), "```mermaid\nflowchart LR\n%% @setup.run plan\n%% @bogus x\n")
@@ -706,10 +749,12 @@ func TestRunPlanReportKeepsChartOnParseError(t *testing.T) {
 
 // TestRunPlanEntryReasons: an entry that failed outside its call reports why.
 func TestRunPlanEntryReasons(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	r.reg.Register("broken", &testHook{ev: r.ev, name: "broken", setupErr: errors.New("trunk 404")})
 	r.reg.Register("leaky", &testHook{ev: r.ev, name: "leaky", tdErr: errors.New("restore failed")})
-	rep, _, err := runIn(t, context.Background(), map[string]string{
+	dir := t.TempDir()
+	rep, _, err := runInDir(t, context.Background(), dir, map[string]string{
 		"plan.md": flow(`%% @setup.run plan`, `a["a"]`, `%% @run a.md`, `b["b"]`, `%% @run b.md`),
 		"a.md":    loopScenario("a", "x", "{a}", "{b}", false, "%% @setup.run broken"),
 		"b.md":    loopScenario("b", "x", "{a}", "{b}", false, "%% @setup.run leaky"),
@@ -717,12 +762,13 @@ func TestRunPlanEntryReasons(t *testing.T) {
 	require.Error(t, err)
 	require.Len(t, rep.Plans, 1)
 	assert.Equal(t, `setup "broken" failed: trunk 404`, rep.Plans[0].Entries[0].Reason)
-	assert.Equal(t, "b.md: teardown: restore failed", rep.Plans[0].Entries[1].Reason)
+	assert.Equal(t, filepath.Join(dir, "b.md")+": teardown: restore failed", rep.Plans[0].Entries[1].Reason)
 }
 
 // TestRunPlanEntryOwnSetupReason: a later entry's setup failure is its own
 // reason, not the run's first.
 func TestRunPlanEntryOwnSetupReason(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	r.reg.Register("one", &testHook{ev: r.ev, name: "one", setupErr: errors.New("first")})
 	r.reg.Register("two", &testHook{ev: r.ev, name: "two", setupErr: errors.New("second")})
@@ -738,6 +784,7 @@ func TestRunPlanEntryOwnSetupReason(t *testing.T) {
 // TestRunPlanSetupFailureKeepsFiltered: entries the filter left out stay
 // filtered when plan setup fails.
 func TestRunPlanSetupFailureKeepsFiltered(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	r.hook.setupErr = errors.New("down")
 	rep, _, err := runIn(t, context.Background(), map[string]string{
@@ -753,19 +800,17 @@ func TestRunPlanSetupFailureKeepsFiltered(t *testing.T) {
 // TestRunPlanReportKeepsInputs: a plan report never overwrites a file the run
 // reads, the plan itself included.
 func TestRunPlanReportKeepsInputs(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	dir := t.TempDir()
 	plan := flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "results", "plans"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "results", "plans", "p.md"), []byte(plan), 0o644))
-	origCwd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(origCwd) })
-	require.NoError(t, os.Chdir(dir))
 	var out bytes.Buffer
-	err := Run(context.Background(), []string{"results/plans/p.md"}, WithRegistry(r.reg), WithOutput(&out))
+	err := Run(context.Background(), []string{filepath.Join(dir, "results", "plans", "p.md")}, WithRegistry(r.reg), WithOutput(&out), WithResultsDir(filepath.Join(dir, "results")))
 	require.Error(t, err)
-	assert.Contains(t, out.String(), "results/plans/p.md exists and is not a plan report; not written")
-	got, err := os.ReadFile(filepath.Join("results", "plans", "p.md"))
+	assert.Contains(t, out.String(), filepath.Join(dir, "results", "plans", "p.md")+" exists and is not a plan report; not written")
+	got, err := os.ReadFile(filepath.Join(dir, "results", "plans", "p.md"))
 	require.NoError(t, err)
 	assert.Equal(t, plan, string(got))
 }
@@ -773,41 +818,38 @@ func TestRunPlanReportKeepsInputs(t *testing.T) {
 // TestRunPlanReportKeepsIncludedInputs: a plan that fails preflight still
 // keeps every file it read, an included plan at its report path included.
 func TestRunPlanReportKeepsIncludedInputs(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	dir := t.TempDir()
 	child := flow(`c{{"c"}}`, `%% @check missing`)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "results", "plans"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "results", "plans", "p.md"), []byte(child), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "p.md"), []byte(flow(`%% @setup.run plan`, `i[["I"]]`, `%% @include results/plans/p.md`)), 0o644))
-	origCwd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(origCwd) })
-	require.NoError(t, os.Chdir(dir))
 	var out bytes.Buffer
-	err := Run(context.Background(), []string{"p.md"}, WithRegistry(r.reg), WithOutput(&out))
+	err := Run(context.Background(), []string{filepath.Join(dir, "p.md")}, WithRegistry(r.reg), WithOutput(&out), WithResultsDir(filepath.Join(dir, "results")))
 	require.Error(t, err)
-	got, err := os.ReadFile(filepath.Join("results", "plans", "p.md"))
+	got, err := os.ReadFile(filepath.Join(dir, "results", "plans", "p.md"))
 	require.NoError(t, err)
 	assert.Equal(t, child, string(got))
 }
 
 // TestRunPlanReportReplacesItsOwn: a later run replaces an earlier report.
 func TestRunPlanReportReplacesItsOwn(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	files := map[string]string{"p.md": flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`)}
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "p.md"), []byte(files["p.md"]), 0o644))
-	origCwd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(origCwd) })
-	require.NoError(t, os.Chdir(dir))
 	for range 2 {
 		var out bytes.Buffer
-		require.NoError(t, Run(context.Background(), []string{"p.md"}, WithRegistry(r.reg), WithOutput(&out)), out.String())
+		require.NoError(t, Run(context.Background(), []string{filepath.Join(dir, "p.md")}, WithRegistry(r.reg), WithOutput(&out), WithResultsDir(filepath.Join(dir, "results"))), out.String())
 	}
 }
 
 // TestRunPlanReportUnreadableTarget: a file there that cannot be read is not
 // replaced.
 func TestRunPlanReportUnreadableTarget(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any file")
 	}
@@ -817,11 +859,8 @@ func TestRunPlanReportUnreadableTarget(t *testing.T) {
 	target := filepath.Join(dir, "results", "plans", "p.md")
 	require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
 	require.NoError(t, os.WriteFile(target, []byte("keep"), 0o200))
-	origCwd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(origCwd) })
-	require.NoError(t, os.Chdir(dir))
 	var out bytes.Buffer
-	err := Run(context.Background(), []string{"p.md"}, WithRegistry(r.reg), WithOutput(&out))
+	err := Run(context.Background(), []string{filepath.Join(dir, "p.md")}, WithRegistry(r.reg), WithOutput(&out), WithResultsDir(filepath.Join(dir, "results")))
 	require.Error(t, err)
 	assert.Contains(t, out.String(), "permission denied; not written")
 	require.NoError(t, os.Chmod(target, 0o600))
@@ -833,6 +872,7 @@ func TestRunPlanReportUnreadableTarget(t *testing.T) {
 // TestRunPlanEntryReasonNotDeduped: a teardown error the run already holds
 // still names the plan entry's failure.
 func TestRunPlanEntryReasonNotDeduped(t *testing.T) {
+	t.Parallel()
 	r := newPlanRig(t)
 	r.reg.Register("leaky", &testHook{ev: r.ev, name: "leaky", tdErr: errors.New("restore failed")})
 	rep, _, err := runIn(t, context.Background(), map[string]string{
@@ -846,7 +886,9 @@ func TestRunPlanEntryReasonNotDeduped(t *testing.T) {
 
 // TestRunResultsDir: WithResultsDir moves the plan report and the scenario
 // report out of results/, so runs started at once from one directory keep
-// their own.
+// their own. Both dirs are relative, so this test runs in its own directory.
+//
+//nolint:paralleltest // t.Chdir: the results dirs resolve against the working directory
 func TestRunResultsDir(t *testing.T) {
 	tests := []struct {
 		name string
@@ -858,13 +900,17 @@ func TestRunResultsDir(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
 			r := newPlanRig(t)
-			opts := append([]RunOption{WithRegistry(r.reg)}, tt.opts...)
-			_, _, err := runIn(t, context.Background(), map[string]string{
+			for name, body := range map[string]string{
 				"p.md":    flow(`%% @setup.run plan`, `c{{"c"}}`, `%% @check verify`),
 				"solo.md": loopScenario("solo", "x", r.a, r.b, false),
-			}, []string{"p.md", "solo.md"}, opts...)
-			require.NoError(t, err)
+			} {
+				require.NoError(t, os.WriteFile(name, []byte(body), 0o644))
+			}
+			var out bytes.Buffer
+			opts := append([]RunOption{WithRegistry(r.reg), WithOutput(&out)}, tt.opts...)
+			require.NoError(t, Run(context.Background(), []string{"p.md", "solo.md"}, opts...), out.String())
 			for _, f := range []string{filepath.Join(tt.dir, "plans", "p.md"), filepath.Join(tt.dir, "solo.md")} {
 				_, err := os.Stat(f)
 				assert.NoError(t, err, f)

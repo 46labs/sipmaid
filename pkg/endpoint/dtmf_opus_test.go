@@ -10,6 +10,8 @@ import (
 )
 
 func TestTelephoneEventPT(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name string
 		sdp  string
@@ -33,6 +35,8 @@ func TestTelephoneEventPT(t *testing.T) {
 // The peer's telephone-event number joins the session's codec list once,
 // and only when it differs from what the list already has.
 func TestApplyPeerTelephoneEvent(t *testing.T) {
+	t.Parallel()
+
 	sess, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sess.Close() })
@@ -61,6 +65,8 @@ func TestApplyPeerTelephoneEvent(t *testing.T) {
 }
 
 func TestCodecsFor(t *testing.T) {
+	t.Parallel()
+
 	for _, tt := range []struct {
 		in    string
 		first string

@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -22,6 +20,8 @@ import (
 // not re-INVITE renegotiation that surfaces the upstream diago/media
 // race (see diago_fsm_expansion_test.go).
 func TestDiagoUASAckRoutingRace(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

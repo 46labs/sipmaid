@@ -3,6 +3,8 @@ package runner
 import "testing"
 
 func TestSelfRSSMB(t *testing.T) {
+	t.Parallel()
+
 	// The running test process has resident memory, so on Linux this reads
 	// > 0; on platforms without /proc it returns 0, which is a valid "unknown".
 	rss := selfRSSMB()

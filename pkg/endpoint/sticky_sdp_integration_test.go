@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -22,6 +20,8 @@ import (
 // runner, which are overwritten by ACK and cause rtcp_mux_negotiated
 // to false-fail with `local_offered=false remote_answered=false`.
 func TestDiago_LocalNegotiatedSDP_StickyAcrossACK(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

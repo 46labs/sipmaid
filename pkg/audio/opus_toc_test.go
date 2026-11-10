@@ -7,6 +7,7 @@ import (
 )
 
 func TestOpusPacketDuration(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		pkt  []byte
@@ -26,6 +27,7 @@ func TestOpusPacketDuration(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := OpusPacketDuration(tt.pkt)
 			if (err != nil) != tt.err {
 				t.Fatalf("err = %v, want error %v", err, tt.err)
@@ -39,6 +41,7 @@ func TestOpusPacketDuration(t *testing.T) {
 
 // The checked-in tone is 20 ms packets, one second in all.
 func TestOpusPacketDurationAsset(t *testing.T) {
+	t.Parallel()
 	f, err := os.Open("../../audio/tone-1khz.opus")
 	if err != nil {
 		t.Fatal(err)

@@ -44,6 +44,8 @@ func newRunnerForCSeqTest() *Runner {
 // the canonical call flows. Each sub-test asserts the stamped
 // ExpectedCSeqMethod after the pairing pass.
 func TestRunnerPairsCSeqByDialog(t *testing.T) {
+	t.Parallel()
+
 	t.Run("INVITE -> 100 -> 180 -> 200: all three responses stamp INVITE", func(t *testing.T) {
 		r := newRunnerForCSeqTest()
 		out := stampCSeq(t, r, []types.Step{
@@ -214,6 +216,8 @@ func TestRunnerPairsCSeqByDialog(t *testing.T) {
 // assertions on it toward an uncontrolled receiver have nothing to read and
 // must fail instead of passing vacuously.
 func TestCancelOKAssertionsTowardDUTFail(t *testing.T) {
+	t.Parallel()
+
 	r := New(&types.TestDefinition{},
 		map[string]endpoint.Endpoint{"UAS": endpoint.NewMock("UAS")},
 		variables.New())
@@ -240,6 +244,8 @@ func (f fakeCopies) RequestCopies(endpoint.RequestCopy) int    { return f.n }
 func (f fakeCopies) LastRequestCopy(bool) endpoint.RequestCopy { return endpoint.RequestCopy{} }
 
 func TestCopiesCheckEvaluate(t *testing.T) {
+	t.Parallel()
+
 	rule := types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertEquals, Value: "1"}
 	key := endpoint.RequestCopy{Branch: "z9hG4bK.x", CSeq: 2, Method: "INVITE"}
 	for _, tc := range []struct {
@@ -259,6 +265,8 @@ func (failingRetransmits) AwaitRetransmits() error { return errors.New("write: c
 
 // A @retransmit copy that fails to go out fails the scenario.
 func TestRetransmitErrorFailsScenario(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name: "retransmit-error",
 		Steps: []types.Step{

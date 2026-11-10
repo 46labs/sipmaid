@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 // setCurrentCall makes c the call the runner drives. Tests reuse an

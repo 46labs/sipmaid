@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -53,6 +51,8 @@ func readPcap(t *testing.T, path string) []*layers.UDP {
 // pcap file on each side containing UDP frames whose payload contains
 // the SIP method strings.
 func TestDiagoCapture_SIPMessages_RecordedToPcap(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -147,6 +147,8 @@ func indexByte(b []byte, c byte) int {
 // file (outbound) AND into the peer's pcap file (inbound, via the
 // peer's read loop).
 func TestDiagoCapture_RTP_RecordedToPcap(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

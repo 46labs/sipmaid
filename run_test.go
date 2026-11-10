@@ -23,6 +23,7 @@ import (
 // benchmark configs and that non-zero values win while zero values are left
 // untouched.
 func TestApplyBenchmarkOverrides(t *testing.T) {
+	t.Parallel()
 	// nil benchmark: no-op, must not promote a functional test to a benchmark.
 	td := &types.TestDefinition{}
 	applyBenchmarkOverrides(td, &runConfig{benchCPS: 10})
@@ -43,6 +44,7 @@ func TestApplyBenchmarkOverrides(t *testing.T) {
 // The flag is what lets Run skip a prose README sitting next to the scenarios
 // without also swallowing a typo'd path the user typed.
 func TestCollectFiles_MarksDirectoryDiscovery(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	inDir := filepath.Join(dir, "a.md")
 	if err := os.WriteFile(inDir, []byte("x"), 0o644); err != nil {
@@ -84,21 +86,17 @@ func TestCollectFiles_MarksDirectoryDiscovery(t *testing.T) {
 // globs *.md. Before the fromDir skip, that README parsed as a broken test and
 // forced a non-zero exit no matter how the real scenarios did.
 func TestRun_ProseMarkdownInDirectory(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	readme := filepath.Join(dir, "README.md")
 	if err := os.WriteFile(readme, []byte("# Docs\n\nProse, not a scenario.\n"), 0o644); err != nil {
 		t.Fatalf("write readme: %v", err)
 	}
-
-	origCwd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(origCwd) })
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	results := filepath.Join(t.TempDir(), "results")
 
 	t.Run("skipped when discovered via directory", func(t *testing.T) {
 		var out bytes.Buffer
-		if err := Run(context.Background(), []string{dir}, WithOutput(&out)); err != nil {
+		if err := Run(context.Background(), []string{dir}, WithOutput(&out), WithResultsDir(results)); err != nil {
 			t.Errorf("prose markdown must not fail a directory run: %v", err)
 		}
 		// Skipped, but reported — an invisible skip is how a dropped test hides.
@@ -121,7 +119,7 @@ func TestRun_ProseMarkdownInDirectory(t *testing.T) {
 		t.Cleanup(func() { _ = os.Remove(broken) })
 
 		var out bytes.Buffer
-		if err := Run(context.Background(), []string{dir}, WithOutput(&out)); err == nil {
+		if err := Run(context.Background(), []string{dir}, WithOutput(&out), WithResultsDir(results)); err == nil {
 			t.Error("a scenario that fails to parse must fail the directory run")
 		}
 		if !strings.Contains(out.String(), "broken.md") {
@@ -131,7 +129,7 @@ func TestRun_ProseMarkdownInDirectory(t *testing.T) {
 
 	t.Run("reported when named explicitly", func(t *testing.T) {
 		var out bytes.Buffer
-		if err := Run(context.Background(), []string{readme}, WithOutput(&out)); err == nil {
+		if err := Run(context.Background(), []string{readme}, WithOutput(&out), WithResultsDir(results)); err == nil {
 			t.Error("explicitly naming a non-scenario file must fail")
 		}
 		if !strings.Contains(out.String(), "no mermaid block") {
@@ -151,6 +149,7 @@ func TestRun_ProseMarkdownInDirectory(t *testing.T) {
 // to unused localhost ports and the test will fail on the wire) — we only
 // care that Run() returns normally instead of panicking.
 func TestRun_NoSetup_DoesNotPanic(t *testing.T) {
+	t.Parallel()
 	// Distinct high ports so validate doesn't reject on bind_conflict; ports
 	// don't need to be reachable — the panic-under-test fires before Start().
 	scenario := "```mermaid\n" +
@@ -173,18 +172,10 @@ func TestRun_NoSetup_DoesNotPanic(t *testing.T) {
 		t.Fatalf("write scenario: %v", err)
 	}
 
-	// A results dir must exist or be creatable in cwd (Run() writes there).
-	// Use a temp cwd so we don't pollute the repo.
-	origCwd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(origCwd) })
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-
 	ctx := context.Background()
 	// Any error is acceptable — the assertion under test is "does not panic."
 	// A panic in Run will fail the test via the standard testing panic recovery.
-	_ = Run(ctx, []string{path}, WithOutput(io.Discard))
+	_ = Run(ctx, []string{path}, WithOutput(io.Discard), WithResultsDir(filepath.Join(dir, "results")))
 }
 
 // --- JSON run report ---------------------------------------------------------
@@ -221,7 +212,8 @@ func jsonScenario(name, setupRun string, ports [2]int) string {
 	return s
 }
 
-// readReport runs in dir and returns the report parsed off the output stream.
+// readReport runs args with reports under dir/results, unless opts set
+// another results dir, and returns the report parsed off the output stream.
 func readReport(t *testing.T, dir string, args []string, opts ...RunOption) (report.RunReport, error) {
 	t.Helper()
 	return readReportCtx(t, context.Background(), dir, args, opts...)
@@ -230,14 +222,8 @@ func readReport(t *testing.T, dir string, args []string, opts ...RunOption) (rep
 // readReportCtx is readReport with a caller-supplied context.
 func readReportCtx(t *testing.T, ctx context.Context, dir string, args []string, opts ...RunOption) (report.RunReport, error) {
 	t.Helper()
-	origCwd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(origCwd) })
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-
 	var out bytes.Buffer
-	opts = append(opts, WithOutput(&out), WithJSON("-"))
+	opts = append(append([]RunOption{WithResultsDir(filepath.Join(dir, "results"))}, opts...), WithOutput(&out), WithJSON("-"))
 	runErr := Run(ctx, args, opts...)
 
 	var line string
@@ -259,6 +245,7 @@ func readReportCtx(t *testing.T, ctx context.Context, dir string, args []string,
 // The failure this format exists for. Setup dies, no scenario runs, and the
 // report still names the cause — once, not once per aborted scenario.
 func TestRun_JSONReport_SetupDeath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for i, name := range []string{"a", "b", "c"} {
 		p := filepath.Join(dir, name+".md")
@@ -303,6 +290,7 @@ func TestRun_JSONReport_SetupDeath(t *testing.T) {
 // A tag filter that matches nothing runs cleanly and returns nil. The report is
 // the only thing that can say the suite tested nothing.
 func TestRun_JSONReport_TagMatchedNothing(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.md")
 	if err := os.WriteFile(p, []byte(jsonScenario("a", "", [2]int{16220, 16221})), 0o644); err != nil {
@@ -324,6 +312,7 @@ func TestRun_JSONReport_TagMatchedNothing(t *testing.T) {
 
 // A scenario that runs and fails carries a reason, and the run-level counts add up.
 func TestRun_JSONReport_ScenarioFailure(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// B never answers, so the 200 OK step times out on the wire.
 	p := filepath.Join(dir, "timeout.md")
@@ -356,6 +345,7 @@ func TestRun_JSONReport_ScenarioFailure(t *testing.T) {
 
 // A scenario report that cannot be written is a run-level error.
 func TestRun_JSONReport_ReportWriteError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// A file where the results directory goes.
 	if err := os.WriteFile(filepath.Join(dir, "results"), nil, 0o644); err != nil {
@@ -368,13 +358,16 @@ func TestRun_JSONReport_ReportWriteError(t *testing.T) {
 
 	rep, _ := readReport(t, dir, []string{p})
 
-	if !slices.ContainsFunc(rep.Errors, func(e string) bool { return strings.Contains(e, "report results/unwritable-report.md") }) {
+	// The report bounds an error to 160 runes (report.OneLine), which a temp
+	// dir's paths overrun: the prefix names the file and the failed report.
+	if !slices.ContainsFunc(rep.Errors, func(e string) bool { return strings.HasPrefix(e, p+": report ") }) {
 		t.Errorf("errors = %q, want the unwritten report", rep.Errors)
 	}
 }
 
 // A file that will not parse is a run-level error, not a scenario verdict.
 func TestRun_JSONReport_ParseError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	broken := filepath.Join(dir, "broken.md")
 	if err := os.WriteFile(broken, []byte("```mermai\nsequenceDiagram\n  A->>B: INVITE\n```\n"), 0o644); err != nil {
@@ -396,19 +389,14 @@ func TestRun_JSONReport_ParseError(t *testing.T) {
 // Without --json nothing is emitted: the report must not leak into the console
 // output of every existing caller.
 func TestRun_JSONReport_OffByDefault(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	readme := filepath.Join(dir, "README.md")
 	if err := os.WriteFile(readme, []byte("# Docs\n\nProse.\n"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	origCwd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(origCwd) })
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-
 	var out bytes.Buffer
-	_ = Run(context.Background(), []string{dir}, WithOutput(&out))
+	_ = Run(context.Background(), []string{dir}, WithOutput(&out), WithResultsDir(filepath.Join(dir, "results")))
 	if strings.Contains(out.String(), report.StdoutPrefix) {
 		t.Errorf("JSON report emitted without --json: %q", out.String())
 	}
@@ -418,6 +406,7 @@ func TestRun_JSONReport_OffByDefault(t *testing.T) {
 // keeps going after a failure, so without a guard the run reports the same
 // scenario twice and every count downstream is wrong.
 func TestRun_JSONReport_StartFailureCountedOnce(t *testing.T) {
+	t.Parallel()
 	// 203.0.113.0/24 is TEST-NET-3 (RFC 5737): never assignable on a host, so
 	// both binds fail on any machine this runs on.
 	scenario := "```mermaid\n" +
@@ -459,6 +448,7 @@ func TestRun_JSONReport_StartFailureCountedOnce(t *testing.T) {
 // empty directory are the two ways that happens, and a consumer that finds no
 // report at all cannot tell either from a crash.
 func TestRun_JSONReport_EndsBeforeItStarts(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	t.Run("unreadable path", func(t *testing.T) {
@@ -497,6 +487,7 @@ func TestRun_JSONReport_EndsBeforeItStarts(t *testing.T) {
 // notices), and sipgo v1.3.0's ListenAndServe races with its own shutdown when
 // handed an already-cancelled context.
 func TestRun_JSONReport_CancelledRunIsRecorded(t *testing.T) {
+	t.Parallel()
 	cancelled := func() context.Context {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -549,6 +540,7 @@ func TestRun_JSONReport_CancelledRunIsRecorded(t *testing.T) {
 
 // The entry must not creep into every report.
 func TestRun_JSONReport_UncancelledRunHasNoCancelEntry(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.md")
 	if err := os.WriteFile(p, []byte(jsonScenario("a", "", [2]int{16250, 16251})), 0o644); err != nil {
@@ -564,6 +556,7 @@ func TestRun_JSONReport_UncancelledRunHasNoCancelEntry(t *testing.T) {
 }
 
 func TestInheritDefaults(t *testing.T) {
+	t.Parallel()
 	td := &types.TestDefinition{
 		MediaDefaults: &types.MediaDefaults{SRTPRekey: true, SendCN: true},
 		Participants:  []types.Participant{{Name: "UAC"}, {Name: "DUT", Type: types.ParticipantTypeDUT}},
@@ -590,6 +583,7 @@ func TestInheritDefaults(t *testing.T) {
 // The run report names each participant's Call-ID, for finding the call in
 // the system under test's CDRs and captures.
 func TestRun_JSONReport_CallIDs(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "call.md")
 	if err := os.WriteFile(p, []byte(jsonScenario("call-ids", "", [2]int{16280, 16281})), 0o644); err != nil {

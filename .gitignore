@@ -13,8 +13,9 @@ e2e/results/
 # sipmaid run output
 results/
 
-# Local Claude Code settings
-.claude/
+# Local Claude Code settings; project skills are shared
+.claude/*
+!.claude/skills/
 
 # git worktrees
 .worktrees/

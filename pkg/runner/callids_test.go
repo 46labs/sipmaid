@@ -22,6 +22,8 @@ func (e dialogsEndpoint) DialogManager() *dialog.Manager { return e.dm }
 // TestCallIDs: the report lists the dialogs a participant signaled on; one
 // that never left its initial phase never went on the wire.
 func TestCallIDs(t *testing.T) {
+	t.Parallel()
+
 	dm := dialog.NewManager()
 	dm.Set("unused")
 	dm.Set("call")

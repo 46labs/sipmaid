@@ -28,6 +28,8 @@ func (e *risingSRTP) SRTPCounts() mediapkg.SRTPCounts {
 // TestSRTPCountsAreTheStepWindow: the checks read the counts between the
 // step's start and end, not the call's totals.
 func TestSRTPCountsAreTheStepWindow(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "srtp-window",
 		Timeout: 5 * time.Second,

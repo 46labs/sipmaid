@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -23,6 +21,8 @@ import (
 // A datagram diago cannot parse leaves the receive pump running: the RTP
 // after it still reaches a window.
 func TestRTPPumpSurvivesBadPacket(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -74,6 +74,8 @@ func (h *holdFirstRead) OnRTPWrite(*rtp.Packet, time.Time) {}
 // RTP that arrived before a window opened stays out of it, even when the
 // pump reads it only after the window opened.
 func TestRTPPumpStalledAcrossWindowOpen(t *testing.T) {
+	t.Parallel()
+
 	if rxStampOOB == 0 {
 		t.Skip("no kernel receive stamps on this platform")
 	}
@@ -144,6 +146,8 @@ func (readObserver) OnRTPWrite(*rtp.Packet, time.Time)      {}
 // comfort noise often is, is reported once per call, not per packet. The
 // sender writes it through its RTP path, as an echo would: through diago's
 // RTPSession that write would keep its RTCP lock and hang Stop.
+//
+//nolint:paralleltest // swaps the default logger
 func TestRTPPumpReportsUnknownPTOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

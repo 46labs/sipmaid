@@ -32,6 +32,8 @@ func readFrom(t *testing.T, c net.PacketConn) ([]byte, *net.UDPAddr) {
 // RTP port only; it goes out on P+1 until the remote description carries
 // a=rtcp-mux, then on P to the peer's RTP port.
 func TestRTCPMuxTransport(t *testing.T) {
+	t.Parallel()
+
 	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{mux: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = m.pair.Close() })
@@ -84,6 +86,8 @@ func TestRTCPMuxTransport(t *testing.T) {
 // is RTP, even one whose marker and payload type (M=1, PT 72) read as an
 // RTCP packet type (RFC 5761 §4 scopes that test to muxed sessions).
 func TestRTPPortWithoutMux(t *testing.T) {
+	t.Parallel()
+
 	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = m.pair.Close() })
@@ -106,6 +110,8 @@ func TestRTPPortWithoutMux(t *testing.T) {
 // RTP writes with StopRTP. Muxed RTCP shares the RTP socket, so there its
 // deadline is the pair's check; the RTCP socket takes it for when mux ends.
 func TestWriteDeadlinePerSocket(t *testing.T) {
+	t.Parallel()
+
 	for _, mux := range []bool{false, true} {
 		t.Run(fmt.Sprintf("mux=%v", mux), func(t *testing.T) {
 			m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{mux: mux})
@@ -134,6 +140,8 @@ func TestWriteDeadlinePerSocket(t *testing.T) {
 }
 
 func TestWithRTCPMux(t *testing.T) {
+	t.Parallel()
+
 	body := []byte("v=0\r\nm=audio 4000 RTP/AVP 0\r\na=sendrecv\r\n")
 	muxed := []byte("v=0\r\nm=audio 5000 RTP/AVP 0\r\na=rtcp-mux\r\n")
 	tests := []struct {
@@ -164,6 +172,8 @@ func TestWithRTCPMux(t *testing.T) {
 // TestFailureAck: the ACK sipgo's transaction sends to a non-2xx, down to
 // where it goes, so captures record the real peer.
 func TestFailureAck(t *testing.T) {
+	t.Parallel()
+
 	invite := sip.NewRequest(sip.INVITE, sip.Uri{User: "bob", Host: "unresolved.example"})
 	invite.AppendHeader(sip.NewHeader("Via", "SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-1"))
 	invite.AppendHeader(sip.NewHeader("From", "<sip:alice@a.example>;tag=f"))
@@ -186,6 +196,8 @@ func TestFailureAck(t *testing.T) {
 // TestRTCPOff: an rtcp=off transport writes no RTCP, and its dispatcher
 // reports none as sent.
 func TestRTCPOff(t *testing.T) {
+	t.Parallel()
+
 	m, err := newRTPTransport(net.IPv4(127, 0, 0, 1), transportConfig{silent: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = m.pair.Close() })

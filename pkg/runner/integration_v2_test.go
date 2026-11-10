@@ -1,5 +1,3 @@
-//go:build !integration
-
 package runner
 
 import (
@@ -15,6 +13,8 @@ import (
 )
 
 func TestV2MultiDialogIntegration(t *testing.T) {
+	t.Parallel()
+
 	input := `sequenceDiagram
   %% @name multi-dialog-test
   %% @timeout 10s
@@ -70,6 +70,8 @@ func TestV2MultiDialogIntegration(t *testing.T) {
 }
 
 func TestV2AssertionFailureIntegration(t *testing.T) {
+	t.Parallel()
+
 	input := `sequenceDiagram
   %% @name assert-fail-test
   %% @timeout 10s
@@ -103,6 +105,8 @@ func TestV2AssertionFailureIntegration(t *testing.T) {
 }
 
 func TestV2BackwardCompatibility(t *testing.T) {
+	t.Parallel()
+
 	input := `sequenceDiagram
   %% @name basic-call
   %% @timeout 10s

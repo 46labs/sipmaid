@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -22,6 +20,8 @@ import (
 // as 5060 — addressing its responses and in-dialog requests to the wrong
 // place. The endpoint must advertise the port the listener actually got.
 func TestEphemeralBindAdvertisesRealPort(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -69,6 +69,8 @@ func TestEphemeralBindAdvertisesRealPort(t *testing.T) {
 // advertises nothing must fail to start rather than advertise 0.0.0.0, and it
 // must do so before it binds a socket, so the address stays free.
 func TestStartRefusesWildcardBind(t *testing.T) {
+	t.Parallel()
+
 	for _, bind := range []string{"0.0.0.0:15078", "[::]:15078", ":15078"} {
 		t.Run(bind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

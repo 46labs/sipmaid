@@ -10,6 +10,8 @@ import (
 // TestCheckICERestart: a plain ICE leg keeps its pair; a later description
 // with another ufrag, or none, fails it with the reason.
 func TestCheckICERestart(t *testing.T) {
+	t.Parallel()
+
 	desc := func(ufrag string) []byte {
 		s := "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\na=rtcp-mux\r\n"
 		if ufrag != "" {

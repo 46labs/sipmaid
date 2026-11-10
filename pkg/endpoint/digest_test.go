@@ -13,6 +13,8 @@ import (
 // TestDigestHeaderValueRFC2617 pins the computation to the worked example
 // in RFC 2617 §3.5, with the cnonce fixed so the response is deterministic.
 func TestDigestHeaderValueRFC2617(t *testing.T) {
+	t.Parallel()
+
 	challenge := `Digest realm="testrealm@host.com", qop="auth,auth-int", ` +
 		`nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="5ccc069c403ebaf9f0171e9517f40e41"`
 
@@ -32,6 +34,8 @@ func TestDigestHeaderValueRFC2617(t *testing.T) {
 }
 
 func TestDigestHeaderValueRejectsNonDigest(t *testing.T) {
+	t.Parallel()
+
 	_, _, err := digestHeaderValue(`Basic realm="x"`, "REGISTER", "sip:x", "u", "p", "", nil)
 	assert.Error(t, err)
 }
@@ -39,6 +43,8 @@ func TestDigestHeaderValueRejectsNonDigest(t *testing.T) {
 // TestDigestHeaderValueAuthInt: with qop=auth-int the entity body is part
 // of A2 (RFC 2617 §3.2.2.3), so an INVITE's SDP must reach the hash.
 func TestDigestHeaderValueAuthInt(t *testing.T) {
+	t.Parallel()
+
 	const (
 		user, realm, pass = "alice", "sipmaid-dut", "secret"
 		nonce, cnonce     = "n1", "c1"

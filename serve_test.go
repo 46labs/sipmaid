@@ -3,10 +3,14 @@ package sipmaid
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,23 +59,55 @@ func runSide(t *testing.T, ctx context.Context, path, as string) serveSide {
 	return s
 }
 
-// awaitBound waits until addr's UDP port is taken, the serving side up.
+// awaitBound waits until addr's UDP port is bound, the serving side up.
 func awaitBound(t *testing.T, addr string) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	require.Eventually(t, func() bool { return udpBound(t, addr) }, 5*time.Second, 10*time.Millisecond, "UAS never bound %s", addr)
+}
+
+// udpBound reports a UDP socket bound to IPv4 addr, or to its port on every
+// address. It reads the kernel's socket table, /proc/net/udp, rather than
+// binding the port: a probe that binds holds the port for a moment, and the
+// serving side binding it in that moment fails. Without /proc (not Linux) it
+// falls back to that probe.
+func udpBound(t *testing.T, addr string) bool {
+	t.Helper()
+	host, portStr, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+	ip := net.ParseIP(host).To4()
+	require.NotNil(t, ip, "IPv4 address %s", addr)
+
+	table, err := os.ReadFile("/proc/net/udp")
+	if err != nil {
 		c, err := net.ListenPacket("udp", addr)
 		if err != nil {
 			return true
 		}
 		_ = c.Close()
 		return false
-	}, 5*time.Second, 10*time.Millisecond, "UAS never bound %s", addr)
+	}
+	// local_address is the kernel's in-memory address printed as a native
+	// u32, then the port in host order: 127.0.0.1:5060 is 0100007F:13C4 on
+	// a little-endian host.
+	want := map[string]bool{
+		fmt.Sprintf("%08X:%04X", binary.NativeEndian.Uint32(ip), port): true,
+		fmt.Sprintf("%08X:%04X", 0, port):                              true,
+	}
+	for line := range strings.Lines(string(table)) {
+		if f := strings.Fields(line); len(f) > 1 && want[f[1]] {
+			return true
+		}
+	}
+	return false
 }
 
 // TestRun_AsServe: --as without the benchmark's client serves its calls,
 // stopping on @calls answered or @duration since the first INVITE, while
 // the client dispatches from another Run; each judges its own side.
 func TestRun_AsServe(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		limits string
@@ -81,8 +117,7 @@ func TestRun_AsServe(t *testing.T) {
 		{"duration", "  %% @cps 50\n  %% @duration 1s\n  %% @concurrency 20\n", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			used := map[string]bool{}
-			uac, uas := freeUDPAddr(t, used), freeUDPAddr(t, used)
+			uac, uas := freeUDPAddr(t), freeUDPAddr(t)
 			p := filepath.Join(t.TempDir(), "serve.md")
 			require.NoError(t, os.WriteFile(p, []byte(serveScenario(uac, uas, tc.limits)), 0o644))
 
@@ -112,8 +147,8 @@ func TestRun_AsServe(t *testing.T) {
 // TestRun_AsServeStop: a cancelled serve (the CLI's SIGINT) stops taking
 // calls and reports; with none answered it fails.
 func TestRun_AsServeStop(t *testing.T) {
-	used := map[string]bool{}
-	uac, uas := freeUDPAddr(t, used), freeUDPAddr(t, used)
+	t.Parallel()
+	uac, uas := freeUDPAddr(t), freeUDPAddr(t)
 	p := filepath.Join(t.TempDir(), "serve.md")
 	require.NoError(t, os.WriteFile(p, []byte(serveScenario(uac, uas, "  %% @cps 10\n  %% @calls 10\n  %% @concurrency 5\n")), 0o644))
 
@@ -130,6 +165,7 @@ func TestRun_AsServeStop(t *testing.T) {
 }
 
 func TestServeLimits(t *testing.T) {
+	t.Parallel()
 	ramp := []types.RampTier{{CPS: 10, Duration: time.Second}, {CPS: 20, Duration: 2 * time.Second}}
 	for _, tc := range []struct {
 		name     string
@@ -164,9 +200,23 @@ func (h *deadlineHook) Teardown(ctx context.Context) error {
 // TestCallTeardownKeepsDeadline: a plan's @teardown.timeout bound reaches
 // the hook; only scenario call sites drop the run's cancel.
 func TestCallTeardownKeepsDeadline(t *testing.T) {
+	t.Parallel()
 	h := &deadlineHook{}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	require.NoError(t, callTeardown(ctx, h, nil, setup.NewRegistry()))
 	require.True(t, h.deadline)
+}
+
+// TestUDPBound: the socket-table check sees a bound port and stops seeing it
+// once closed, without binding the port itself.
+func TestUDPBound(t *testing.T) {
+	t.Parallel()
+	addr := freeUDPAddr(t)
+	require.False(t, udpBound(t, addr))
+	c, err := net.ListenPacket("udp", addr)
+	require.NoError(t, err)
+	require.True(t, udpBound(t, addr))
+	require.NoError(t, c.Close())
+	require.False(t, udpBound(t, addr))
 }

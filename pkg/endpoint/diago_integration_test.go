@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -21,6 +19,8 @@ import (
 )
 
 func TestDiagoUACInviteUAS(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -188,6 +188,8 @@ func TestDiagoUACInviteUAS(t *testing.T) {
 }
 
 func TestDiagoSDPExchange(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -380,6 +382,8 @@ func TestDiagoSDPExchange(t *testing.T) {
 }
 
 func TestDiagoMediaPlayback(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -549,6 +553,8 @@ func TestDiagoMediaPlayback(t *testing.T) {
 // the Round 8 event-wiring, the FSM stayed at PhaseInit forever (the
 // transition map was defined but Transition() was never called).
 func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -671,6 +677,8 @@ func TestDiagoFSMTransitionsThroughCallFlow(t *testing.T) {
 // UAC progression but using the receive-side event set
 // (InviteReceived / AnswerSent / ByeReceived / ByeOKSent).
 func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -792,6 +800,8 @@ func TestDiagoUASFSMTransitionsThroughCallFlow(t *testing.T) {
 // This is the receive-side counterpart of TestDiagoFSMEventsRouteToOriginatingDialog
 // (UAC client-tx side, Round 8).
 func TestDiagoUASFSMEventsRouteToOriginatingDialog(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -876,6 +886,8 @@ func TestDiagoUASFSMEventsRouteToOriginatingDialog(t *testing.T) {
 // response, the event would land on the WRONG dialog. This test sets up
 // that exact race and asserts the originating dialog gets the event.
 func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -1007,6 +1019,8 @@ func TestDiagoFSMEventsRouteToOriginatingDialog(t *testing.T) {
 // handshake succeeds. Before Round 6, the listener was suppressed for
 // UAC-named endpoints and this dial would have been refused.
 func TestDiagoTLSEndpointAcceptsInbound(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -1038,6 +1052,8 @@ func TestDiagoTLSEndpointAcceptsInbound(t *testing.T) {
 // TestDiagoSentDestAfterHostOverride: the sent destination is the address
 // on the wire, not the hostname a host override replaces.
 func TestDiagoSentDestAfterHostOverride(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -1070,6 +1086,8 @@ func TestDiagoSentDestAfterHostOverride(t *testing.T) {
 // TestDiagoTLSDialSupersedesAccepted: a handshake accepted from an address
 // stops answering for it once the endpoint dials that address afresh.
 func TestDiagoTLSDialSupersedesAccepted(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -1140,6 +1158,8 @@ func awaitAcceptedTLS(t *testing.T, ctx context.Context, d *Diago, peer string) 
 // dialog.NewState auto-initialized these fields, named dialogs went on
 // the wire with Call-ID:"" and CSeq:0, which proxies reject.
 func TestDiagoNamedDialogCallIDAndCSeq(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 

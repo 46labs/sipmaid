@@ -11,6 +11,8 @@ import (
 )
 
 func TestAdoptOfferPayloadTypes(t *testing.T) {
+	t.Parallel()
+
 	offer := func(lines ...string) []byte {
 		return desc(append([]string{"v=0", "o=- 1 1 IN IP4 10.0.0.1", "s=-", "c=IN IP4 10.0.0.1", "t=0 0"}, lines...)...)
 	}
@@ -68,6 +70,8 @@ func TestAdoptOfferPayloadTypes(t *testing.T) {
 // types than diago's carries each codec on the offer's type under its own
 // rtpmap, and so does the next offer this side makes (pee #1339).
 func TestAnswerRemoteSDPDynamicType(t *testing.T) {
+	t.Parallel()
+
 	head := []string{"v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "c=IN IP4 127.0.0.1", "t=0 0"}
 	pcmu := []media.Codec{media.CodecAudioUlaw, media.CodecTelephoneEvent8000}
 	opus := []media.Codec{media.CodecAudioOpus, media.CodecTelephoneEvent8000}

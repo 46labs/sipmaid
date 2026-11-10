@@ -56,6 +56,7 @@ func runSides(t *testing.T, path string, as []string, opts ...RunOption) (map[st
 // assertion on a request between the two is judged by the receiver, on what
 // arrived, so B's failed assertion fails B and not A.
 func TestRun_AsSplit(t *testing.T) {
+	t.Parallel()
 	loopback := func(a, b string) (string, string) { return "bind=" + a, "bind=" + b }
 	// The README's layout: wildcard binds, the remote side reached at its
 	// target.
@@ -76,8 +77,7 @@ func TestRun_AsSplit(t *testing.T) {
 		{"wildcard binds reached at their targets", wildcard, "@assert.header X-Side equals a", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			used := map[string]bool{}
-			a, b := tc.attrs(freeUDPAddr(t, used), freeUDPAddr(t, used))
+			a, b := tc.attrs(freeUDPAddr(t), freeUDPAddr(t))
 			p := filepath.Join(t.TempDir(), "as.md")
 			if err := os.WriteFile(p, []byte(asScenario(a, b, tc.bAssert)), 0o644); err != nil {
 				t.Fatal(err)
@@ -111,8 +111,8 @@ func (a *countAction) Act(_ context.Context, params json.RawMessage, _ *variable
 // TestRun_AsSplitOwners: an action runs once, in the process of the step's
 // sender; an @assert.every rule is judged where its at= participant runs.
 func TestRun_AsSplitOwners(t *testing.T) {
-	used := map[string]bool{}
-	a, b := freeUDPAddr(t, used), freeUDPAddr(t, used)
+	t.Parallel()
+	a, b := freeUDPAddr(t), freeUDPAddr(t)
 	scenario := "```mermaid\nsequenceDiagram\n  %% @name as-owners\n  %% @timeout 5s\n" +
 		"  %% @assert.every at=B INVITE header X-Side equals a\n" +
 		"  %% @assert.every at=A 200 header X-Side equals b\n" +
@@ -150,12 +150,12 @@ func TestRun_AsSplitOwners(t *testing.T) {
 // layer sends, is asserted where it arrives; the UAS side, which cannot
 // read it, leaves it to the UAC.
 func TestRun_AsSplitCancel(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("tests/reinvite-cancel.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	used := map[string]bool{}
-	scenario := strings.NewReplacer("127.0.0.1:15060", freeUDPAddr(t, used), "127.0.0.1:15062", freeUDPAddr(t, used)).Replace(string(src))
+	scenario := strings.NewReplacer("127.0.0.1:15060", freeUDPAddr(t), "127.0.0.1:15062", freeUDPAddr(t)).Replace(string(src))
 	p := filepath.Join(t.TempDir(), "cancel.md")
 	if err := os.WriteFile(p, []byte(scenario), 0o644); err != nil {
 		t.Fatal(err)
