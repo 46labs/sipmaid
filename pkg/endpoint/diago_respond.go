@@ -654,6 +654,7 @@ func (d *Diago) cancelAnsweredByTxLayer(ctx context.Context, c *call, step types
 			c.lastSentHeaders = map[string]string{}
 			c.lastSentBody = nil
 			c.lastSentReason = ""
+			c.lastSentResp = ResponseCopy{}
 			c.mu.Unlock()
 			return true, nil
 		}

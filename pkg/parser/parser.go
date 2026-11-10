@@ -955,7 +955,9 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 	case rest == "reason":
 		return types.AssertRule{Domain: types.AssertReason, Subject: types.ReasonPhrase, Operator: op, Value: val}, true
 	case rest == "copies":
-		return types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertEquals, Value: strings.TrimSpace(value)}, true
+		// N, count N or range >=N / LO-HI.
+		op, val := parseAssertOpValue(strings.TrimSpace(value))
+		return types.AssertRule{Domain: types.AssertCopies, Operator: op, Value: strings.TrimSpace(val)}, true
 	}
 	for _, d := range assertDomains {
 		if subject, ok := strings.CutPrefix(rest, d.prefix); ok {

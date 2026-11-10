@@ -148,6 +148,14 @@ func (s *Session) AwaitAck(ctx context.Context, key RequestCopy) error {
 	return s.c.awaitAck(ctx, key)
 }
 
+// ResponseCopies reports how many times the response reached the transport
+// on this session's call.
+func (s *Session) ResponseCopies(key ResponseCopy) int { return s.c.responseCopies(key) }
+
+// LastResponseCopy returns the identity of the last response this session's
+// call sent (sent=true) or received.
+func (s *Session) LastResponseCopy(sent bool) ResponseCopy { return s.c.lastResponseCopy(sent) }
+
 // CommittedCodecs returns this session's call's committed negotiated codecs.
 func (s *Session) CommittedCodecs() []mediapkg.CodecPT { return s.c.committedCodecs() }
 

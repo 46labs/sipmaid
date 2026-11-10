@@ -410,8 +410,9 @@ const (
 	AssertICE      AssertDomain = "ice"
 	AssertBody     AssertDomain = "body"
 	AssertIdentity AssertDomain = "identity"
-	// AssertCopies counts arrivals of the step's request at the receiver's
-	// transport, retransmissions included (`@assert.copies N`).
+	// AssertCopies counts arrivals of the step's request or response at the
+	// receiver's transport, retransmissions included (`@assert.copies N`,
+	// `count N`, `range >=N` / `range LO-HI`).
 	AssertCopies AssertDomain = "copies"
 	// AssertRURI checks the Request-URI of the step's request
 	// (`@assert.ruri OP VALUE`), with the header operators.

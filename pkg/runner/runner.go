@@ -646,26 +646,39 @@ func (r *Runner) evaluateReason(step types.Step, rule types.AssertRule) assertpk
 	return assertpkg.EvaluateHeader(rule, map[string]string{types.ReasonPhrase: ep.LastReason(sent)})
 }
 
-// copiesCheck is an @assert.copies rule with the request it counts, taken
-// when its step ran and evaluated after the last step.
+// copiesCheck is an @assert.copies rule with the message it counts, taken
+// when its step ran and evaluated after the last step. A response step
+// counts by resp, a request step by key.
 type copiesCheck struct {
 	stepIndex int
 	dialog    string
 	rule      types.AssertRule
 	receiver  endpoint.Endpoint
 	key       endpoint.RequestCopy
+	resp      *endpoint.ResponseCopy
 }
 
-// pendingCopies identifies the step's request: from the receiver's last
-// received request when it expected the step, otherwise (both ends
-// controlled, nothing in between) from the sender's last sent one.
+// pendingCopies identifies the step's message: from the receiver's last
+// received request or response when it expected the step, otherwise (both
+// ends controlled, nothing in between) from the sender's last sent one.
 func (r *Runner) pendingCopies(step types.Step, rule types.AssertRule) (copiesCheck, error) {
 	recv, ok := r.endpoints[step.To]
 	if !ok {
-		return copiesCheck{}, fmt.Errorf("receiver %q cannot count request copies", step.To)
+		return copiesCheck{}, fmt.Errorf("receiver %q cannot count copies", step.To)
+	}
+	sender, senderOK := r.endpoints[step.From]
+	if step.Type == types.StepTypeResponse {
+		resp := recv.LastResponseCopy(false)
+		if senderOK {
+			resp = sender.LastResponseCopy(true)
+		}
+		if resp.Branch == "" || resp.Status != step.StatusCode {
+			return copiesCheck{}, fmt.Errorf("no %d response recorded for step %d", step.StatusCode, step.Index)
+		}
+		return copiesCheck{stepIndex: step.Index, rule: rule, receiver: recv, resp: &resp}, nil
 	}
 	key := recv.LastRequestCopy(false)
-	if sender, ok := r.endpoints[step.From]; ok {
+	if senderOK {
 		key = sender.LastRequestCopy(true)
 	}
 	if key.Branch == "" || !strings.EqualFold(key.Method, step.Method) {
@@ -675,16 +688,12 @@ func (r *Runner) pendingCopies(step types.Step, rule types.AssertRule) (copiesCh
 }
 
 func (pc copiesCheck) evaluate() assertpkg.Result {
-	want, err := strconv.Atoi(pc.rule.Value)
-	if err != nil {
-		return assertpkg.Result{Rule: pc.rule, Error: fmt.Sprintf("copies count %q", pc.rule.Value)}
+	if pc.resp != nil {
+		what := fmt.Sprintf("%d to %s CSeq %d branch %s", pc.resp.Status, pc.resp.Method, pc.resp.CSeq, pc.resp.Branch)
+		return assertpkg.EvaluateCopies(pc.rule, pc.receiver.ResponseCopies(*pc.resp), what)
 	}
-	got := pc.receiver.RequestCopies(pc.key)
-	ar := assertpkg.Result{Rule: pc.rule, Passed: got == want, Actual: strconv.Itoa(got)}
-	if !ar.Passed {
-		ar.Error = fmt.Sprintf("%s CSeq %d branch %s arrived %d times, want %d", pc.key.Method, pc.key.CSeq, pc.key.Branch, got, want)
-	}
-	return ar
+	what := fmt.Sprintf("%s CSeq %d branch %s", pc.key.Method, pc.key.CSeq, pc.key.Branch)
+	return assertpkg.EvaluateCopies(pc.rule, pc.receiver.RequestCopies(pc.key), what)
 }
 
 // auditMessages checks that every message in each endpoint's log was
