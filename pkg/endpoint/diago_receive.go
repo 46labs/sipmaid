@@ -433,6 +433,7 @@ func (d *Diago) drainFailureAcks(ctx context.Context, tx sip.ServerTransaction, 
 			if !trySend(ackCall.incoming, incomingMsg{request: ack, failureAck: true}) {
 				log.Printf("diago %q: dropped ACK observation, incoming channel full", d.name)
 			}
+			ackCall.ackHandled(requestCopyOf(ack))
 			// Close done so the OnInvite handler can return
 			// and sipgo's TerminateGracefully can run. The
 			// 4xx-6xx response path defers this close to here
@@ -455,6 +456,7 @@ func (d *Diago) drainFailureAcks(ctx context.Context, tx sip.ServerTransaction, 
 func (d *Diago) handleAck(req *sip.Request, tx sip.ServerTransaction) {
 	d.captureSIPMessage(captureDirectionInbound, req)
 	ackCall := d.resolveInboundCall(msgCallID(req))
+	defer ackCall.ackHandled(requestCopyOf(req))
 	if _, registered := d.callByID(msgCallID(req)); !registered && !ownsCallID(ackCall.dialogs, msgCallID(req)) {
 		// Another call's ACK: logged Auto and dropped; an ACK gets no response.
 		entry := d.inboundLog(req)

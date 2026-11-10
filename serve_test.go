@@ -46,12 +46,12 @@ type serveSide struct {
 	rep report.RunReport
 }
 
-func runSide(t *testing.T, ctx context.Context, path, as string) serveSide {
+func runSide(t *testing.T, ctx context.Context, path, as string, opts ...RunOption) serveSide {
 	t.Helper()
 	dir := t.TempDir()
 	js := filepath.Join(dir, "run.json")
 	var out bytes.Buffer
-	err := Run(ctx, []string{path}, WithAs(as), WithOutput(&out), WithResultsDir(dir), WithJSON(js))
+	err := Run(ctx, []string{path}, append([]RunOption{WithAs(as), WithOutput(&out), WithResultsDir(dir), WithJSON(js)}, opts...)...)
 	s := serveSide{err: err, out: out.String()}
 	if b, rerr := os.ReadFile(js); rerr == nil {
 		_ = json.Unmarshal(b, &s.rep)
@@ -112,9 +112,13 @@ func TestRun_AsServe(t *testing.T) {
 		name   string
 		limits string
 		calls  int // the server's, 0 for any
+		client []RunOption
 	}{
-		{"calls", "  %% @cps 100\n  %% @calls 300\n  %% @concurrency 50\n", 300},
-		{"duration", "  %% @cps 50\n  %% @duration 1s\n  %% @concurrency 20\n", 0},
+		{"calls", "  %% @cps 100\n  %% @calls 300\n  %% @concurrency 50\n", 300, nil},
+		// The client dispatches for half the server's window: a server that
+		// stops at the client's own duration misses the calls a stall
+		// delays past it, answered but not counted.
+		{"duration", "  %% @cps 50\n  %% @duration 1s\n  %% @concurrency 20\n", 0, []RunOption{WithBenchmarkDuration(500 * time.Millisecond)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uac, uas := freeUDPAddr(t), freeUDPAddr(t)
@@ -124,7 +128,7 @@ func TestRun_AsServe(t *testing.T) {
 			served := make(chan serveSide, 1)
 			go func() { served <- runSide(t, context.Background(), p, "UAS") }()
 			awaitBound(t, uas)
-			client := runSide(t, context.Background(), p, "UAC")
+			client := runSide(t, context.Background(), p, "UAC", tc.client...)
 			server := <-served
 
 			require.NoError(t, client.err, client.out)

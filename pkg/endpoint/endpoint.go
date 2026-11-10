@@ -144,6 +144,10 @@ type Endpoint interface {
 	CountCopies()
 	RequestCopies(key RequestCopy) int
 	LastRequestCopy(sent bool) RequestCopy
+	// AwaitAck waits until this endpoint has handled the ACK key (its
+	// answer applied, RTP armed), or ctx ends: an ACK between two
+	// controlled endpoints is handled on the receiver's own goroutine.
+	AwaitAck(ctx context.Context, key RequestCopy) error
 	ResponseCopies(key ResponseCopy) int
 	LastResponseCopy(sent bool) ResponseCopy
 	// LastRequestURI is the Request-URI of the last request sent or received
@@ -454,14 +458,15 @@ func (m *Mock) LastReason(sent bool) string {
 }
 
 // The mock writes no copies, counts nothing and tracks no media.
-func (m *Mock) AwaitRetransmits() error             { return nil }
-func (m *Mock) CountCopies()                        {}
-func (m *Mock) RequestCopies(RequestCopy) int       { return 0 }
-func (m *Mock) LastRequestCopy(bool) RequestCopy    { return RequestCopy{} }
-func (m *Mock) ResponseCopies(ResponseCopy) int     { return 0 }
-func (m *Mock) LastResponseCopy(bool) ResponseCopy  { return ResponseCopy{} }
-func (m *Mock) CommittedCodecs() []mediapkg.CodecPT { return nil }
-func (m *Mock) SRTPCounts() mediapkg.SRTPCounts     { return mediapkg.SRTPCounts{} }
+func (m *Mock) AwaitRetransmits() error                     { return nil }
+func (m *Mock) CountCopies()                                {}
+func (m *Mock) RequestCopies(RequestCopy) int               { return 0 }
+func (m *Mock) LastRequestCopy(bool) RequestCopy            { return RequestCopy{} }
+func (m *Mock) ResponseCopies(ResponseCopy) int             { return 0 }
+func (m *Mock) LastResponseCopy(bool) ResponseCopy          { return ResponseCopy{} }
+func (m *Mock) CommittedCodecs() []mediapkg.CodecPT         { return nil }
+func (m *Mock) SRTPCounts() mediapkg.SRTPCounts             { return mediapkg.SRTPCounts{} }
+func (m *Mock) AwaitAck(context.Context, RequestCopy) error { return nil }
 func (m *Mock) TakeContinuity() (mediapkg.ContinuityWindow, bool) {
 	return mediapkg.ContinuityWindow{}, false
 }
