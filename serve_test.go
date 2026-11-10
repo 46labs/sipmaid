@@ -46,12 +46,12 @@ type serveSide struct {
 	rep report.RunReport
 }
 
-func runSide(t *testing.T, ctx context.Context, path, as string) serveSide {
+func runSide(t *testing.T, ctx context.Context, path, as string, opts ...RunOption) serveSide {
 	t.Helper()
 	dir := t.TempDir()
 	js := filepath.Join(dir, "run.json")
 	var out bytes.Buffer
-	err := Run(ctx, []string{path}, WithAs(as), WithOutput(&out), WithResultsDir(dir), WithJSON(js))
+	err := Run(ctx, []string{path}, append([]RunOption{WithAs(as), WithOutput(&out), WithResultsDir(dir), WithJSON(js)}, opts...)...)
 	s := serveSide{err: err, out: out.String()}
 	if b, rerr := os.ReadFile(js); rerr == nil {
 		_ = json.Unmarshal(b, &s.rep)
@@ -106,15 +106,22 @@ func udpBound(t *testing.T, addr string) bool {
 // TestRun_AsServe: --as without the benchmark's client serves its calls,
 // stopping on @calls answered or @duration since the first INVITE, while
 // the client dispatches from another Run; each judges its own side.
+//
+// The two sides time @duration on their own clocks: the client from its
+// start, the server from the first INVITE's arrival. A call the client
+// dispatches at the end of its window can arrive after the server's closes,
+// and is answered but not counted, so in the duration case the server
+// serves 1s longer than the client dispatches and counts every call.
 func TestRun_AsServe(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		limits string
-		calls  int // the server's, 0 for any
+		calls  int           // the server's, 0 for any
+		serve  time.Duration // the server's @duration, 0 for the file's
 	}{
-		{"calls", "  %% @cps 100\n  %% @calls 300\n  %% @concurrency 50\n", 300},
-		{"duration", "  %% @cps 50\n  %% @duration 1s\n  %% @concurrency 20\n", 0},
+		{"calls", "  %% @cps 100\n  %% @calls 300\n  %% @concurrency 50\n", 300, 0},
+		{"duration", "  %% @cps 50\n  %% @duration 1s\n  %% @concurrency 20\n", 0, 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uac, uas := freeUDPAddr(t), freeUDPAddr(t)
@@ -122,7 +129,7 @@ func TestRun_AsServe(t *testing.T) {
 			require.NoError(t, os.WriteFile(p, []byte(serveScenario(uac, uas, tc.limits)), 0o644))
 
 			served := make(chan serveSide, 1)
-			go func() { served <- runSide(t, context.Background(), p, "UAS") }()
+			go func() { served <- runSide(t, context.Background(), p, "UAS", WithBenchmarkDuration(tc.serve)) }()
 			awaitBound(t, uas)
 			client := runSide(t, context.Background(), p, "UAC")
 			server := <-served

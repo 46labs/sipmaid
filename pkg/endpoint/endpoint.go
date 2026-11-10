@@ -180,6 +180,10 @@ type Endpoint interface {
 	// AwaitFinal blocks until a final response arrived for the request req
 	// identifies (LastRequestCopy), or ctx ends; cleanup waits on its BYEs.
 	AwaitFinal(ctx context.Context, req RequestCopy) error
+	// NextAck returns a wait for the next ACK to a 2xx the call finishes
+	// handling: its answer applied and media committed. Take it before the
+	// ACK leaves; the wait returns nil once one is handled, or ctx's error.
+	NextAck() (await func(ctx context.Context) error)
 }
 
 // Compile-time interface satisfaction checks.
@@ -474,6 +478,9 @@ func (m *Mock) RTCPOnRTPPort() int64                          { return 0 }
 func (m *Mock) AutoAnswered() []AutoAnswer                    { return nil }
 func (m *Mock) LastMessage() time.Time                        { return time.Time{} }
 func (m *Mock) AwaitFinal(context.Context, RequestCopy) error { return nil }
+func (m *Mock) NextAck() func(context.Context) error {
+	return func(context.Context) error { return nil }
+}
 
 // SetLastReceivedSTIR injects a STIR verification result on the mock
 // endpoint for use in runner tests.

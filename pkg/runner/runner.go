@@ -841,8 +841,22 @@ func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Ti
 		return r.executeExpect(ctx, step, stepTimeout(step), start)
 	}
 
+	// An ACK between two controlled endpoints is not expected at the
+	// receiver, so the step ends once it is sent. One carrying SDP answers
+	// the receiver's offer and moves its media, so the next step waits for
+	// the receiver to handle it: a media step right after would otherwise
+	// play the first frames on the session the ACK replaces.
+	var ackHandled func(context.Context) error
+	if recv, ok := r.endpoints[step.To]; ok && strings.EqualFold(step.Method, "ACK") {
+		ackHandled = recv.NextAck()
+	}
 	if err := ep.Send(ctx, step); err != nil {
 		return stepFail(step, start, fmt.Errorf("send failed: %w", err))
+	}
+	if ackHandled != nil && sipmime.SDPFromBody(headerValue(ep.LastSentHeaders(), "Content-Type"), ep.LastSentBody()) != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, ackHandledCeiling)
+		_ = ackHandled(waitCtx)
+		cancel()
 	}
 	return stepPass(step, start)
 }

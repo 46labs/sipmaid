@@ -110,6 +110,11 @@ type call struct {
 	// finalSeen is closed and replaced on each (AwaitFinal).
 	finals    map[RequestCopy]bool
 	finalSeen chan struct{}
+	// acks counts the inbound ACKs to a 2xx handled to the end: answer
+	// applied, media committed, RTP armed. ackSeen is closed and replaced
+	// on each (NextAck).
+	acks    int
+	ackSeen chan struct{}
 
 	// Server transactions we still owe a response to, by method, latest
 	// last (an overlapping re-INVITE is answered first). Guarded by call.mu.
@@ -262,6 +267,45 @@ func (c *call) awaitFinal(ctx context.Context, rc RequestCopy) error {
 		case <-seen:
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+	}
+}
+
+// noteAck records an inbound ACK to a 2xx handled to the end and wakes
+// nextAck's waits.
+func (c *call) noteAck() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.acks++
+	if c.ackSeen != nil {
+		close(c.ackSeen)
+	}
+	c.ackSeen = make(chan struct{})
+}
+
+// nextAck returns a wait for an ACK handled after this call: it returns nil
+// once noteAck has run since, or ctx's error.
+func (c *call) nextAck() func(context.Context) error {
+	c.mu.Lock()
+	n := c.acks
+	c.mu.Unlock()
+	return func(ctx context.Context) error {
+		for {
+			c.mu.Lock()
+			done := c.acks > n
+			if c.ackSeen == nil {
+				c.ackSeen = make(chan struct{})
+			}
+			seen := c.ackSeen
+			c.mu.Unlock()
+			if done {
+				return nil
+			}
+			select {
+			case <-seen:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 }

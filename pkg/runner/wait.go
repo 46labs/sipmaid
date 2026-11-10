@@ -25,6 +25,10 @@ const (
 	// bounds the wait against a peer that keeps sending.
 	auditQuiet        = 100 * time.Millisecond
 	auditQuietCeiling = 3 * time.Second
+	// ackHandledCeiling bounds the wait for a controlled receiver to handle
+	// an ACK with SDP from a controlled sender. One that never arrives (a
+	// proxy in between that absorbs it) runs it out; the step still passes.
+	ackHandledCeiling = time.Second
 	// mediaTail is how long a media step that judges its media keeps
 	// collecting after the media ends.
 	mediaTail = 200 * time.Millisecond

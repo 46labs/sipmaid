@@ -559,6 +559,10 @@ func (d *Diago) handleAck(req *sip.Request, tx sip.ServerTransaction) {
 		transitionOn(ackDialog, dialog.EventAckReceived)
 	}
 	if !autoAck {
+		// Handled: a runner that sent this ACK from a controlled peer
+		// moves on to its next step (a media step plays on the committed
+		// session).
+		ackOwner.noteAck()
 		ackOwner.incoming <- incomingMsg{
 			request: req,
 			tx:      tx,

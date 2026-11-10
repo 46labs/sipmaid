@@ -186,6 +186,10 @@ func (s *Session) AwaitFinal(ctx context.Context, req RequestCopy) error {
 	return s.c.awaitFinal(ctx, req)
 }
 
+// NextAck returns a wait for the next ACK to a 2xx this session's call
+// finishes handling.
+func (s *Session) NextAck() func(context.Context) error { return s.c.nextAck() }
+
 // LastMessage is when the call last logged a SIP message, sent or received.
 func (s *Session) LastMessage() time.Time {
 	s.c.mu.Lock()
