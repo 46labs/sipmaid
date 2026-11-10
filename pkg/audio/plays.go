@@ -11,10 +11,13 @@ import (
 )
 
 // Search bounds: the first play within half a second of the recording's start,
-// each later one from a frame before the previous end to its pause and a slack after.
+// each later one from a few frames before where the previous ended, as
+// tracked, to its pause and a slack after: a relay that drops or fills frames
+// moves the rest of the stream either way. The reach back is short, as a play
+// that may overlap the one before could cover audio missing from its own end.
 const (
 	firstSlack   = 500 * time.Millisecond
-	backOverlap  = 20 * time.Millisecond
+	backSlack    = 60 * time.Millisecond
 	forwardSlack = 500 * time.Millisecond
 	// maxGapFill is the longest pause the recorder fills with silence; it drops a longer one.
 	maxGapFill = time.Second
@@ -52,7 +55,7 @@ func ComparePlays(ref, rec []byte, rate int, p Playback) (float64, error) {
 	for i, n := range lengths {
 		// At most a quarter of a play may overlap the one before, and a fifth
 		// of it be missing at the recording's edges, so each play is covered.
-		lo, hi, want := end-min(samples(backOverlap), n/4), end+span+samples(forwardSlack), end+gap
+		lo, hi, want := end-min(samples(backSlack), n/4), end+span+samples(forwardSlack), end+gap
 		var allow edges
 		if i == 0 {
 			lo, hi, want = -samples(firstSlack), samples(firstSlack), 0
@@ -61,9 +64,9 @@ func ComparePlays(ref, rec []byte, rate int, p Playback) (float64, error) {
 		if i == len(lengths)-1 {
 			allow.tail = min(samples(forwardSlack), n/5)
 		}
-		lag, s := bestPlay(refS[:n], recS, refSq, recSq, lo, hi, want, samples(block), allow)
+		s, next := bestPlay(refS[:n], recS, refSq, recSq, lo, hi, want, samples(block), allow)
 		score = min(score, s)
-		end = lag + n
+		end = next
 	}
 	return score, nil
 }
@@ -100,9 +103,10 @@ func (p Playback) plays(refLen, rate int) []int {
 // edges are the samples a play may miss from the recording: the head of the first, the tail of the last.
 type edges struct{ head, tail int }
 
-// bestPlay is the start in [lo, hi] whose blocks best match ref, ties to more
-// overlap then nearer want: a periodic sound matches a cycle or a repeat away too.
-func bestPlay(ref, rec, refSq, recSq []float64, lo, hi, want, blockLen int, allow edges) (int, float64) {
+// bestPlay scores the start in [lo, hi] whose blocks best match ref, ties to
+// more overlap then nearer want: a periodic sound matches a cycle or a repeat
+// away too. next is where the play ends in rec as its track followed it.
+func bestPlay(ref, rec, refSq, recSq []float64, lo, hi, want, blockLen int, allow edges) (score float64, next int) {
 	type candidate struct {
 		lag, overlap int
 		c            float64
@@ -110,7 +114,8 @@ func bestPlay(ref, rec, refSq, recSq []float64, lo, hi, want, blockLen int, allo
 	n := len(ref)
 	if refSq[n] == 0 {
 		// A silent slice, as a window may cut a play to: compare it as silence where it should start.
-		return want, blocksScore(ref, rec, want, blockLen, allow)
+		s, end := blocksScore(ref, rec, want, blockLen, allow)
+		return s, end + n
 	}
 	cands := make([]candidate, (hi-lo)/candidateSpan+1)
 	for j, num := range crossCorrelate(ref, rec, lo, hi) {
@@ -150,26 +155,27 @@ func bestPlay(ref, rec, refSq, recSq []float64, lo, hi, want, blockLen int, allo
 		shortlist = append(shortlist[:min(playShortlist, len(shortlist))], nearest)
 	}
 	const tie = 1e-6
-	pick, best := candidate{lag: lo}, -1.0
+	pick, best, end := candidate{lag: lo}, -1.0, lo
 	for _, cand := range shortlist {
-		s := blocksScore(ref, rec, cand.lag, blockLen, allow)
+		s, e := blocksScore(ref, rec, cand.lag, blockLen, allow)
 		better := s > best+tie || (s > best-tie &&
 			(cand.overlap > pick.overlap || cand.overlap == pick.overlap && abs(cand.lag-want) < abs(pick.lag-want)))
 		if better {
-			pick, best = cand, s
+			pick, best, end = cand, s, e
 		}
 	}
-	return pick.lag, max(best, 0)
+	return max(best, 0), end + n
 }
 
 // blocksScore is the lowest block correlation of ref against rec from lag,
-// following frame slips (trackedSums); silence on both sides matches, and a
-// play missing more than allow from the recording scores 0.
-func blocksScore(ref, rec []float64, lag, size int, allow edges) float64 {
+// following frame slips (trackedSums), and the lag the track ends on;
+// silence on both sides matches, and a play missing more than allow from the
+// recording scores 0.
+func blocksScore(ref, rec []float64, lag, size int, allow edges) (float64, int) {
 	if max(0, -lag) > allow.head || max(0, lag+len(ref)-len(rec)) > allow.tail {
-		return 0
+		return 0, lag
 	}
-	abs, bbs := trackedSums(ref, rec, lag, 0, len(ref))
+	abs, bbs, tracked := trackedSums(ref, rec, lag, 0, len(ref))
 	score := 1.0
 	for k := 0; k < len(ref); k += size {
 		end := min(k+size, len(ref))
@@ -190,7 +196,7 @@ func blocksScore(ref, rec []float64, lag, size int, allow edges) float64 {
 			break
 		}
 	}
-	return score
+	return score, tracked
 }
 
 // fixedBlocksScore is blocksScore at lag alone, without following slips:

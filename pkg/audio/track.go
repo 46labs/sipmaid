@@ -37,8 +37,10 @@ const (
 // at a time in either direction. A ref sample is scored once, against the
 // first frame that copies it: a repeated frame adds nothing. It returns, per
 // ref sample from lo, the products and rec squares, so a caller can sum
-// them over any span; ref samples no frame copies stay zero there.
-func trackedSums(ref, rec []float64, lag, lo, hi int) (ab, bb []float64) {
+// them over any span; ref samples no frame copies stay zero there. end is
+// the lag the track holds at its last frame, where what follows ref in rec
+// starts.
+func trackedSums(ref, rec []float64, lag, lo, hi int) (ab, bb []float64, end int) {
 	ab, bb = make([]float64, hi-lo), make([]float64, hi-lo)
 	scored := make([]bool, hi-lo)
 	reach := trackReach * trackFrame
@@ -61,7 +63,7 @@ func trackedSums(ref, rec []float64, lag, lo, hi int) (ab, bb []float64) {
 		}
 	}
 	if anchor < 0 {
-		return ab, bb
+		return ab, bb, lag
 	}
 	// A caller's lag is the best of a span of starts by whole-window
 	// correlation, which a slip can leave a few samples off; the track moves
@@ -99,13 +101,14 @@ func trackedSums(ref, rec []float64, lag, lo, hi int) (ab, bb []float64) {
 		}
 		return cur
 	}
-	for f, cur := anchor, lag; f <= last; f++ {
-		cur = step(f, cur)
+	end = lag
+	for f := anchor; f <= last; f++ {
+		end = step(f, end)
 	}
 	for f, cur := anchor-1, lag; f >= first; f-- {
 		cur = step(f, cur)
 	}
-	return ab, bb
+	return ab, bb, end
 }
 
 // bestFrameLag is the lag, cur or whole frames either side, at which the
