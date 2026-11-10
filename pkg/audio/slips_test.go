@@ -64,6 +64,47 @@ func TestCompareFrameSlips(t *testing.T) {
 	}
 }
 
+// A relay that drops or fills frames moves the rest of a back-to-back stream,
+// and a seamless tone gives no play boundary to find again: each play is
+// found where the one before ended as tracked, not where it would end
+// without the slips.
+func TestComparePlaysFollowSlipsAcrossPlays(t *testing.T) {
+	tone := generateSine(440, playsRate, 1.5)
+	ref := samplesToBytes(tone)
+	filled := func(play []int16, at ...int) []int16 {
+		var out []int16
+		for f := 0; f*160 < len(play); f++ {
+			if slices.Contains(at, f) {
+				out = append(out, make([]int16, 320)...) // two frames of silence
+			}
+			out = append(out, play[f*160:min((f+1)*160, len(play))]...)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		slip  func(play []int16) []int16
+		floor float64
+	}{
+		{"60 ms dropped from each of ten plays", func(p []int16) []int16 { return slipped(p, []int{20, 40, 60}, nil) }, 0.9},
+		{"40 ms of silence in each of ten plays", func(p []int16) []int16 { return filled(p, 30) }, 0.85},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := make([]int16, 0, 20*len(tone))
+			for i := range 20 {
+				play := tone
+				if i >= 3 && i < 13 {
+					play = tc.slip(tone)
+				}
+				rec = append(rec, play...)
+			}
+			got, err := ComparePlays(ref, samplesToBytes(rec), playsRate, Playback{Count: 20})
+			require.NoError(t, err)
+			assert.Greater(t, got, tc.floor)
+		})
+	}
+}
+
 // Following slips does not excuse audio that is missing or wrong.
 func TestCompareFrameSlipsStillFail(t *testing.T) {
 	tone := generateSine(440, playsRate, 1.5)

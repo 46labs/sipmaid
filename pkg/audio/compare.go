@@ -158,7 +158,7 @@ func bestTrackedScore(ref, rec []float64, maxLag int) float64 {
 // (trackedSums), over all of ref that rec spans at lag: ref audio no frame
 // copies, missing, silent or replaced by a repeat, counts as silence.
 func trackedScore(ref, rec []float64, lag int) float64 {
-	ab, bb := trackedSums(ref, rec, lag, 0, len(ref))
+	ab, bb, _ := trackedSums(ref, rec, lag, 0, len(ref))
 	var sab, sbb float64
 	for i := range ab {
 		sab, sbb = sab+ab[i], sbb+bb[i]
