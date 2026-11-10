@@ -220,16 +220,30 @@ func responseCopyOf(res *sip.Response) RequestCopy {
 }
 
 // ResponseCopy identifies a response on the wire for @assert.copies: the
-// request it answers and its status code, since a request's 1xx and final
-// share its branch. A retransmission repeats all four.
+// request it answers, its status code (a request's 1xx and final share its
+// branch), its To-tag (forked responses from different branches carry
+// different ones) and, on a reliable 1xx, its RSeq (a new reliable 1xx takes
+// a new one, RFC 3262 §7.1). A retransmission repeats all of them. Two
+// unreliable 1xx with one status and To-tag (a 183 without SDP, then one
+// with) share a key: nothing in the key tells them apart from a repeat.
 type ResponseCopy struct {
 	RequestCopy
 	Status int
+	ToTag  string
+	RSeq   uint32
 }
 
-// responseKeyOf keys res by the request it answers and its status code.
+// responseKeyOf keys res by the request it answers, its status code, its
+// To-tag and, when sent reliably, its RSeq.
 func responseKeyOf(res *sip.Response) ResponseCopy {
-	return ResponseCopy{RequestCopy: responseCopyOf(res), Status: res.StatusCode}
+	key := ResponseCopy{RequestCopy: responseCopyOf(res), Status: res.StatusCode}
+	if to := res.To(); to != nil {
+		key.ToTag, _ = to.Params.Get("tag")
+	}
+	if res.IsProvisional() {
+		key.RSeq, _ = reliableProvisional(res)
+	}
+	return key
 }
 
 // countArrival records a request as the transport read it, before sipgo's

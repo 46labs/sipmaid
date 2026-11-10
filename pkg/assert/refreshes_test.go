@@ -59,3 +59,29 @@ func TestEvaluateCopies(t *testing.T) {
 		t.Errorf("error %q, want %q", r.Error, want)
 	}
 }
+
+func TestCheckCopies(t *testing.T) {
+	for _, tc := range []struct {
+		op    types.AssertOp
+		value string
+		ok    bool
+	}{
+		{types.AssertEquals, "1", true},
+		{"", "2", true},
+		{types.AssertEquals, "0", false},
+		{types.AssertCount, "0", false},
+		{types.AssertRange, "0-0", false},
+		{types.AssertRange, "0-3", true},
+		{types.AssertRange, ">=0", true},
+		{types.AssertRange, ">=many", false},
+		{types.AssertContains, "1", false},
+		{types.AssertEquals, "{n}", true},
+		{types.AssertRange, ">={n}", true},
+		{types.AssertContains, "{n}", false},
+	} {
+		err := CheckCopies(types.AssertRule{Domain: types.AssertCopies, Operator: tc.op, Value: tc.value})
+		if (err == nil) != tc.ok {
+			t.Errorf("copies %q %q: err %v, want ok %v", tc.op, tc.value, err, tc.ok)
+		}
+	}
+}

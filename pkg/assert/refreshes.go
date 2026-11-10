@@ -1,6 +1,7 @@
 package assert
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -47,9 +48,23 @@ func EvaluateCopies(rule types.AssertRule, n int, what string) Result {
 	return pass(rule, actual)
 }
 
-// CheckCopies reports a copies rule no count could pass.
+// CheckCopies reports a copies rule no count could pass: an operator other
+// than count or range, a malformed bound, or an upper bound of 0, since the
+// counted message reached its step and so arrived at least once. A value
+// with a {var} has only its operator checked; the rest is judged once it
+// resolves.
 func CheckCopies(rule types.AssertRule) error {
-	_, _, err := copiesBounds(rule)
+	if types.WellFormedPlaceholder(rule.Value) {
+		switch rule.Operator {
+		case types.AssertEquals, "", types.AssertCount, types.AssertRange:
+			return nil
+		}
+		return fmt.Errorf("unsupported operator %q for copies (valid: count, range)", rule.Operator)
+	}
+	_, hi, err := copiesBounds(rule)
+	if err == nil && hi == 0 {
+		return errors.New("0 cannot pass: the step received its message, so it arrived at least once")
+	}
 	return err
 }
 

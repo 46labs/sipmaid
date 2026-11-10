@@ -230,11 +230,11 @@ func TestResponseCopiesCountedAtReceiver(t *testing.T) {
 	}
 	branch, _ := invite.Via().Params.Get("branch")
 	key := uac.LastResponseCopy(false)
-	require.Equal(t, ResponseCopy{RequestCopy: RequestCopy{Branch: branch, CSeq: invite.CSeq().SeqNo, Method: "INVITE"}, Status: 200}, key)
+	require.Equal(t, ResponseCopy{RequestCopy: RequestCopy{Branch: branch, CSeq: invite.CSeq().SeqNo, Method: "INVITE"}, Status: 200, ToTag: "fixed"}, key)
 	require.Eventually(t, func() bool { return uac.ResponseCopies(key) == 3 }, 5*time.Second, 5*time.Millisecond,
 		"all three 200s counted at the transport, got %d", uac.ResponseCopies(key))
 	trying100 := key
-	trying100.Status = 100
+	trying100.Status, trying100.ToTag = 100, ""
 	require.Equal(t, 1, uac.ResponseCopies(trying100), "the 100 is counted apart")
 }
 

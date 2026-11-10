@@ -604,13 +604,24 @@ timer fire first, so keep it short; the 1ms default is what a DUT sees
 from a real retransmission racing its processing.
 
 On a response step it counts every arrival of that response: the same
-Via branch, CSeq and method, and the same status code. That is how a test
-checks that a DUT relays each 2xx retransmission while the ACK is withheld
-(RFC 3261 §13.3.1.4, RFC 6026), which the step itself cannot show: a
-repeat is dropped before any step. One arriving after the client
-transaction ended is counted too. The count takes `N`, `count N`, or
-`range >=N` / `range LO-HI` where the exact number depends on the far
-end's timers.
+Via branch, CSeq and method, status code and To-tag, and on a reliable 1xx
+the same RSeq. That is how a test checks that a DUT relays each 2xx
+retransmission while the ACK is withheld (RFC 3261 §13.3.1.4, RFC 6026),
+which the step itself cannot show: a repeat is dropped before any step. One
+arriving after the client transaction ended is counted too. The count takes
+`N`, `count N`, or `range >=N` / `range LO-HI` where the exact number depends
+on the far end's timers. A forked 2xx from another branch (another To-tag)
+is counted apart; two unreliable 1xx with one status and To-tag (a 183
+without SDP, then one with) are not, since nothing but their content tells
+them from a repeat.
+
+The count is read when the scenario ends: after the last step, the copies'
+settle and the message audit's quiet wait (100ms with nothing logged, 3s at
+most), not when the step runs. A retransmission still to come is not
+counted, so the scenario has to outlast the window it counts. A 2xx
+retransmitted until the UAS gives up arrives 11 times over 64*T1 (32s), so
+the steps after it wait that out: here the DUT ends the call it never saw
+acknowledged, and the scenario's `@timeout` covers the wait.
 
 ```
 UAC->>DUT: INVITE
@@ -620,7 +631,17 @@ UAS->>DUT: 200 OK
 DUT->>UAS: ACK
 DUT->>UAC: 200 OK
 %% @assert.copies range >=11
+
+%% No ACK: the DUT retransmits the 200 for 64*T1, then hangs up.
+%% @timeout 40s
+DUT->>UAC: BYE
+UAC->>DUT: 200 OK
+DUT->>UAS: BYE
+UAS->>DUT: 200 OK
 ```
+
+The counted message reached its step, so it arrived at least once:
+validation rejects `@assert.copies 0` (and `count 0`, `range 0-0`).
 
 ### Forking
 
@@ -1342,7 +1363,7 @@ about and ignored.
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
 | `@reliable` | | Send this 1xx reliably (RSeq, `Require: 100rel`); needs `reliable100rel=true` on the sender and 100rel in the peer's INVITE |
 | `@retransmit` | `count=1 delay=1ms` | After this request, write N exact copies (same Via branch, CSeq, body) outside the transaction, each after the delay. UDP only; not on ACK or CANCEL |
-| `@assert.copies` | `1`, `count 1`, `range >=11` | How many times this request or response reached the receiver's transport, copies and retransmissions included (`range` is `>=N` or `LO-HI`). Counted after the last step |
+| `@assert.copies` | `1`, `count 1`, `range >=11` | How many times this request or response reached the receiver's transport, copies and retransmissions included (`range` is `>=N` or `LO-HI`, at least 1). Counted when the scenario ends, so it must outlast the retransmissions it counts ([Retransmission](#retransmission)) |
 | `@allow_illegal` | | Skip a legality gate so a negative test can put the message on the wire: UPDATE before the first 1xx, a `@reliable` 1xx to an INVITE without 100rel, or a 2xx answering an offer with none of the participant's codecs |
 
 ### Media checks

@@ -780,6 +780,10 @@ func TestRetransmitAndCopiesRules(t *testing.T) {
 			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Operator: types.AssertRange, Value: ">=many"}}}, false, "assert_copies_value"},
 		{"copies range from a setup variable", types.Step{From: "DUT", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse,
 			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Operator: types.AssertRange, Value: ">={min_copies}"}}}, false, ""},
+		{"copies of zero", types.Step{From: "DUT", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse,
+			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Operator: types.AssertEquals, Value: "0"}}}, false, "assert_copies_value"},
+		{"copies from a setup variable with a bad operator", types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Operator: types.AssertContains, Value: "{expected_copies}"}}}, false, "assert_copies_value"},
 		{"copies in a benchmark", types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "1"}}}, true, "assert_copies_benchmark"},
 	}

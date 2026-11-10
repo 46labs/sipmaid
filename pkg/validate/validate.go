@@ -990,9 +990,10 @@ func checkStepAssertions(td *types.TestDefinition, ps participants, i int) []Err
 				errs = append(errs, stepErr(i, lineHint, "tls_unknown_subject", "unknown TLS assertion subject %q (valid: version, cipher, sni)", a.Subject))
 			}
 		case types.AssertCopies:
-			// A {var} count resolves after setup; Runner checks it then.
-			if err := assertpkg.CheckCopies(a); !types.WellFormedPlaceholder(a.Value) && err != nil {
-				errs = append(errs, stepErr(i, lineHint, "assert_copies_value", "@assert.copies needs N, count N or range >=N / LO-HI: %v", err))
+			// A {var} count has its operator checked here; its value
+			// resolves after setup and Runner checks it then.
+			if err := assertpkg.CheckCopies(a); err != nil {
+				errs = append(errs, stepErr(i, lineHint, "assert_copies_value", "@assert.copies: %v", err))
 			}
 			// A non-2xx ACK is sent by sipgo on the INVITE's branch, not
 			// the step's, so its copies cannot be keyed from the step.
