@@ -69,6 +69,7 @@ func TestCompareFrameSlips(t *testing.T) {
 // found where the one before ended as tracked, not where it would end
 // without the slips.
 func TestComparePlaysFollowSlipsAcrossPlays(t *testing.T) {
+	t.Parallel()
 	tone := generateSine(440, playsRate, 1.5)
 	ref := samplesToBytes(tone)
 	filled := func(play []int16, at ...int) []int16 {
