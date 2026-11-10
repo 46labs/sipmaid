@@ -956,8 +956,8 @@ func checkTracked(td *types.TestDefinition, ps participants, i int, mar types.Me
 // checkStepAssertions checks a step's @assert rules: an SDP subject the
 // evaluator knows, the rule's own problems, @assert.ruri on a request, a TLS
 // rule on a TLS leg with a known subject, and @assert.copies with a count on
-// a request other than ACK that a controlled participant receives, outside a
-// benchmark.
+// a request other than ACK, or a response, that a controlled participant
+// receives, outside a benchmark.
 func checkStepAssertions(td *types.TestDefinition, ps participants, i int) []Error {
 	step := td.Steps[i]
 	lineHint := step.Index
@@ -991,14 +991,14 @@ func checkStepAssertions(td *types.TestDefinition, ps participants, i int) []Err
 			}
 		case types.AssertCopies:
 			// A {var} count resolves after setup; Runner checks it then.
-			if n, err := strconv.Atoi(a.Value); !types.WellFormedPlaceholder(a.Value) && (err != nil || n < 0) {
-				errs = append(errs, stepErr(i, lineHint, "assert_copies_value", "@assert.copies needs a count, got %q", a.Value))
+			if err := assertpkg.CheckCopies(a); !types.WellFormedPlaceholder(a.Value) && err != nil {
+				errs = append(errs, stepErr(i, lineHint, "assert_copies_value", "@assert.copies needs N, count N or range >=N / LO-HI: %v", err))
 			}
 			// A non-2xx ACK is sent by sipgo on the INVITE's branch, not
 			// the step's, so its copies cannot be keyed from the step.
-			if step.Type != types.StepTypeSend || strings.EqualFold(step.Method, "ACK") ||
-				ps[step.To].Type == types.ParticipantTypeDUT {
-				errs = append(errs, stepErr(i, lineHint, "assert_copies_step", "@assert.copies applies to a request other than ACK that a controlled participant receives"))
+			request := step.Type == types.StepTypeSend && !strings.EqualFold(step.Method, "ACK")
+			if !request && step.Type != types.StepTypeResponse || ps[step.To].Type == types.ParticipantTypeDUT {
+				errs = append(errs, stepErr(i, lineHint, "assert_copies_step", "@assert.copies applies to a request other than ACK, or a response, that a controlled participant receives"))
 			}
 			if td.Benchmark != nil {
 				errs = append(errs, stepErr(i, lineHint, "assert_copies_benchmark", "@assert.copies is not supported in benchmark runs"))

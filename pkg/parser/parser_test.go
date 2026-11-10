@@ -1726,6 +1726,31 @@ func TestParseAssertRURI(t *testing.T) {
 	assert.Equal(t, "sip:uas@example.com", td.Steps[0].Assertions[1].Value)
 }
 
+// @assert.copies takes a bare count, count N or a range, on a request or a
+// response step.
+func TestParseAssertCopies(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant DUT
+  UAC->>DUT: INVITE
+  %% @assert.copies 2
+  DUT->>UAC: 200 OK
+  %% @assert.copies range >=11
+  DUT->>UAC: 180 Ringing
+  %% @assert.copies count 1
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 3)
+	for i, want := range []types.AssertRule{
+		{Domain: types.AssertCopies, Operator: types.AssertEquals, Value: "2"},
+		{Domain: types.AssertCopies, Operator: types.AssertRange, Value: ">=11"},
+		{Domain: types.AssertCopies, Operator: types.AssertCount, Value: "1"},
+	} {
+		require.Len(t, td.Steps[i].Assertions, 1, "step %d", i)
+		assert.Equal(t, want, td.Steps[i].Assertions[0], "step %d", i)
+	}
+}
+
 func TestParseAssertReason(t *testing.T) {
 	td, err := Parse(`sequenceDiagram
   participant UAC

@@ -51,6 +51,7 @@ func (d *Diago) observeMessage(msg sip.Message) {
 	if !ok {
 		return
 	}
+	d.countResponseArrival(res)
 	// Skip CANCEL responses. CANCEL reuses the INVITE's top Via branch
 	// per RFC 3261 §17.1.1.3, so a CSeq-blind route-by-branch would
 	// mis-deliver the 200 OK to CANCEL into the INVITE observer — the

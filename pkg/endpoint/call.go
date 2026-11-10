@@ -194,6 +194,8 @@ type call struct {
 	// arrivals counts requests by RequestCopy as the transport read them,
 	// retransmissions included. Guarded by call.mu.
 	arrivals map[RequestCopy]int
+	// responseArrivals counts responses the same way. Guarded by call.mu.
+	responseArrivals map[ResponseCopy]int
 	// retransmits tracks @retransmit writers still running; retransmitErr
 	// is the first one's error, under call.mu.
 	retransmits   sync.WaitGroup
@@ -202,6 +204,9 @@ type call struct {
 	// lastSentReq / lastReceivedReq identify the last request sent and
 	// received, by top Via. Guarded by call.mu.
 	lastSentReq, lastReceivedReq RequestCopy
+	// lastSentResp / lastReceivedResp identify the last response sent and
+	// received. Guarded by call.mu.
+	lastSentResp, lastReceivedResp ResponseCopy
 	// lastSentURI / lastReceivedURI are those requests' Request-URIs.
 	// Guarded by call.mu.
 	lastSentURI, lastReceivedURI string
@@ -448,6 +453,12 @@ func (c *call) requestCopies(key RequestCopy) int {
 	return c.arrivals[key]
 }
 
+func (c *call) responseCopies(key ResponseCopy) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.responseArrivals[key]
+}
+
 // sendStart is when a send asked for at (zero for now) begins: no earlier
 // than the previous send was due to end, nor than now. The caller holds sendMu.
 func (c *call) sendStart(at time.Time) time.Time {
@@ -591,6 +602,15 @@ func (c *call) lastRequestCopy(sent bool) RequestCopy {
 		return c.lastSentReq
 	}
 	return c.lastReceivedReq
+}
+
+func (c *call) lastResponseCopy(sent bool) ResponseCopy {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sent {
+		return c.lastSentResp
+	}
+	return c.lastReceivedResp
 }
 
 // copySettle is how long the far end gets to react to the last copy before

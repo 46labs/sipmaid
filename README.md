@@ -603,6 +603,25 @@ UDP a `delay` of T1 (500ms) or more lets the original's retransmission
 timer fire first, so keep it short; the 1ms default is what a DUT sees
 from a real retransmission racing its processing.
 
+On a response step it counts every arrival of that response: the same
+Via branch, CSeq and method, and the same status code. That is how a test
+checks that a DUT relays each 2xx retransmission while the ACK is withheld
+(RFC 3261 §13.3.1.4, RFC 6026), which the step itself cannot show: a
+repeat is dropped before any step. One arriving after the client
+transaction ended is counted too. The count takes `N`, `count N`, or
+`range >=N` / `range LO-HI` where the exact number depends on the far
+end's timers.
+
+```
+UAC->>DUT: INVITE
+DUT-->>UAC: 100 Trying
+DUT->>UAS: INVITE
+UAS->>DUT: 200 OK
+DUT->>UAS: ACK
+DUT->>UAC: 200 OK
+%% @assert.copies range >=11
+```
+
 ### Forking
 
 Multi-target INVITE with multiple early dialogs (distinct To-tags),
@@ -1323,7 +1342,7 @@ about and ignored.
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
 | `@reliable` | | Send this 1xx reliably (RSeq, `Require: 100rel`); needs `reliable100rel=true` on the sender and 100rel in the peer's INVITE |
 | `@retransmit` | `count=1 delay=1ms` | After this request, write N exact copies (same Via branch, CSeq, body) outside the transaction, each after the delay. UDP only; not on ACK or CANCEL |
-| `@assert.copies` | `1` | How many times this request reached the receiver's transport, copies included. Counted after the last step |
+| `@assert.copies` | `1`, `count 1`, `range >=11` | How many times this request or response reached the receiver's transport, copies and retransmissions included (`range` is `>=N` or `LO-HI`). Counted after the last step |
 | `@allow_illegal` | | Skip a legality gate so a negative test can put the message on the wire: UPDATE before the first 1xx, a `@reliable` 1xx to an INVITE without 100rel, or a 2xx answering an offer with none of the participant's codecs |
 
 ### Media checks

@@ -219,6 +219,19 @@ func responseCopyOf(res *sip.Response) RequestCopy {
 	return rc
 }
 
+// ResponseCopy identifies a response on the wire for @assert.copies: the
+// request it answers and its status code, since a request's 1xx and final
+// share its branch. A retransmission repeats all four.
+type ResponseCopy struct {
+	RequestCopy
+	Status int
+}
+
+// responseKeyOf keys res by the request it answers and its status code.
+func responseKeyOf(res *sip.Response) ResponseCopy {
+	return ResponseCopy{RequestCopy: responseCopyOf(res), Status: res.StatusCode}
+}
+
 // countArrival records a request as the transport read it, before sipgo's
 // server transaction absorbs a retransmission.
 func (d *Diago) countArrival(req *sip.Request) {
@@ -238,8 +251,29 @@ func (d *Diago) countArrival(req *sip.Request) {
 	c.mu.Unlock()
 }
 
-// CountCopies turns on arrival counting for RequestCopies. Off by default:
-// it costs a lock per inbound request on the transport read goroutine.
+// countResponseArrival records a response as the transport read it: a
+// retransmitted 2xx included, which the send drops as a repeat, and one
+// arriving after the client transaction ended, which reaches no step.
+func (d *Diago) countResponseArrival(res *sip.Response) {
+	if !d.countCopies.Load() {
+		return
+	}
+	key := responseKeyOf(res)
+	if key.Branch == "" {
+		return
+	}
+	c := d.resolveInboundCall(msgCallID(res))
+	c.mu.Lock()
+	if c.responseArrivals == nil {
+		c.responseArrivals = make(map[ResponseCopy]int)
+	}
+	c.responseArrivals[key]++
+	c.mu.Unlock()
+}
+
+// CountCopies turns on arrival counting for RequestCopies and
+// ResponseCopies. Off by default: it costs a lock per inbound message on the
+// transport read goroutine.
 func (d *Diago) CountCopies() { d.countCopies.Store(true) }
 
 // forkParentName returns the fork-group parent dialog name for ds.
@@ -425,6 +459,7 @@ func (d *Diago) captureLastReceivedOn(c *call, callID string, req *sip.Request, 
 	if res != nil {
 		c.lastReceivedSource = res.Source()
 		c.lastReceivedReason = res.Reason
+		c.lastReceivedResp = responseKeyOf(res)
 	}
 	c.mu.Unlock()
 	d.registerCall(callID, c)
@@ -474,6 +509,7 @@ func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
 	if res != nil {
 		c.lastSentDest = res.Destination()
 		c.lastSentReason = res.Reason
+		c.lastSentResp = responseKeyOf(res)
 	}
 	// Sticky LOCAL SDP: latch when the sent body carries an SDP payload.
 	// RFC 4566 §5: SDP MUST begin with `v=0` on its own line — a body

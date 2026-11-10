@@ -238,20 +238,60 @@ type fakeCopies struct {
 func (f fakeCopies) CountCopies()                              {}
 func (f fakeCopies) RequestCopies(endpoint.RequestCopy) int    { return f.n }
 func (f fakeCopies) LastRequestCopy(bool) endpoint.RequestCopy { return endpoint.RequestCopy{} }
+func (f fakeCopies) ResponseCopies(endpoint.ResponseCopy) int  { return f.n }
 
 func TestCopiesCheckEvaluate(t *testing.T) {
-	rule := types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertEquals, Value: "1"}
 	key := endpoint.RequestCopy{Branch: "z9hG4bK.x", CSeq: 2, Method: "INVITE"}
+	exact := types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertEquals, Value: "1"}
+	atLeast := types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertRange, Value: ">=11"}
 	for _, tc := range []struct {
+		name string
+		rule types.AssertRule
+		resp bool
 		got  int
 		pass bool
-	}{{1, true}, {2, false}, {0, false}} {
-		ar := copiesCheck{rule: rule, receiver: fakeCopies{n: tc.got}, key: key}.evaluate()
-		if ar.Passed != tc.pass {
-			t.Errorf("%d arrivals: passed=%v, want %v (%s)", tc.got, ar.Passed, tc.pass, ar.Error)
+	}{
+		{"request once", exact, false, 1, true},
+		{"request twice", exact, false, 2, false},
+		{"request never", exact, false, 0, false},
+		{"response every retransmission", atLeast, true, 11, true},
+		{"response retransmissions dropped", atLeast, true, 5, false},
+	} {
+		pc := copiesCheck{rule: tc.rule, receiver: fakeCopies{n: tc.got}, key: key}
+		if tc.resp {
+			pc.resp = &endpoint.ResponseCopy{RequestCopy: key, Status: 200}
+		}
+		if ar := pc.evaluate(); ar.Passed != tc.pass {
+			t.Errorf("%s: %d arrivals passed=%v, want %v (%s)", tc.name, tc.got, ar.Passed, tc.pass, ar.Error)
 		}
 	}
 }
+
+// A response step's copies are keyed by the response its receiver last
+// got, checked against the step's status code.
+func TestPendingCopiesResponse(t *testing.T) {
+	resp := endpoint.ResponseCopy{RequestCopy: endpoint.RequestCopy{Branch: "z9hG4bK.x", CSeq: 1, Method: "INVITE"}, Status: 200}
+	rule := types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertRange, Value: ">=11"}
+	r := New(&types.TestDefinition{Name: "copies"}, map[string]endpoint.Endpoint{"UAC": lastResponse{endpoint.NewMock("UAC"), resp}}, variables.New())
+
+	pc, err := r.pendingCopies(types.Step{From: "DUT", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse}, rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pc.resp == nil || *pc.resp != resp {
+		t.Fatalf("keyed %+v, want %+v", pc.resp, resp)
+	}
+	if _, err := r.pendingCopies(types.Step{From: "DUT", To: "UAC", StatusCode: 180, Type: types.StepTypeResponse}, rule); err == nil {
+		t.Fatal("a 180 step keyed the 200 the receiver last got")
+	}
+}
+
+type lastResponse struct {
+	*endpoint.Mock
+	resp endpoint.ResponseCopy
+}
+
+func (l lastResponse) LastResponseCopy(bool) endpoint.ResponseCopy { return l.resp }
 
 type failingRetransmits struct{ *endpoint.Mock }
 
