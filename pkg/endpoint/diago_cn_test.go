@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -25,6 +23,8 @@ import (
 // separate codec-extension follow-up). CNSent on the sender's
 // Collector is the authoritative cluster-5 #5 evidence.
 func TestDiago_CN_EmittedDuringSilence(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -58,6 +58,8 @@ func TestDiago_CN_EmittedDuringSilence(t *testing.T) {
 // This is the codex round-7 prompt-question pinned as a regression
 // test BEFORE codex sees the change.
 func TestDiago_CN_DoesNotInterleaveAudio(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -129,6 +131,8 @@ func TestDiago_CN_DoesNotInterleaveAudio(t *testing.T) {
 // start the CN goroutine — no cnDone channel, no goroutine leak,
 // Stop returns promptly with no CN tear-down work. Codex round 7 M4.
 func TestDiago_CN_NotStartedWhenDisabled(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

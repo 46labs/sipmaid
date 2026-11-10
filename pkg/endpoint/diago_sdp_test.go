@@ -12,6 +12,8 @@ import (
 // against drift.
 
 func TestSDPRoleForINVITERequest(t *testing.T) {
+	t.Parallel()
+
 	// Fresh INVITE offer/answer cycle.
 	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 0, dialog.OfferNone, false))
 	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "INVITE", 0, dialog.OfferNone, false))
@@ -23,6 +25,8 @@ func TestSDPRoleForINVITERequest(t *testing.T) {
 }
 
 func TestSDPRoleForINVITE2xx(t *testing.T) {
+	t.Parallel()
+
 	// Delayed-offer 200 — body is a fresh offer.
 	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferNone, false))
 	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionInbound, "INVITE", 200, dialog.OfferNone, false))
@@ -37,6 +41,8 @@ func TestSDPRoleForINVITE2xx(t *testing.T) {
 }
 
 func TestSDPRoleForReliable18x(t *testing.T) {
+	t.Parallel()
+
 	// Reliable 18x carries the same SDP role table as 2xx.
 	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "INVITE", 180, dialog.OfferLocal, false))
 	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionOutbound, "INVITE", 183, dialog.OfferRemote, false))
@@ -44,12 +50,16 @@ func TestSDPRoleForReliable18x(t *testing.T) {
 }
 
 func TestSDPRoleForINVITEFinalError(t *testing.T) {
+	t.Parallel()
+
 	// 3xx-6xx — no SDP role.
 	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionInbound, "INVITE", 486, dialog.OfferLocal, false))
 	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "INVITE", 488, dialog.OfferRemote, false))
 }
 
 func TestSDPRoleForACK(t *testing.T) {
+	t.Parallel()
+
 	// ACK without an outstanding offer carries no body.
 	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionOutbound, "ACK", 0, dialog.OfferNone, false))
 	assert.Equal(t, SDPRoleNone, SDPRoleFor(DirectionInbound, "ACK", 0, dialog.OfferNone, false))
@@ -61,6 +71,8 @@ func TestSDPRoleForACK(t *testing.T) {
 }
 
 func TestSDPRoleForPRACK(t *testing.T) {
+	t.Parallel()
+
 	// PRACK request answers a reliable 18x offer (the most common
 	// shape).
 	assert.Equal(t, SDPRoleAnswer, SDPRoleFor(DirectionInbound, "PRACK", 0, dialog.OfferLocal, false))
@@ -78,6 +90,8 @@ func TestSDPRoleForPRACK(t *testing.T) {
 }
 
 func TestSDPRoleForUPDATE(t *testing.T) {
+	t.Parallel()
+
 	// UPDATE request with offer=None classifies a body-IF-present
 	// as Offer (RFC 3311 §5 — UPDATE MAY carry an offer). Auto-
 	// attach is OFF for UPDATE; explicit StructuredBody opts in,
@@ -99,6 +113,8 @@ func TestSDPRoleForUPDATE(t *testing.T) {
 // auto-attaches LocalSDP; PRACK/UPDATE require explicit body via
 // StructuredBody when scenarios need the rare O/A-opening path.
 func TestAutoAttachLocalSDP(t *testing.T) {
+	t.Parallel()
+
 	// INVITE auto-attaches on Offer / Answer.
 	assert.True(t, AutoAttachLocalSDP("INVITE", SDPRoleOffer))
 	assert.True(t, AutoAttachLocalSDP("invite", SDPRoleAnswer))
@@ -117,6 +133,8 @@ func TestAutoAttachLocalSDP(t *testing.T) {
 }
 
 func TestSDPRoleForByeCancelOptions(t *testing.T) {
+	t.Parallel()
+
 	// These methods never carry SDP regardless of offer state.
 	for _, method := range []string{"BYE", "CANCEL", "OPTIONS", "REGISTER", "INFO", "REFER", "NOTIFY", "SUBSCRIBE", "MESSAGE"} {
 		for _, offer := range []dialog.OfferState{dialog.OfferNone, dialog.OfferLocal, dialog.OfferRemote} {
@@ -129,6 +147,8 @@ func TestSDPRoleForByeCancelOptions(t *testing.T) {
 }
 
 func TestSDPRoleForUnknownMethod(t *testing.T) {
+	t.Parallel()
+
 	// Unknown methods default to None — sipmaid does not invent SDP
 	// roles for arbitrary methods. Cluster 3's REFER + NOTIFY are
 	// already in the bodyless-method list above; this guards future
@@ -142,6 +162,8 @@ func TestSDPRoleForUnknownMethod(t *testing.T) {
 // collapses this to None (no auto-attach); bodyForbidden detects the
 // stricter "body-present-when-forbidden" case for violation firing.
 func TestBodyForbidden(t *testing.T) {
+	t.Parallel()
+
 	// Forbidden cases — inviteOAClosed=true + OfferNone + INVITE
 	// 2xx/reliable 18x.
 	assert.True(t, bodyForbidden("INVITE", 200, dialog.OfferNone, true))
@@ -169,6 +191,8 @@ func TestBodyForbidden(t *testing.T) {
 // bodyless per RFC 3261 §13.2.1. Same for the reliable-18x
 // in the same transaction.
 func TestSDPRoleForInviteOAClosed(t *testing.T) {
+	t.Parallel()
+
 	// Without the flag: 200-INVITE with OfferNone is a (rare)
 	// delayed-offer 2xx.
 	assert.Equal(t, SDPRoleOffer, SDPRoleFor(DirectionOutbound, "INVITE", 200, dialog.OfferNone, false))
@@ -185,6 +209,8 @@ func TestSDPRoleForInviteOAClosed(t *testing.T) {
 }
 
 func TestSDPRoleString(t *testing.T) {
+	t.Parallel()
+
 	assert.Equal(t, "none", SDPRoleNone.String())
 	assert.Equal(t, "offer", SDPRoleOffer.String())
 	assert.Equal(t, "answer", SDPRoleAnswer.String())

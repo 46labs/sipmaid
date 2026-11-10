@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -58,6 +56,8 @@ func pushResponse(t *testing.T, d *Diago, resp *sip.Response) {
 // the correct one. Expect must reject the first (stash it), accept
 // the second.
 func TestDiagoCSeqValidation(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -99,6 +99,8 @@ func TestDiagoCSeqValidation(t *testing.T) {
 // rejects+stashes it; the next BYE-expectation claims it from the
 // stash without waiting on incoming.
 func TestDiagoCSeqStash(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -149,6 +151,8 @@ func TestDiagoCSeqStash(t *testing.T) {
 // runner's paired method must match the wire, and an unpaired step is not
 // validated.
 func TestDiagoCSeqInference(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -206,6 +210,8 @@ func TestDiagoCSeqInference(t *testing.T) {
 // Without this check, dialog A's response could satisfy dialog B's
 // expectation (or vice versa) because StatusCode+CSeq are identical.
 func TestDiagoCSeqParallelDialogsByCallID(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -272,6 +278,8 @@ func TestDiagoCSeqParallelDialogsByCallID(t *testing.T) {
 // NegotiatedSDP. This is the "no state mutation has occurred on
 // reject" property called out in the plan.
 func TestDiagoCSeqRejectIsSideEffectFree(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
 

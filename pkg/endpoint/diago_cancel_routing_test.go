@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -20,6 +18,8 @@ import (
 // audit of whatever scenario is now current — the cross-scenario false positive
 // that showed up as "unexpected inbound CANCEL" on the stage cert suite.
 func TestDiagoCancelRoutingAcrossCurrentCall(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

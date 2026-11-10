@@ -51,6 +51,7 @@ func preflightAt(t *testing.T, cfg *runConfig, files map[string]string) (*types.
 }
 
 func TestPreflightPlanNamesAndResolves(t *testing.T) {
+	t.Parallel()
 	reg := setup.NewRegistry()
 	reg.Register("hook", &failingSetup{})
 	reg.RegisterCheck("verify", nopCheck{})
@@ -77,6 +78,7 @@ func TestPreflightPlanNamesAndResolves(t *testing.T) {
 // TestPreflightPlanActions: a scenario's unregistered @action fails the plan's
 // preflight, before its setup.
 func TestPreflightPlanActions(t *testing.T) {
+	t.Parallel()
 	scenario := planScenario("a", "smoke")
 	scenario = strings.Replace(scenario, "  UAC->>UAS: BYE\n", "  %% @action flip\n  UAC->>UAS: BYE\n", 1)
 	files := map[string]string{
@@ -94,6 +96,7 @@ func TestPreflightPlanActions(t *testing.T) {
 }
 
 func TestPreflightPlanErrors(t *testing.T) {
+	t.Parallel()
 	reg := setup.NewRegistry()
 	p, entries, errs := preflightAt(t, &runConfig{registry: reg}, map[string]string{
 		"plan.md": "```mermaid\nflowchart LR\n%% @bogus x\n%% @run a.md\n```\n",
@@ -118,6 +121,7 @@ func TestPreflightPlanErrors(t *testing.T) {
 // TestPreflightPlanBenchmarkOverrides: --calls supplies a plan scenario's stop
 // condition before validation, as it does for a scenario run alone.
 func TestPreflightPlanBenchmarkOverrides(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		"plan.md": "```mermaid\nflowchart LR\nb[\"B\"]\n%% @run b.md\n```\n",
 		"b.md": planScenario("b", "bench", "  %% @cps 2", "  %% @concurrency 2",
@@ -133,6 +137,7 @@ func TestPreflightPlanBenchmarkOverrides(t *testing.T) {
 }
 
 func TestSelectEntries(t *testing.T) {
+	t.Parallel()
 	run := func(name string, tags ...string) types.SplicedEntry {
 		return types.SplicedEntry{
 			PlanEntry: types.PlanEntry{Kind: types.PlanEntryRun},
@@ -172,6 +177,7 @@ func TestSelectEntries(t *testing.T) {
 }
 
 func TestErrText(t *testing.T) {
+	t.Parallel()
 	assert.Empty(t, errText(nil))
 	assert.Equal(t, "failed with an empty error", errText(errors.New(" \n")))
 	assert.Equal(t, "boom", errText(errors.New("boom\nmore")))

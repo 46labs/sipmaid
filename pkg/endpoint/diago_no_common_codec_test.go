@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -17,6 +15,8 @@ import (
 // nothing unless @allow_illegal; a 180, which carries no answer, and a 488
 // go out.
 func TestAnswerWithNoCommonCodec(t *testing.T) {
+	t.Parallel()
+
 	invite := func(t *testing.T) (*pair, context.Context) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		t.Cleanup(cancel)
@@ -28,6 +28,8 @@ func TestAnswerWithNoCommonCodec(t *testing.T) {
 	}
 
 	t.Run("200 fails", func(t *testing.T) {
+		t.Parallel()
+
 		p, ctx := invite(t)
 		err := p.UAS.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse})
 		require.ErrorContains(t, err, "the offer carries PCMA, telephone-event, none of this participant's codecs (PCMU)")
@@ -36,6 +38,8 @@ func TestAnswerWithNoCommonCodec(t *testing.T) {
 	})
 
 	t.Run("@allow_illegal sends the 200", func(t *testing.T) {
+		t.Parallel()
+
 		p, ctx := invite(t)
 		require.NoError(t, p.UAS.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 200, Method: "OK", Type: types.StepTypeResponse, AllowIllegal: true}))
 		_, err := p.UAC.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
@@ -43,6 +47,8 @@ func TestAnswerWithNoCommonCodec(t *testing.T) {
 	})
 
 	t.Run("180 and 488 go out", func(t *testing.T) {
+		t.Parallel()
+
 		p, ctx := invite(t)
 		require.NoError(t, p.UAS.Send(ctx, types.Step{From: "UAS", To: "UAC", StatusCode: 180, Method: "Ringing", Type: types.StepTypeResponse}))
 		_, err := p.UAC.Expect(ctx, types.Step{StatusCode: 180, Type: types.StepTypeResponse}, 5*time.Second)

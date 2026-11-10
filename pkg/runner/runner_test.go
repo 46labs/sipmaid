@@ -76,6 +76,8 @@ func mediaAssertsOf(r report.FunctionalResult) []report.AssertionResult {
 }
 
 func TestRunnerSimpleFlow(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "simple-call",
 		Timeout: 10 * time.Second,
@@ -127,6 +129,8 @@ func TestRunnerSimpleFlow(t *testing.T) {
 // like "DUT->>UAS: INVITE" hit executeExpect on an absent receiver and failed
 // the whole run.
 func TestRunnerBenchmarkRoles_SkipForeignSteps(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "transit-bench",
 		Timeout: 5 * time.Second,
@@ -188,6 +192,8 @@ func TestRunnerBenchmarkRoles_SkipForeignSteps(t *testing.T) {
 // that carries assertions does not fail the role: the step is skipped and its
 // assertions are not evaluated (there is no message context for this role).
 func TestRunnerSkippedForeignSend_IgnoresAssertions(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "foreign-send-assert",
 		Timeout: 5 * time.Second,
@@ -245,6 +251,8 @@ func (p *playRecorder) PlayAudio(_ context.Context, file string, _ audio.Playbac
 // and media assertions to that role, and plays a DUT's file itself, as no
 // role controls a DUT.
 func TestRunnerRoleScopedMedia(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name     string
 		from, to string
@@ -288,6 +296,8 @@ func TestRunnerRoleScopedMedia(t *testing.T) {
 }
 
 func TestRunnerStepFailure(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "failing-call",
 		Timeout: 5 * time.Second,
@@ -321,6 +331,8 @@ func TestRunnerStepFailure(t *testing.T) {
 }
 
 func TestRunnerMediaStep(t *testing.T) {
+	t.Parallel()
+
 	result := runUACUAS(mediaTD("media-test", sendrecv(100*time.Millisecond)), endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
 
 	if !result.Passed {
@@ -351,6 +363,8 @@ func TestRunnerMediaStep(t *testing.T) {
 // accessors, so we prime SetLocalNegotiatedSDP /
 // SetRemoteNegotiatedSDP instead.
 func TestRunnerMediaCheck_RTCPMuxNegotiated(t *testing.T) {
+	t.Parallel()
+
 	td := mediaTD("media-rtcp-mux", sendrecv(50*time.Millisecond,
 		types.MediaAssertRule{Participant: "UAC", Checks: []string{"rtcp_mux_negotiated"}}))
 
@@ -381,6 +395,8 @@ func TestRunnerMediaCheck_RTCPMuxNegotiated(t *testing.T) {
 // Collector, wired the observer, and called the single-leg evaluator
 // without misrouting to EvaluateCrossLegCheck.
 func TestRunnerMediaCheck_DTMFTelephoneEvent(t *testing.T) {
+	t.Parallel()
+
 	td := mediaTD("media-dtmf", sendrecv(50*time.Millisecond,
 		types.MediaAssertRule{Participant: "UAS", Checks: []string{"dtmf_telephone_event"}}))
 
@@ -403,6 +419,8 @@ func TestRunnerMediaCheck_DTMFTelephoneEvent(t *testing.T) {
 // RTCP plane is silent, so the assertion fails with the no-observations
 // message, which itself confirms EvaluateCrossLegCheck was reached.
 func TestRunnerMediaCrossLegCheck_TwoParticipants(t *testing.T) {
+	t.Parallel()
+
 	for _, check := range []string{"rtcp_passthrough", "rtcp_terminated"} {
 		t.Run(check, func(t *testing.T) {
 			td := mediaTD("media-crossleg-"+check, sendrecv(50*time.Millisecond,
@@ -431,6 +449,8 @@ func TestRunnerMediaCrossLegCheck_TwoParticipants(t *testing.T) {
 // step.From/To), the cross-leg evaluator must still produce a clear
 // arity error rather than crash on the EvaluateCrossLegCheck call.
 func TestRunnerMediaCrossLegCheck_RejectsZeroParticipants(t *testing.T) {
+	t.Parallel()
+
 	td := mediaTD("media-crossleg-zero", sendrecv(50*time.Millisecond,
 		types.MediaAssertRule{Participant: "both", Checks: []string{"rtcp_passthrough"}}))
 	// No From/To and no prior SIP exchange: expandBothParticipants returns nil.
@@ -456,6 +476,8 @@ func TestRunnerMediaCrossLegCheck_RejectsZeroParticipants(t *testing.T) {
 // runner must produce: 1 cross-leg result + N single-leg results
 // (one per participant in scope).
 func TestRunnerMediaCrossLegCheck_MixedCrossAndSingleLegChecks(t *testing.T) {
+	t.Parallel()
+
 	td := mediaTD("media-mixed-checks", sendrecv(50*time.Millisecond,
 		types.MediaAssertRule{Participant: "both", Checks: []string{"rtcp_passthrough", "ssrc_stable"}}))
 
@@ -490,6 +512,8 @@ func TestRunnerMediaCrossLegCheck_MixedCrossAndSingleLegChecks(t *testing.T) {
 // would silently corrupt reports without any of the existing tests
 // noticing.
 func TestRunnerMediaCrossLegCheck_PopulatesStepIndexAndDialog(t *testing.T) {
+	t.Parallel()
+
 	// A non-media step at index 0 puts the media step at index 1.
 	td := mediaTD("media-crossleg-fields", sendrecv(50*time.Millisecond,
 		types.MediaAssertRule{Participant: "both", Checks: []string{"rtcp_passthrough"}}),
@@ -519,6 +543,8 @@ func TestRunnerMediaCrossLegCheck_PopulatesStepIndexAndDialog(t *testing.T) {
 // that targets a single participant for a cross-leg check fails with
 // a clear error (not silently as a single-leg).
 func TestRunnerMediaCrossLegCheck_RejectsSingleParticipant(t *testing.T) {
+	t.Parallel()
+
 	td := mediaTD("media-crossleg-single", sendrecv(50*time.Millisecond,
 		types.MediaAssertRule{Participant: "UAC", Checks: []string{"rtcp_terminated"}}))
 
@@ -537,6 +563,8 @@ func TestRunnerMediaCrossLegCheck_RejectsSingleParticipant(t *testing.T) {
 }
 
 func TestRunnerMediaStepWithPlayAndVerify(t *testing.T) {
+	t.Parallel()
+
 	mc := sendrecv(100 * time.Millisecond)
 	mc.PlayFile, mc.Verify = "audio/reference.wav", types.MediaVerifyBoth
 	result := runUACUAS(mediaTD("media-verify-test", mc), endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
@@ -557,6 +585,8 @@ func TestRunnerMediaStepWithPlayAndVerify(t *testing.T) {
 // that runs BEFORE recorders are started. An unknown participant in
 // PlayFiles must produce a clean error without leaking recorder state.
 func TestRunnerMediaPlayFilesUnknownParticipant(t *testing.T) {
+	t.Parallel()
+
 	mc := sendrecv(50 * time.Millisecond)
 	mc.Verify, mc.PlayFiles = types.MediaVerifyBoth, map[string]string{"GHOST": "audio/file.wav"}
 	result := runUACUAS(mediaTD("unknown-participant", mc), endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
@@ -579,6 +609,8 @@ func TestRunnerMediaPlayFilesUnknownParticipant(t *testing.T) {
 // single-arg) and PlayFiles (per-participant) coexist on the same step
 // and both fire.
 func TestRunnerMediaPlayFilesMixedForm(t *testing.T) {
+	t.Parallel()
+
 	mc := sendrecv(50 * time.Millisecond)
 	mc.Verify, mc.PlayFile, mc.PlayFiles = types.MediaVerifyBoth, "audio/legacy.wav", map[string]string{"UAS": "audio/uas.wav"}
 	result := runUACUAS(mediaTD("mixed-form", mc), endpoint.NewMock("UAC"), endpoint.NewMock("UAS"))
@@ -589,6 +621,8 @@ func TestRunnerMediaPlayFilesMixedForm(t *testing.T) {
 }
 
 func TestRunnerWrongStatusCode(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "wrong-status",
 		Timeout: 5 * time.Second,
@@ -622,6 +656,8 @@ func TestRunnerWrongStatusCode(t *testing.T) {
 }
 
 func TestRunnerDialogPropagation(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "dialog-propagation",
 		Timeout: 5 * time.Second,
@@ -664,6 +700,8 @@ func TestRunnerDialogPropagation(t *testing.T) {
 }
 
 func TestRunnerAssertionEvaluation(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "assertion-eval",
 		Timeout: 5 * time.Second,
@@ -718,6 +756,8 @@ func TestRunnerAssertionEvaluation(t *testing.T) {
 }
 
 func TestRunnerAssertionFailureStopsRun(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "assertion-failure",
 		Timeout: 5 * time.Second,
@@ -771,6 +811,8 @@ func TestRunnerAssertionFailureStopsRun(t *testing.T) {
 }
 
 func TestRunnerVariableResolution(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "var-resolution",
 		Timeout: 5 * time.Second,
@@ -826,6 +868,8 @@ func TestRunnerVariableResolution(t *testing.T) {
 }
 
 func TestRunnerAssertionUsesLastSentForDUTTarget(t *testing.T) {
+	t.Parallel()
+
 	// Bug 2: When a controlled endpoint sends TO a DUT, assertions should
 	// evaluate against the sent message, not the sender's last received message.
 	td := &types.TestDefinition{
@@ -870,6 +914,8 @@ func TestRunnerAssertionUsesLastSentForDUTTarget(t *testing.T) {
 }
 
 func TestRunnerAssertionUsesLastReceivedForControlledReceiver(t *testing.T) {
+	t.Parallel()
+
 	// Bug 2 complement: When the receiver is controlled, assertions should
 	// still use LastReceivedHeaders (the existing behavior).
 	td := &types.TestDefinition{
@@ -910,6 +956,8 @@ func TestRunnerAssertionUsesLastReceivedForControlledReceiver(t *testing.T) {
 }
 
 func TestRunnerBodyVariableResolution(t *testing.T) {
+	t.Parallel()
+
 	// Bug 4: Variables should be resolved in step.Body and step.StructuredBody.Content.
 	td := &types.TestDefinition{
 		Name:    "body-var-resolution",
@@ -973,6 +1021,8 @@ func TestRunnerBodyVariableResolution(t *testing.T) {
 // read from the SDP a side last received or, when it received none, from its
 // negotiated SDP, and "both" over two sides.
 func TestRunnerMediaPropertyAssertions(t *testing.T) {
+	t.Parallel()
+
 	const (
 		pcmu = "v=0\r\nm=audio 49170 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
 		g729 = "v=0\r\nm=audio 49170 RTP/AVP 18\r\na=rtpmap:18 G729/8000\r\n"
@@ -1030,6 +1080,8 @@ func prop(participant, name, value string) types.MediaAssertRule {
 }
 
 func TestRunnerMediaCheckUnimplementedFails(t *testing.T) {
+	t.Parallel()
+
 	// With real collector wiring, check-based assertions produce genuine results
 	// from the collected stats (no RTP with mock endpoints => checks fail).
 	// Error messages must NOT contain "not yet implemented".
@@ -1061,6 +1113,8 @@ func TestRunnerMediaCheckUnimplementedFails(t *testing.T) {
 // TestRunnerMediaVerifyTarget: Verify names the side that records. A Mock does
 // not record, so the check is that the step passes.
 func TestRunnerMediaVerifyTarget(t *testing.T) {
+	t.Parallel()
+
 	for _, verify := range []types.MediaVerify{types.MediaVerifyUAC, types.MediaVerifyUAS} {
 		t.Run(string(verify), func(t *testing.T) {
 			mc := sendrecv(100 * time.Millisecond)
@@ -1075,6 +1129,8 @@ func TestRunnerMediaVerifyTarget(t *testing.T) {
 }
 
 func TestRunnerDialogTransitions(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "transition-test",
 		Timeout: 5 * time.Second,
@@ -1105,6 +1161,8 @@ func TestRunnerDialogTransitions(t *testing.T) {
 }
 
 func TestRunnerBenchmarkSkipped(t *testing.T) {
+	t.Parallel()
+
 	// Issue 8: Benchmark tests should be skipped by the functional runner.
 	td := &types.TestDefinition{
 		Name:    "bench-test",
@@ -1128,6 +1186,8 @@ func TestRunnerBenchmarkSkipped(t *testing.T) {
 }
 
 func TestRunnerTLSAssertFailsWithNoTLSState(t *testing.T) {
+	t.Parallel()
+
 	// Mock endpoints return nil TLS state, so TLS assertions should fail
 	// with "no TLS connection state available" rather than "not yet implemented".
 	td := &types.TestDefinition{
@@ -1172,6 +1232,8 @@ func TestRunnerTLSAssertFailsWithNoTLSState(t *testing.T) {
 }
 
 func TestRunnerMediaBothUsesDialogParticipants(t *testing.T) {
+	t.Parallel()
+
 	// When a media step has no From/To, "both" should target the active
 	// dialog's controlled participants, not all endpoints.
 	td := &types.TestDefinition{
@@ -1222,6 +1284,8 @@ func TestRunnerMediaBothUsesDialogParticipants(t *testing.T) {
 }
 
 func TestRunnerMediaAssertBothWithoutNote(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "media-both-no-note",
 		Timeout: 5 * time.Second,
@@ -1257,6 +1321,8 @@ func TestRunnerMediaAssertBothWithoutNote(t *testing.T) {
 }
 
 func TestRunner_MediaCollectorCrossLeg(t *testing.T) {
+	t.Parallel()
+
 	// rtcp_passthrough is a cross-leg check that cannot be evaluated by a
 	// single collector — it must produce a hard failure with "cross-leg" in
 	// the error, not "not yet implemented".
@@ -1309,6 +1375,8 @@ func searchSubstring(s, substr string) bool {
 }
 
 func TestRunner_MediaCheckBothExpansion(t *testing.T) {
+	t.Parallel()
+
 	td := mediaTD("both-check-test", types.MediaConfig{Duration: 50 * time.Millisecond,
 		Assertions: []types.MediaAssertRule{{Participant: "both", Checks: []string{"ssrc_stable"}}}})
 
@@ -1331,6 +1399,8 @@ func TestRunner_MediaCheckBothExpansion(t *testing.T) {
 }
 
 func TestRunner_MediaCheckBothUnscopedNoDialogContext(t *testing.T) {
+	t.Parallel()
+
 	// Unscoped media step (no From/To) with "both" and no prior SIP exchange:
 	// the runner cannot infer which participants to check, an authoring
 	// error that fails the check rather than passing over nobody.
@@ -1350,6 +1420,8 @@ func TestRunner_MediaCheckBothUnscopedNoDialogContext(t *testing.T) {
 }
 
 func TestCleanupDialogsGating(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name      string
 		setup     func() endpoint.Endpoint
@@ -1513,6 +1585,8 @@ func getSent(ep endpoint.Endpoint) []types.Step {
 // literal text "{sbc_domain}", which is a valid Go regexp that silently never
 // matches a real header — a test that could only ever fail, with no error.
 func TestResolveStep_ResolvesAssertionValues(t *testing.T) {
+	t.Parallel()
+
 	vars := variables.New()
 	vars.Set("sbc_domain", "leaf-a1b2c3d4.sbc.example.test")
 
@@ -1551,6 +1625,8 @@ func (e dialogEndpoint) DialogManager() *dialog.Manager { return e.dm }
 // dialogs, which hold the Call-ID and tags: a consultative transfer's
 // Replaces names the consultation dialog the sender has with the SBC.
 func TestResolveStep_DialogRefsFromSender(t *testing.T) {
+	t.Parallel()
+
 	dm := dialog.NewManager()
 	dm.Set("consult")
 	dm.Track("cid-1", "local-1", "remote-1", "", nil)
@@ -1576,6 +1652,8 @@ func TestResolveStep_DialogRefsFromSender(t *testing.T) {
 // must survive untouched — otherwise every `{2,}` in an assertion would be
 // corrupted by this change.
 func TestResolveStep_LeavesRegexQuantifiersAlone(t *testing.T) {
+	t.Parallel()
+
 	vars := variables.New()
 	vars.Set("sbc_domain", "example.test")
 
@@ -1603,6 +1681,8 @@ func TestResolveStep_LeavesRegexQuantifiersAlone(t *testing.T) {
 // resolveStep directly — this one goes through Run(), so it fails if the loop
 // ever reverts to the unresolved step.
 func TestRunnerResolvesAssertionValuesThroughRun(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "assertion-var-eval",
 		Timeout: 5 * time.Second,
@@ -1654,6 +1734,8 @@ func TestRunnerResolvesAssertionValuesThroughRun(t *testing.T) {
 // TestRunnerFailedLegFailsScenario: a leg that failed after it started fails
 // the scenario though no media step read it; one never started does not.
 func TestRunnerFailedLegFailsScenario(t *testing.T) {
+	t.Parallel()
+
 	for _, tt := range []struct {
 		name string
 		st   endpoint.WebRTCState

@@ -51,6 +51,8 @@ func minimalTD() *types.TestDefinition {
 // TestBenchmarkRunner_Basic verifies that at least some calls are executed
 // over a 500ms window at 2 CPS.
 func TestBenchmarkRunner_Basic(t *testing.T) {
+	t.Parallel()
+
 	td := minimalTD()
 
 	br := NewBenchmarkRunner(td, successFactory, nil)
@@ -69,6 +71,8 @@ func TestBenchmarkRunner_Basic(t *testing.T) {
 // and Calls set, the runner dispatches exactly Calls calls (not zero — which
 // would happen if WithTimeout(ctx, 0) fired immediately) and then drains.
 func TestBenchmarkRunner_CallsStop(t *testing.T) {
+	t.Parallel()
+
 	td := minimalTD()
 	td.Benchmark = &types.BenchmarkConfig{
 		CPS:           1000, // high rate so the call cap, not the rate, bounds it
@@ -93,6 +97,8 @@ func TestBenchmarkRunner_CallsStop(t *testing.T) {
 // TestBenchmarkRunner_Concurrency verifies that PeakConc never exceeds the
 // configured Concurrency limit (3) even at high CPS (100).
 func TestBenchmarkRunner_Concurrency(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name:    "conc-test",
 		Timeout: 2 * time.Second,
@@ -134,6 +140,8 @@ func TestBenchmarkRunner_Concurrency(t *testing.T) {
 // response queued (causing a timeout), the result is marked as failed when the
 // threshold is 100%.
 func TestBenchmarkRunner_PassThreshold(t *testing.T) {
+	t.Parallel()
+
 	var callCount atomic.Int32
 	// Factory that fails every 3rd call by not queuing a response.
 	thresholdFactory := func(from, to string, _ bool) (map[string]endpoint.Endpoint, error) {
@@ -190,6 +198,8 @@ func TestBenchmarkRunner_PassThreshold(t *testing.T) {
 // TestBenchmarkRunner_Paced verifies dispatch follows the rate from the first
 // call: a token bucket holding a second of calls would start them all at once.
 func TestBenchmarkRunner_Paced(t *testing.T) {
+	t.Parallel()
+
 	td := minimalTD()
 	td.Benchmark = &types.BenchmarkConfig{CPS: 1000, Concurrency: 1000, Calls: 200, PassThreshold: 95.0}
 	var mu sync.Mutex
@@ -215,6 +225,8 @@ func TestBenchmarkRunner_Paced(t *testing.T) {
 // sampled call; @media.sample 0 samples none, and a scenario with no media
 // step samples none whatever the percentage.
 func TestBenchmarkRunner_MediaSample(t *testing.T) {
+	t.Parallel()
+
 	hold := types.Step{Type: types.StepTypeMedia, From: "UAC", Media: &types.MediaConfig{Duration: time.Millisecond}}
 	for _, tc := range []struct {
 		name  string

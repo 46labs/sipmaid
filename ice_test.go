@@ -13,6 +13,7 @@ import (
 // credentials (another ufrag would fail the leg as a restart), and audio
 // keeps flowing on the same pair, with RTCP on the RTP port.
 func TestRun_ICEPlainRTP(t *testing.T) {
+	t.Parallel()
 	ref := audioFile(t, "reference.wav")
 	media := func(note, check string) string {
 		return "  %% @media sendrecv 2s\n" +
@@ -66,6 +67,7 @@ func TestRun_ICEPlainRTP(t *testing.T) {
 // offers ICE in its 2xx and starts its agent from the ACK's answer, while
 // the UAC answers as the controlled agent. ICE connects and audio flows.
 func TestRun_ICEDelayedOffer(t *testing.T) {
+	t.Parallel()
 	ref := audioFile(t, "reference.wav")
 	scenario := "```mermaid\nsequenceDiagram\n" +
 		"  %% @name ice-delayed\n" +
@@ -95,6 +97,7 @@ func TestRun_ICEDelayedOffer(t *testing.T) {
 // may still be connecting, waits for the leg to arm and takes the media
 // exchange: its answer is recvonly, and audio flows after the resume.
 func TestRun_ICEHoldRightAfterACK(t *testing.T) {
+	t.Parallel()
 	ref := audioFile(t, "reference.wav")
 	scenario := "```mermaid\nsequenceDiagram\n" +
 		"  %% @name ice-hold\n" +

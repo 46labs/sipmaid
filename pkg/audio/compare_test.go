@@ -49,6 +49,7 @@ func samplesToBytes(samples []int16) []byte {
 }
 
 func TestCompareIdentical(t *testing.T) {
+	t.Parallel()
 	samples := generateSine(440, 8000, 1.0)
 	a := samplesToBytes(samples)
 	b := samplesToBytes(samples)
@@ -63,6 +64,7 @@ func TestCompareIdentical(t *testing.T) {
 }
 
 func TestCompareDifferent(t *testing.T) {
+	t.Parallel()
 	sine := samplesToBytes(generateSine(440, 8000, 1.0))
 	silence := make([]byte, len(sine))
 
@@ -76,6 +78,7 @@ func TestCompareDifferent(t *testing.T) {
 }
 
 func TestCompareSimilar(t *testing.T) {
+	t.Parallel()
 	samples := generateSine(440, 8000, 1.0)
 	noisy := addNoise(samples, 0.05)
 
@@ -89,6 +92,7 @@ func TestCompareSimilar(t *testing.T) {
 }
 
 func TestCompareDifferentFrequencies(t *testing.T) {
+	t.Parallel()
 	a := samplesToBytes(generateSine(440, 8000, 1.0))
 	b := samplesToBytes(generateSine(1000, 8000, 1.0))
 
@@ -102,6 +106,7 @@ func TestCompareDifferentFrequencies(t *testing.T) {
 }
 
 func TestCompareLengthMismatch(t *testing.T) {
+	t.Parallel()
 	full := samplesToBytes(generateSine(440, 8000, 2.0))
 	half := samplesToBytes(generateSine(440, 8000, 1.0))
 
@@ -122,6 +127,7 @@ func TestCompareLengthMismatch(t *testing.T) {
 // A recording that runs past the reference, as when the far end sends
 // comfort noise after it, scores by the reference's span.
 func TestCompareLongerRecording(t *testing.T) {
+	t.Parallel()
 	ref := generateSine(440, 8000, 1.5)
 	rec := append(slices.Clone(ref), generateSine(440, 8000, 1.3)...)
 	for i := len(ref); i < len(rec); i++ {
@@ -138,6 +144,7 @@ func TestCompareLongerRecording(t *testing.T) {
 }
 
 func TestCompareEmptyBuffers(t *testing.T) {
+	t.Parallel()
 	_, err := ComparePCM(nil, nil, 8000)
 	if err == nil {
 		t.Error("expected error for empty buffers")
@@ -145,6 +152,7 @@ func TestCompareEmptyBuffers(t *testing.T) {
 }
 
 func TestCompareOddLength(t *testing.T) {
+	t.Parallel()
 	// Odd byte count should be rejected (PCM16 = 2 bytes per sample).
 	a := make([]byte, 101)
 	b := make([]byte, 101)
@@ -156,6 +164,7 @@ func TestCompareOddLength(t *testing.T) {
 }
 
 func TestCompareWAVFiles(t *testing.T) {
+	t.Parallel()
 	wavPath := "../../audio/reference.wav"
 	score, err := CompareWAVFiles(wavPath, wavPath, Playback{})
 	if err != nil {
@@ -167,6 +176,7 @@ func TestCompareWAVFiles(t *testing.T) {
 }
 
 func TestReadWAVPCM(t *testing.T) {
+	t.Parallel()
 	wavPath := "../../audio/reference.wav"
 	data, rate, err := ReadWAVPCM(wavPath)
 	if err != nil {
@@ -184,6 +194,7 @@ func TestReadWAVPCM(t *testing.T) {
 // TestPlaybackExpected: repeated plays recorded back to back, the window
 // cutting the play it closes on and dropping any that would start after it.
 func TestPlaybackExpected(t *testing.T) {
+	t.Parallel()
 	const rate = 1000
 	ref := make([]byte, 2*1500) // 1.5s
 	for i := range ref {
@@ -204,6 +215,7 @@ func TestPlaybackExpected(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			got := tt.p.Expected(ref, rate)
 			assert.InDelta(t, tt.want, sec(got), 0.001)
 			assert.Equal(t, ref[:min(len(ref), len(got))], got[:min(len(ref), len(got))], "starts with the reference")

@@ -13,6 +13,8 @@ import (
 // TestLastMessage: a call's last-message time moves with its own log only,
 // so a busy call on the same socket does not hold up another call's audit.
 func TestLastMessage(t *testing.T) {
+	t.Parallel()
+
 	a, b := newCall(), newCall()
 	defer a.media.stop(func() {})
 	defer b.media.stop(func() {})
@@ -31,6 +33,8 @@ func TestLastMessage(t *testing.T) {
 // TestAwaitFinal: the wait ends on a final for its own request only, keyed
 // by branch, CSeq and method: a CANCEL shares its INVITE's branch.
 func TestAwaitFinal(t *testing.T) {
+	t.Parallel()
+
 	c := newCall()
 	defer c.media.stop(func() {})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -57,6 +61,8 @@ func TestAwaitFinal(t *testing.T) {
 // TestResponseCopyOf: a response carries the identity of the request it
 // answers; one with another CSeq names another request.
 func TestResponseCopyOf(t *testing.T) {
+	t.Parallel()
+
 	req := sip.NewRequest(sip.BYE, sip.Uri{Scheme: "sip", User: "uas", Host: "127.0.0.1"})
 	via := sip.ViaHeader{ProtocolName: "SIP", ProtocolVersion: "2.0", Transport: "UDP", Host: "127.0.0.1", Port: 5060, Params: sip.NewParams()}
 	via.Params.Add("branch", "z9hG4bK-bye")

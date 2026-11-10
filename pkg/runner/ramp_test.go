@@ -12,6 +12,8 @@ import (
 )
 
 func TestTierHeld(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name       string
 		passed     bool
@@ -50,6 +52,7 @@ func rampTiers() []types.RampTier {
 	}
 }
 
+//nolint:paralleltest // mutates rampSettle
 func TestRunRamp_AllTiersRun(t *testing.T) {
 	old := rampSettle
 	rampSettle = 0
@@ -73,6 +76,7 @@ func TestRunRamp_AllTiersRun(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // mutates rampSettle
 func TestRunRamp_StopsAtWall(t *testing.T) {
 	old := rampSettle
 	rampSettle = 0

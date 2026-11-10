@@ -49,11 +49,10 @@ jobs:
           go-version: '1.27.3'
           cache-dependency-path: go.sum
 
-      - name: Unit tests with race detector
-        run: go test ./... -race
-
-      - name: Integration tests with race detector
-        run: go test -tags integration ./... -race
+      # -parallel 32: the tests wait on real-time media, not CPU, so more of
+      # them overlap than the runner has cores (the default is GOMAXPROCS).
+      - name: Tests with race detector
+        run: go test ./... -race -parallel 32
 
   release-snapshot:
     runs-on: ubuntu-24.04

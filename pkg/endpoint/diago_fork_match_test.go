@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -43,6 +41,8 @@ func newRequestWithTags(method, toTag, fromTag string) *sip.Request {
 // (UAS gets an ACK). This unit test closes the UAC-receive coverage
 // gap codex called out.
 func TestMatchMsgRequestBranchRoleAware(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name          string
 		role          dialog.Role
@@ -167,6 +167,8 @@ func newResponseWithToTag(statusCode int, cseqMethod, toTag string) *sip.Respons
 //   - unbound label binds on first observation.
 //   - no @branch on step -> behaves like a normal status match.
 func TestMatchMsgResponseBranchDiscrimination(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name          string
 		boundTag      string // existing binding for label "L" (empty = unbound)
@@ -257,6 +259,8 @@ func TestMatchMsgResponseBranchDiscrimination(t *testing.T) {
 // sendResponse/Promote to resolve the fork-group parent name. Three
 // cases: nil, plain (non-forked) State, branch State.
 func TestForkParentNameHelper(t *testing.T) {
+	t.Parallel()
+
 	if got := forkParentName(nil); got != "" {
 		t.Errorf("nil: got %q want \"\"", got)
 	}
@@ -279,6 +283,8 @@ func TestForkParentNameHelper(t *testing.T) {
 // not match the current step's method must be stashed (retained), mirroring the
 // response side, so a later step can claim it.
 func TestMatchMsg_UnmatchedInDialogRequestStashes(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("test")
 	d.currentCall.dialogs = dialog.NewManager()
 	d.currentCall.dialogs.Set("default")

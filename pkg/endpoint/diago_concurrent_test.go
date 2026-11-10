@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -18,6 +16,8 @@ import (
 // cross-talk — each call's Session sees only its own messages. This is the
 // case the old per-call-endpoint benchmark could not do.
 func TestConcurrentCalls_SharedEndpoints(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

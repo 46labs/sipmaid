@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -50,6 +48,8 @@ func keys(t *testing.T, d *Diago) (local, remote string, muted bool) {
 // TestReInviteHoldSDESKey: a hold and resume keeps both sides' keys by
 // default, and with @srtp.rekey each re-INVITE re-keys through a fork.
 func TestReInviteHoldSDESKey(t *testing.T) {
+	t.Parallel()
+
 	for _, rekey := range []bool{false, true} {
 		t.Run(fmt.Sprintf("rekey=%v", rekey), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -95,8 +95,12 @@ func TestReInviteHoldSDESKey(t *testing.T) {
 // key, commits each new peer key, and audio reaches it under the peer's
 // latest key after the resume, both ways.
 func TestKeptKeyFollowsPeerKey(t *testing.T) {
+	t.Parallel()
+
 	for _, rekeyer := range []string{"UAS", "UAC"} {
 		t.Run(rekeyer+" re-keys", func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			p := newPair(t, ctx, sdesSides(rekeyer == "UAC", rekeyer == "UAS")...)
@@ -152,6 +156,8 @@ func TestKeptKeyFollowsPeerKey(t *testing.T) {
 // path and re-keys; diago does not drop inactive writes itself, so the send
 // gate stays shut, and the resume, wider than the fork's inactive, forks too.
 func TestForkedHoldStaysMuted(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newPair(t, ctx, sdesSides(false, false)...)
@@ -175,6 +181,8 @@ func TestForkedHoldStaysMuted(t *testing.T) {
 // @sdp.codec; a later hold, offered by either side, is still the same media
 // and keeps both keys.
 func TestKeptKeyAfterNarrowedAnswer(t *testing.T) {
+	t.Parallel()
+
 	for _, holder := range []string{"UAC", "UAS"} {
 		t.Run(holder, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -235,6 +243,8 @@ func TestKeptKeyAfterNarrowedAnswer(t *testing.T) {
 // direction this side last asked for, and an answer is no wider than it; a
 // side the peer held follows the peer's resume.
 func TestKeptHoldDefaults(t *testing.T) {
+	t.Parallel()
+
 	hold := &types.SDPConfig{Direction: dirInactive}
 	for _, tc := range []struct {
 		name               string
@@ -282,6 +292,8 @@ func TestKeptHoldDefaults(t *testing.T) {
 // one-way exchange leaves it, so the sendrecv re-offer opens a kept
 // exchange that only the edit widens.
 func TestKeptAnswerWideningForks(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newPair(t, ctx, sdesSides(false, false)...)
@@ -319,6 +331,8 @@ func TestKeptAnswerWideningForks(t *testing.T) {
 // TestWishFollowsTheWire: a re-INVITE whose @body replaced the generated
 // SDP asked for none of the generated body's direction, so the wish stays.
 func TestWishFollowsTheWire(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newPair(t, ctx, sdesSides(false, false)...)

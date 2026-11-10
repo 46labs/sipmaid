@@ -7,6 +7,8 @@ import (
 )
 
 func TestStepOwner(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{Participants: []types.Participant{
 		{Name: "DUT", Type: types.ParticipantTypeDUT}, {Name: "UAC"}, {Name: "UAS"},
 	}}
@@ -28,6 +30,8 @@ func TestStepOwner(t *testing.T) {
 }
 
 func TestAssertJudge(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name string
 		step types.Step

@@ -15,6 +15,8 @@ import (
 // stale LastReceivedSTIR. The router uses RFC 3261 §8.1.1.5 CSeq
 // on the receiver to distinguish "200 to INVITE" from "200 to BYE".
 func TestGetSTIRResultRouting(t *testing.T) {
+	t.Parallel()
+
 	uac := endpoint.NewMock("UAC")
 	uas := endpoint.NewMock("UAS")
 
@@ -98,6 +100,8 @@ func TestGetSTIRResultRouting(t *testing.T) {
 // STIR result from the earlier INVITE. The runner reads the CSeq
 // header per RFC 3261 §8.1.1.5 / §17.1.3 to disambiguate.
 func TestGetSTIRResultResponseToBYE(t *testing.T) {
+	t.Parallel()
+
 	uas := endpoint.NewMock("UAS")
 	uac := endpoint.NewMock("UAC")
 	// UAS holds a STIR result from when it verified the INVITE earlier
@@ -173,6 +177,8 @@ func TestGetSTIRResultResponseToBYE(t *testing.T) {
 // controlled SENDER's LastSentHeaders — mirroring the fallback the
 // rest of the assertion pipeline already uses (getAssertionContext).
 func TestGetSTIRResultResponseToDUT(t *testing.T) {
+	t.Parallel()
+
 	uas := endpoint.NewMock("UAS")
 	uas.SetLastReceivedSTIR(&types.STIRResult{
 		Verified: true, OrigTN: "+15551234567", Attest: "A",
@@ -215,6 +221,8 @@ func TestGetSTIRResultResponseToDUT(t *testing.T) {
 // TestGetSTIRResultUnknownEndpoint confirms routing returns nil
 // rather than panicking when the target endpoint name is unknown.
 func TestGetSTIRResultUnknownEndpoint(t *testing.T) {
+	t.Parallel()
+
 	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{}, variables.New())
 	got := r.getSTIRResult(types.Step{From: "Nope", To: "AlsoNope", Method: "INVITE", Type: types.StepTypeSend})
 	if got != nil {
@@ -226,6 +234,8 @@ func TestGetSTIRResultUnknownEndpoint(t *testing.T) {
 // rejection result (Verified=false) intact — the @assert.identity.verified
 // equals false path.
 func TestGetSTIRResultNoVerification(t *testing.T) {
+	t.Parallel()
+
 	uas := endpoint.NewMock("UAS")
 	uas.SetLastReceivedSTIR(&types.STIRResult{Verified: false, Error: errors.New("no Identity header")})
 	uac := endpoint.NewMock("UAC")
@@ -250,6 +260,8 @@ func TestGetSTIRResultNoVerification(t *testing.T) {
 // request step does NOT surface the endpoint's prior INVITE verification
 // result. STIR Identity headers only ride on INVITE.
 func TestGetSTIRResultNonInviteRequestReturnsNil(t *testing.T) {
+	t.Parallel()
+
 	uas := endpoint.NewMock("UAS")
 	uas.SetLastReceivedSTIR(&types.STIRResult{Verified: true, OrigTN: "+15551234567"})
 

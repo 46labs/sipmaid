@@ -1,6 +1,7 @@
 package audio
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -34,6 +35,7 @@ func slipped(tone []int16, drop, repeat []int) []int16 {
 // recording. The score follows the slip; it does not depend on where in
 // the window the slip lands.
 func TestCompareFrameSlips(t *testing.T) {
+	t.Parallel()
 	for _, freq := range []float64{440, 880} {
 		tone := generateSine(freq, playsRate, 1.5)
 		ref := samplesToBytes(tone)
@@ -50,6 +52,7 @@ func TestCompareFrameSlips(t *testing.T) {
 			{name: "a drop and a repeat", drop: []int{20}, repeat: []int{50}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				rec := append(append([]int16{}, lead...), slipped(tone, tc.drop, tc.repeat)...)
 				got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
 				require.NoError(t, err)
@@ -66,6 +69,7 @@ func TestCompareFrameSlips(t *testing.T) {
 
 // Following slips does not excuse audio that is missing or wrong.
 func TestCompareFrameSlipsStillFail(t *testing.T) {
+	t.Parallel()
 	tone := generateSine(440, playsRate, 1.5)
 	ref := samplesToBytes(tone)
 	var drop []int
@@ -73,11 +77,13 @@ func TestCompareFrameSlipsStillFail(t *testing.T) {
 		drop = append(drop, f) // a third of the frames
 	}
 	t.Run("a third of the frames dropped", func(t *testing.T) {
+		t.Parallel()
 		got, err := ComparePCM(ref, samplesToBytes(slipped(tone, drop, nil)), playsRate)
 		require.NoError(t, err)
 		assert.Less(t, got, 0.85)
 	})
 	t.Run("a third of the frames silent", func(t *testing.T) {
+		t.Parallel()
 		rec := append([]int16{}, tone...)
 		for _, f := range drop {
 			clear(rec[f*160 : (f+1)*160])
@@ -88,18 +94,21 @@ func TestCompareFrameSlipsStillFail(t *testing.T) {
 	})
 	half := len(tone) / 2
 	t.Run("the tone cuts out halfway", func(t *testing.T) {
+		t.Parallel()
 		rec := append(append([]int16{}, tone[:half]...), make([]int16, len(tone)-half)...)
 		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
 		require.NoError(t, err)
 		assert.Less(t, got, 0.9)
 	})
 	t.Run("the tone starts halfway", func(t *testing.T) {
+		t.Parallel()
 		rec := append(make([]int16, half), tone[half:]...)
 		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
 		require.NoError(t, err)
 		assert.Less(t, got, 0.9)
 	})
 	t.Run("one frame looped", func(t *testing.T) {
+		t.Parallel()
 		var rec []int16
 		for len(rec) < len(tone) {
 			rec = append(rec, tone[:160]...)
@@ -109,11 +118,13 @@ func TestCompareFrameSlipsStillFail(t *testing.T) {
 		assert.Less(t, got, 0.3)
 	})
 	t.Run("another tone", func(t *testing.T) {
+		t.Parallel()
 		got, err := ComparePCM(ref, samplesToBytes(generateSine(880, playsRate, 1.5)), playsRate)
 		require.NoError(t, err)
 		assert.Less(t, got, 0.3)
 	})
 	t.Run("the second half another tone", func(t *testing.T) {
+		t.Parallel()
 		rec := append(append([]int16{}, tone[:6000]...), generateSine(880, playsRate, 0.75)...)
 		got, err := ComparePCM(ref, samplesToBytes(rec), playsRate)
 		require.NoError(t, err)
@@ -125,6 +136,7 @@ func TestCompareFrameSlipsStillFail(t *testing.T) {
 // starts at its own phase and a few frames into the recording; following
 // slips must not cost it anything against the reference file.
 func TestCompareGeneratedTone(t *testing.T) {
+	t.Parallel()
 	dial := func(seconds, phase float64) []int16 {
 		n := int(playsRate * seconds)
 		out := make([]int16, n)
@@ -137,13 +149,16 @@ func TestCompareGeneratedTone(t *testing.T) {
 	ref := samplesToBytes(dial(4, 0))
 	for _, phase := range []float64{0, 0.0013, 0.37} {
 		for _, lead := range []int{0, 480, 1000} {
-			rec := samplesToBytes(append(make([]int16, lead), dial(4.2, phase)...))
-			got, err := ComparePlays(ref, rec, playsRate, Playback{Count: 3, Window: 4 * time.Second})
-			require.NoError(t, err)
-			assert.Greater(t, got, 0.99, "phase %v lead %d", phase, lead)
-			got, err = ComparePCM(ref, rec, playsRate)
-			require.NoError(t, err)
-			assert.Greater(t, got, 0.99, "phase %v lead %d, one play", phase, lead)
+			t.Run(fmt.Sprintf("phase %v lead %d", phase, lead), func(t *testing.T) {
+				t.Parallel()
+				rec := samplesToBytes(append(make([]int16, lead), dial(4.2, phase)...))
+				got, err := ComparePlays(ref, rec, playsRate, Playback{Count: 3, Window: 4 * time.Second})
+				require.NoError(t, err)
+				assert.Greater(t, got, 0.99)
+				got, err = ComparePCM(ref, rec, playsRate)
+				require.NoError(t, err)
+				assert.Greater(t, got, 0.99, "one play")
+			})
 		}
 	}
 }

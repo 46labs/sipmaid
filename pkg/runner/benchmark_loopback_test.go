@@ -134,6 +134,8 @@ func describeFailure(res report.FunctionalResult) string {
 // BYE, 200, with header assertions on both sides. With no media step no call
 // is sampled, whatever @media.sample says.
 func TestBenchmarkRunner_Loopback(t *testing.T) {
+	t.Parallel()
+
 	result, opened := loopbackBench(t, `sequenceDiagram
   %%%% @name bench-loopback
   %%%% @timeout 10s
@@ -170,6 +172,8 @@ func TestBenchmarkRunner_Loopback(t *testing.T) {
 // client session opens an RTP socket and the UAS session answers the offer;
 // each side plays a tone and verifies the other's.
 func TestBenchmarkRunner_LoopbackMedia(t *testing.T) {
+	t.Parallel()
+
 	result, opened := loopbackBench(t, `sequenceDiagram
   %%%% @name bench-loopback-media
   %%%% @timeout 20s
@@ -213,6 +217,8 @@ func TestBenchmarkRunner_LoopbackMedia(t *testing.T) {
 // call's server role, which fails the benchmark though every client call
 // passes.
 func TestBenchmarkRunner_ServerRoleJudged(t *testing.T) {
+	t.Parallel()
+
 	result, _ := loopbackBench(t, `sequenceDiagram
   %%%% @name bench-server-judged
   %%%% @timeout 10s
@@ -250,6 +256,8 @@ func TestBenchmarkRunner_ServerRoleJudged(t *testing.T) {
 // TestBenchmarkRunner_UnsampledServerMedia: an unsampled call carries no SDP,
 // so neither role plays, records or verifies; both still hold the media step.
 func TestBenchmarkRunner_UnsampledServerMedia(t *testing.T) {
+	t.Parallel()
+
 	result, _ := loopbackBench(t, `sequenceDiagram
   %%%% @name bench-unsampled-media
   %%%% @timeout 10s
@@ -288,6 +296,8 @@ func TestBenchmarkRunner_UnsampledServerMedia(t *testing.T) {
 // media step is a media sample, and the signaling after it still runs and is
 // judged.
 func TestBenchmarkRunner_MediaFailureKeepsSignaling(t *testing.T) {
+	t.Parallel()
+
 	result, _ := loopbackBench(t, `sequenceDiagram
   %%%% @name bench-media-failure
   %%%% @timeout 10s
@@ -323,6 +333,8 @@ func TestBenchmarkRunner_MediaFailureKeepsSignaling(t *testing.T) {
 // concurrency slot frees once its dialogs end, not after the audit's quiet
 // wait, so one slot runs calls back to back.
 func TestBenchmarkRunner_AuditOffTheClock(t *testing.T) {
+	t.Parallel()
+
 	const calls = 10
 	result, _ := loopbackBench(t, `sequenceDiagram
   %%%% @name bench-audit-off-clock
@@ -353,6 +365,8 @@ func TestBenchmarkRunner_AuditOffTheClock(t *testing.T) {
 // TestBenchmarkRunner_SampledMediaChecks: each role's media checks read its
 // own call's RTP, however many calls share the endpoint.
 func TestBenchmarkRunner_SampledMediaChecks(t *testing.T) {
+	t.Parallel()
+
 	result, _ := loopbackBench(t, `sequenceDiagram
   %%%% @name bench-media-checks
   %%%% @timeout 10s

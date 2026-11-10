@@ -86,31 +86,32 @@ Functional `run` writes a markdown report per test to `results/<name>.md`
 ## Test
 
 ```bash
-go test ./... -race                              # unit + loopback-bound runner tests
+go test ./... -race                              # every test; loopback only, no SIP infra
 go test ./pkg/parser/ -run TestParse_Benchmark   # single test
-go test -tags integration ./...                  # integration; needs real SIP infra
 go vet ./...
-golangci-lint run                                # .golangci.yml: standard set plus the linters the simplification pass cleaned
+golangci-lint run                                # .golangci.yml: standard set, the simplification pass's linters, paralleltest and nolintlint
 SIPMAID_CORPUS=~/.local/dev/pee/e2e/sip go test . -run TestCorpus   # parse + validate a scenario tree
 go test . -run 'TestScenarios|TestReportGolden' -update             # rewrite tests/golden and testdata/report
 ```
 
-Integration tests carry `//go:build integration` and are excluded from the
-default run. `pkg/runner/integration_v2_test.go` is the inverse (`//go:build
-!integration`), running only in the default build. Each integration test
-package owns a disjoint loopback port range (endpoint `15078-15079`, runner
-`15080-15082`); keep them disjoint so `go test ./...` stays parallel-safe.
+Tests carry no build tags: the loopback call tests (`pkg/endpoint`'s
+`newPair`, `pkg/runner`'s `integration_test.go`) run in the one build CI runs.
+The few fixed loopback ports sit in a range per package (endpoint
+`15078-15079`, runner `15080-15082`); keep them disjoint so `go test ./...`
+stays parallel-safe.
 `TestPlans` runs `tests/plans/example.md` (with `more.md` included) on
 loopback, registering the `example.provision` hook and `example.verify` check;
 its scenarios in `tests/plans/scenarios/` take their binds from the plan's
 variables, so they run only in a plan.
 `TestScenarios` (root package) runs every `tests/*.md` without a DUT through
-`Run`, moving their 15060/15062 binds to free ports, and compares the SIP each
+`Run`, each in parallel with its 15060/15062 binds moved to a free pair of its
+own and its reports in its own results dir, and compares the SIP each
 endpoint captured with `tests/golden/<scenario>.txt`. Dynamically chosen test
 ports come from below the kernel's ephemeral range, so no other process takes
 them between probe and bind, and below the compose rtpengine's 30000-30099:
 `freeUDPPort` (pkg/endpoint) 20000-24999, `TestScenarios` 25000-29999, the
-pkg/runner loopback benchmark tests 17000-17999.
+pkg/runner loopback benchmark tests 17000-17999. Fixed root-package binds sit
+in 16090-16285, one test each; new tests allocate instead.
 
 ## Code Conventions
 
@@ -134,13 +135,20 @@ pkg/runner loopback benchmark tests 17000-17999.
 - Great test coverage is a goal, not an afterthought.
 - Testcontainers for integration tests where applicable.
 - No sleep-based timing in tests.
+- Tests call `t.Parallel()` at the top level. A test that must stay serial
+  carries `//nolint:paralleltest // <reason>` (`t.Chdir`, `t.Setenv`, a
+  mutated package variable; never slowness). `paralleltest` enforces this
+  except in the packages `.golangci.yml` lists as predating the rule: remove
+  a package once its tests are parallel, and do not add one. A parallel test
+  takes ports from its package's allocator and writes reports through
+  `WithResultsDir(t.TempDir())`, never `Chdir`. Skill: `go-test-parallel`.
 
 ### Go
 
 - `go 1.26.0` in go.mod (PEE `e2e/sip` imports sipmaid and pins 1.26), `toolchain go1.27.3`. The dev shell (`nix develop`, or direnv via `.envrc`) pins Go, golangci-lint and govulncheck.
 - Table-driven tests. `Mock`, `Diago` and `Session` satisfy compile-time `var _ Endpoint`.
 - New AST fields go in `pkg/types`; no execution logic in that package.
-- Integration tests use fixed loopback ports; keep package ranges disjoint (see Test).
+- A fixed loopback port stays in its package's range (see Test); new tests allocate.
 
 ## Review Protocol
 

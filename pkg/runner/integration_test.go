@@ -1,5 +1,3 @@
-//go:build integration
-
 package runner
 
 import (
@@ -30,6 +28,7 @@ sequenceDiagram
   UAS->>UAC: 200 OK
 `
 
+//nolint:paralleltest // binds the fixed 127.0.0.1:15080/15082, as the other test here does
 func TestRunnerDiagoIntegration(t *testing.T) {
 	td, err := parser.Parse(testMermaid)
 	if err != nil {
@@ -109,6 +108,7 @@ func TestRunnerDiagoIntegration(t *testing.T) {
 	t.Logf("Integration test %q passed in %v", result.Name, result.Duration)
 }
 
+//nolint:paralleltest // binds the fixed 127.0.0.1:15080/15082, as the other test here does
 func TestRunnerDiagoTargetResolution(t *testing.T) {
 	// Verify that target resolution works: endpoints can resolve each
 	// other's names to addresses via the address map.

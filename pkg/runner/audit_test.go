@@ -22,6 +22,8 @@ func (e loggedEndpoint) MessageLog() []endpoint.LoggedMessage { return e.log }
 // transaction's own (RFC 3261 §17.2.1) and passes the audit; a failure names
 // the extra messages and the unmatched steps by kind.
 func TestAuditMessages(t *testing.T) {
+	t.Parallel()
+
 	out := func(method string) endpoint.LoggedMessage {
 		return endpoint.LoggedMessage{Direction: "outbound", Method: method}
 	}

@@ -32,6 +32,8 @@ import (
 // bind, then resolveAdvertised). TestStartRefusesWildcardBind exercises the
 // real Start for the refusal that matters most.
 func TestAdvertiseValidateStartAgreement(t *testing.T) {
+	t.Parallel()
+
 	binds := []string{
 		"10.0.1.7:15060",  // concrete
 		"0.0.0.0:15060",   // IPv4 wildcard

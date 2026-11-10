@@ -11,12 +11,12 @@ import (
 // fork with a new SSRC. Each media step sees one SSRC, but ssrc_constant,
 // judged over the whole call, fails and names both.
 func TestRun_SSRCConstantAcrossFork(t *testing.T) {
+	t.Parallel()
 	tone, err := filepath.Abs("audio/tone-440.wav")
 	if err != nil {
 		t.Fatal(err)
 	}
-	used := map[string]bool{}
-	uac, uas := freeUDPAddr(t, used), freeUDPAddr(t, used)
+	uac, uas := freeUDPAddr(t), freeUDPAddr(t)
 	media := "  %% @media sendrecv 2s\n" +
 		"  %% @media.play UAS=" + tone + "\n" +
 		"  %% @assert.media UAC ssrc_constant\n" +

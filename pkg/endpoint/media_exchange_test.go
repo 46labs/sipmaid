@@ -66,6 +66,8 @@ func pending(c *call) *exchange {
 }
 
 func TestOutboundExchange(t *testing.T) {
+	t.Parallel()
+
 	ds := dialog.NewState("d")
 
 	t.Run("a 2xx answer commits", func(t *testing.T) {
@@ -174,6 +176,8 @@ func TestOutboundExchange(t *testing.T) {
 }
 
 func TestInboundExchange(t *testing.T) {
+	t.Parallel()
+
 	ds := dialog.NewState("d")
 
 	t.Run("the 2xx answers from the fork and commits once sent", func(t *testing.T) {
@@ -231,6 +235,8 @@ func TestInboundExchange(t *testing.T) {
 // A monitor that fails to restart leaves RTP on the new session and fails
 // the next media step instead of claiming the old one still runs.
 func TestSwitchMediaRecordsMonitorFailure(t *testing.T) {
+	t.Parallel()
+
 	d, c, peer := armedCall(t)
 	ds := dialog.NewState("d")
 	wire := offer(t, d, c, ds, 2, nil)
@@ -248,6 +254,8 @@ func TestSwitchMediaRecordsMonitorFailure(t *testing.T) {
 }
 
 func TestOfferedCodecsAndSameAudio(t *testing.T) {
+	t.Parallel()
+
 	sess, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sess.Close() })
@@ -274,6 +282,8 @@ func (w *countingWriter) WriteRTP(*rtp.Packet) error { w.n++; return nil }
 // After a switch that retired PCMU, a frame a writer still sends as PCMU is
 // dropped; PCMA and other payload types (telephone-event) pass.
 func TestRTPPathDropsRetiredCodec(t *testing.T) {
+	t.Parallel()
+
 	_, c, _ := armedCall(t)
 	p := c.media.load().path
 	obs := &writeCounter{}
@@ -295,6 +305,8 @@ func (w *writeCounter) OnRTPWrite(*rtp.Packet, time.Time) { w.n++ }
 // Opus is not re-encoded: a re-INVITE that moves the call off it ends the
 // playback with an error instead of sending Opus under another label.
 func TestOpusPlaybackStopsOnCodecChange(t *testing.T) {
+	t.Parallel()
+
 	w := media.NewRTPPacketWriter(&countingWriter{}, media.CodecAudioOpus)
 	calls := 0
 	current := func() uint8 {
@@ -311,6 +323,8 @@ func TestOpusPlaybackStopsOnCodecChange(t *testing.T) {
 // A rejected fork offer still spent its o= version: the running session's
 // next offer must carry a newer one.
 func TestRejectedOfferKeepsVersionMonotonic(t *testing.T) {
+	t.Parallel()
+
 	d, c, _ := armedCall(t)
 	ds := dialog.NewState("d")
 	version := func(body []byte) string {
@@ -333,6 +347,8 @@ func TestRejectedOfferKeepsVersionMonotonic(t *testing.T) {
 // for our INVITE 5 is not about the peer's INVITE 5. The ACK side's
 // answer, drop and commit leave the received re-INVITE's exchange open.
 func TestExchangeKeyedByDirection(t *testing.T) {
+	t.Parallel()
+
 	ds := dialog.NewState("d")
 	d, c, peer := armedCall(t)
 	before := c.media.load()
@@ -355,6 +371,8 @@ func TestExchangeKeyedByDirection(t *testing.T) {
 // telephone-event type, which sipmaid sends DTMF on, is reported with the
 // committed codecs though it is not common.
 func TestCommittedCodecsIncludePeerTelephoneEvent(t *testing.T) {
+	t.Parallel()
+
 	_, c, _ := armedCall(t)
 	c.media.do(func() {
 		addPeerTelephoneEvent(c.media.load().sess, []byte("m=audio 4000 RTP/AVP 0 126\r\na=rtpmap:126 telephone-event/8000\r\n"))

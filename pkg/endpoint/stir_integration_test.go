@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -105,6 +103,8 @@ func makeSTIRMaterial(t *testing.T, dir string) (certFile, keyFile, caFile strin
 // trust-anchor chain validation, and that the verification result
 // surfaces via LastReceivedSTIR.
 func TestDiagoSTIRSignVerify(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -197,6 +197,8 @@ func TestDiagoSTIRSignVerify(t *testing.T) {
 // with a trust anchor that did NOT issue the UAC's leaf cert rejects
 // the Identity header: Verified=false with Error set.
 func TestDiagoSTIRWrongTrustAnchorRejects(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -264,6 +266,8 @@ func TestDiagoSTIRWrongTrustAnchorRejects(t *testing.T) {
 // (here an E.164 From-User set only on the INVITE), so its PASSporT must
 // sign that origin, not the participant name, and verify at the UAS.
 func TestDiagoSTIRSignsRestoredFrom(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	certFile, keyFile, caFile, crl := makeSTIRMaterial(t, t.TempDir())
@@ -319,6 +323,8 @@ func TestDiagoSTIRSignsRestoredFrom(t *testing.T) {
 // TestLoadSTIRAttest: stir_attest is upper-cased once loaded, after {var}
 // resolution, and only A, B or C sign (ATIS-1000074 §5.2.3).
 func TestLoadSTIRAttest(t *testing.T) {
+	t.Parallel()
+
 	certFile, keyFile, _, _ := makeSTIRMaterial(t, t.TempDir())
 	for _, tc := range []struct{ in, want, err string }{
 		{in: "b", want: "B"},
@@ -344,6 +350,8 @@ func TestLoadSTIRAttest(t *testing.T) {
 // is signed for its number, not From's (ATIS-1000074 §5.2.2), and the far
 // end binds it to that header.
 func TestDiagoSTIRSignsAssertedIdentity(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	certFile, keyFile, caFile, crl := makeSTIRMaterial(t, t.TempDir())
@@ -383,6 +391,8 @@ func TestDiagoSTIRSignsAssertedIdentity(t *testing.T) {
 // CRL (ATIS-1000074 §5.3.1); one it cannot fetch leaves the call
 // unverified.
 func TestDiagoSTIRChecksRevocation(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	certFile, keyFile, caFile, _ := makeSTIRMaterial(t, t.TempDir())

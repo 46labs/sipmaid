@@ -19,6 +19,8 @@ func answeredDialog(t *testing.T) *dialog.State {
 }
 
 func TestRefreshCandidate(t *testing.T) {
+	t.Parallel()
+
 	committed := cnBody("m=audio 4000 RTP/AVP 0", "a=rtpmap:0 PCMU/8000")
 	multi := cnBody("m=audio 4000 RTP/AVP 0 8 9 101", "a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000", "a=rtpmap:9 G722/8000", "a=rtpmap:101 telephone-event/8000")
 	multiIdle := refreshCandidate{idle: true, origin: originKey(multi), committed: multi}
@@ -79,6 +81,8 @@ func TestRefreshCandidate(t *testing.T) {
 // TestRefreshSnapshot: only a confirmed dialog with no offer open either
 // way, this side's in-flight ones included, is idle.
 func TestRefreshSnapshot(t *testing.T) {
+	t.Parallel()
+
 	c := newCall()
 	defer c.media.stop(func() {})
 	ds := answeredDialog(t)

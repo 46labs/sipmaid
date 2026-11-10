@@ -17,6 +17,8 @@ import (
 // Closes Round 13 Finding #8 — until now, parser had the branch but no
 // scenario test demonstrated the assertion flows correctly end-to-end.
 func TestRunnerIdentityAssertionPipeline(t *testing.T) {
+	t.Parallel()
+
 	source := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.UAS bind=127.0.0.1:15062 transport=udp
@@ -88,6 +90,8 @@ func TestRunnerIdentityAssertionPipeline(t *testing.T) {
 // The run must fail with the rule reporting Passed=false — proving the
 // assertion is not silently passing.
 func TestRunnerIdentityAssertionFailsWhenWrong(t *testing.T) {
+	t.Parallel()
+
 	source := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.UAS bind=127.0.0.1:15062 transport=udp
@@ -140,6 +144,8 @@ func TestRunnerIdentityAssertionFailsWhenWrong(t *testing.T) {
 // never ran STIR verification (e.g. stir_trust_anchors not configured)
 // must fail, not silently pass.
 func TestRunnerIdentityAssertionMissingResultFails(t *testing.T) {
+	t.Parallel()
+
 	source := `sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.UAS bind=127.0.0.1:15062 transport=udp

@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -32,6 +30,8 @@ import (
 // the server and the client but never the UA, and cancelling the server context
 // closes the LISTENER (proved separately) — not necessarily the accepted conns.
 func TestDiagoTLSStopClosesAcceptedConn(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 

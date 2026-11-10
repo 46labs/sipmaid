@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -20,6 +18,8 @@ import (
 // for byte, outside the client transaction. A raw socket compares the
 // datagrams as sent.
 func TestRetransmitIsByteIdentical(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -70,6 +70,8 @@ func TestRetransmitIsByteIdentical(t *testing.T) {
 // delivered response is logged as a retransmission and dropped; two
 // reliable 183s differing in RSeq both reach the steps.
 func TestRetransmitDropsRepeatedResponse(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -139,6 +141,8 @@ func TestRetransmitDropsRepeatedResponse(t *testing.T) {
 // TestCopiesCountedAtReceiver: a request a raw socket writes twice reaches
 // the UAS's server transaction once and its transport twice.
 func TestCopiesCountedAtReceiver(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -241,6 +245,8 @@ func TestResponseCopiesCountedAtReceiver(t *testing.T) {
 // TestAwaitRetransmitsWaitsForCopies: AwaitRetransmits returns only once
 // the background copy is written and logged. Hooks hold the writer and
 // mark the wait, so nothing here depends on timing.
+//
+//nolint:paralleltest // sets retransmitHooks
 func TestAwaitRetransmitsWaitsForCopies(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -290,6 +296,8 @@ func TestAwaitRetransmitsWaitsForCopies(t *testing.T) {
 // endpoint, and Stop returns only after it has, so no copy is written
 // through the client Stop closes.
 func TestStopEndsRetransmits(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

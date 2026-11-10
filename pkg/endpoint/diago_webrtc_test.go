@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -32,8 +30,12 @@ var (
 // section's direction), and the audio call completes. A plain RTP answerer
 // declines the same way.
 func TestDiagoWebRTCVideoDeclined(t *testing.T) {
+	t.Parallel()
+
 	for _, uasMedia := range []string{"webrtc", ""} {
 		t.Run("answerer media="+uasMedia, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			p := newPair(t, ctx, overTLS(), withUAS(types.Participant{Media: uasMedia}),
@@ -100,6 +102,8 @@ func TestDiagoWebRTCVideoDeclined(t *testing.T) {
 // the DTLS-SRTP handshake completes on both sides, RTP is armed only after
 // it, and audio played by the UAC arrives at the UAS.
 func TestDiagoWebRTCLoopbackCall(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newPair(t, ctx, webrtcUAC, webrtcUAS, established())
@@ -149,6 +153,8 @@ func TestDiagoWebRTCLoopbackCall(t *testing.T) {
 // the 200 that follows carries SDP too and must be latched, not applied,
 // while the handshake goroutine owns the DTLS conn (run under -race).
 func TestDiagoWebRTCEarlyMediaThenAnswer(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newPair(t, ctx,
@@ -189,6 +195,8 @@ func TestDiagoWebRTCEarlyMediaThenAnswer(t *testing.T) {
 // with plain RTP leaves the UAC with no handshake and a recorded error,
 // which the srtp=dtls property reports instead of passing vacuously.
 func TestDiagoWebRTCPlainAnswerIsAnError(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	uac := newPair(t, ctx, webrtcUAC, established()).UAC

@@ -10,6 +10,7 @@ import (
 // advances the timestamp across it, so rtp_continuous passes; rtp_max_gap
 // fails on it.
 func TestRun_RTPMaxGapPause(t *testing.T) {
+	t.Parallel()
 	s := runScenario(t, "```mermaid\nsequenceDiagram\n"+
 		"  %% @name rtp-pause\n"+
 		"  %% @timeout 30s\n"+
@@ -32,6 +33,7 @@ func TestRun_RTPMaxGapPause(t *testing.T) {
 // TestRun_RTPAbsent: rtp_absent passes on a step where neither side plays,
 // and fails on one where the UAS plays to the UAC.
 func TestRun_RTPAbsent(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name, play string
 		pass       bool
@@ -62,6 +64,7 @@ func TestRun_RTPAbsent(t *testing.T) {
 // TestRun_DTMFMaxGap: a run of digits is RTP every 20 ms, so the UAS sees
 // no gap over 100 ms; the events count toward rtp_max_gap.
 func TestRun_DTMFMaxGap(t *testing.T) {
+	t.Parallel()
 	s := runScenario(t, "```mermaid\nsequenceDiagram\n"+
 		"  %% @name dtmf-gap\n"+
 		"  %% @timeout 30s\n"+
@@ -83,6 +86,7 @@ func TestRun_DTMFMaxGap(t *testing.T) {
 // the RTP clock runs on from when the digits were due to end, so the UAS
 // times the second play's packets as continuous with the first's.
 func TestRun_DTMFThenPlay(t *testing.T) {
+	t.Parallel()
 	s := runScenario(t, "```mermaid\nsequenceDiagram\n"+
 		"  %% @name dtmf-then-play\n"+
 		"  %% @timeout 30s\n"+

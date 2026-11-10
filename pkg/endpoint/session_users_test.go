@@ -17,6 +17,8 @@ func newInviteWithUsers(fromUser, toUser, callID string) *sip.Request {
 }
 
 func TestServerCreateCallSeedsInviteUsers(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("UAS")
 
 	got := make(chan [2]string, 1)
@@ -45,6 +47,8 @@ func TestServerCreateCallSeedsInviteUsers(t *testing.T) {
 // (sip:host). It must come back empty rather than be invented, so the caller can
 // tell "no number here" from a real one.
 func TestServerCreateCallUserlessURI(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("UAS")
 	req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", Host: "dut"})
 	req.AppendHeader(&sip.FromHeader{Address: sip.Uri{Scheme: "sip", Host: "caller"}, Params: sip.NewParams()})
@@ -60,6 +64,8 @@ func TestServerCreateCallUserlessURI(t *testing.T) {
 // A client-created call has no inbound INVITE to seed from, so both are empty
 // and the benchmark's per-call vars (not these) supply the UAC's numbers.
 func TestOpenCallHasNoInviteUsers(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("UAC")
 	from, to := d.OpenCall("default", false).InitialInviteUsers()
 	assert.Empty(t, from)

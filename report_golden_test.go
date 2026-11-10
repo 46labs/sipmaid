@@ -16,6 +16,7 @@ import (
 // report and the --json report with testdata/report/. Media rows come from
 // RecordMedia, as the runner records them.
 func TestReportGolden(t *testing.T) {
+	t.Parallel()
 	const ms = time.Millisecond
 	at := time.Date(2026, 10, 17, 12, 30, 45, 123*int(ms), time.UTC)
 
@@ -143,6 +144,7 @@ func TestReportGolden(t *testing.T) {
 // include, setup and teardown nodes, and a nested include's provenance, and
 // compares the markdown and the --json report with testdata/report/plan.*.
 func TestPlanReportGolden(t *testing.T) {
+	t.Parallel()
 	chart := `flowchart LR
   %% @name microsoft
   %% @setup.run pee.provision

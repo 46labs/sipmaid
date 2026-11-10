@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -76,6 +74,8 @@ func localSDP(t *testing.T, d *Diago) string {
 // both sides play. Each switches at its commit point and the running
 // playback moves to PCMA mid-file, both directions.
 func TestReInviteCodecChangeDuringPlayback(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -117,6 +117,8 @@ func TestReInviteCodecChangeDuringPlayback(t *testing.T) {
 // relay in front of the UAC). The UAS switches RTP to it at its commit
 // point: its audio then arrives through the relay.
 func TestReInviteMovesRemoteAddress(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -160,6 +162,8 @@ func TestReInviteMovesRemoteAddress(t *testing.T) {
 // TestReInviteRejectedKeepsMedia: a re-INVITE refused with 488 leaves media
 // on the original session, codec and address.
 func TestReInviteRejectedKeepsMedia(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -181,6 +185,8 @@ func TestReInviteRejectedKeepsMedia(t *testing.T) {
 // session is current; it keeps emitting after a commit, and playback over
 // the new session does not block on it.
 func TestComfortNoiseAcrossCommit(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx, withUAC(types.Participant{CN: true}), withUAS(types.Participant{SendCN: true, CN: true}))
@@ -200,6 +206,8 @@ func TestComfortNoiseAcrossCommit(t *testing.T) {
 // back reach separate sipgo goroutines. The re-INVITE must still find RTP
 // armed and update media.
 func TestReInviteRightAfterACK(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	uacAddr, uasAddr := freeUDPPort(t), freeUDPPort(t)
@@ -231,6 +239,8 @@ func TestReInviteRightAfterACK(t *testing.T) {
 // TestReInviteExplicitAnswerKeepsMedia: a 2xx whose explicit body replaces
 // the fork's answer commits nothing; the UAS keeps its media.
 func TestReInviteExplicitAnswerKeepsMedia(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -253,6 +263,8 @@ func TestReInviteExplicitAnswerKeepsMedia(t *testing.T) {
 // was generated (here its body file is missing) leaves no exchange open,
 // so the next re-INVITE still updates media.
 func TestReInviteAbortedBeforeSend(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -270,6 +282,8 @@ func TestReInviteAbortedBeforeSend(t *testing.T) {
 // TestReInviteAnswerPicksCodec: the re-INVITE offers PCMU and PCMA and the
 // UAS's 2xx picks PCMA with @sdp.codec. Both sides commit PCMA.
 func TestReInviteAnswerPicksCodec(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -290,8 +304,12 @@ func TestReInviteAnswerPicksCodec(t *testing.T) {
 // PCMA only. The receiver commits when the ACK's answer arrives, the sender
 // once it writes the ACK; PCMA then flows both ways. Either side may send.
 func TestBodylessReInviteChangesCodec(t *testing.T) {
+	t.Parallel()
+
 	for _, sender := range []string{"UAC", "UAS"} {
 		t.Run(sender, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			p := newMediaPair(t, ctx)
@@ -330,6 +348,8 @@ func TestBodylessReInviteChangesCodec(t *testing.T) {
 // (@sdp.mode none) leaves the 2xx's offer unanswered; neither side changes
 // media and no exchange stays open.
 func TestBodylessReInviteUnansweredKeepsMedia(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -353,6 +373,8 @@ func TestBodylessReInviteUnansweredKeepsMedia(t *testing.T) {
 // relay in front of the UAS) as an explicit body. The UAC answers it from
 // its fork in the ACK and switches RTP to the relay.
 func TestBodylessReInviteMovesRemoteAddress(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -396,6 +418,8 @@ func TestBodylessReInviteMovesRemoteAddress(t *testing.T) {
 // (signaling only, no exchange). Both dialogs go to held, and the UAS
 // records the ACK's answer with no Expect, as between controlled endpoints.
 func TestBodylessReInviteHold(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -421,6 +445,8 @@ func TestBodylessReInviteHold(t *testing.T) {
 // UDP peer retransmits it until the ACK. The repeat leaves the exchange
 // open, and the ACK still answers from it.
 func TestBodylessReInviteRetransmitted2xx(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -464,6 +490,8 @@ func TestBodylessReInviteRetransmitted2xx(t *testing.T) {
 // ACK's @sdp.codec picks PCMA. The sender's fork renegotiates to it, and
 // both sides commit PCMA.
 func TestBodylessReInviteACKPicksCodec(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -480,6 +508,8 @@ func TestBodylessReInviteACKPicksCodec(t *testing.T) {
 // the receiver sends a re-INVITE of its own and gets 491 (RFC 3261 §14.1).
 // Neither exchange is touched by it: the ACK still commits PCMA.
 func TestBodylessReInviteGlare(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -512,6 +542,8 @@ func TestBodylessReInviteGlare(t *testing.T) {
 // early-offer re-INVITE's 2xx and its ACK stays open: the ACK settles
 // nothing, with or without SDP.
 func TestReInviteACKLeavesUpdateOffer(t *testing.T) {
+	t.Parallel()
+
 	for _, ackBody := range []bool{false, true} {
 		t.Run(map[bool]string{false: "bodyless ACK", true: "ACK with SDP"}[ackBody], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -548,6 +580,8 @@ func TestReInviteACKLeavesUpdateOffer(t *testing.T) {
 // has no offer, then a peer UPDATE offer before the ACK. The ACK owes no
 // answer: it generates none, and an explicit body settles nothing.
 func TestDelayedReInviteACKLeavesUpdateOffer(t *testing.T) {
+	t.Parallel()
+
 	for _, ackBody := range []bool{false, true} {
 		t.Run(map[bool]string{false: "generated", true: "explicit SDP"}[ackBody], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -590,6 +624,8 @@ func TestDelayedReInviteACKLeavesUpdateOffer(t *testing.T) {
 // (RFC 6337 §3.1.1): a delayed offer's 2xx still offers and its ACK answers;
 // an early offer's 2xx answer still commits.
 func TestUnreliable183IsPreview(t *testing.T) {
+	t.Parallel()
+
 	preview := func(d *Diago) types.Step {
 		return types.Step{From: d.name, StatusCode: 183, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE",
 			StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: localSDP(t, d)}}
@@ -635,6 +671,8 @@ func TestUnreliable183IsPreview(t *testing.T) {
 // TestReInviteUnansweredOfferNotNegotiated: a 2xx that never answers the
 // re-INVITE's offer leaves media and the negotiated local SDP as they were.
 func TestReInviteUnansweredOfferNotNegotiated(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -683,6 +721,8 @@ func (p *pair) newDialogInviteFrom(from, to *Diago, step types.Step) {
 // UAS moves the call's stream to it at its commit point: its audio then
 // arrives through the new address.
 func TestNewDialogMovesRemoteAddress(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -728,6 +768,8 @@ func TestNewDialogMovesRemoteAddress(t *testing.T) {
 // the UAS answers from a fork and commits once the 2xx is sent; PCMA then
 // flows both ways.
 func TestNewDialogCodecChange(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -761,6 +803,8 @@ func TestNewDialogCodecChange(t *testing.T) {
 // negotiates sendrecv and audio flows both ways, whichever side held, and a
 // later re-INVITE on it is answered sendrecv.
 func TestNewDialogAfterHold(t *testing.T) {
+	t.Parallel()
+
 	inactive := &types.SDPConfig{Direction: "inactive"}
 	for _, tc := range []struct {
 		name   string
@@ -770,6 +814,8 @@ func TestNewDialogAfterHold(t *testing.T) {
 		{"the offerer held", func(p *pair) (*Diago, *Diago) { return p.UAC, p.UAS }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			p := newMediaPair(t, ctx)
@@ -816,6 +862,8 @@ func TestNewDialogAfterHold(t *testing.T) {
 // error. The UAC's hand-written answer keeps its view of the UAS's old key,
 // so only the UAS side is checked.
 func TestNewDialogSDESKeptKey(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx, sdesSides(false, false)...)
@@ -872,8 +920,12 @@ func TestNewDialogSDESKeptKey(t *testing.T) {
 // dialog's address, and the direction stays the answerer's wish: a later
 // re-INVITE is answered with it.
 func TestNewDialogAnswerDirection(t *testing.T) {
+	t.Parallel()
+
 	for _, offered := range []string{"sendrecv", "recvonly"} {
 		t.Run(offered, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			p := newMediaPair(t, ctx)
@@ -929,8 +981,12 @@ func TestNewDialogAnswerDirection(t *testing.T) {
 // the ACK answers it; the call's stream moves to the new dialog, so PCMA
 // flows both ways and no exchange stays open. Either side may send.
 func TestNewDialogDelayedOffer(t *testing.T) {
+	t.Parallel()
+
 	for _, sender := range []string{"UAC", "UAS"} {
 		t.Run(sender, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			p := newMediaPair(t, ctx)
@@ -970,6 +1026,8 @@ func TestNewDialogDelayedOffer(t *testing.T) {
 // bodyless INVITE offers a new address (a relay in front of the UAS). The UAC
 // answers it in the ACK and switches RTP to the relay.
 func TestNewDialogDelayedOfferMovesRemoteAddress(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -1016,6 +1074,8 @@ func TestNewDialogDelayedOfferMovesRemoteAddress(t *testing.T) {
 // key the exchange to branch B, which the ACK is built on and reaches, so
 // the ACK's answer commits and PCMA flows both ways.
 func TestNewDialogDelayedOfferForked(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -1065,6 +1125,8 @@ func TestNewDialogDelayedOfferForked(t *testing.T) {
 // offer. The UAS drops the fork's exchange, which is keyed to branch B, so
 // none stays open to block the next renegotiation.
 func TestNewDialogDelayedOfferForkedExplicitBody(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
