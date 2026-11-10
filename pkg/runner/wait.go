@@ -28,6 +28,8 @@ const (
 	// mediaTail is how long a media step that judges its media keeps
 	// collecting after the media ends.
 	mediaTail = 200 * time.Millisecond
+	// verifyTail is mediaTail for a step with a recording to verify.
+	verifyTail = time.Second
 	// echoPoll is how often the echo check samples the RTP counters.
 	echoPoll = 100 * time.Millisecond
 	// roundTripCeiling bounds, from the step's start, the wait for a report
