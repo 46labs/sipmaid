@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+//nolint:paralleltest // swaps the default logger
 func TestQuietPT(t *testing.T) {
 	var buf bytes.Buffer
 	prev := slog.Default()
@@ -44,6 +45,8 @@ func TestQuietPT(t *testing.T) {
 // A logger set before sipmaid's init, by the embedder or another package,
 // is wrapped, not replaced.
 func TestQuietenKeepsSetLogger(t *testing.T) {
+	t.Parallel()
+
 	var buf bytes.Buffer
 	l := quieten(slog.New(slog.NewTextHandler(&buf, nil)).With("app", "x"))
 	l.Warn(unsupportedPT, "pt", uint8(13))
@@ -54,6 +57,8 @@ func TestQuietenKeepsSetLogger(t *testing.T) {
 
 // RTP on a type outside the codecs is reported, except the call's
 // negotiated CN.
+//
+//nolint:paralleltest // swaps the default logger
 func TestReportUnknownPT(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)

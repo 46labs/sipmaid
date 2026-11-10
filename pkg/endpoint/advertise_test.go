@@ -11,6 +11,8 @@ import (
 )
 
 func TestResolveAdvertised(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name       string
 		cfg        types.Participant
@@ -225,6 +227,8 @@ func TestResolveAdvertised(t *testing.T) {
 // is no media IP to fall back to, so advMediaIP stays nil unless the scenario
 // sets advertise_media.
 func TestResolveAdvertised_NonIPBindHost(t *testing.T) {
+	t.Parallel()
+
 	d := &Diago{name: "UAC"}
 	require.NoError(t, d.resolveAdvertised(types.Participant{}, "uac.local", 5060))
 	assert.Nil(t, d.advMediaIP)
@@ -235,6 +239,8 @@ func TestResolveAdvertised_NonIPBindHost(t *testing.T) {
 }
 
 func TestAdvertiseSDPOrigin(t *testing.T) {
+	t.Parallel()
+
 	const body = "v=0\r\n" +
 		"o=- 3905350750 3905350750 IN IP4 10.0.1.7\r\n" +
 		"s=Sip Go Media\r\n" +
@@ -314,6 +320,8 @@ func TestAdvertiseSDPOrigin(t *testing.T) {
 // TestAdvertiseSDPOrigin_NoBody guards the two degenerate inputs: an empty
 // body (a bodyless message) and a body with no o= line at all.
 func TestAdvertiseSDPOrigin_NoBody(t *testing.T) {
+	t.Parallel()
+
 	d := &Diago{
 		name:       "UAC",
 		mediaIP:    net.ParseIP("10.0.1.7"),
@@ -328,6 +336,8 @@ func TestAdvertiseSDPOrigin_NoBody(t *testing.T) {
 // is not an IP and which set no advertise_media: nothing to advertise, body
 // passes through.
 func TestAdvertiseSDPOrigin_NoAdvertisedMedia(t *testing.T) {
+	t.Parallel()
+
 	d := &Diago{name: "UAC"}
 	in := "v=0\r\no=- 1 1 IN IP4 10.0.1.7\r\n"
 	assert.Equal(t, in, string(d.advertiseSDPOrigin([]byte(in))))

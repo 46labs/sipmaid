@@ -11,6 +11,8 @@ import (
 // arrivedSince drops RTP that arrived before its observer was installed and
 // passes writes through.
 func TestArrivedSince(t *testing.T) {
+	t.Parallel()
+
 	since := time.Unix(100, 0)
 	var got []uint16
 	rec := recordingObserver(func(p *rtp.Packet) { got = append(got, p.SequenceNumber) })

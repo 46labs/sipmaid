@@ -13,6 +13,8 @@ import (
 )
 
 func TestBenchmarkIntegration_FullRun(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{
 		Name: "integration-bench",
 		Participants: []types.Participant{
@@ -53,6 +55,8 @@ func TestBenchmarkIntegration_FullRun(t *testing.T) {
 }
 
 func TestBenchmarkIntegration_MediaSamplingSemantics(t *testing.T) {
+	t.Parallel()
+
 	// Test that:
 	// 1. Unsampled calls skip media assertions entirely
 	// 2. Sampled media failures are non-gating (don't fail the call)
@@ -113,6 +117,8 @@ func TestBenchmarkIntegration_MediaSamplingSemantics(t *testing.T) {
 }
 
 func TestBenchmarkIntegration_UnsampledSkipsMedia(t *testing.T) {
+	t.Parallel()
+
 	// With @media.sample 0, no calls should execute media steps.
 	// We verify by using a media step that would fail if executed.
 	td := &types.TestDefinition{

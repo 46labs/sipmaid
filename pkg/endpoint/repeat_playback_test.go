@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -21,6 +19,7 @@ type sentRTP struct {
 	mu   sync.Mutex
 	hdrs []rtp.Header
 	at   []time.Time
+	due  []time.Time // declared by the sender; a stall does not move it
 }
 
 func (s *sentRTP) OnRTPRead(*rtp.Packet, time.Time) {}
@@ -30,6 +29,7 @@ func (s *sentRTP) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	defer s.mu.Unlock()
 	s.hdrs = append(s.hdrs, pkt.Header)
 	s.at = append(s.at, ts)
+	s.due = append(s.due, declaredDue(pkt.SSRC))
 }
 
 // stallingSent is a sentRTP whose write of packet stallAt blocks for stall,
@@ -54,11 +54,15 @@ func (s *stallingSent) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 // advancing a frame a packet and packets 20 ms apart; with a gap each repeat
 // starts a talkspurt whose timestamp jumps by the pause.
 func TestPlayRepeats(t *testing.T) {
+	t.Parallel()
+
 	const frames, frame = 75, 160 // tone-440.wav: 1.5 s of 20 ms frames at 8 kHz
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 
 	t.Run("back to back", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
 		p := newMediaPair(t, ctx)
 		sent := &sentRTP{}
 		p.UAC.SetRTPObserver(sent)
@@ -67,10 +71,15 @@ func TestPlayRepeats(t *testing.T) {
 		for i := 1; i < len(sent.hdrs); i++ {
 			assert.Equal(t, sent.hdrs[i-1].Timestamp+frame, sent.hdrs[i].Timestamp, "packet %d", i)
 			assert.False(t, sent.hdrs[i].Marker, "packet %d", i)
-			assert.Less(t, sent.at[i].Sub(sent.at[i-1]), 35*time.Millisecond, "packet %d", i)
+			assert.Equal(t, 20*time.Millisecond, sent.due[i].Sub(sent.due[i-1]), "packet %d is due a frame after the one before", i)
+			assert.False(t, sent.at[i].Before(sent.due[i]), "packet %d goes out no earlier than due", i)
 		}
 	})
 	t.Run("with a gap", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
 		const gap = 300 * time.Millisecond
 		p := newMediaPair(t, ctx)
 		sent := &sentRTP{}
@@ -82,11 +91,16 @@ func TestPlayRepeats(t *testing.T) {
 		jump := second.Timestamp - sent.hdrs[frames-1].Timestamp
 		assert.GreaterOrEqual(t, jump, uint32(frame+int(gap.Seconds()*8000)))
 		assert.Less(t, jump, uint32(frame+int((gap+100*time.Millisecond).Seconds()*8000)))
-		wall := sent.at[frames].Sub(sent.at[frames-1])
-		assert.GreaterOrEqual(t, wall, gap)
-		assert.InDelta(t, wall.Seconds()*8000, float64(jump), 64, "the RTP clock follows the wall clock within 8 ms")
+		slot := sent.due[frames].Sub(sent.due[frames-1])
+		assert.GreaterOrEqual(t, slot, gap)
+		assert.False(t, sent.at[frames].Before(sent.due[frames]), "the second repeat goes out no earlier than due")
+		assert.InDelta(t, slot.Seconds()*8000, float64(jump), 64, "the RTP clock follows the schedule within 8 ms")
 	})
 	t.Run("a stall into a gap", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
 		const gap = 300 * time.Millisecond
 		p := newMediaPair(t, ctx)
 		sent := &stallingSent{stallAt: frames - 1, stall: 300 * time.Millisecond}
@@ -102,6 +116,10 @@ func TestPlayRepeats(t *testing.T) {
 		assert.InDelta(t, slot.Seconds()*8000, float64(sent.hdrs[frames].Timestamp-sent.hdrs[0].Timestamp), 1, "the second play keeps its slot")
 	})
 	t.Run("a re-INVITE in a gap", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
 		p := newMediaPair(t, ctx)
 		sent := &sentRTP{}
 		p.UAC.SetRTPObserver(sent)
@@ -124,6 +142,10 @@ func TestPlayRepeats(t *testing.T) {
 		assert.True(t, second.Marker, "and starts a talkspurt on the new writer")
 	})
 	t.Run("opus with a gap", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
 		const gap = 300 * time.Millisecond
 		uac, _, _ := codecPair(t, ctx, "opus")
 		sent := &sentRTP{}
@@ -137,10 +159,15 @@ func TestPlayRepeats(t *testing.T) {
 		assert.True(t, second.Marker, "the second repeat starts a talkspurt")
 		jump := second.Timestamp - sent.hdrs[half-1].Timestamp
 		assert.GreaterOrEqual(t, jump, uint32(gap.Seconds()*48000), "the RTP clock runs through the pause")
-		wall := sent.at[half].Sub(sent.at[half-1])
-		assert.InDelta(t, wall.Seconds()*48000, float64(jump), 384, "the RTP clock follows the wall clock within 8 ms")
+		slot := sent.due[half].Sub(sent.due[half-1])
+		assert.False(t, sent.at[half].Before(sent.due[half]), "the second repeat goes out no earlier than due")
+		assert.InDelta(t, slot.Seconds()*48000, float64(jump), 384, "the RTP clock follows the schedule within 8 ms")
 	})
 	t.Run("cancelled in a gap", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
 		p := newMediaPair(t, ctx)
 		sent := &sentRTP{}
 		p.UAC.SetRTPObserver(sent)

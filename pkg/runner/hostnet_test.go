@@ -3,6 +3,8 @@ package runner
 import "testing"
 
 func TestParseUDPErrors(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name            string
 		header, values  string

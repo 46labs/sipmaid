@@ -35,6 +35,7 @@ func oggPage(seq uint32, continued, open bool, packets ...[]byte) []byte {
 }
 
 func TestOpusPacketsAsset(t *testing.T) {
+	t.Parallel()
 	f, err := os.Open("../../audio/tone-1khz.opus")
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +57,7 @@ func TestOpusPacketsAsset(t *testing.T) {
 }
 
 func TestOpusPacketsLacing(t *testing.T) {
+	t.Parallel()
 	head := []byte("OpusHead\x01\x02\x38\x01\x80\xbb\x00\x00\x00\x00\x00")
 	tags := []byte("OpusTags\x00\x00\x00\x00\x00\x00\x00\x00")
 	big := bytes.Repeat([]byte{0xab}, 600) // spans three lacing values
@@ -88,6 +90,7 @@ func TestOpusPacketsLacing(t *testing.T) {
 }
 
 func TestOpusPacketsRejects(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		data []byte
@@ -99,6 +102,7 @@ func TestOpusPacketsRejects(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			if _, err := OpusPackets(bytes.NewReader(tt.data)); err == nil {
 				t.Fatal("expected an error")
 			}

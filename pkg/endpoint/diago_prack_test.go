@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -23,6 +21,8 @@ import (
 // the PRACK wire, EventReliableProvisional + EventPrackSent +
 // EventPrackReceived + EventPrackAcked logged.
 func TestPrack100relReliableHandshake(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -189,6 +189,8 @@ func TestPrack100relReliableHandshake(t *testing.T) {
 // stays latched (the second reliable 18x is a "no body" reliable
 // provisional, not a fresh O/A cycle); both PRACKs round-trip.
 func TestMultipleReliable1xxMonotonicRSeq(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -306,6 +308,8 @@ func TestMultipleReliable1xxMonotonicRSeq(t *testing.T) {
 // scenario scripts the 491 response; UAS dialog remains in
 // PhaseUpdating with updatingDirection=UAS.
 func TestUpdateReInviteGlare(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -373,6 +377,8 @@ func TestUpdateReInviteGlare(t *testing.T) {
 // — the answer is delivered in the final 200 OK. Asserts the wire
 // shape via UAC's LastReceivedBody after a no-@reliable 180.
 func TestNonReliable180IsBodyless(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -426,6 +432,8 @@ func TestNonReliable180IsBodyless(t *testing.T) {
 // what gates UPDATE legality in early-dialog. Asserts the marker flips
 // at the right wire moment on BOTH sides.
 func TestPrackFirstProvisionalGatesUpdate(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -514,6 +522,8 @@ func TestPrackFirstProvisionalGatesUpdate(t *testing.T) {
 // TestUpdateRequestEvents covers M3 receive/send observability —
 // UPDATE in established dialog. RFC 3311 §5.2.
 func TestUpdateRequestEvents(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -565,6 +575,8 @@ func TestUpdateRequestEvents(t *testing.T) {
 // sdp_state_test.go; it exercises the live applyInboundSDPRole path
 // rather than asserting the table in isolation.
 func TestSdpRoleViolationOnInvalidInboundBody(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -655,6 +667,8 @@ func TestSdpRoleViolationOnInvalidInboundBody(t *testing.T) {
 // outstanding RSeq the UAS sent must fire EventPrackRAckMismatch.
 // The 481 response is the scenario's job. HIGH 5 enforcement.
 func TestPrackWithWrongRAck(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -732,6 +746,8 @@ func TestPrackWithWrongRAck(t *testing.T) {
 // the reliable 1xx, so the wire carries only the step's, and the UAS
 // flags the mismatch (RFC 3262 §7.2).
 func TestPrackStepRAck(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -772,6 +788,8 @@ func TestPrackStepRAck(t *testing.T) {
 // as non-reliable even when the scenario script marks it @reliable.
 // HIGH 4 negotiation gate.
 func TestReliable18xDegradesWhenPeerLacksSupport(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -852,6 +870,8 @@ func TestReliable18xDegradesWhenPeerLacksSupport(t *testing.T) {
 // @reliable 183 skips the peer-support gate, so the 183 carries RSeq,
 // Require: 100rel and SDP to a UAC that never advertised 100rel.
 func TestReliable18xAllowIllegalWithoutPeerSupport(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -914,6 +934,8 @@ func TestReliable18xAllowIllegalWithoutPeerSupport(t *testing.T) {
 // that 100 Trying is hop-by-hop and cannot be reliable, regardless of
 // @reliable annotation or full 100rel negotiation. HIGH 4 gate (a).
 func TestReliable100TryingNeverReliable(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -982,6 +1004,8 @@ func TestReliable100TryingNeverReliable(t *testing.T) {
 // early-dialog (and before establishment) MUST be refused at sipmaid
 // level, NOT silently emitted on the wire. Cluster 2 BLOCKER 2.
 func TestOutboundUpdateRefusedBeforeFirstProvisional(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -1028,6 +1052,8 @@ func TestOutboundUpdateRefusedBeforeFirstProvisional(t *testing.T) {
 // fires EventUpdateRejected rather than EventUpdateReceived. The
 // test author then scripts the 481 response per RFC 3311.
 func TestInboundUpdateRejectedBeforeFirstProvisional(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

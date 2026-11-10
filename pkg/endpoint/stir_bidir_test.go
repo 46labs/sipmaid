@@ -73,6 +73,8 @@ func makeRoot(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey, *x509.CertPoo
 // DIFFERENT URL. The fetcher must fall through to HTTPFetchCert so
 // bidirectional STIR works — Finding #4 from the Round 13 codex review.
 func TestVerifyFallsThroughToHTTPFetchCert(t *testing.T) {
+	t.Parallel()
+
 	root, rootKey, trust := makeRoot(t)
 
 	// Signer A: the remote caller whose PASSporT reaches our endpoint,
@@ -125,6 +127,8 @@ func TestVerifyFallsThroughToHTTPFetchCert(t *testing.T) {
 // regressed: when the incoming x5u DOES match the endpoint's own
 // stirCertURL, the in-memory cert is used (no network).
 func TestVerifyLocalCertFastPathStillWorks(t *testing.T) {
+	t.Parallel()
+
 	root, rootKey, trust := makeRoot(t)
 	ownCert, ownKey := makeLeaf(t, root, rootKey, "Self", 4)
 	const ownURL = "https://localhost/own.pem"
@@ -162,6 +166,8 @@ func TestVerifyLocalCertFastPathStillWorks(t *testing.T) {
 // fetcher correctly surfaces the HTTPFetchCert error (rather than
 // silently using the local cert, which would be a security bug).
 func TestVerifyHTTPFallbackUnreachableURLFails(t *testing.T) {
+	t.Parallel()
+
 	root, rootKey, trust := makeRoot(t)
 	ownCert, _ := makeLeaf(t, root, rootKey, "Self", 5)
 	_, signerKey := makeLeaf(t, root, rootKey, "SignerA", 6)

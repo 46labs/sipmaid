@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -34,6 +32,8 @@ func bindOn(t *testing.T, host string) string {
 // source (127.0.0.2), and nothing listens on the advertised address in a
 // single-host test — that is the NAT the attributes exist for.
 func TestAdvertisedAddressOnTheWire(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -103,6 +103,8 @@ func TestAdvertisedAddressOnTheWire(t *testing.T) {
 // TestAdvertisedAddressDefaultsToBind is the no-regression half: with no
 // advertise_* attributes, every advertised field stays the bind address.
 func TestAdvertisedAddressDefaultsToBind(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -149,6 +151,8 @@ func TestAdvertisedAddressDefaultsToBind(t *testing.T) {
 // The UAS replies here, and the 200 has to arrive on the wildcard socket, so
 // the test proves the advertised address is reachable and not just written.
 func TestWildcardBindAdvertises(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

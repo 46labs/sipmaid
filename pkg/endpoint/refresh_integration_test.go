@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -36,6 +34,8 @@ func autoLog(d *Diago) []string {
 // answered 200 with an answer, its INVITE, 200 and ACK are kept from steps
 // and the audit, and a later scripted re-INVITE still pairs by ordinal.
 func TestRefreshReInviteAnswered(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -72,6 +72,8 @@ func TestRefreshReInviteAnswered(t *testing.T) {
 // answered, is answered without a step by a participant without rtcp_mux,
 // and its answer leaves a=rtcp-mux out.
 func TestRefreshAddingRTCPMuxAnswered(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -94,6 +96,8 @@ func TestRefreshAddingRTCPMuxAnswered(t *testing.T) {
 // TestRefreshUpdateAnswered: a bodyless UPDATE is answered 200 without a
 // step and without a body.
 func TestRefreshUpdateAnswered(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -112,6 +116,8 @@ func TestRefreshUpdateAnswered(t *testing.T) {
 // TestRefreshOffNotAnswered: without @session.refresh the request waits
 // for a step.
 func TestRefreshOffNotAnswered(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
@@ -137,6 +143,8 @@ func offersOut(d *Diago) int {
 // TestRefreshDuringSDESHold: a refresh of an a=inactive hold on an SDES
 // call is answered inactive on the call's key.
 func TestRefreshDuringSDESHold(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx, withUAC(types.Participant{SRTP: "sdes"}), withUAS(types.Participant{SRTP: "sdes"}))
@@ -164,6 +172,8 @@ func cryptoLine(body []byte) string {
 // from its peer, and a request whose tags are not the dialog's is left to
 // the scenario.
 func TestRefreshTowardUAC(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)

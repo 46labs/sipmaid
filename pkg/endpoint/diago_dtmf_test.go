@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -39,6 +37,8 @@ func dtmfPayload(event uint8, endOfEvent bool, volume uint8, duration uint16) []
 //
 // Codex round 5 finding M3.
 func TestDiago_DTMF_DetectedThroughObserver(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -93,6 +93,8 @@ func TestDiago_DTMF_DetectedThroughObserver(t *testing.T) {
 // session: ulaw energy continues to accumulate AND DTMFEvents records
 // the telephone-event digits. Codex round 6 F5.
 func TestDiago_DTMF_InterleavedWithUlaw(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

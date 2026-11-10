@@ -13,7 +13,17 @@ import (
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 )
 
+// declaredDue is the due time the sender declared for ssrc's frame, read from
+// inside its write as the ledger does: zero outside a scheduled write.
+func declaredDue(ssrc uint32) time.Time {
+	declared.Lock()
+	defer declared.Unlock()
+	return declared.due[ssrc]
+}
+
 func TestSendLedger(t *testing.T) {
+	t.Parallel()
+
 	s := NewSendLedger()
 	t0 := time.Now()
 	h := func(ssrc uint32, seq uint16) rtp.Header {

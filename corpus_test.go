@@ -16,6 +16,8 @@ import (
 // Files with no sequenceDiagram (generated reports, prose) and README.md files
 // are logged as skipped, as Run skips prose markdown. Scenarios name audio and
 // body files relative to the corpus root, so the test runs from there.
+//
+//nolint:paralleltest // t.Chdir: corpus scenarios name files relative to the corpus root
 func TestCorpus(t *testing.T) {
 	root := os.Getenv("SIPMAID_CORPUS")
 	if root == "" {

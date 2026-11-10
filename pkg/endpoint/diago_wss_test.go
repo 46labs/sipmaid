@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -81,6 +79,8 @@ func captureUpgrade(t *testing.T, origin string) *http.Request {
 // endpoint proves the Origin does not leak to a UA started without one, that
 // is, that ws.DefaultDialer is restored after sipgo.NewUA.
 func TestDiagoWSSUpgradeRequest(t *testing.T) {
+	t.Parallel()
+
 	req := captureUpgrade(t, "https://portal.test")
 	assert.Equal(t, "websocket", strings.ToLower(req.Header.Get("Upgrade")))
 	assert.Equal(t, "sip", req.Header.Get("Sec-WebSocket-Protocol"))
@@ -96,6 +96,8 @@ func TestDiagoWSSUpgradeRequest(t *testing.T) {
 // to the UAC's Contact, which carries transport=ws per RFC 7118 §5.2, and
 // must still travel over wss to the UAC's listener.
 func TestDiagoWSSLoopbackCall(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -161,6 +163,8 @@ func TestDiagoWSSLoopbackCall(t *testing.T) {
 // TestDiagoWSSEndpointAcceptsInbound is the wss twin of the TLS listener
 // contract: a UAC-named endpoint terminates TLS on its bind port.
 func TestDiagoWSSEndpointAcceptsInbound(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -182,6 +186,8 @@ func TestDiagoWSSEndpointAcceptsInbound(t *testing.T) {
 // local port dials anew per request; behind a load balancer those dials land
 // on different replicas. The peer here counts TLS accepts across two REGISTERs.
 func TestDiagoWSSSingleConnection(t *testing.T) {
+	t.Parallel()
+
 	ports := wssRegisterTwice(t, false)
 	assert.Len(t, ports, 1, "TLS connections opened for two requests: %v", ports)
 }
@@ -190,6 +196,8 @@ func TestDiagoWSSSingleConnection(t *testing.T) {
 // closed the WebSocket, the next request dials afresh instead of failing on
 // the address of a connection that is gone.
 func TestDiagoWSSReconnectAfterPeerClose(t *testing.T) {
+	t.Parallel()
+
 	ports := wssRegisterTwice(t, true)
 	require.Len(t, ports, 2, "TLS connections opened when the peer closed after the first: %v", ports)
 	// The re-dial comes from a fresh ephemeral port, not the dead
@@ -200,6 +208,8 @@ func TestDiagoWSSReconnectAfterPeerClose(t *testing.T) {
 // TestDiagoWSSAutomaticACKBeforeNextWrite proves every write after a non-2xx
 // final (ACK step or cleanup BYE) is parked until the peer has read sipgo's
 // automatic ACK whole.
+//
+//nolint:paralleltest // sets inviteGateHooks
 func TestDiagoWSSAutomaticACKBeforeNextWrite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

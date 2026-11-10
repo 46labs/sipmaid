@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"net"
-	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +12,8 @@ import (
 )
 
 func TestGenerateSelfSignedCert_IP(t *testing.T) {
+	t.Parallel()
+
 	cert, err := generateSelfSignedCert("127.0.0.1")
 	require.NoError(t, err)
 
@@ -35,6 +36,8 @@ func TestGenerateSelfSignedCert_IP(t *testing.T) {
 }
 
 func TestGenerateSelfSignedCert_Hostname(t *testing.T) {
+	t.Parallel()
+
 	cert, err := generateSelfSignedCert("sbc.peeredge.test")
 	require.NoError(t, err)
 
@@ -46,6 +49,8 @@ func TestGenerateSelfSignedCert_Hostname(t *testing.T) {
 }
 
 func TestGenerateSelfSignedCert_UsableByTLS(t *testing.T) {
+	t.Parallel()
+
 	cert, err := generateSelfSignedCert("127.0.0.1")
 	require.NoError(t, err)
 
@@ -72,12 +77,10 @@ func TestGenerateSelfSignedCert_UsableByTLS(t *testing.T) {
 }
 
 func TestGenerateSelfSignedCert_CachedPerHost(t *testing.T) {
-	// Reset the cache so this test is hermetic regardless of order. Tests
-	// in this file are NOT t.Parallel, so direct mutation of the package
-	// globals is safe; if parallelism is introduced later, switch to a
-	// test-scoped cert layer.
-	certCache = sync.Map{}
+	t.Parallel()
 
+	// No other test generates a certificate for 10.0.0.1-3, so the shared
+	// certCache needs no reset for these checks to be hermetic.
 	t.Run("same host returns same cert", func(t *testing.T) {
 		c1, err := generateSelfSignedCert("10.0.0.1")
 		require.NoError(t, err)

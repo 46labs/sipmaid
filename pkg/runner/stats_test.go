@@ -11,6 +11,8 @@ import (
 
 // TestStatsAggregator_BasicRecordAndResult verifies 3 calls (2 pass, 1 fail).
 func TestStatsAggregator_BasicRecordAndResult(t *testing.T) {
+	t.Parallel()
+
 	agg := NewStatsAggregator(80.0)
 
 	agg.Record(report.CallResult{Passed: true, Duration: 10 * time.Millisecond})
@@ -64,6 +66,8 @@ func TestStatsAggregator_BasicRecordAndResult(t *testing.T) {
 
 // TestStatsAggregator_PassThreshold verifies 50% threshold with 50% success = pass.
 func TestStatsAggregator_PassThreshold(t *testing.T) {
+	t.Parallel()
+
 	agg := NewStatsAggregator(50.0)
 
 	agg.Record(report.CallResult{Passed: true, Duration: 5 * time.Millisecond})
@@ -86,6 +90,8 @@ func TestStatsAggregator_PassThreshold(t *testing.T) {
 // TestStatsAggregator_LatencyPercentiles verifies percentile calculation
 // with 100 calls of duration 1ms..100ms.
 func TestStatsAggregator_LatencyPercentiles(t *testing.T) {
+	t.Parallel()
+
 	agg := NewStatsAggregator(0.0)
 
 	for i := 1; i <= 100; i++ {
@@ -117,6 +123,8 @@ func TestStatsAggregator_LatencyPercentiles(t *testing.T) {
 
 // TestStatsAggregator_ConcurrentSafety records from 100 goroutines concurrently.
 func TestStatsAggregator_ConcurrentSafety(t *testing.T) {
+	t.Parallel()
+
 	agg := NewStatsAggregator(50.0)
 
 	const n = 100
@@ -141,6 +149,8 @@ func TestStatsAggregator_ConcurrentSafety(t *testing.T) {
 
 // TestStatsAggregator_PeakConcurrency verifies peak concurrency tracking.
 func TestStatsAggregator_PeakConcurrency(t *testing.T) {
+	t.Parallel()
+
 	agg := NewStatsAggregator(0.0)
 
 	agg.TrackConcurrency(3)
@@ -158,6 +168,8 @@ func TestStatsAggregator_PeakConcurrency(t *testing.T) {
 // each category count: ranking, deterministic tie-break, empty-detail handling,
 // and the distinct-key cap that keeps a high-cardinality run bounded.
 func TestStatsAggregator_FailureDetails(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name    string
 		results []report.CallResult

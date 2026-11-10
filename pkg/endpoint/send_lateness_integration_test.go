@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -51,6 +49,8 @@ func stalledPair(t *testing.T, ctx context.Context) *pair {
 // due in the stall late, not never, and the UAS times them on schedule: no
 // gap. A send holding the lock for as long owes no CN for its time.
 func TestCNStallIsNotAGap(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	for _, tc := range []struct {

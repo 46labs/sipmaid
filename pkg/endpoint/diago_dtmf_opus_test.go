@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -42,6 +40,8 @@ func codecPair(t *testing.T, ctx context.Context, codec string) (uac, uas *Diago
 // digit, in order, with the end bit, on the negotiated telephone-event
 // payload type.
 func TestDiagoSendDTMF(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	uac, _, collector := codecPair(t, ctx, "")
@@ -68,6 +68,8 @@ func TestDiagoSendDTMF(t *testing.T) {
 // TestDiagoOpusPlayback: codec=opus offers opus (PT 96) first, and an Ogg
 // Opus file plays as RTP with that payload type and a 960-sample step.
 func TestDiagoOpusPlayback(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	uac, uas, collector := codecPair(t, ctx, "opus")
@@ -86,6 +88,8 @@ func TestDiagoOpusPlayback(t *testing.T) {
 // TestDiagoOpusFileNeedsOpus: an .opus file on a G.711 call is refused
 // instead of being sent with the wrong payload type.
 func TestDiagoOpusFileNeedsOpus(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	uac, _, _ := codecPair(t, ctx, "pcmu")

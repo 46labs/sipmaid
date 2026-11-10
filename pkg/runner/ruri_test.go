@@ -22,6 +22,8 @@ import (
 // TestEvaluateRURI: a controlled sender's last sent Request-URI, else the
 // controlled receiver's last received, and none on a response.
 func TestEvaluateRURI(t *testing.T) {
+	t.Parallel()
+
 	uac, uas := endpoint.NewMock("UAC"), endpoint.NewMock("UAS")
 	uac.SetLastRequestURI(true, "sip:target@dut")
 	uas.SetLastRequestURI(false, "sip:+18005551234@uas")
@@ -51,6 +53,8 @@ func TestEvaluateRURI(t *testing.T) {
 // TestEvaluateReason: a controlled receiver's last received reason phrase,
 // else the controlled sender's last sent, and none on a request.
 func TestEvaluateReason(t *testing.T) {
+	t.Parallel()
+
 	uac, uas := endpoint.NewMock("UAC"), endpoint.NewMock("UAS")
 	uac.SetLastReason(false, "Network Blocked")
 	uas.SetLastReason(true, "Busy Here")
@@ -80,6 +84,8 @@ func TestEvaluateReason(t *testing.T) {
 // dialog) resolves RTP-reading properties as their evaluation does, so the
 // collectors attach; plain checks keep the scoped resolution.
 func TestMediaParticipantsUnscopedBoth(t *testing.T) {
+	t.Parallel()
+
 	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": endpoint.NewMock("UAC"), "UAS": endpoint.NewMock("UAS")}, variables.New())
 	step := func(ma types.MediaAssertRule) types.Step {
 		return types.Step{Type: types.StepTypeMedia, Media: &types.MediaConfig{Assertions: []types.MediaAssertRule{ma}}}
@@ -100,6 +106,8 @@ func (stalledMedia) AwaitMedia(ctx context.Context) error {
 // TestUnscopedRTPAssertionAwaitsTargets: an unscoped `both rtp_codec` step
 // waits for every endpoint it resolves to, bounded by the step timeout.
 func TestUnscopedRTPAssertionAwaitsTargets(t *testing.T) {
+	t.Parallel()
+
 	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{
 		"UAC": stalledMedia{endpoint.NewMock("UAC")}, "UAS": stalledMedia{endpoint.NewMock("UAS")},
 	}, variables.New())
@@ -132,6 +140,8 @@ func (mismatchRecorder) NegotiatedCodec() string { return "PCMU" }
 // starts only drives the RTP read path; without @media.verify no audio is
 // compared, whatever the participants play.
 func TestRTPReadingRecordingIsNotVerified(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{
 		"UAC": mismatchRecorder{endpoint.NewMock("UAC"), dir}, "UAS": mismatchRecorder{endpoint.NewMock("UAS"), dir},
@@ -164,6 +174,8 @@ func (c *countingPlayer) PlayAudio(_ context.Context, _ string, p audio.Playback
 // The repeats are one endpoint playback, with the step's count and gap, or
 // the default gap.
 func TestPlayCountIsOnePlayback(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		gap  string
 		want time.Duration
@@ -202,6 +214,8 @@ func (e *settlingEndpoint) CommittedCodecs() []mediapkg.CodecPT {
 // A dynamic CN that arrived before the codecs settled counts as CN in the
 // step's stats, not audio.
 func TestCollectorStatsTakeSettledPayloadTypes(t *testing.T) {
+	t.Parallel()
+
 	uac := &settlingEndpoint{Mock: endpoint.NewMock("UAC")}
 	r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAC": uac}, variables.New())
 	c := mediapkg.New("UAC")

@@ -36,6 +36,8 @@ func readSeqs(t *testing.T, b *rtpInbox) []uint16 {
 }
 
 func TestRTPInbox(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name string
 		run  func(b *rtpInbox)
@@ -145,6 +147,8 @@ func TestRTPInbox(t *testing.T) {
 
 // TestRTPInboxCopiesForAWindowOnly: the pump reuses its buffers, so a queued
 // packet is a copy, and a packet no window takes costs no copy.
+//
+//nolint:paralleltest // testing.AllocsPerRun panics in a parallel test
 func TestRTPInboxCopiesForAWindowOnly(t *testing.T) {
 	var b rtpInbox
 	raw, pkt := []byte{1}, &rtp.Packet{Header: rtp.Header{SequenceNumber: 1}}

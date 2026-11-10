@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -17,6 +15,8 @@ import (
 // ACK, not the in-dialog URI a tagged provisional's Contact would give it,
 // nor the step's own headers.
 func TestNon2xxACKRequestURI(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	uacAddr, uasAddr := freeUDPPort(t), freeUDPPort(t)

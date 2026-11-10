@@ -8,6 +8,8 @@ import (
 )
 
 func TestNoCommonCodec(t *testing.T) {
+	t.Parallel()
+
 	pcmu := &media.MediaSession{Codecs: []media.Codec{media.CodecAudioUlaw, media.CodecTelephoneEvent8000}}
 	offer := func(lines ...string) []byte {
 		return desc(append([]string{"v=0", "o=- 1 1 IN IP4 10.0.0.1", "s=-", "c=IN IP4 10.0.0.1", "t=0 0"}, lines...)...)

@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -29,6 +27,8 @@ func eventHistoryContains(ds *dialog.State, want dialog.Event) bool {
 // BLOCKER); sipfrag-derived events fire on send AND receive;
 // subscription reaches Terminated on the final NOTIFY.
 func TestReferBlindTransferHappyPath(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -221,6 +221,8 @@ func TestReferBlindTransferHappyPath(t *testing.T) {
 // subscription terminates with the failure reason and that
 // EventReferFailed is logged (not EventReferSucceeded).
 func TestReferBlindTransferFails(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -311,6 +313,8 @@ func TestReferBlindTransferFails(t *testing.T) {
 // must transition AwaitingFirstNotify → Terminated directly, without
 // requiring an intermediate Active state.
 func TestReferImmediateTerminatingNotify(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -377,6 +381,8 @@ func TestReferImmediateTerminatingNotify(t *testing.T) {
 // must NOT mutate either subscription; an id-disambiguated NOTIFY
 // must update exactly the matching one.
 func TestReferMultipleSubscriptionsDisambiguatedByID(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -541,6 +547,8 @@ func TestReferMultipleSubscriptionsDisambiguatedByID(t *testing.T) {
 // performs the splice. Cluster 3 ships the primitives; the cert
 // .md scenarios in pee/e2e/sip/ will exercise the SBC's behavior.
 func TestReferConsultativeReplacesWireShape(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -754,6 +762,8 @@ func uint32ToDec(v uint32) string {
 // The harness side of the equation: sipmaid must emit the header
 // verbatim and observe it verbatim on the receiving side.
 func TestReferTeamsDRLargeHeaderPreservation(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -822,6 +832,8 @@ func TestReferTeamsDRLargeHeaderPreservation(t *testing.T) {
 // any open subscription must not mutate any subscription state, and
 // must NOT be silently absorbed into the wrong subscription.
 func TestReferMismatchedNotifyDoesNotMutate(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

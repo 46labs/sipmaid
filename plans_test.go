@@ -47,18 +47,20 @@ func (c *exampleVerify) Check(_ context.Context, _ json.RawMessage, vars *variab
 // TestPlans runs tests/plans/example.md, which includes more.md, on loopback
 // with its hooks registered, from the repo root.
 func TestPlans(t *testing.T) {
-	used := map[string]bool{}
-	hook := &exampleProvision{uac: freeUDPAddr(t, used), uas: freeUDPAddr(t, used)}
+	t.Parallel()
+	hook := &exampleProvision{uac: freeUDPAddr(t), uas: freeUDPAddr(t)}
 	check := &exampleVerify{}
 	reg := setup.NewRegistry()
 	reg.Register("example.provision", hook)
 	reg.RegisterCheck("example.verify", check)
 
-	jsonPath := filepath.Join(t.TempDir(), "run.json")
-	var out bytes.Buffer
+	out := t.TempDir()
+	jsonPath := filepath.Join(out, "run.json")
+	results := filepath.Join(out, "results")
+	var console bytes.Buffer
 	err := Run(context.Background(), []string{filepath.Join("tests", "plans", "example.md")},
-		WithRegistry(reg), WithOutput(&out), WithJSON(jsonPath))
-	require.NoError(t, err, out.String())
+		WithRegistry(reg), WithOutput(&console), WithJSON(jsonPath), WithResultsDir(results))
+	require.NoError(t, err, console.String())
 
 	assert.JSONEq(t, `{"trunk_groups": [{"name": "loopback", "transport": "udp"}]}`, hook.params)
 	assert.Equal(t, 1, hook.teardowns)
@@ -85,7 +87,7 @@ func TestPlans(t *testing.T) {
 	}, got)
 	assert.Equal(t, report.CheckTotals{Ran: 1, Passed: 1}, rep.Totals.Checks)
 
-	md, err := os.ReadFile(filepath.Join("results", "plans", "example.md"))
+	md, err := os.ReadFile(filepath.Join(results, "plans", "example.md"))
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(string(md), report.PlanReportMarker+"# Plan example\n"))
 	assert.Contains(t, string(md), "  class setup,call,verified,ringing,more,teardown sipmaid_pass\n")

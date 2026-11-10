@@ -29,8 +29,8 @@ const varsScenario = "```mermaid\n" +
 // WithVars resolves participants with no setup hook, and wins over the
 // hook's variables when there is one.
 func TestRun_WithVars(t *testing.T) {
-	used := map[string]bool{}
-	a, b := freeUDPAddr(t, used), freeUDPAddr(t, used)
+	t.Parallel()
+	a, b := freeUDPAddr(t), freeUDPAddr(t)
 	for _, tc := range []struct {
 		name     string
 		setupRun string
@@ -68,8 +68,8 @@ func TestRun_WithVars(t *testing.T) {
 // header and the server's 200 header carry {run}, each asserted on the
 // other side against the literal value.
 func TestRun_WithVarsBenchmark(t *testing.T) {
-	used := map[string]bool{}
-	a, b := freeUDPAddr(t, used), freeUDPAddr(t, used)
+	t.Parallel()
+	a, b := freeUDPAddr(t), freeUDPAddr(t)
 	scenario := "```mermaid\nsequenceDiagram\n  %% @name vars-bench\n  %% @timeout 5s\n" +
 		"  %% @cps 5\n  %% @calls 2\n  %% @concurrency 1\n  %% @pass.threshold 100\n" +
 		"  %% @from random +1NXXNXXXXXX\n  %% @to random +1NXXNXXXXXX\n" +

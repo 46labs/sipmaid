@@ -17,6 +17,8 @@ import (
 // the offer received on its own dialog at their offered position; an offer
 // carries none.
 func TestBuildLocalSDPDeclinesPerDialog(t *testing.T) {
+	t.Parallel()
+
 	sess, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sess.Close() })
@@ -69,6 +71,8 @@ func TestBuildLocalSDPDeclinesPerDialog(t *testing.T) {
 // declined gets port 0 back (RFC 3264 §6), with its other sections declined
 // at their positions.
 func TestBuildLocalSDPAnswersDeclinedAudio(t *testing.T) {
+	t.Parallel()
+
 	sess, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sess.Close() })

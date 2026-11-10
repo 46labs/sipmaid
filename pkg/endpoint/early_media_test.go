@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -16,6 +14,8 @@ import (
 // sides before the 2xx; one whose preview an explicit non-SDP body
 // replaced arms nothing.
 func TestEarlyMediaPreviewArms(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name    string
 		body    *types.BodyConfig

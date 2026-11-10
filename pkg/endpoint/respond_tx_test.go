@@ -29,6 +29,8 @@ func (f *racingServerTx) Respond(*sip.Response) error {
 }
 
 func TestRespondTx(t *testing.T) {
+	t.Parallel()
+
 	transportErr := errors.Join(errors.New("write: broken pipe"), sip.ErrTransactionTransport)
 	for _, tc := range []struct {
 		name       string

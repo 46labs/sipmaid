@@ -49,6 +49,8 @@ func (e *recordingEndpoint) SendDTMF(context.Context, string) error { return e.d
 // TestRunnerMediaErrorDiscardsRecordings pins that every error return after
 // the recorders start removes their files.
 func TestRunnerMediaErrorDiscardsRecordings(t *testing.T) {
+	t.Parallel()
+
 	play := func(dtmf map[string]string) *types.MediaConfig {
 		return &types.MediaConfig{
 			Direction: types.MediaDirectionSendRecv,

@@ -52,6 +52,8 @@ func degradedRecording(t *testing.T, reference string) string {
 // TestVerifyMin: a verify passes at the step's @media.verifyMin, else at
 // 0.7, and the failure names the step's threshold.
 func TestVerifyMin(t *testing.T) {
+	t.Parallel()
+
 	const reference = "../../audio/tone-440.wav"
 	verify := func(floor string) (float64, error) {
 		rec := degradedRecording(t, reference)
@@ -91,6 +93,8 @@ func TestVerifyMin(t *testing.T) {
 // reference with no WAV beside it, or one on an Opus leg fails the step and
 // leaves no recording behind.
 func TestVerifyNothingToCompare(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name, reference, codec, want string
 	}{
@@ -116,6 +120,8 @@ func TestVerifyNothingToCompare(t *testing.T) {
 // TestPlanRecordingsReference: each verified side records against its
 // reference, a DUT's prompt by @media.expect.
 func TestPlanRecordingsReference(t *testing.T) {
+	t.Parallel()
+
 	td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "DUT", Type: types.ParticipantTypeDUT}}}
 	mc := &types.MediaConfig{Verify: types.MediaVerifyUAC, PlayFiles: map[string]string{"UAC": "uac.wav"}, ExpectFiles: map[string]string{"UAC": "prompt.wav"}}
 	uac := endpoint.NewMock("UAC")

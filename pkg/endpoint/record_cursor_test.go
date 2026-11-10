@@ -3,6 +3,8 @@ package endpoint
 import "testing"
 
 func TestRecordCursor(t *testing.T) {
+	t.Parallel()
+
 	type step struct {
 		ssrc, ts uint32
 		fill     int

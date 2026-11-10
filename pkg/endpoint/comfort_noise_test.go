@@ -27,6 +27,8 @@ var (
 )
 
 func TestWithCN(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name  string
 		cn    bool
@@ -86,6 +88,8 @@ func TestWithCN(t *testing.T) {
 }
 
 func TestCNCodecFilter(t *testing.T) {
+	t.Parallel()
+
 	// @sdp.codec runs after the CN edit: naming CN keeps it, leaving it out drops it.
 	keep := string(applySDP(cnOffer, &types.SDPConfig{Codecs: []string{"PCMU", "CN"}}))
 	if !strings.Contains(keep, "m=audio 4000 RTP/AVP 0 13\r\n") || !strings.Contains(keep, "a=rtpmap:13 CN/8000") {
@@ -98,6 +102,8 @@ func TestCNCodecFilter(t *testing.T) {
 }
 
 func TestNegotiatedCN(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name              string
 		active, committed []byte
@@ -133,6 +139,8 @@ func TestNegotiatedCN(t *testing.T) {
 // TestContinuityIgnoresCN: a re-offer that drops or remaps CN continues
 // the media of a kept SDES key; CN is not one of diago's codecs.
 func TestContinuityIgnoresCN(t *testing.T) {
+	t.Parallel()
+
 	key := "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz"
 	sdes := func(media string, attrs ...string) []byte {
 		b := cnBody(strings.Replace(media, "RTP/AVP", "RTP/SAVP", 1), attrs...)

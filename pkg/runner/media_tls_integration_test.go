@@ -14,6 +14,8 @@ import (
 )
 
 func TestIntegration_MediaAndTLS(t *testing.T) {
+	t.Parallel()
+
 	// Both a TLS assertion and media check assertions are placed on the same
 	// media step. Within a single step, step.Assertions and step.Media.Assertions
 	// are both evaluated regardless of individual assertion outcomes, so all

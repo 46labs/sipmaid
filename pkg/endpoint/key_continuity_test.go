@@ -41,6 +41,8 @@ func sdesAnswer(dir, conn, port, key string) []byte {
 const keyF = "KGxxUN5PYUWSyGHSb+HSP0d4KiK0cd6pQDnDSaKy"
 
 func TestSDPDirection(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		body []byte
 		want string
@@ -56,6 +58,8 @@ func TestSDPDirection(t *testing.T) {
 }
 
 func TestSettledDirection(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		offered, answer, want string
 		ok                    bool
@@ -76,6 +80,8 @@ func TestSettledDirection(t *testing.T) {
 }
 
 func TestSameMedia(t *testing.T) {
+	t.Parallel()
+
 	committed := sdesAnswer("", "10.0.0.2", "50000", keyF)
 	answer := func(edit func(string) string) []byte {
 		return []byte(edit(string(sdesAnswer(dirInactive, "10.0.0.2", "50000", keyF))))
@@ -171,6 +177,8 @@ func TestSameMedia(t *testing.T) {
 }
 
 func TestKeptRender(t *testing.T) {
+	t.Parallel()
+
 	o := &mediaOwner{active: sdesOffer(""), committed: sdesAnswer("", "10.0.0.2", "50000", keyF)}
 	held := string(o.keptRender(dirInactive))
 	assert.Contains(t, held, keyA, "the key is the one in use")
@@ -185,6 +193,8 @@ func TestKeptRender(t *testing.T) {
 }
 
 func TestStampOrigin(t *testing.T) {
+	t.Parallel()
+
 	o := &mediaOwner{}
 	origin := func(b []byte) string {
 		for l := range strings.SplitSeq(string(b), "\r\n") {
@@ -203,6 +213,8 @@ func TestStampOrigin(t *testing.T) {
 }
 
 func TestWithin(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		dir, base string
 		want      bool
@@ -220,6 +232,8 @@ func TestWithin(t *testing.T) {
 }
 
 func TestStampOriginAnswererOwnsItsID(t *testing.T) {
+	t.Parallel()
+
 	// diago took the offerer's session ID 7 from RemoteSDP before rendering.
 	o := &mediaOwner{committed: sdesAnswer("", "10.0.0.2", "50000", keyF)}
 	answer := []byte(strings.Replace(string(sdesOffer("")), "o=- 100 100", "o=- 7 8", 1))
@@ -231,6 +245,8 @@ func TestStampOriginAnswererOwnsItsID(t *testing.T) {
 }
 
 func TestNextROC(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		roc       uint32
 		last, seq uint16

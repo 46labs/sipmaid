@@ -20,6 +20,8 @@ import (
 // skips it, and never reaches a step: the step's BYE is the call's own. Such
 // an ACK is logged Auto and dropped.
 func TestForeignCallIDGets481(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 
 	uasAddr := freeUDPPort(t)
@@ -113,6 +115,8 @@ func TestForeignCallIDGets481(t *testing.T) {
 // TestOwnsCallIDAfterPromote: once a non-primary fork branch is promoted,
 // AllDialogs hides it and the root, yet the call still owns their Call-ID.
 func TestOwnsCallIDAfterPromote(t *testing.T) {
+	t.Parallel()
+
 	m := dialog.NewManager()
 	m.Set("call")
 	callID := m.EnsureBranch("call", "primary").Identity().CallID

@@ -16,6 +16,8 @@ import (
 )
 
 func TestReliableProvisionalAllowed(t *testing.T) {
+	t.Parallel()
+
 	withHeader := func(name, value string) *sip.Request {
 		req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "uas", Host: "127.0.0.1"})
 		if name != "" {
@@ -62,6 +64,8 @@ func updatingDialog(t *testing.T) *dialog.State {
 // A failed re-INVITE leaves the dialog as it was (RFC 3261 §14.1),
 // whatever the status; a CANCELed one answers 487.
 func TestFireOnReceivedReInviteFinal(t *testing.T) {
+	t.Parallel()
+
 	for _, status := range []int{401, 487, 488, 491, 500, 503} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			ds := updatingDialog(t)
@@ -92,6 +96,8 @@ func TestFireOnReceivedReInviteFinal(t *testing.T) {
 // the open one's update: its 500 leaves PhaseUpdating, and the first
 // re-INVITE's 200 still completes it.
 func TestFireOnReceivedOverlappingReInvite(t *testing.T) {
+	t.Parallel()
+
 	ds := dialog.NewState("d")
 	for _, ev := range []dialog.Event{dialog.EventInviteSent, dialog.EventAnswered, dialog.EventAckSent} {
 		if err := ds.Transition(ev); err != nil {
@@ -120,6 +126,8 @@ func TestFireOnReceivedOverlappingReInvite(t *testing.T) {
 // and 3 (offer) handled in reverse order: CSeq 2 owns the update with its
 // own O/A state, and a later CSeq 4 changes nothing.
 func TestClassifyReInviteHandlerOrder(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("UAS")
 	c := newCall()
 	ds := dialog.NewState("d")
@@ -164,6 +172,8 @@ func TestClassifyReInviteHandlerOrder(t *testing.T) {
 // §14.1): its offer is no longer pending, so the next bodyless re-INVITE
 // gets a fresh delayed offer rather than an answer to the rejected one.
 func TestEndReInviteRestoresOnReject(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("UAS")
 	c := newCall()
 	ds := dialog.NewState("d")
@@ -217,6 +227,8 @@ type fakeServerTx struct {
 }
 
 func TestPendingTxOrdinals(t *testing.T) {
+	t.Parallel()
+
 	invite := func(callID string, cseq uint32) *sip.Request {
 		req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "uas", Host: "127.0.0.1"})
 		cid := sip.CallIDHeader(callID)
@@ -266,6 +278,8 @@ func TestPendingTxOrdinals(t *testing.T) {
 }
 
 func TestNoteInboundInterleaved(t *testing.T) {
+	t.Parallel()
+
 	c := newCall()
 	c.noteInbound("INVITE", inboundReq{callID: "a", cseq: 3})
 	c.noteInbound("INVITE", inboundReq{callID: "b", cseq: 1})
@@ -279,6 +293,8 @@ func TestNoteInboundInterleaved(t *testing.T) {
 // The ACK step acknowledges the INVITE whose final arrived last and is not
 // yet ACKed; a retransmitted final does not re-list an ACKed one.
 func TestTakeAckTarget(t *testing.T) {
+	t.Parallel()
+
 	c := newCall()
 	if got := c.takeAckTarget("a", 7); got != 7 {
 		t.Fatalf("no final listed: got %d, want the fallback 7", got)
@@ -318,6 +334,8 @@ func cancelCall() *call {
 }
 
 func TestCancelAnsweredByTxLayer(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("UAS")
 	ok200 := types.Step{StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "CANCEL"}
 
@@ -403,6 +421,8 @@ func TestCancelAnsweredByTxLayer(t *testing.T) {
 // TestRetransmitRejectedOffUDP: a transport only known after setup cannot
 // slip past validation; Send refuses @retransmit on it before any I/O.
 func TestRetransmitRejectedOffUDP(t *testing.T) {
+	t.Parallel()
+
 	for _, transport := range []string{"tcp", "tls", "ws", "wss"} {
 		d := NewDiago("UAC")
 		d.cfg = types.Participant{Name: "UAC", Transport: transport}
@@ -422,6 +442,8 @@ func callWithMedia(t *testing.T, sess *media.MediaSession) *call {
 }
 
 func TestMediaOwner(t *testing.T) {
+	t.Parallel()
+
 	t.Run("runs requests in order on one goroutine", func(t *testing.T) {
 		var o mediaOwner
 		var got []int
@@ -465,6 +487,8 @@ func TestMediaOwner(t *testing.T) {
 // a token, in any Require header) and an RSeq of 1 to 2^32-1; a malformed
 // or zero RSeq cannot be PRACKed, so its SDP stays a preview.
 func TestReliableProvisional(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name    string
 		headers [][2]string
@@ -514,6 +538,8 @@ func (c *call) inboundSDPFor(ds *dialog.State) []byte {
 // the local SDP; the second's rejection falls back past the first's
 // rejected offer.
 func TestSettleOfferSDPPerDialog(t *testing.T) {
+	t.Parallel()
+
 	invite := func(callID, tag string) *sip.Request {
 		req := sip.NewRequest(sip.INVITE, sip.Uri{Host: "x"})
 		req.AppendHeader(sip.NewHeader("Call-ID", callID))
@@ -551,6 +577,8 @@ func TestSettleOfferSDPPerDialog(t *testing.T) {
 // TestSettleOfferSDPInitialFork: a fork branch's unanswered 2xx to an initial
 // INVITE keeps the offer, so a later branch's answer settles it.
 func TestSettleOfferSDPInitialFork(t *testing.T) {
+	t.Parallel()
+
 	req := sip.NewRequest(sip.INVITE, sip.Uri{Host: "x"})
 	req.AppendHeader(sip.NewHeader("Call-ID", "f"))
 	req.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.INVITE})

@@ -69,6 +69,8 @@ func makeSTIROnPath(t *testing.T) (leaf *x509.Certificate, leafKey *ecdsa.Privat
 // stale-iat token through verifyIdentityHeader and confirm Verified is
 // false with Error referencing "freshness".
 func TestVerifyIdentityHeaderFreshness(t *testing.T) {
+	t.Parallel()
+
 	leaf, leafKey, trust := makeSTIROnPath(t)
 	const certURL = "https://test.example/leaf.pem"
 

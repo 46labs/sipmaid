@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -21,6 +19,8 @@ const opusOn102 = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\
 // TestAnswerOpusOnOfferType: a codec=opus UAS offered opus on 102 answers
 // opus on 102, to an initial INVITE and to a re-INVITE (pee #1339).
 func TestAnswerOpusOnOfferType(t *testing.T) {
+	t.Parallel()
+
 	offerStep := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 		StructuredBody: &types.BodyConfig{ContentType: "application/sdp", Content: opusOn102}}
 	answer := func(t *testing.T, ctx context.Context, p *pair) string {

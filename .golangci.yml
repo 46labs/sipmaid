@@ -6,11 +6,20 @@ linters:
     - gocritic
     - intrange
     - modernize
+    - nolintlint
+    - paralleltest
     - perfsprint
     - prealloc
     - unconvert
     - wastedassign
   settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    paralleltest:
+      # Subtests stay the test's choice; the top-level test must say why it is
+      # serial, with //nolint:paralleltest // <reason>.
+      ignore-missing-subtests: true
     gocritic:
       # hugeParam stays off: types.Step and types.AssertRule are passed by
       # value on purpose (docs/specs/2026-10-16-simplification-design.md,
@@ -20,6 +29,33 @@ linters:
         - importShadow
         - octalLiteral
         - sloppyReassign
+  exclusions:
+    rules:
+      # Packages with serial tests from before paralleltest applied
+      # (docs/plans/2026-11-10-parallel-tests.md). Remove one once its tests
+      # call t.Parallel() or carry //nolint:paralleltest // <reason>. Do not
+      # add packages.
+      - linters:
+          - paralleltest
+        path: "^(\
+          cmd/sipmaid/\
+          |pkg/assert/\
+          |pkg/dialog/\
+          |pkg/generate/\
+          |pkg/media/\
+          |pkg/parser/\
+          |pkg/report/\
+          |pkg/rtpmux/\
+          |pkg/sdp/\
+          |pkg/sdp/sdptest/\
+          |pkg/setup/\
+          |pkg/sipmime/\
+          |pkg/stirshaken/\
+          |pkg/types/\
+          |pkg/validate/\
+          |pkg/variables/\
+          |pkg/webrtc/\
+          )[^/]+$"
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

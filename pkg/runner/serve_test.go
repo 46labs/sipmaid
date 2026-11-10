@@ -12,6 +12,8 @@ import (
 // TestServer drives Server's stop rules with calls begun and ended on its
 // run, as a Responder does.
 func TestServer(t *testing.T) {
+	t.Parallel()
+
 	pass := func() report.CallResult { return report.CallResult{Passed: true} }
 	for _, tc := range []struct {
 		name   string

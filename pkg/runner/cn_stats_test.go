@@ -25,6 +25,8 @@ func (m cnMock) CommittedCodecs() []mediapkg.CodecPT {
 // cn_present and cn_generated and not as sound; the same type without CN
 // committed is opaque audio.
 func TestCNTypesDynamicPT(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name string
 		ep   endpoint.Endpoint

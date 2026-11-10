@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -20,6 +18,8 @@ import (
 // the answered branch is promoted under the parent name and reaches
 // Answered via an ACK routed by To-tag (B5 + B6).
 func TestDiagoForkEmitTwoEarlyDialogsOneAnswers(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -121,6 +121,8 @@ func TestDiagoForkEmitTwoEarlyDialogsOneAnswers(t *testing.T) {
 // lands on the answered branch, and the promoted parent on the UAC side
 // resolves to branch B with B's RemoteTag (B2, B4).
 func TestDiagoForkReceiveTracksBranchesByToTag(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -253,6 +255,8 @@ func TestDiagoForkReceiveTracksBranchesByToTag(t *testing.T) {
 // sends 100 + 180 + 183 would emit three different To-tags. This test
 // proves all tagged responses share one tag.
 func TestDiagoUASStableToTagAcrossResponses(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -354,6 +358,8 @@ func TestDiagoUASStableToTagAcrossResponses(t *testing.T) {
 // then times out. With retention, the 180 sits in the pendingMsgs
 // buffer until the 180 Expect claims it.
 func TestDiagoOutOfOrderStatusExpectsRetainsInsteadOfDropping(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -416,6 +422,8 @@ func TestDiagoOutOfOrderStatusExpectsRetainsInsteadOfDropping(t *testing.T) {
 // it settles the answered dialog: both sides commit PCMA, no exchange stays
 // open, and each side's dialog stays on branch B.
 func TestForkedCallReInvite(t *testing.T) {
+	t.Parallel()
+
 	for _, sender := range []string{"UAC", "UAS"} {
 		t.Run(sender, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -6,6 +6,8 @@ import "testing"
 // without walking the others, and a superseded gate is never dropped by its
 // predecessor's owner.
 func TestInviteGatesByCall(t *testing.T) {
+	t.Parallel()
+
 	d := NewDiago("UAC")
 	put := func(callID string, cseq uint32) *inviteGate {
 		g := &inviteGate{done: make(chan struct{})}

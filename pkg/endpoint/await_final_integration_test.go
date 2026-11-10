@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -15,6 +13,8 @@ import (
 // TestAwaitFinalBye: a BYE's wait runs until its final response arrives,
 // and a non-2xx final ends it as a 2xx does.
 func TestAwaitFinalBye(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newPair(t, ctx, answered())
@@ -39,6 +39,8 @@ func TestAwaitFinalBye(t *testing.T) {
 // TestAwaitFinalCancel: a CANCEL's 200 ends the wait on the CANCEL, which
 // shares its INVITE's branch.
 func TestAwaitFinalCancel(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newPair(t, ctx)

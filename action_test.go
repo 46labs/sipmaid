@@ -47,13 +47,15 @@ func (s *countingSetup) Setup(context.Context, json.RawMessage) (*setup.SetupRes
 func (s *countingSetup) Teardown(context.Context) error { return nil }
 
 // actionScenario runs note (no params) before the ACK and flip before the
-// BYE, which carries the variable flip set.
-func actionScenario(setupLine string) string {
+// BYE, which carries the variable flip set. Its binds are free ports of its
+// own: the tests using it run in parallel.
+func actionScenario(t *testing.T, setupLine string) string {
+	t.Helper()
 	return "```mermaid\nsequenceDiagram\n" +
 		"  %% @name action-mid-call\n" +
 		"  %% @timeout 10s\n" + setupLine +
-		"  %% @participant.UAC bind=127.0.0.1:16264 transport=udp\n" +
-		"  %% @participant.UAS bind=127.0.0.1:16265 transport=udp\n" +
+		"  %% @participant.UAC bind=" + freeUDPAddr(t) + " transport=udp\n" +
+		"  %% @participant.UAS bind=" + freeUDPAddr(t) + " transport=udp\n" +
 		"  participant UAC\n  participant UAS\n" +
 		"  UAC->>UAS: INVITE\n  UAS->>UAC: 200 OK\n" +
 		"  %% @action note\n" +
@@ -68,21 +70,23 @@ func actionScenario(setupLine string) string {
 // TestRun_ActionMidCall: each action runs once, before its step, and the
 // step sends the variable it set.
 func TestRun_ActionMidCall(t *testing.T) {
+	t.Parallel()
 	reg := setup.NewRegistry()
 	flip := &phaseAction{}
 	reg.RegisterAction("flip", flip)
 	reg.RegisterAction("note", &phaseAction{})
-	s := runScenario(t, actionScenario(""), WithRegistry(reg))
+	s := runScenario(t, actionScenario(t, ""), WithRegistry(reg))
 	assert.True(t, s.Passed, s.Reason)
 	assert.Equal(t, []string{`{"phase": "after"}`}, flip.calls)
 }
 
 // TestRun_ActionFails: an action's error fails its step and the scenario.
 func TestRun_ActionFails(t *testing.T) {
+	t.Parallel()
 	reg := setup.NewRegistry()
 	reg.RegisterAction("flip", &phaseAction{err: errors.New("trunk group not found")})
 	reg.RegisterAction("note", &phaseAction{})
-	s := runScenario(t, actionScenario(""), WithRegistry(reg))
+	s := runScenario(t, actionScenario(t, ""), WithRegistry(reg))
 	assert.False(t, s.Passed)
 	assert.Contains(t, s.Reason, "@action flip")
 	assert.Contains(t, s.Reason, "trunk group not found")
@@ -91,12 +95,13 @@ func TestRun_ActionFails(t *testing.T) {
 // TestRun_ActionNotRegistered: an unregistered action stops the scenario
 // before its setup hook runs.
 func TestRun_ActionNotRegistered(t *testing.T) {
+	t.Parallel()
 	reg := setup.NewRegistry()
 	hook := &countingSetup{}
 	reg.Register("hook", hook)
 	dir := t.TempDir()
 	p := filepath.Join(dir, "action.md")
-	require.NoError(t, os.WriteFile(p, []byte(actionScenario("  %% @setup.run hook\n")), 0o644))
+	require.NoError(t, os.WriteFile(p, []byte(actionScenario(t, "  %% @setup.run hook\n")), 0o644))
 	rep, _ := readReport(t, dir, []string{p}, WithRegistry(reg))
 	assert.Zero(t, hook.setups, "setup ran before the missing action was caught")
 	assert.Contains(t, rep.SetupError, "@action note, flip not registered")
@@ -105,6 +110,7 @@ func TestRun_ActionNotRegistered(t *testing.T) {
 // TestRun_ActionFailsOnRoundTripStep: a failed action on a media step that
 // asserts rtcp_round_trip fails at once, with no collector wait.
 func TestRun_ActionFailsOnRoundTripStep(t *testing.T) {
+	t.Parallel()
 	reg := setup.NewRegistry()
 	reg.RegisterAction("flip", &phaseAction{err: errors.New("down")})
 	start := time.Now()

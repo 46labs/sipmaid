@@ -15,13 +15,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// writeCapture keeps the header, payload size and write time of each RTP
-// packet.
+// writeCapture keeps the header, payload size, write time and declared due
+// time of each RTP packet.
 type writeCapture struct {
 	mu    sync.Mutex
 	hdrs  []rtp.Header
 	sizes []int
 	at    []time.Time
+	due   []time.Time
 }
 
 func (w *writeCapture) WriteRTP(p *rtp.Packet) error {
@@ -30,6 +31,7 @@ func (w *writeCapture) WriteRTP(p *rtp.Packet) error {
 	w.hdrs = append(w.hdrs, p.Header)
 	w.sizes = append(w.sizes, len(p.Payload))
 	w.at = append(w.at, time.Now())
+	w.due = append(w.due, declaredDue(p.SSRC))
 	return nil
 }
 
@@ -68,11 +70,16 @@ func TestPlayWAVBurst(t *testing.T) {
 					"the burst waits until its last frame is due")
 			}
 			for i := 1; i < tc.burst; i++ {
-				assert.Less(t, sink.at[i].Sub(sink.at[i-1]), 5*time.Millisecond, "burst packet %d", i)
+				assert.Equal(t, sink.due[0], sink.due[i], "burst packet %d is released with the first", i)
 			}
-			// After the burst the cadence resumes: the next frame is a frame time later.
+			for i := range frames {
+				assert.False(t, sink.at[i].Before(sink.due[i]), "packet %d goes out no earlier than due", i)
+			}
+			// After the burst the cadence resumes: the next frame waits until it
+			// is due, frame k at start+(k+1)*20 ms. Measured from start, not from
+			// the packet before, which a stall can write late.
 			next := max(tc.burst, 1)
-			assert.GreaterOrEqual(t, sink.at[next].Sub(sink.at[next-1]), 10*time.Millisecond, "packet %d", next)
+			assert.GreaterOrEqual(t, sink.at[next].Sub(start), time.Duration(next+1)*20*time.Millisecond-5*time.Millisecond, "packet %d", next)
 		})
 	}
 }
@@ -99,9 +106,11 @@ func TestBurstKeepsWriterClock(t *testing.T) {
 	play(0)
 
 	require.Len(t, sink.hdrs, 2*frames)
+	// Measured between due times, which a stall does not move: the RTP clock
+	// follows the schedule.
 	last, next := sink.hdrs[frames-1], sink.hdrs[frames]
-	wall := sink.at[frames].Sub(sink.at[frames-1])
-	assert.InDelta(t, wall.Seconds()*8000, float64(next.Timestamp-last.Timestamp), 80, "the RTP clock follows the wall clock within 10 ms")
+	slot := sink.due[frames].Sub(sink.due[frames-1])
+	assert.InDelta(t, slot.Seconds()*8000, float64(next.Timestamp-last.Timestamp), 80, "the RTP clock follows the schedule within 10 ms")
 	assert.True(t, next.Marker, "the next send's first packet")
 }
 

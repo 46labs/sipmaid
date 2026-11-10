@@ -18,6 +18,8 @@ import (
 // BYE that follows with a different override. The peer must see the same From
 // on both (RFC 3261 §12.2.1.1) and none of the pseudo-headers as raw headers.
 func TestFromIdentityIsDialogSticky(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name     string
 		headers  map[string]string
@@ -121,6 +123,8 @@ func TestFromIdentityIsDialogSticky(t *testing.T) {
 // INVITE's To as its local URI (RFC 3261 §12.1.1). Its BYE carries that as
 // From, with its tag, whatever From overrides the step names.
 func TestUASFromIsTheInviteTo(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	uacAddr, uasAddr := freeUDPPort(t), freeUDPPort(t)
@@ -158,6 +162,8 @@ func TestUASFromIsTheInviteTo(t *testing.T) {
 // TestUASFromKeepsTheWholeToURI: the To URI the UAS accepted is repeated in
 // full on its own in-dialog requests, scheme parameters included.
 func TestUASFromKeepsTheWholeToURI(t *testing.T) {
+	t.Parallel()
+
 	ds := dialog.NewState("d")
 	req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", Host: "127.0.0.1"})
 	to := &sip.ToHeader{DisplayName: "Alice", Address: sip.Uri{Scheme: "sip", User: "+15551234567", Host: "example.com", UriParams: sip.NewParams()}, Params: sip.NewParams()}

@@ -1,5 +1,3 @@
-//go:build integration
-
 package endpoint
 
 import (
@@ -44,6 +42,8 @@ func verifyCredentials(t *testing.T, header, method, user, pass string) *digest.
 // does not resolve, the R-URI has no user, and From/To carry the credential
 // user at the domain.
 func TestDiagoDigestRegister(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	p := newPair(t, ctx, digestUAC)
@@ -90,6 +90,8 @@ func TestDiagoDigestRegister(t *testing.T) {
 // Proxy-Authorization, 200, ACK, BYE. Same Call-ID across the retry, CSeq
 // advances, and the dialog establishes on the second INVITE.
 func TestDiagoDigestInviteCall(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	p := newPair(t, ctx, digestUAC)
@@ -156,6 +158,8 @@ func TestDiagoDigestInviteCall(t *testing.T) {
 // TestDiagoDigestExplicitHeaderWins: a step that carries Authorization
 // itself is sent as written, with no computed header beside it.
 func TestDiagoDigestExplicitHeaderWins(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	p := newPair(t, ctx, digestUAC)

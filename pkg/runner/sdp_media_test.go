@@ -15,6 +15,8 @@ import (
 // `@assert.sdp.media stable` compares a message with the SDP the same
 // sender last sent the same receiver, not with any message on the dialog.
 func TestSDPMediaStableComparesTheSameDirection(t *testing.T) {
+	t.Parallel()
+
 	teams := endpoint.NewMock("TEAMS")
 	td := &types.TestDefinition{
 		Name:    "media-stable",
