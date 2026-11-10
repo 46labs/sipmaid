@@ -106,6 +106,20 @@ func TestComparePlaysFollowSlipsAcrossPlays(t *testing.T) {
 	}
 }
 
+// Reaching back for a play that starts early must not let the last play
+// overlap the one before over a seamless tone and so cover audio missing from
+// its own end, whatever pause the recorder left between them.
+func TestComparePlaysMissingTailNotCoveredByOverlap(t *testing.T) {
+	t.Parallel()
+	tone := generateSine(440, playsRate, 1.5)
+	for _, pause := range []int{0, 160, 320} {
+		rec := append(append(append([]int16{}, tone...), make([]int16, pause)...), tone[:len(tone)-4000]...)
+		got, err := ComparePlays(samplesToBytes(tone), samplesToBytes(rec), playsRate, Playback{Count: 2})
+		require.NoError(t, err)
+		assert.Less(t, got, 0.3, "pause %d, 500 ms of the last play missing", pause)
+	}
+}
+
 // Following slips does not excuse audio that is missing or wrong.
 func TestCompareFrameSlipsStillFail(t *testing.T) {
 	tone := generateSine(440, playsRate, 1.5)

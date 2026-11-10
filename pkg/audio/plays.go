@@ -11,11 +11,13 @@ import (
 )
 
 // Search bounds: the first play within half a second of the recording's start,
-// each later one a slack either side of where the previous ended, as tracked,
-// and its pause: a relay that drops or fills frames moves the rest of the
-// stream either way.
+// each later one from a few frames before where the previous ended, as
+// tracked, to its pause and a slack after: a relay that drops or fills frames
+// moves the rest of the stream either way. The reach back is short, as a play
+// that may overlap the one before could cover audio missing from its own end.
 const (
 	firstSlack   = 500 * time.Millisecond
+	backSlack    = 60 * time.Millisecond
 	forwardSlack = 500 * time.Millisecond
 	// maxGapFill is the longest pause the recorder fills with silence; it drops a longer one.
 	maxGapFill = time.Second
@@ -53,7 +55,7 @@ func ComparePlays(ref, rec []byte, rate int, p Playback) (float64, error) {
 	for i, n := range lengths {
 		// At most a quarter of a play may overlap the one before, and a fifth
 		// of it be missing at the recording's edges, so each play is covered.
-		lo, hi, want := end-min(samples(forwardSlack), n/4), end+span+samples(forwardSlack), end+gap
+		lo, hi, want := end-min(samples(backSlack), n/4), end+span+samples(forwardSlack), end+gap
 		var allow edges
 		if i == 0 {
 			lo, hi, want = -samples(firstSlack), samples(firstSlack), 0
