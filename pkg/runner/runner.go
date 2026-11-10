@@ -1050,7 +1050,7 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	}
 
 	r.takeGaps(step, time.Now())
-	m.drain()
+	m.drain(ctx)
 
 	score, err := m.stopAndVerify()
 	sr.AudioScore = score
@@ -1100,16 +1100,22 @@ func (m *mediaOp) awaitMedia(ctx context.Context) error {
 // more: RTCP, comfort noise and late RTP have no end signal. A recording to
 // verify waits verifyTail, since its last play reaches the recorder as late
 // as the path and the far end's buffering hold it. A step that judges
-// nothing stops at once.
-func (m *mediaOp) drain() {
-	time.Sleep(m.tail())
+// nothing stops at once, and a cancelled run stops waiting.
+func (m *mediaOp) drain(ctx context.Context) {
+	t := time.NewTimer(m.tail())
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
 }
 
 // tail is how long drain waits: verifyTail with a recording to verify,
-// mediaTail for other judged media, nothing otherwise.
+// mediaTail for other judged media, nothing otherwise. Diagnostic media (a
+// benchmark's sample) keeps mediaTail, so a verify adds no call latency.
 func (m *mediaOp) tail() time.Duration {
 	switch {
-	case m.verifies():
+	case m.verifies() && !m.r.mediaDiagnostic:
 		return verifyTail
 	case m.judges():
 		return mediaTail
