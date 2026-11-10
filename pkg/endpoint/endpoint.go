@@ -137,12 +137,15 @@ type Endpoint interface {
 	// AwaitRetransmits waits for the @retransmit copies written in the
 	// background; the runner waits on it before judging the scenario.
 	AwaitRetransmits() error
-	// CountCopies turns on counting request arrivals at the transport
-	// (`@assert.copies`); RequestCopies is the count for key and
-	// LastRequestCopy the identity of the last request sent or received.
+	// CountCopies turns on counting request and response arrivals at the
+	// transport (`@assert.copies`); RequestCopies and ResponseCopies are the
+	// counts for key, LastRequestCopy and LastResponseCopy the identity of
+	// the last request or response sent or received.
 	CountCopies()
 	RequestCopies(key RequestCopy) int
 	LastRequestCopy(sent bool) RequestCopy
+	ResponseCopies(key ResponseCopy) int
+	LastResponseCopy(sent bool) ResponseCopy
 	// LastRequestURI is the Request-URI of the last request sent or received
 	// (`@assert.ruri`).
 	LastRequestURI(sent bool) string
@@ -455,6 +458,8 @@ func (m *Mock) AwaitRetransmits() error             { return nil }
 func (m *Mock) CountCopies()                        {}
 func (m *Mock) RequestCopies(RequestCopy) int       { return 0 }
 func (m *Mock) LastRequestCopy(bool) RequestCopy    { return RequestCopy{} }
+func (m *Mock) ResponseCopies(ResponseCopy) int     { return 0 }
+func (m *Mock) LastResponseCopy(bool) ResponseCopy  { return ResponseCopy{} }
 func (m *Mock) CommittedCodecs() []mediapkg.CodecPT { return nil }
 func (m *Mock) SRTPCounts() mediapkg.SRTPCounts     { return mediapkg.SRTPCounts{} }
 func (m *Mock) TakeContinuity() (mediapkg.ContinuityWindow, bool) {

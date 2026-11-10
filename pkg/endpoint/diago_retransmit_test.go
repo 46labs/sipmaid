@@ -189,6 +189,61 @@ func TestCopiesCountedAtReceiver(t *testing.T) {
 		"both copies counted at the transport, got %d", uas.RequestCopies(key))
 }
 
+// TestResponseCopiesCountedAtReceiver: a 200 a raw peer writes three times
+// reaches the UAC's step once and its transport three times, counted apart
+// from the 100 on the same branch.
+func TestResponseCopiesCountedAtReceiver(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	peerAddr := freeUDPPort(t)
+	peer, err := net.ListenPacket("udp", peerAddr)
+	require.NoError(t, err)
+	defer func() { _ = peer.Close() }()
+
+	uac := NewDiago("UAC")
+	uac.SetTargetResolver(func(string) string { return peerAddr })
+	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: freeUDPPort(t), Transport: "udp"}))
+	defer func() { _ = uac.Stop() }()
+	uac.CountCopies()
+
+	require.NoError(t, uac.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
+	buf := make([]byte, 65535)
+	require.NoError(t, peer.SetReadDeadline(time.Now().Add(5*time.Second)))
+	n, from, err := peer.ReadFrom(buf)
+	require.NoError(t, err)
+	msg, err := sip.ParseMessage(buf[:n])
+	require.NoError(t, err)
+	invite := msg.(*sip.Request)
+
+	trying := sip.NewResponseFromRequest(invite, 100, "Trying", nil)
+	_, err = peer.WriteTo([]byte(trying.String()), from)
+	require.NoError(t, err)
+	ok := sip.NewResponseFromRequest(invite, 200, "OK", nil)
+	if to := ok.To(); to != nil {
+		to.Params.Add("tag", "fixed")
+	}
+	for range 3 {
+		_, err = peer.WriteTo([]byte(ok.String()), from)
+		require.NoError(t, err)
+	}
+
+	for _, status := range []int{100, 200} {
+		_, err = uac.Expect(ctx, types.Step{StatusCode: status, Type: types.StepTypeResponse}, 5*time.Second)
+		require.NoError(t, err, "status %d", status)
+	}
+	branch, _ := invite.Via().Params.Get("branch")
+	key := uac.LastResponseCopy(false)
+	require.Equal(t, ResponseCopy{RequestCopy: RequestCopy{Branch: branch, CSeq: invite.CSeq().SeqNo, Method: "INVITE"}, Status: 200, ToTag: "fixed"}, key)
+	require.Eventually(t, func() bool { return uac.ResponseCopies(key) == 3 }, 5*time.Second, 5*time.Millisecond,
+		"all three 200s counted at the transport, got %d", uac.ResponseCopies(key))
+	trying100 := key
+	trying100.Status, trying100.ToTag = 100, ""
+	require.Equal(t, 1, uac.ResponseCopies(trying100), "the 100 is counted apart")
+}
+
 // TestAwaitRetransmitsWaitsForCopies: AwaitRetransmits returns only once
 // the background copy is written and logged. Hooks hold the writer and
 // mark the wait, so nothing here depends on timing.
