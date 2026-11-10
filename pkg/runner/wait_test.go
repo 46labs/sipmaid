@@ -35,6 +35,27 @@ func TestDrainJudges(t *testing.T) {
 	}
 }
 
+// TestDrainTail: a recording to verify waits verifyTail, so a last play that
+// lands late is still recorded; other judged media wait mediaTail.
+func TestDrainTail(t *testing.T) {
+	asserts := []types.MediaAssertRule{{Participant: "UAC", Checks: []string{"rtcp_present"}}}
+	for _, tc := range []struct {
+		name       string
+		assertions []types.MediaAssertRule
+		recordings []recordJob
+		tail       time.Duration
+	}{
+		{"nothing judged", nil, nil, 0},
+		{"a recording that only drives reads", nil, []recordJob{{name: "UAC"}}, 0},
+		{"media assertions", asserts, nil, mediaTail},
+		{"audio verify", nil, []recordJob{{name: "UAC", verify: true}}, verifyTail},
+		{"audio verify and assertions", asserts, []recordJob{{name: "UAC", verify: true}}, verifyTail},
+	} {
+		m := &mediaOp{mc: &types.MediaConfig{Assertions: tc.assertions}, recordings: tc.recordings}
+		assert.Equal(t, tc.tail, m.tail(), tc.name)
+	}
+}
+
 // quietMock reports the last arrival its function gives.
 type quietMock struct {
 	*endpoint.Mock

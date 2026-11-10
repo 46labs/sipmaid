@@ -1176,7 +1176,8 @@ sending, muted or not. Verify finds each play in the recording on its own,
 near where the previous one ended, and scores it by its lowest 250 ms block,
 following frame slips as above, so the pause between repeats cannot drift a
 tone's phase and a play that is partly silent or wrong fails; the step scores
-its lowest play.
+its lowest play. Recording runs a second past the last frame sent, so a last
+play that the path or the far end's buffering delays still lands in it.
 
 `@media.playBurst N` holds the first N frames of each talkspurt until the
 last of them is due, then sends them back to back, marker on the first, each
