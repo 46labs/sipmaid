@@ -276,6 +276,8 @@ func TestCopiesCheckEvaluate(t *testing.T) {
 // A response step's copies are keyed by the response its receiver last
 // got, checked against the step's status code.
 func TestPendingCopiesResponse(t *testing.T) {
+	t.Parallel()
+
 	resp := endpoint.ResponseCopy{RequestCopy: endpoint.RequestCopy{Branch: "z9hG4bK.x", CSeq: 1, Method: "INVITE"}, Status: 200}
 	rule := types.AssertRule{Domain: types.AssertCopies, Operator: types.AssertRange, Value: ">=11"}
 	r := New(&types.TestDefinition{Name: "copies"}, map[string]endpoint.Endpoint{"UAC": lastResponse{endpoint.NewMock("UAC"), resp}}, variables.New())

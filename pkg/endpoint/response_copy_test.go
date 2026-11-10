@@ -11,6 +11,8 @@ import (
 // unreliable 1xx with one status and To-tag share a key, the limit the
 // README states.
 func TestResponseKeyOf(t *testing.T) {
+	t.Parallel()
+
 	invite := sip.NewRequest(sip.INVITE, sip.Uri{User: "uas", Host: "127.0.0.1"})
 	invite.AppendHeader(&sip.ViaHeader{ProtocolName: "SIP", ProtocolVersion: "2.0", Transport: "UDP", Host: "127.0.0.1", Port: 5060,
 		Params: params("branch", "z9hG4bK.key")})

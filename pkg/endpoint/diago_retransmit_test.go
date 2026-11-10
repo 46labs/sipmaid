@@ -193,6 +193,8 @@ func TestCopiesCountedAtReceiver(t *testing.T) {
 // reaches the UAC's step once and its transport three times, counted apart
 // from the 100 on the same branch.
 func TestResponseCopiesCountedAtReceiver(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
