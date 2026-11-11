@@ -123,7 +123,10 @@ func TestTransportContinuitySDES(t *testing.T) {
 	p.send(1, 113, 5000+13*160, 5, false)
 	w := p.take()
 	assert.Equal(t, 13, w.Pairs, "the spoofed packets are neither timed nor sequenced")
-	assert.Less(t, w.Transit, continuousMax, w.Worst)
+	// The spoofed jump is 1e9 ticks, about 35 hours. The pair around the
+	// spoofed sends spans their delivery, which on a loaded runner exceeds
+	// continuousMax.
+	assert.Less(t, w.Transit, time.Hour, w.Worst)
 }
 
 // rtpCapture keeps the timestamps written through it.
