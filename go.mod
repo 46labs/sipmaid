@@ -2,7 +2,7 @@ module github.com/46labs/sipmaid
 
 go 1.26.0
 
-toolchain go1.27.3
+toolchain go1.27.4
 
 require (
 	github.com/emiago/diago v0.32.2
