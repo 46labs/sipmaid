@@ -152,5 +152,5 @@ taskset -c 0-3 go test ./... -race -parallel 32   # as CI runs it
 ```
 
 The golangci-lint must be built with Go 1.27 or later. One built with 1.26
-refuses the module's 1.27.3 toolchain. Use the dev shell's, or
+refuses the module's 1.27.4 toolchain. Use the dev shell's, or
 `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0`.
