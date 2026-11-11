@@ -70,14 +70,30 @@ func trackedSums(ref, rec []float64, lag, lo, hi int) (ab, bb []float64, end int
 	// in whole frames only, so the anchor settles it to the sample first.
 	// One frame of a sound with several tones peaks a few samples either
 	// side of the true alignment as well, so the lag is settled over
-	// trackRefine frames from the anchor.
+	// trackRefine frames from the anchor. A slip inside the play can leave
+	// the caller's lag whole frames off too, where no start lines up the
+	// whole play; the frames either side are searched only when those
+	// samples do not line up, and taken only where they match clearly
+	// better, so a periodic sound keeps the alignment nearest the caller's.
 	s := anchor * trackFrame
 	span := rec[s:min(s+trackRefine*trackFrame, len(rec))]
-	if c, ok := frameCorr(ref, span, s, lag, lo, hi); !ok || c < trackExact {
-		base, best := lag, c
-		for d := -trackFrame / 2; d <= trackFrame/2; d++ {
+	settle := func(base int, best float64, from, to int) (int, float64) {
+		lag := base
+		for d := from; d <= to; d++ {
 			if c, ok := frameCorr(ref, span, s, base+d, lo, hi); ok && c > best {
 				best, lag = c, base+d
+			}
+		}
+		return lag, best
+	}
+	if c, ok := frameCorr(ref, span, s, lag, lo, hi); !ok || c < trackExact {
+		base := lag
+		var best float64
+		lag, best = settle(base, c, -trackFrame/2, trackFrame/2)
+		if best < trackExact {
+			far, farC := settle(base, best+trackMargin, -trackReach*trackFrame-trackFrame/2, trackReach*trackFrame+trackFrame/2)
+			if farC > best+trackMargin {
+				lag = far
 			}
 		}
 	}

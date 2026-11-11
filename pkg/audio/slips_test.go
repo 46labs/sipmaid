@@ -218,3 +218,36 @@ func TestCompareGeneratedTone(t *testing.T) {
 		}
 	}
 }
+
+// A B2BUA that fills two frames with silence and loses the one between moves
+// the rest of a sweep a frame later. No start lines up the whole play, so
+// the lag the search picks can be a frame or two off where the track starts;
+// it is still the same play, scored as the 40 ms it lost.
+func TestComparePlaysSweepFilledAndSlipped(t *testing.T) {
+	t.Parallel()
+	const n = 12000
+	sweep := make([]int16, n)
+	for i := range sweep {
+		ts := float64(i) / playsRate
+		phase := 2 * math.Pi * (300*ts + (3400-300)/(2*1.5)*ts*ts)
+		sweep[i] = int16(19660 * math.Sin(phase))
+	}
+	ref := samplesToBytes(sweep)
+	for _, at := range []int{3, 28, 50} {
+		t.Run(fmt.Sprintf("frames %d to %d", at, at+1), func(t *testing.T) {
+			t.Parallel()
+			// The far end hears a frame of silence first, as a call's media starts.
+			rec := make([]int16, 160)
+			for i := range 3 {
+				play := sweep
+				if i == 0 {
+					play = append(append(append([]int16{}, sweep[:at*160]...), make([]int16, 320)...), sweep[(at+1)*160:]...)
+				}
+				rec = append(rec, play...)
+			}
+			got, err := ComparePlays(ref, samplesToBytes(rec), playsRate, Playback{Count: 3, Window: 4500 * time.Millisecond})
+			require.NoError(t, err)
+			assert.Greater(t, got, 0.9)
+		})
+	}
+}
