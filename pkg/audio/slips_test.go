@@ -3,6 +3,7 @@ package audio
 import (
 	"fmt"
 	"math"
+	"math/rand"
 	"slices"
 	"testing"
 	"time"
@@ -248,6 +249,36 @@ func TestComparePlaysSweepFilledAndSlipped(t *testing.T) {
 			got, err := ComparePlays(ref, samplesToBytes(rec), playsRate, Playback{Count: 3, Window: 4500 * time.Millisecond})
 			require.NoError(t, err)
 			assert.Greater(t, got, 0.9)
+		})
+	}
+}
+
+// An echo two frames later moves the anchor only where it matches
+// trackMargin better than the sound: at 1.2 times the level it is about
+// 0.13 better, at 3 times about 0.6.
+func TestAnchorLagMovesOnlyOnClearMatch(t *testing.T) {
+	t.Parallel()
+	const echo = 2 * trackFrame
+	for _, tc := range []struct {
+		name  string
+		level float64
+		want  int
+	}{
+		{"close match keeps the lag", 1.2, 0},
+		{"clear match moves", 3, echo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewSource(3))
+			src := make([]float64, trackRefine*trackFrame+echo)
+			for i := range src {
+				src[i] = rng.NormFloat64()
+			}
+			ref, span := src[echo:], make([]float64, trackRefine*trackFrame)
+			for i := range span {
+				span[i] = src[i+echo] + tc.level*src[i]
+			}
+			assert.Equal(t, tc.want, anchorLag(ref, span, 0, 0, 0, len(ref)))
 		})
 	}
 }

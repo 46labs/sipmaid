@@ -65,38 +65,8 @@ func trackedSums(ref, rec []float64, lag, lo, hi int) (ab, bb []float64, end int
 	if anchor < 0 {
 		return ab, bb, lag
 	}
-	// A caller's lag is the best of a span of starts by whole-window
-	// correlation, which a slip can leave a few samples off; the track moves
-	// in whole frames only, so the anchor settles it to the sample first.
-	// One frame of a sound with several tones peaks a few samples either
-	// side of the true alignment as well, so the lag is settled over
-	// trackRefine frames from the anchor. A slip inside the play can leave
-	// the caller's lag whole frames off too, where no start lines up the
-	// whole play; the frames either side are searched only when those
-	// samples do not line up, and taken only where they match clearly
-	// better, so a periodic sound keeps the alignment nearest the caller's.
 	s := anchor * trackFrame
-	span := rec[s:min(s+trackRefine*trackFrame, len(rec))]
-	settle := func(base int, best float64, from, to int) (int, float64) {
-		lag := base
-		for d := from; d <= to; d++ {
-			if c, ok := frameCorr(ref, span, s, base+d, lo, hi); ok && c > best {
-				best, lag = c, base+d
-			}
-		}
-		return lag, best
-	}
-	if c, ok := frameCorr(ref, span, s, lag, lo, hi); !ok || c < trackExact {
-		base := lag
-		var best float64
-		lag, best = settle(base, c, -trackFrame/2, trackFrame/2)
-		if best < trackExact {
-			far, farC := settle(base, best+trackMargin, -trackReach*trackFrame-trackFrame/2, trackReach*trackFrame+trackFrame/2)
-			if farC > best+trackMargin {
-				lag = far
-			}
-		}
-	}
+	lag = anchorLag(ref, rec[s:min(s+trackRefine*trackFrame, len(rec))], s, lag, lo, hi)
 	step := func(f, cur int) int {
 		s, x := frame(f)
 		// A quiet frame keeps its lag and claims no ref samples, so the
@@ -125,6 +95,35 @@ func trackedSums(ref, rec []float64, lag, lo, hi int) (ab, bb []float64, end int
 		cur = step(f, cur)
 	}
 	return ab, bb, end
+}
+
+// anchorLag settles the caller's lag to the sample over span, the
+// trackRefine frames from the anchor at rec sample s, as the track moves in
+// whole frames only. A slip in the play can leave the lag whole frames off:
+// when nothing within half a frame matches 1-trackMargin, a lag up to
+// trackReach and a half frames away is taken where it matches trackMargin
+// better.
+func anchorLag(ref, span []float64, s, lag, lo, hi int) int {
+	c, ok := frameCorr(ref, span, s, lag, lo, hi)
+	if ok && c >= trackExact {
+		return lag
+	}
+	settle := func(floor float64, reach int) (int, float64) {
+		at, best := lag, floor
+		for d := -reach; d <= reach; d++ {
+			if c, ok := frameCorr(ref, span, s, lag+d, lo, hi); ok && c > best {
+				at, best = lag+d, c
+			}
+		}
+		return at, best
+	}
+	near, best := settle(c, trackFrame/2)
+	if best < 1-trackMargin {
+		if far, farC := settle(best+trackMargin, trackReach*trackFrame+trackFrame/2); farC > best+trackMargin {
+			return far
+		}
+	}
+	return near
 }
 
 // bestFrameLag is the lag, cur or whole frames either side, at which the
