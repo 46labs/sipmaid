@@ -65,22 +65,8 @@ func trackedSums(ref, rec []float64, lag, lo, hi int) (ab, bb []float64, end int
 	if anchor < 0 {
 		return ab, bb, lag
 	}
-	// A caller's lag is the best of a span of starts by whole-window
-	// correlation, which a slip can leave a few samples off; the track moves
-	// in whole frames only, so the anchor settles it to the sample first.
-	// One frame of a sound with several tones peaks a few samples either
-	// side of the true alignment as well, so the lag is settled over
-	// trackRefine frames from the anchor.
 	s := anchor * trackFrame
-	span := rec[s:min(s+trackRefine*trackFrame, len(rec))]
-	if c, ok := frameCorr(ref, span, s, lag, lo, hi); !ok || c < trackExact {
-		base, best := lag, c
-		for d := -trackFrame / 2; d <= trackFrame/2; d++ {
-			if c, ok := frameCorr(ref, span, s, base+d, lo, hi); ok && c > best {
-				best, lag = c, base+d
-			}
-		}
-	}
+	lag = anchorLag(ref, rec[s:min(s+trackRefine*trackFrame, len(rec))], s, lag, lo, hi)
 	step := func(f, cur int) int {
 		s, x := frame(f)
 		// A quiet frame keeps its lag and claims no ref samples, so the
@@ -109,6 +95,35 @@ func trackedSums(ref, rec []float64, lag, lo, hi int) (ab, bb []float64, end int
 		cur = step(f, cur)
 	}
 	return ab, bb, end
+}
+
+// anchorLag settles the caller's lag to the sample over span, the
+// trackRefine frames from the anchor at rec sample s, as the track moves in
+// whole frames only. A slip in the play can leave the lag whole frames off:
+// when nothing within half a frame matches 1-trackMargin, a lag up to
+// trackReach and a half frames away is taken where it matches trackMargin
+// better.
+func anchorLag(ref, span []float64, s, lag, lo, hi int) int {
+	c, ok := frameCorr(ref, span, s, lag, lo, hi)
+	if ok && c >= trackExact {
+		return lag
+	}
+	settle := func(floor float64, reach int) (int, float64) {
+		at, best := lag, floor
+		for d := -reach; d <= reach; d++ {
+			if c, ok := frameCorr(ref, span, s, lag+d, lo, hi); ok && c > best {
+				at, best = lag+d, c
+			}
+		}
+		return at, best
+	}
+	near, best := settle(c, trackFrame/2)
+	if best < 1-trackMargin {
+		if far, farC := settle(best+trackMargin, trackReach*trackFrame+trackFrame/2); farC > best+trackMargin {
+			return far
+		}
+	}
+	return near
 }
 
 // bestFrameLag is the lag, cur or whole frames either side, at which the

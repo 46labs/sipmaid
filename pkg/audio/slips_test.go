@@ -3,6 +3,7 @@ package audio
 import (
 	"fmt"
 	"math"
+	"math/rand"
 	"slices"
 	"testing"
 	"time"
@@ -216,5 +217,68 @@ func TestCompareGeneratedTone(t *testing.T) {
 				assert.Greater(t, got, 0.99, "one play")
 			})
 		}
+	}
+}
+
+// A B2BUA that fills two frames with silence and loses the one between moves
+// the rest of a sweep a frame later. No start lines up the whole play, so
+// the lag the search picks can be a frame or two off where the track starts;
+// it is still the same play, scored as the 40 ms it lost.
+func TestComparePlaysSweepFilledAndSlipped(t *testing.T) {
+	t.Parallel()
+	const n = 12000
+	sweep := make([]int16, n)
+	for i := range sweep {
+		ts := float64(i) / playsRate
+		phase := 2 * math.Pi * (300*ts + (3400-300)/(2*1.5)*ts*ts)
+		sweep[i] = int16(19660 * math.Sin(phase))
+	}
+	ref := samplesToBytes(sweep)
+	for _, at := range []int{3, 28, 50} {
+		t.Run(fmt.Sprintf("frames %d to %d", at, at+1), func(t *testing.T) {
+			t.Parallel()
+			// The far end hears a frame of silence first, as a call's media starts.
+			rec := make([]int16, 160)
+			for i := range 3 {
+				play := sweep
+				if i == 0 {
+					play = append(append(append([]int16{}, sweep[:at*160]...), make([]int16, 320)...), sweep[(at+1)*160:]...)
+				}
+				rec = append(rec, play...)
+			}
+			got, err := ComparePlays(ref, samplesToBytes(rec), playsRate, Playback{Count: 3, Window: 4500 * time.Millisecond})
+			require.NoError(t, err)
+			assert.Greater(t, got, 0.9)
+		})
+	}
+}
+
+// An echo two frames later moves the anchor only where it matches
+// trackMargin better than the sound: at 1.2 times the level it is about
+// 0.13 better, at 3 times about 0.6.
+func TestAnchorLagMovesOnlyOnClearMatch(t *testing.T) {
+	t.Parallel()
+	const echo = 2 * trackFrame
+	for _, tc := range []struct {
+		name  string
+		level float64
+		want  int
+	}{
+		{"close match keeps the lag", 1.2, 0},
+		{"clear match moves", 3, echo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewSource(3))
+			src := make([]float64, trackRefine*trackFrame+echo)
+			for i := range src {
+				src[i] = rng.NormFloat64()
+			}
+			ref, span := src[echo:], make([]float64, trackRefine*trackFrame)
+			for i := range span {
+				span[i] = src[i+echo] + tc.level*src[i]
+			}
+			assert.Equal(t, tc.want, anchorLag(ref, span, 0, 0, 0, len(ref)))
+		})
 	}
 }
