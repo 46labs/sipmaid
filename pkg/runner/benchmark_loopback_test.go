@@ -358,8 +358,9 @@ func TestBenchmarkRunner_AuditOffTheClock(t *testing.T) {
 	require.Equal(t, calls, result.Successful, "failures: %v", result.FailureDetails)
 	t.Logf("P50 %s max %s run %s", result.Latency.P50, result.Latency.Max, result.Duration)
 	assert.Less(t, result.Latency.P50, auditQuiet, "latency leaves out the audit's quiet wait")
-	// Holding the slot through the wait spaces calls auditQuiet apart.
-	assert.Less(t, result.Duration, calls*auditQuiet/2, "calls run back to back")
+	// Holding the slot through the wait spaces calls auditQuiet apart, so the
+	// run would take at least calls*auditQuiet however fast the runner.
+	assert.Less(t, result.Duration, calls*auditQuiet, "calls run back to back")
 }
 
 // TestBenchmarkRunner_SampledMediaChecks: each role's media checks read its
