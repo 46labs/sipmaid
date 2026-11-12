@@ -148,16 +148,16 @@ func TestSharedSDP_withoutCrypto(t *testing.T) {
 	})
 }
 
-// TestSharedSDP_stampOrigin_state keeps the call's id and counts the version up
-// from the first body's.
+// TestSharedSDP_stampOrigin_state keeps the call's id and the first body's
+// version when the same body is stamped again.
 func TestSharedSDP_stampOrigin_state(t *testing.T) {
 	t.Parallel()
 
 	sdptest.Pin(t, "stampOrigin-state", sdptest.Origin, func(b []byte) string {
 		o := &mediaOwner{}
-		o.stampOrigin(b)
-		second := o.stampOrigin(b)
-		return fmt.Sprintf("id=%d ver=%d set=%v 2nd=%q", o.sessID, o.version, o.originSet, originLineOf(second))
+		o.stampOrigin("default", "", false, b)
+		second := o.stampOrigin("default", "", false, b)
+		return fmt.Sprintf("id=%d ver=%d set=%v 2nd=%q", o.sessID, o.origins["default"].version, o.originSet, originLineOf(second))
 	})
 }
 
@@ -167,7 +167,7 @@ func TestSharedSDP_stampOrigin_bytes(t *testing.T) {
 	t.Parallel()
 
 	sdptest.Pin(t, "stampOrigin-bytes", sdptest.LineEndings, func(b []byte) string {
-		return fmt.Sprintf("%q", (&mediaOwner{}).stampOrigin(b))
+		return fmt.Sprintf("%q", (&mediaOwner{}).stampOrigin("default", "", false, b))
 	})
 }
 

@@ -526,6 +526,18 @@ A response repeated byte for byte, such as a 2xx a peer resends until the
 ACK arrives, is logged as a retransmission and goes no further: it
 reaches no step and the message audit skips it.
 
+Each side gives the SDP it generates its own `o=` line (RFC 3264 §8): one
+session ID for the call, chosen with its first SDP, and on each dialog a
+version that goes one ahead only when the SDP differs from the last one it
+sent on that dialog. A 200 OK that repeats its `@sdp.preview` 183, or a
+re-offer or answer that changes nothing, keeps the version
+(`tests/sdp-origin.md`). Each forked branch keeps its own; a branch of an
+INVITE this side sent starts from that INVITE's SDP, the retry's after a
+challenge (`tests/sdp-origin-fork.md`, `tests/sdp-origin-fork-uac.md`,
+`tests/sdp-origin-fork-retry.md`). A body from `@body` or `@body.file` keeps its
+own `o=`, and the generated SDP it replaces is not sent and takes no version
+(`tests/sdp-origin-replaced.md`).
+
 ### SDES keys across re-INVITEs
 
 An SDES call keeps its `a=crypto` key for the life of the call, as

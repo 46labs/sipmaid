@@ -279,6 +279,21 @@ func replaceDefault(m headerMessage, name string, rows []string) bool {
 	return true
 }
 
+// generatedSent reports whether applyStepPayload leaves the generated SDP on
+// the message: in a multipart step's generated part, or as the body of a step
+// whose own body is absent or empty.
+func generatedSent(step types.Step) bool {
+	if parts := bodyParts(step); len(parts) > 0 {
+		return hasGeneratedPart(parts)
+	}
+	if step.StructuredBody == nil {
+		return true
+	}
+	content, err := resolveBodyContent(step.StructuredBody)
+
+	return err == nil && content == ""
+}
+
 // applySDP applies a step's @sdp edits to the audio section of a rendered
 // description: the direction, the suite of its a=crypto lines (key material
 // kept; none added without one), a=rtcp-mux, and the codecs kept.
@@ -493,9 +508,6 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 			} else {
 				x.forkRender = body
 			}
-		}
-		if d.sdes() {
-			body = c.media.stampOrigin(body)
 		}
 	})
 	// An offer whose audio is declined is answered with port 0 (RFC 3264 §6).

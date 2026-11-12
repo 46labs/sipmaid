@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/46labs/sipmaid/pkg/sdp"
 )
@@ -192,26 +191,6 @@ func TestKeptRender(t *testing.T) {
 	assert.NotContains(t, string(resumed), "a=inactive")
 }
 
-func TestStampOrigin(t *testing.T) {
-	t.Parallel()
-
-	o := &mediaOwner{}
-	origin := func(b []byte) string {
-		for l := range strings.SplitSeq(string(b), "\r\n") {
-			if strings.HasPrefix(l, "o=") {
-				return l
-			}
-		}
-		return ""
-	}
-	require.Equal(t, "o=- 100 100 IN IP4 10.0.0.1", origin(o.stampOrigin(sdesOffer(""))), "the first body sets the call's origin")
-	assert.Equal(t, "o=- 100 101 IN IP4 10.0.0.1", origin(o.stampOrigin(sdesOffer(""))), "a kept render goes one ahead")
-	fork := []byte(strings.Replace(string(sdesOffer("")), "o=- 100 100", "o=- 555 101", 1))
-	assert.Equal(t, "o=- 100 102 IN IP4 10.0.0.1", origin(o.stampOrigin(fork)), "a fork behind the call's version, with another session ID, does not show")
-	ahead := []byte(strings.Replace(string(sdesOffer("")), "o=- 100 100", "o=- 100 140", 1))
-	assert.Equal(t, "o=- 100 140 IN IP4 10.0.0.1", origin(o.stampOrigin(ahead)), "a render ahead keeps its version")
-}
-
 func TestWithin(t *testing.T) {
 	t.Parallel()
 
@@ -229,19 +208,6 @@ func TestWithin(t *testing.T) {
 	} {
 		assert.Equal(t, tc.want, within(tc.dir, tc.base), "%s within %s", tc.dir, tc.base)
 	}
-}
-
-func TestStampOriginAnswererOwnsItsID(t *testing.T) {
-	t.Parallel()
-
-	// diago took the offerer's session ID 7 from RemoteSDP before rendering.
-	o := &mediaOwner{committed: sdesAnswer("", "10.0.0.2", "50000", keyF)}
-	answer := []byte(strings.Replace(string(sdesOffer("")), "o=- 100 100", "o=- 7 8", 1))
-	first, ok := sdp.ParseOrigin(o.stampOrigin(answer))
-	require.True(t, ok)
-	assert.NotEqual(t, uint64(7), first.ID, "the answer's origin is not the offerer's")
-	next, _ := sdp.ParseOrigin(o.stampOrigin(answer))
-	assert.Equal(t, first.ID, next.ID, "and stays the call's")
 }
 
 func TestNextROC(t *testing.T) {

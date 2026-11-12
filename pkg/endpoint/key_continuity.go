@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/emiago/diago/media"
 
@@ -273,31 +272,7 @@ func (o *mediaOwner) keptRender(dir string) []byte {
 	return applySDP(narrowed(o.active, o.committed), &types.SDPConfig{Direction: dir})
 }
 
-// stampOrigin gives body the call's o= session ID and the next version, so
-// renders from the kept description, forks and the running session stay one
-// monotonic sequence (RFC 3264 §8). Owner goroutine.
-func (o *mediaOwner) stampOrigin(body []byte) []byte {
-	return sdp.EditOrigin(body, func(org *sdp.Origin) {
-		if !o.originSet {
-			// An answerer's diago took the offerer's session ID from
-			// RemoteSDP; the call needs its own (RFC 4566 §5.2).
-			id := org.ID
-			if peer, ok := sdp.ParseOrigin(o.committed); ok && peer.ID == id {
-				id = ntpNow()
-				if id == peer.ID {
-					id++
-				}
-			}
-			o.sessID, o.version, o.originSet = id, org.Version, true
-		} else {
-			o.version = max(o.version+1, org.Version)
-		}
-		org.ID, org.Version = o.sessID, o.version
-	})
-}
-
-// sdes reports a participant that offers SDES-SRTP. Its generated bodies
-// carry the call's own o=: diago adopts a peer's session ID on RemoteSDP.
+// sdes reports a participant that offers SDES-SRTP.
 func (d *Diago) sdes() bool { return strings.EqualFold(d.cfg.SRTP, "sdes") }
 
 // keepsKey reports a participant whose SDES calls keep their key.
@@ -349,7 +324,7 @@ func (d *Diago) keptOffer(c *call, step types.Step, ds *dialog.State, cseq uint3
 			return
 		}
 		c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, kept: true, offeredDir: sdp.Direction(wire), offeredCN: sdpCNPT(wire)}
-		wire, ok = c.media.stampOrigin(wire), true
+		ok = true
 	})
 	return wire, ok
 }
@@ -426,7 +401,3 @@ func (o *mediaOwner) setSessionDir(dir string) {
 		v.path.muted.Store(!sends(dir))
 	}
 }
-
-// ntpNow is the current NTP-format seconds, the session ID RFC 4566 §5.2
-// suggests.
-func ntpNow() uint64 { return uint64(time.Now().Unix()) + 2208988800 }

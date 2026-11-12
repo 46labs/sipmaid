@@ -1,7 +1,7 @@
 ```mermaid
 sequenceDiagram
   %% @name session-refresh
-  %% @description Session timer refreshes mid-call (RFC 4028) are answered 200 by the UAS with no step scripting them: a bodyless UPDATE, and a re-INVITE whose o= version is bumped with the same media. Media continues on one SSRC. The DUT relays to the UAS directly.
+  %% @description Session timer refreshes mid-call (RFC 4028) are answered 200 by the UAS with no step scripting them: a bodyless UPDATE, and a re-INVITE that repeats the UAC's SDP, o= version included. Media continues on one SSRC. The DUT relays to the UAS directly.
   %% @tags session-timer, refresh
   %% @timeout 25s
   %% @session.refresh answer
@@ -32,7 +32,7 @@ sequenceDiagram
   UAC->>DUT: UPDATE
   DUT->>UAC: 200 OK
 
-  %% A re-INVITE refresh: a new o= version, the same media.
+  %% A re-INVITE refresh: the UAC's SDP again, o= version included.
   %% @timeout 5s
   UAC->>DUT: INVITE
   DUT->>UAC: 200 OK

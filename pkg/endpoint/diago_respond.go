@@ -339,6 +339,9 @@ func (op *respondOp) buildResponse() error {
 	if reason == "" {
 		reason = reasonPhrase(step.StatusCode)
 	}
+	if len(op.sdpBody) > 0 && generatedSent(step) {
+		op.sdpBody = op.c.stampSent(op.respDialog, false, op.sdpBody)
+	}
 	initialBody := op.sdpBody
 	if len(bodyParts(step)) > 0 {
 		initialBody = nil

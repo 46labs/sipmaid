@@ -347,6 +347,7 @@ func (op *sendOp) buildRequest() error {
 	// branches as forked responses arrive). Idempotent no-op when none.
 	if op.method == sip.INVITE && !inDialog {
 		op.c.dialogs.ResetForkGroup(op.c.dialogs.ActiveName())
+		op.c.dropForkSeed(ds)
 	}
 	// Every new INVITE opens a fresh O/A cycle, so a 2xx or 18x without an
 	// offer can again be a delayed-offer answer. A re-INVITE sent while
@@ -634,6 +635,9 @@ func (op *sendOp) attachOffer() error {
 			}
 			if err != nil {
 				return err
+			}
+			if generatedSent(op.step) {
+				op.generatedSDP = op.c.stampSent(op.ds, op.method == sip.INVITE && !op.inDialog, op.generatedSDP)
 			}
 			// A multipart step routes this SDP into its generated
 			// part instead; attaching it here would be overwritten.

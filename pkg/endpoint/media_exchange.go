@@ -154,9 +154,6 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 						c.media.pending.wish = step.SDP.Direction
 					}
 					opened = true
-					if d.sdes() {
-						wire = c.media.stampOrigin(wire)
-					}
 				}
 			})
 			if opened {

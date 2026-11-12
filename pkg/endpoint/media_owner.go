@@ -32,10 +32,15 @@ type mediaOwner struct {
 	// Key continuity (key_continuity.go). active is the local description
 	// behind the running session's key: its last LocalSDP, or the render
 	// of the fork it switched to. committed is the remote description the
-	// running session last negotiated. sessID and version are the call's o=.
+	// running session last negotiated.
 	active, committed []byte
-	sessID, version   uint64
-	originSet         bool
+	// The call's o= (origin.go): one session ID, the highest version given
+	// out, per dialog the last body stamped with its version, and per
+	// dialog the SDP of its last initial INVITE, which fork branches start
+	// from.
+	sessID, latest uint64
+	originSet      bool
+	origins, seeds map[string]dialogOrigin
 	// diagoDir is this side's direction as the running session negotiated
 	// it: a kept exchange may narrow it, not widen it.
 	diagoDir string
