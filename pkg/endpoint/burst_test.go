@@ -54,7 +54,7 @@ func TestPlayWAVBurst(t *testing.T) {
 			sink := &writeCapture{}
 			w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
 			start := time.Now()
-			_, err := playWAVFollowing(context.Background(), start, "../../audio/tone-440.wav", 1, tc.burst, func() (*media.RTPPacketWriter, uint8) {
+			_, err := playWAVFollowing(context.Background(), start, "../../audio/tone-440.wav", 1, sendShape{burst: tc.burst}, func() (*media.RTPPacketWriter, uint8) {
 				return w, media.CodecAudioUlaw.PayloadType
 			})
 			require.NoError(t, err)
@@ -94,7 +94,7 @@ func TestBurstKeepsWriterClock(t *testing.T) {
 	play := func(burst int) {
 		at := time.Now()
 		c.resumeClock(w, 8000, at)
-		end, err := playWAVFollowing(context.Background(), at, "../../audio/tone-1khz.wav", 1, burst, func() (*media.RTPPacketWriter, uint8) {
+		end, err := playWAVFollowing(context.Background(), at, "../../audio/tone-1khz.wav", 1, sendShape{burst: burst}, func() (*media.RTPPacketWriter, uint8) {
 			return w, media.CodecAudioUlaw.PayloadType
 		})
 		require.NoError(t, err)
@@ -138,7 +138,7 @@ func TestPlayWAVKeepsTimeThroughStall(t *testing.T) {
 	sink := &stallingCapture{stallAt: 10, stall: 600 * time.Millisecond}
 	w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
 	start := time.Now()
-	end, err := playWAVFollowing(context.Background(), start, "../../audio/tone-440.wav", 1, 0, func() (*media.RTPPacketWriter, uint8) {
+	end, err := playWAVFollowing(context.Background(), start, "../../audio/tone-440.wav", 1, sendShape{}, func() (*media.RTPPacketWriter, uint8) {
 		return w, media.CodecAudioUlaw.PayloadType
 	})
 	require.NoError(t, err)
@@ -169,7 +169,7 @@ func TestPlayWAVPadsShortFrame(t *testing.T) {
 	for _, burst := range []int{0, 2} {
 		sink := &writeCapture{}
 		w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
-		_, err := playWAVFollowing(context.Background(), time.Now(), path, 1, burst, func() (*media.RTPPacketWriter, uint8) {
+		_, err := playWAVFollowing(context.Background(), time.Now(), path, 1, sendShape{burst: burst}, func() (*media.RTPPacketWriter, uint8) {
 			return w, media.CodecAudioUlaw.PayloadType
 		})
 		require.NoError(t, err)
@@ -206,7 +206,7 @@ func TestPlayWAVOverdueAtWindow(t *testing.T) {
 			defer cancel()
 			sink := &writeCapture{}
 			w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
-			_, err := playWAVFollowing(ctx, at, "../../audio/tone-440.wav", 1, 0, func() (*media.RTPPacketWriter, uint8) {
+			_, err := playWAVFollowing(ctx, at, "../../audio/tone-440.wav", 1, sendShape{}, func() (*media.RTPPacketWriter, uint8) {
 				return w, media.CodecAudioUlaw.PayloadType
 			})
 			require.ErrorIs(t, err, tc.err)

@@ -389,6 +389,8 @@ type MediaConfig struct {
 	PlayGap string
 	// PlayBurst is @media.playBurst as written; empty is no burst.
 	PlayBurst string
+	// PlayLate is @media.playLate as written; empty sends no frame late.
+	PlayLate string
 	// VerifyMin is @media.verifyMin as written; empty is the default 0.7.
 	VerifyMin string
 	// DTMF maps participant name → digits sent as RFC 4733 telephone-events
@@ -723,6 +725,19 @@ func (mc *MediaConfig) PlayBurstFrames() (n int, ok bool) {
 	}
 	n, err := strconv.Atoi(mc.PlayBurst)
 	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// PlayLateEvery parses PlayLate; ok is false when unset, malformed, 1 or
+// negative. 0 is ok and sends no frame late.
+func (mc *MediaConfig) PlayLateEvery() (n int, ok bool) {
+	if mc == nil || mc.PlayLate == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(mc.PlayLate)
+	if err != nil || n < 0 || n == 1 {
 		return 0, false
 	}
 	return n, true

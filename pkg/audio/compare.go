@@ -181,6 +181,8 @@ type Playback struct {
 	Count       int
 	Gap, Window time.Duration
 	Burst       int
+	// Late sends every Late-th frame of a play one frame late; 0 sends none late.
+	Late int
 }
 
 // Expected is the plays of ref that fit the window, back to back.

@@ -312,6 +312,35 @@ func TestParseMediaPlayBurstVerifyMin(t *testing.T) {
 	}
 }
 
+func TestParseMediaPlayLate(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		every int
+		ok    bool
+	}{
+		{"25", 25, true},
+		{"2", 2, true},
+		{"0", 0, true},
+		{"1", 0, false},
+		{"-3", 0, false},
+		{"often", 0, false},
+	} {
+		td, err := Parse("sequenceDiagram\n  participant UAC\n  participant UAS\n  UAC->>UAS: INVITE\n  UAS->>UAC: 200 OK\n  UAC->>UAS: ACK\n  %% @media sendrecv 2s\n  %% @media.play audio/reference.wav\n  %% @media.playLate " + tc.value + "\n  Note over UAC,UAS: media\n")
+		require.NoError(t, err, tc.value)
+		var mc *types.MediaConfig
+		for _, s := range td.Steps {
+			if s.Media != nil {
+				mc = s.Media
+			}
+		}
+		require.NotNil(t, mc)
+		assert.Equal(t, tc.value, mc.PlayLate, "raw playLate kept")
+		every, ok := mc.PlayLateEvery()
+		assert.Equal(t, tc.every, every, "playLate %q", tc.value)
+		assert.Equal(t, tc.ok, ok, "playLate %q", tc.value)
+	}
+}
+
 func TestParseNoteAttribute(t *testing.T) {
 	input := `sequenceDiagram
   participant UAC
