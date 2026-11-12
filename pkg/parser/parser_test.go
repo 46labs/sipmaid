@@ -898,11 +898,12 @@ func TestParseAssertSDPAnnotation(t *testing.T) {
   %% @assert.sdp.rtcp-mux present
   %% @assert.sdp.direction sendrecv
   %% @assert.sdp.codec absent G729
+  %% @assert.sdp.origin next
 `
 	td, err := Parse(input)
 	require.NoError(t, err)
 	step := td.Steps[1]
-	require.Len(t, step.Assertions, 4)
+	require.Len(t, step.Assertions, 5)
 	assert.Equal(t, types.AssertSDP, step.Assertions[0].Domain)
 	assert.Equal(t, "crypto", step.Assertions[0].Subject)
 	assert.Equal(t, types.AssertEquals, step.Assertions[0].Operator)
@@ -912,6 +913,9 @@ func TestParseAssertSDPAnnotation(t *testing.T) {
 	assert.Equal(t, "codec", step.Assertions[3].Subject)
 	assert.Equal(t, types.AssertAbsent, step.Assertions[3].Operator)
 	assert.Equal(t, "G729", step.Assertions[3].Value)
+	assert.Equal(t, "origin", step.Assertions[4].Subject)
+	assert.Equal(t, types.AssertNext, step.Assertions[4].Operator)
+	assert.Empty(t, step.Assertions[4].Value)
 }
 
 func TestParseAssertBodyAnnotation(t *testing.T) {

@@ -1048,6 +1048,7 @@ func parseAssertOpValue(value string) (types.AssertOp, string) {
 var knownOps = []types.AssertOp{
 	types.AssertPresent, types.AssertAbsent, types.AssertMatches, types.AssertContains,
 	types.AssertEquals, types.AssertFormat, types.AssertStable, types.AssertRange, types.AssertCount,
+	types.AssertSame, types.AssertNext,
 }
 
 // ---------- parseMediaAssertAnnotation ----------

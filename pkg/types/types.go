@@ -514,6 +514,11 @@ const (
 	// AssertExcludes passes when no comma-separated value of a header,
 	// parameters dropped, equals Value; a missing header passes.
 	AssertExcludes AssertOp = "excludes"
+	// AssertSame and AssertNext judge an SDP's o= line against the SDP the
+	// same sender last sent the same receiver on the dialog: the version
+	// kept, or raised by one (RFC 3264 §8).
+	AssertSame AssertOp = "same"
+	AssertNext AssertOp = "next"
 )
 
 // AssertRule defines a single assertion on a SIP message or media stream.

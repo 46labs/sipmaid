@@ -59,8 +59,8 @@ func EvaluateSDP(rule types.AssertRule, body []byte) Result {
 		return sdpProfile(rule, body)
 	case "video":
 		return sdpVideo(rule, body)
-	case "media":
-		return fail(rule, "", "@assert.sdp.media compares with the dialog's earlier SDP; the runner evaluates it")
+	case "media", "origin":
+		return fail(rule, "", fmt.Sprintf("@assert.sdp.%s compares with the dialog's earlier SDP; the runner evaluates it", rule.Subject))
 	default:
 		return fail(rule, "", fmt.Sprintf("unsupported SDP subject %q", rule.Subject))
 	}

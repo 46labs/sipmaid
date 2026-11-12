@@ -825,7 +825,7 @@ Assert on SIP headers, SDP attributes, TLS transport, and media streams:
 
 The first word is the operator when it names one (`present`, `absent`,
 `equals`, `contains`, `matches`, `format`, `range`, `count`, `stable`,
-`excludes`);
+`same`, `next`, `excludes`);
 otherwise the whole value is compared with `equals`, as in
 `@assert.sdp.direction sendrecv`. `validate` rejects an operator the
 subject does not take (rule `assert_operator`), so a misspelled one such as
@@ -850,6 +850,28 @@ it was.
 DUT->>TEAMS: INVITE
 %% @assert.sdp.direction equals sendrecv
 %% @assert.sdp.media stable
+```
+
+`@assert.sdp.origin same` and `@assert.sdp.origin next` check the `o=` line
+against the SDP the same sender last sent the same receiver on the dialog
+(RFC 3264 §8). Every field but the version is equal. `same` expects the same
+version, as an SDP sent again unchanged carries: a 200 OK that repeats the SDP
+of its 183, or the answer to a re-offer that changes nothing. `next` expects
+the version one higher, as a changed SDP carries: the answer to a hold or a
+resume. Neither compares the rest of the body. The first SDP in that
+direction has nothing to compare with and fails; a message without a body
+leaves the comparison where it was. The comparison sees only the messages
+that steps script: a refresh that `@session.refresh answer` answers is not
+one, so a check after a refresh compares with the SDP before it. Forked
+early dialogs (`@branch`) on one dialog share one comparison per direction.
+
+```
+%% @sdp.direction sendonly
+UAC->>DUT: INVITE
+DUT->>UAS: INVITE
+UAS->>DUT: 200 OK
+DUT->>UAC: 200 OK
+%% @assert.sdp.origin next
 ```
 
 Header names match in any case. A list header (Via, Route, Record-Route,
