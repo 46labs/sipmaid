@@ -72,6 +72,7 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkMediaVerifyOpus(td)...)
 	errs = append(errs, checkMediaPlayGap(td)...)
 	errs = append(errs, checkMediaPlayBurst(td)...)
+	errs = append(errs, checkMediaPlayLate(td)...)
 	errs = append(errs, checkMediaVerify(td)...)
 	errs = append(errs, checkMediaVerifyMin(td)...)
 	errs = append(errs, checkBindConflicts(td)...)
@@ -409,6 +410,41 @@ func checkMediaPlayBurst(td *types.TestDefinition) []Error {
 		}
 		if gap, ok := mc.PlayGapDuration(); ok && gap == 0 {
 			errs = append(errs, stepErr(i, step.Index, "media_play_burst", "@media.playBurst needs a @media.playGap above 0s: back-to-back plays have no talkspurt"))
+		}
+	}
+	return errs
+}
+
+// checkMediaPlayLate rejects a @media.playLate that is not 0 or a count of 2
+// or more (1 would delay every frame, which is a later start, not a late
+// frame), and one on a step that plays nothing or plays Opus, whose frames
+// are not held.
+func checkMediaPlayLate(td *types.TestDefinition) []Error {
+	var errs []Error
+	for i, step := range td.Steps {
+		mc := step.Media
+		if mc == nil || mc.PlayLate == "" {
+			continue
+		}
+		n, ok := mc.PlayLateEvery()
+		if !ok {
+			errs = append(errs, stepErr(i, step.Index, "media_play_late", "@media.playLate %q: 0, or a frame count of 2 or more", mc.PlayLate))
+			continue
+		}
+		if n == 0 {
+			continue
+		}
+		files := slices.Collect(maps.Values(mc.PlayFiles))
+		if mc.PlayFile != "" {
+			files = append(files, mc.PlayFile)
+		}
+		if len(files) == 0 {
+			errs = append(errs, stepErr(i, step.Index, "media_play_late", "@media.playLate needs @media.play on the step: nothing is played to delay"))
+		}
+		for _, f := range files {
+			if strings.HasSuffix(strings.ToLower(f), ".opus") {
+				errs = append(errs, stepErr(i, step.Index, "media_play_late", "@media.playLate holds G.711 frames only: %s is Opus", f))
+			}
 		}
 	}
 	return errs

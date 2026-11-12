@@ -23,9 +23,11 @@ import (
 // drops them. current is read per frame, so a codec change moves the next
 // frame. The first burst frames are held until the last of them is due, then
 // sent back to back, each with the timestamp and sequence number it would
-// have had paced, as network jitter delivers them. The first frame is due a
-// frame after at; it returns when the last frame sent was due to end.
-func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops int, burst int, current func() (*media.RTPPacketWriter, uint8)) (time.Time, error) {
+// have had paced, as network jitter delivers them. With shape.late, every
+// late-th frame after the first is held one frame and sent back to back with
+// the frame after it, as a packet one ptime late arrives. The first frame is
+// due a frame after at; it returns when the last frame sent was due to end.
+func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8)) (time.Time, error) {
 	writer, payloadType := current()
 	f, wavReader, err := openWAV(wavPath)
 	if err != nil {
@@ -44,7 +46,9 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 	payload := make([]byte, frameSize/2) // G.711 is a byte per sample
 	marker := true
 
-	held := burstFrames{left: burst}
+	held := burstFrames{left: shape.burst}
+	var late lateFrame
+	sent := 0 // frames sent or held late in this send
 
 	next := at.Add(sendWait)
 	timer := time.NewTimer(time.Until(next))
@@ -82,6 +86,10 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 			if encoder, err = audio.NewPCMEncoder(pt); err != nil {
 				return next, fmt.Errorf("create PCM encoder: %w", err)
 			}
+			// A held frame goes out on the stream it belongs to.
+			if err := late.flush(writer, next); err != nil {
+				return next, err
+			}
 			// A new writer starts a new stream.
 			marker = marker || w != writer
 			writer, payloadType = w, pt
@@ -105,13 +113,36 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 				}
 				marker = false
 			}
+		case frame != nil && shape.late > 1 && sent%shape.late == shape.late-1 && late.payload == nil:
+			late.hold(frame, payloadType)
+			sent++
 		case frame != nil:
+			if err := late.flush(writer, next); err != nil {
+				return next, err
+			}
 			if err := writeDue(writer, next, frame, uint32(len(frame)), marker, payloadType); err != nil { //nolint:gosec // a frame is 160 bytes
 				return next, fmt.Errorf("write RTP: %w", err)
 			}
 			marker = false
+			sent++
 		}
 		if errors.Is(readErr, io.EOF) {
+			if late.payload != nil {
+				// The last frame was held: it goes out a frame late on its own,
+				// and the play still ends when that frame was due to end.
+				end := next
+				if frame != nil {
+					end = next.Add(sendWait)
+					timer.Reset(time.Until(end))
+					if err := waitDue(ctx, timer, end); err != nil {
+						return end, err
+					}
+				}
+				if err := late.flush(writer, end); err != nil {
+					return end, err
+				}
+				return end, nil
+			}
 			if frame != nil {
 				return next.Add(sendWait), nil
 			}
@@ -168,6 +199,37 @@ func (b *burstFrames) flush(w *media.RTPPacketWriter, marker bool, due time.Time
 		}
 	}
 	b.frames, b.left = nil, 0
+	return nil
+}
+
+// sendShape is how a send departs from the 20 ms cadence: burst holds a
+// talkspurt's first frames, late holds every late-th frame one frame.
+type sendShape struct {
+	burst, late int
+}
+
+// lateFrame is one frame held a frame late.
+type lateFrame struct {
+	payload     []byte
+	payloadType uint8
+}
+
+// hold keeps a copy of frame.
+func (l *lateFrame) hold(frame []byte, payloadType uint8) {
+	l.payload, l.payloadType = bytes.Clone(frame), payloadType
+}
+
+// flush sends the held frame, if any, declared due at due: it is due with
+// the frame it arrives with, so the lateness is the path's to the receiver.
+func (l *lateFrame) flush(w *media.RTPPacketWriter, due time.Time) error {
+	if l.payload == nil {
+		return nil
+	}
+	defer declare(w.SSRC, due)()
+	if _, err := w.WriteSamples(l.payload, uint32(len(l.payload)), false, l.payloadType); err != nil { //nolint:gosec // a frame is 160 bytes
+		return fmt.Errorf("write late frame: %w", err)
+	}
+	l.payload = nil
 	return nil
 }
 

@@ -52,14 +52,14 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 	count := max(p.Count, 1)
 	// Back to back the plays are one send; with a gap each is its own, leaving the call free for comfort noise.
 	if p.Gap <= 0 {
-		_, err := d.send(ctx, c, file, count, time.Time{}, 0)
+		_, err := d.send(ctx, c, file, count, time.Time{}, sendShape{late: p.Late})
 		return err
 	}
 	var at time.Time
 	for i := range count {
-		burst := 0
+		shape := sendShape{late: p.Late}
 		if i > 0 {
-			at, burst = at.Add(p.Gap), p.Burst
+			at, shape.burst = at.Add(p.Gap), p.Burst
 			timer := time.NewTimer(time.Until(at))
 			err := waitDue(ctx, timer, at)
 			timer.Stop()
@@ -67,7 +67,7 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 				return err
 			}
 		}
-		end, err := d.send(ctx, c, file, 1, at, burst)
+		end, err := d.send(ctx, c, file, 1, at, shape)
 		if err != nil {
 			return err
 		}
@@ -79,8 +79,9 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 // send plays file loops times on the current writer, which a re-INVITE may have
 // replaced, from at (now when zero), marker on the first packet (RFC 3551
 // §4.1), and returns when the stream it sent was due to end. On G.711 the
-// first burst frames are held burst frame times, then sent back to back.
-func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at time.Time, burst int) (time.Time, error) {
+// first shape.burst frames are held that many frame times, then sent back to
+// back, and every shape.late-th frame after the first is sent a frame late.
+func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at time.Time, shape sendShape) (time.Time, error) {
 	v := c.media.load()
 	switch {
 	case v.err != nil:
@@ -113,7 +114,7 @@ func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at ti
 			return media.CodecAudioFromSession(c.media.load().sess).PayloadType
 		})
 	} else {
-		end, err = playWAVFollowing(ctx, at, file, loops, burst, func() (*media.RTPPacketWriter, uint8) {
+		end, err = playWAVFollowing(ctx, at, file, loops, shape, func() (*media.RTPPacketWriter, uint8) {
 			v := c.media.load()
 			return v.writer, media.CodecAudioFromSession(v.sess).PayloadType
 		})

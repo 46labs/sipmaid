@@ -1938,3 +1938,33 @@ func TestAsSplitRules(t *testing.T) {
 		})
 	}
 }
+
+func TestMediaPlayLate(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		media types.MediaConfig
+		fail  bool
+	}{
+		{"unset", types.MediaConfig{}, false},
+		{"every 25th", types.MediaConfig{PlayLate: "25", PlayFile: "audio/tone-440.wav"}, false},
+		{"on gapped plays", types.MediaConfig{PlayLate: "10", PlayCount: 4, PlayGap: "500ms", PlayFile: "audio/tone-440.wav"}, false},
+		{"zero, nothing played", types.MediaConfig{PlayLate: "0"}, false},
+		{"one", types.MediaConfig{PlayLate: "1", PlayFile: "audio/tone-440.wav"}, true},
+		{"negative", types.MediaConfig{PlayLate: "-2", PlayFile: "audio/tone-440.wav"}, true},
+		{"not a number", types.MediaConfig{PlayLate: "often", PlayFile: "audio/tone-440.wav"}, true},
+		{"nothing played", types.MediaConfig{PlayLate: "25"}, true},
+		{"wav on one side", types.MediaConfig{PlayLate: "25", PlayFiles: map[string]string{"UAC": "audio/tone-440.wav"}}, false},
+		{"opus file", types.MediaConfig{PlayLate: "25", PlayFile: "audio/tone-1khz.opus"}, true},
+	} {
+		mc := tc.media
+		mc.Direction = types.MediaDirectionSendRecv
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060"}, {Name: "UAS", Bind: "127.0.0.1:15062"}},
+			Steps: []types.Step{
+				{From: "UAC", To: "UAS", Method: "INVITE"},
+				{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &mc},
+			},
+		}
+		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "media_play_late"), tc.name)
+	}
+}

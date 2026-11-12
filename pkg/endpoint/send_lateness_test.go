@@ -116,7 +116,7 @@ func TestPlayWAVStallIsNotTransit(t *testing.T) {
 	sink.known.MarkGap()
 	sink.raw.MarkGap()
 	w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
-	end, err := playWAVFollowing(context.Background(), time.Now(), "../../audio/tone-440.wav", 1, 0, func() (*media.RTPPacketWriter, uint8) {
+	end, err := playWAVFollowing(context.Background(), time.Now(), "../../audio/tone-440.wav", 1, sendShape{}, func() (*media.RTPPacketWriter, uint8) {
 		return w, media.CodecAudioUlaw.PayloadType
 	})
 	require.NoError(t, err)

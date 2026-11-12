@@ -2212,7 +2212,8 @@ func gapOf(mc *types.MediaConfig) time.Duration {
 // playbackOf is how a media step plays its files.
 func playbackOf(mc *types.MediaConfig) audio.Playback {
 	burst, _ := mc.PlayBurstFrames()
-	return audio.Playback{Count: countOf(mc), Gap: gapOf(mc), Burst: burst}
+	late, _ := mc.PlayLateEvery()
+	return audio.Playback{Count: countOf(mc), Gap: gapOf(mc), Burst: burst, Late: late}
 }
 
 // defaultVerifyMin is the audio cross-correlation a verify must reach

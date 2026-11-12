@@ -823,6 +823,10 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 		ensureMedia(step)
 		step.Media.PlayBurst = strings.TrimSpace(v)
 	},
+	"media.playLate": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		step.Media.PlayLate = strings.TrimSpace(v)
+	},
 	"media.verifyMin": func(step *types.Step, v string, _ *[]string) {
 		ensureMedia(step)
 		step.Media.VerifyMin = strings.TrimSpace(v)
