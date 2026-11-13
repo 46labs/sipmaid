@@ -170,14 +170,20 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 // waitDue waits for timer, set for due, or the end of ctx, and reports
 // whether what is due goes out: it does when due falls before ctx's deadline,
 // though a stall ran past it, as it is inside the playback window; it does
-// not when due is at or past the deadline, or ctx was cancelled.
+// not when due is at or past the deadline, or ctx was cancelled. After a
+// stall the timer can fire before ctx's own timer has ended it: what is due
+// at or past the deadline waits for ctx to end.
 func waitDue(ctx context.Context, timer *time.Timer, due time.Time) error {
 	select {
 	case <-ctx.Done():
 	case <-timer.C:
 	}
+	deadline, ok := ctx.Deadline()
+	if ok && !due.Before(deadline) {
+		<-ctx.Done()
+	}
 	err := ctx.Err()
-	if deadline, ok := ctx.Deadline(); ok && errors.Is(err, context.DeadlineExceeded) && due.Before(deadline) {
+	if ok && errors.Is(err, context.DeadlineExceeded) && due.Before(deadline) {
 		return nil
 	}
 	return err
