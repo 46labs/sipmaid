@@ -62,3 +62,63 @@ func TestPlayWAVLate(t *testing.T) {
 		})
 	}
 }
+
+// TestPlayWAVLateEdges: the count runs from the talkspurt's first frame,
+// burst frames included, and restarts on a new stream, whose first frame
+// carries the marker on time; a frame held when the window closes still
+// goes out.
+func TestPlayWAVLateEdges(t *testing.T) {
+	t.Parallel()
+	const tone = "../../audio/tone-440.wav"
+	slot := func(start time.Time, k int) time.Time { return start.Add(time.Duration(k+1) * 20 * time.Millisecond) }
+	t.Run("burst frames count", func(t *testing.T) {
+		t.Parallel()
+		sink := &writeCapture{}
+		w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
+		start := time.Now()
+		_, err := playWAVFollowing(context.Background(), start, tone, 1, sendShape{burst: 3, late: 5}, func() (*media.RTPPacketWriter, uint8) {
+			return w, media.CodecAudioUlaw.PayloadType
+		})
+		require.NoError(t, err)
+		assert.Equal(t, slot(start, 3), sink.due[3], "frame 3 keeps its slot")
+		assert.Equal(t, slot(start, 5), sink.due[4], "the fifth frame is held")
+	})
+	t.Run("a new stream restarts the count", func(t *testing.T) {
+		t.Parallel()
+		old, cur := &writeCapture{}, &writeCapture{}
+		w1, w2 := media.NewRTPPacketWriter(old, media.CodecAudioUlaw), media.NewRTPPacketWriter(cur, media.CodecAudioUlaw)
+		calls := 0
+		start := time.Now()
+		// current is read once up front and once per frame: frame 4, the
+		// fifth and due late on the old stream, is the new stream's first.
+		_, err := playWAVFollowing(context.Background(), start, tone, 1, sendShape{late: 5}, func() (*media.RTPPacketWriter, uint8) {
+			calls++
+			if calls > 5 {
+				return w2, media.CodecAudioUlaw.PayloadType
+			}
+			return w1, media.CodecAudioUlaw.PayloadType
+		})
+		require.NoError(t, err)
+		require.Len(t, old.hdrs, 4)
+		require.NotEmpty(t, cur.hdrs)
+		assert.True(t, cur.hdrs[0].Marker, "the new stream's first packet")
+		assert.Equal(t, slot(start, 4), cur.due[0], "and it goes out on time")
+		assert.Equal(t, slot(start, 9), cur.due[4], "the new stream's fifth frame is held")
+	})
+	t.Run("a frame held at the window's end", func(t *testing.T) {
+		t.Parallel()
+		sink := &writeCapture{}
+		w := media.NewRTPPacketWriter(sink, media.CodecAudioUlaw)
+		start := time.Now()
+		// Frame 9, due at 200 ms, is held for frame 10, due at 220 ms.
+		ctx, cancel := context.WithDeadline(context.Background(), start.Add(210*time.Millisecond))
+		defer cancel()
+		_, err := playWAVFollowing(ctx, start, tone, 1, sendShape{late: 10}, func() (*media.RTPPacketWriter, uint8) {
+			return w, media.CodecAudioUlaw.PayloadType
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Len(t, sink.hdrs, 10, "every frame due before the deadline")
+		assert.Equal(t, sink.hdrs[8].SequenceNumber+1, sink.hdrs[9].SequenceNumber)
+		assert.Equal(t, slot(start, 9), sink.due[9])
+	})
+}

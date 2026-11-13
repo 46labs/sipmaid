@@ -48,7 +48,17 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 
 	held := burstFrames{left: shape.burst}
 	var late lateFrame
-	sent := 0 // frames sent or held late in this send
+	sent := 0 // frames of this talkspurt sent or held
+	// A frame held late was due before any deadline that cuts the send: it
+	// goes out as the window closes.
+	cut := func(err error) error {
+		if errors.Is(err, context.DeadlineExceeded) {
+			if ferr := late.flush(writer, late.due); ferr != nil {
+				return ferr
+			}
+		}
+		return err
+	}
 
 	next := at.Add(sendWait)
 	timer := time.NewTimer(time.Until(next))
@@ -57,7 +67,7 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 	for left := max(loops, 1) - 1; ; next = next.Add(sendWait) {
 		timer.Reset(time.Until(next))
 		if err := waitDue(ctx, timer, next); err != nil {
-			return next, err
+			return next, cut(err)
 		}
 
 		n, readErr := wavReader.Read(buf)
@@ -90,8 +100,10 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 			if err := late.flush(writer, next); err != nil {
 				return next, err
 			}
-			// A new writer starts a new stream.
-			marker = marker || w != writer
+			// A new writer starts a new stream, its first frame never held.
+			if w != writer {
+				marker, sent = true, 0
+			}
 			writer, payloadType = w, pt
 		}
 		var frame []byte
@@ -106,6 +118,7 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 		case held.left > 0:
 			if frame != nil {
 				held.hold(frame, payloadType)
+				sent++
 			}
 			if held.left == 0 || errors.Is(readErr, io.EOF) {
 				if err := held.flush(writer, marker, next); err != nil {
@@ -114,7 +127,7 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 				marker = false
 			}
 		case frame != nil && shape.late > 1 && sent%shape.late == shape.late-1 && late.payload == nil:
-			late.hold(frame, payloadType)
+			late.hold(frame, payloadType, next)
 			sent++
 		case frame != nil:
 			if err := late.flush(writer, next); err != nil {
@@ -135,7 +148,7 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 					end = next.Add(sendWait)
 					timer.Reset(time.Until(end))
 					if err := waitDue(ctx, timer, end); err != nil {
-						return end, err
+						return end, cut(err)
 					}
 				}
 				if err := late.flush(writer, end); err != nil {
@@ -208,15 +221,16 @@ type sendShape struct {
 	burst, late int
 }
 
-// lateFrame is one frame held a frame late.
+// lateFrame is one frame held a frame late, due at due.
 type lateFrame struct {
 	payload     []byte
 	payloadType uint8
+	due         time.Time
 }
 
 // hold keeps a copy of frame.
-func (l *lateFrame) hold(frame []byte, payloadType uint8) {
-	l.payload, l.payloadType = bytes.Clone(frame), payloadType
+func (l *lateFrame) hold(frame []byte, payloadType uint8, due time.Time) {
+	l.payload, l.payloadType, l.due = bytes.Clone(frame), payloadType, due
 }
 
 // flush sends the held frame, if any, declared due at due: it is due with
