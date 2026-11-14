@@ -214,3 +214,53 @@ func TestPlayWAVOverdueAtWindow(t *testing.T) {
 		})
 	}
 }
+
+// lapsedCtx has a deadline in the past that its own timer has not yet acted
+// on, as after a process stall: it ends once its deadline is read, after the
+// waiter's timer has fired.
+type lapsedCtx struct {
+	context.Context
+	deadline time.Time
+	ended    chan struct{}
+	end      *sync.Once
+}
+
+func (c lapsedCtx) Deadline() (time.Time, bool) {
+	c.end.Do(func() { close(c.ended) })
+	return c.deadline, true
+}
+func (c lapsedCtx) Done() <-chan struct{} { return c.ended }
+func (c lapsedCtx) Err() error {
+	select {
+	case <-c.ended:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// TestWaitDueReadsDeadline: what is due at or after the deadline does not go
+// out though the timer fired before ctx ended; what is due before it does.
+func TestWaitDueReadsDeadline(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deadline := now.Add(-10 * time.Millisecond)
+	for _, tc := range []struct {
+		name string
+		due  time.Time
+		err  error
+	}{
+		{"due before the deadline", now.Add(-20 * time.Millisecond), nil},
+		{"due at the deadline", deadline, context.DeadlineExceeded},
+		{"due after the deadline", now, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := lapsedCtx{Context: context.Background(), deadline: deadline, ended: make(chan struct{}), end: new(sync.Once)}
+			// The timer has fired and ctx has not ended when waitDue selects.
+			timer := time.NewTimer(0)
+			defer timer.Stop()
+			assert.Equal(t, tc.err, waitDue(ctx, timer, tc.due))
+		})
+	}
+}
