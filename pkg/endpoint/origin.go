@@ -2,20 +2,31 @@ package endpoint
 
 import (
 	"bytes"
-	"time"
+	"math/rand/v2"
+	"sync/atomic"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/sdp"
 )
 
-// dialogOrigin is a dialog's o= version and the last body stamped with it.
+// dialogOrigin is a dialog's o= session ID and version, and the last body
+// stamped with them.
 type dialogOrigin struct {
-	version uint64
-	stamped []byte
+	id, version uint64
+	stamped     []byte
 }
 
+// originIDs gives out session IDs: one count for the process, so no two of
+// its dialogs share one, from a random start, so two processes are unlikely
+// to (RFC 4566 §5.2). It stays below 2^63, as some peers read it signed.
+var originIDs = func() *atomic.Uint64 {
+	var n atomic.Uint64
+	n.Store(rand.Uint64N(1 << 62))
+	return &n
+}()
+
 // stampSent gives body, a generated SDP that goes on a message on dialog ds,
-// the call's o= (stampOrigin); seed marks an initial INVITE's SDP, which the
+// the dialog's o= (stampOrigin); seed marks an initial INVITE's SDP, which the
 // INVITE's fork branches start from. Call it only for an SDP that is sent: a
 // body stamped and dropped would use up a version.
 func (c *call) stampSent(ds *dialog.State, seed bool, body []byte) []byte {
@@ -30,69 +41,66 @@ func (c *call) stampSent(ds *dialog.State, seed bool, body []byte) []byte {
 
 // dropForkSeed forgets the SDP of dialog ds's last initial INVITE as a new
 // one goes out on it, such as the retry after a challenge, which forks anew.
+// A call that never sent one leaves its media owner unstarted.
 func (c *call) dropForkSeed(ds *dialog.State) {
-	if ds == nil {
+	if ds == nil || !c.media.seeded.Load() {
 		return
 	}
 	c.media.do(func() { delete(c.media.seeds, ds.Name) })
 }
 
-// stampOrigin gives body the call's o= line (RFC 3264 §8): one session ID
-// for the call, and the version of the dialog's last stamped body when body
-// is the same description, else that version plus one. A dialog's first body
-// continues its fork parent's seed, the initial INVITE every branch
-// received, else starts at the call's highest version. A body without a
-// well-formed o= line goes out as it is. Owner goroutine.
+// stampOrigin gives body its dialog's o= line (RFC 3264 §8): the dialog's
+// session ID, and the version of the dialog's last stamped body when body is
+// the same description, else that version plus one. A UAC's fork branch
+// starts from the INVITE every branch received; any other new dialog, a
+// UAS's sibling branch among them, is a session of its own and starts with
+// a new session ID at body's version. A body without a well-formed o= line
+// goes out as it is. Owner goroutine.
 func (o *mediaOwner) stampOrigin(name, parent string, seed bool, body []byte) []byte {
 	org, ok := sdp.ParseOrigin(body)
 	if !ok {
 		return body
 	}
 
-	if !o.originSet {
-		// An answerer's diago took the offerer's session ID from
-		// RemoteSDP; the call needs its own (RFC 4566 §5.2).
-		id := org.ID
-		if peer, ok := sdp.ParseOrigin(o.committed); ok && peer.ID == id {
-			id = ntpNow()
-			if id == peer.ID {
-				id++
-			}
-		}
-		o.sessID, o.latest, o.originSet = id, org.Version, true
-	}
-
 	last, ok := o.origins[name]
 	if !ok {
 		if last, ok = o.seeds[parent]; !ok {
-			last = dialogOrigin{version: o.latest}
+			last = dialogOrigin{id: o.newSessionID(), version: org.Version}
 		}
 	}
 
-	stamped := withOrigin(body, o.sessID, last.version)
+	stamped := withOrigin(body, last.id, last.version)
 	if last.stamped != nil && !bytes.Equal(stamped, last.stamped) {
 		last.version++
-		stamped = withOrigin(body, o.sessID, last.version)
+		stamped = withOrigin(body, last.id, last.version)
 	}
 
 	if o.origins == nil {
 		o.origins, o.seeds = make(map[string]dialogOrigin), make(map[string]dialogOrigin)
 	}
-	cur := dialogOrigin{version: last.version, stamped: stamped}
+	cur := dialogOrigin{id: last.id, version: last.version, stamped: stamped}
 	o.origins[name] = cur
 	if seed {
 		o.seeds[name] = cur
+		o.seeded.Store(true)
 	}
-	o.latest = max(o.latest, last.version)
 
 	return stamped
+}
+
+// newSessionID is a session ID no other dialog of the process has. An
+// answerer's diago took the offerer's ID from RemoteSDP; the new one is not
+// that either.
+func (o *mediaOwner) newSessionID() uint64 {
+	peer, _ := sdp.ParseOrigin(o.committed)
+	for {
+		if id := originIDs.Add(1); id != peer.ID {
+			return id
+		}
+	}
 }
 
 // withOrigin is body with id and version in its o= line.
 func withOrigin(body []byte, id, version uint64) []byte {
 	return sdp.EditOrigin(body, func(org *sdp.Origin) { org.ID, org.Version = id, version })
 }
-
-// ntpNow is the current NTP-format seconds, the session ID RFC 4566 §5.2
-// suggests.
-func ntpNow() uint64 { return uint64(time.Now().Unix()) + 2208988800 }

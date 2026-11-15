@@ -526,14 +526,16 @@ A response repeated byte for byte, such as a 2xx a peer resends until the
 ACK arrives, is logged as a retransmission and goes no further: it
 reaches no step and the message audit skips it.
 
-Each side gives the SDP it generates its own `o=` line (RFC 3264 §8): one
-session ID for the call, chosen with its first SDP, and on each dialog a
-version that goes one ahead only when the SDP differs from the last one it
-sent on that dialog. A 200 OK that repeats its `@sdp.preview` 183, or a
-re-offer or answer that changes nothing, keeps the version
-(`tests/sdp-origin.md`). Each forked branch keeps its own; a branch of an
-INVITE this side sent starts from that INVITE's SDP, the retry's after a
-challenge (`tests/sdp-origin-fork.md`, `tests/sdp-origin-fork-uac.md`,
+Each side gives the SDP it generates its own `o=` line (RFC 3264 §8): on
+each dialog a session ID of its own, no other dialog's in the process nor
+the peer's, and a version that goes one ahead only when the SDP differs
+from the last one it sent on that dialog. A 200 OK that repeats its
+`@sdp.preview` 183, or a re-offer or answer that changes nothing, keeps the
+version (`tests/sdp-origin.md`). Two calls on `@dialog` are two sessions
+(`tests/sdp-origin-dialogs.md`), and so are a UAS's branches of one INVITE
+(`tests/sdp-origin-fork.md`). A branch of an INVITE this side sent keeps
+that INVITE's session ID and starts from its version, the retry's after a
+challenge, and then keeps its own (`tests/sdp-origin-fork-uac.md`,
 `tests/sdp-origin-fork-retry.md`). A body from `@body` or `@body.file` keeps its
 own `o=`, and the generated SDP it replaces is not sent and takes no version
 (`tests/sdp-origin-replaced.md`).

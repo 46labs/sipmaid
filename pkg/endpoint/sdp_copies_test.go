@@ -148,8 +148,8 @@ func TestSharedSDP_withoutCrypto(t *testing.T) {
 	})
 }
 
-// TestSharedSDP_stampOrigin_state keeps the call's id and the first body's
-// version when the same body is stamped again.
+// TestSharedSDP_stampOrigin_state keeps the dialog's new session ID, shown
+// as <sid>, and the first body's version when the same body is stamped again.
 func TestSharedSDP_stampOrigin_state(t *testing.T) {
 	t.Parallel()
 
@@ -157,7 +157,8 @@ func TestSharedSDP_stampOrigin_state(t *testing.T) {
 		o := &mediaOwner{}
 		o.stampOrigin("default", "", false, b)
 		second := o.stampOrigin("default", "", false, b)
-		return fmt.Sprintf("id=%d ver=%d set=%v 2nd=%q", o.sessID, o.origins["default"].version, o.originSet, originLineOf(second))
+		org, set := o.origins["default"]
+		return fmt.Sprintf("ver=%d set=%v 2nd=%q", org.version, set, maskID(originLineOf(second), org.id))
 	})
 }
 
@@ -167,8 +168,18 @@ func TestSharedSDP_stampOrigin_bytes(t *testing.T) {
 	t.Parallel()
 
 	sdptest.Pin(t, "stampOrigin-bytes", sdptest.LineEndings, func(b []byte) string {
-		return fmt.Sprintf("%q", (&mediaOwner{}).stampOrigin("default", "", false, b))
+		o := &mediaOwner{}
+		stamped := o.stampOrigin("default", "", false, b)
+		return fmt.Sprintf("%q", maskID(string(stamped), o.origins["default"].id))
 	})
+}
+
+// maskID is s with the o= session ID id shown as <sid>.
+func maskID(s string, id uint64) string {
+	if id == 0 {
+		return s
+	}
+	return strings.Replace(s, " "+strconv.FormatUint(id, 10)+" ", " <sid> ", 1)
 }
 
 // TestSharedSDP_advertiseSDPOrigin rewrites the address of the session's o=
