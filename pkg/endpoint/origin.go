@@ -27,8 +27,9 @@ var originIDs = func() *atomic.Uint64 {
 
 // stampSent gives body, a generated SDP that goes on a message on dialog ds,
 // the dialog's o= (stampOrigin); seed marks an initial INVITE's SDP, which the
-// INVITE's fork branches start from. Call it only for an SDP that is sent: a
-// body stamped and dropped would use up a version.
+// INVITE's fork branches start from. Call it only for an SDP the message
+// carries: a body stamped and not sent uses up a version. Stamping comes
+// before the send, so a send that fails uses one up too; its step fails.
 func (c *call) stampSent(ds *dialog.State, seed bool, body []byte) []byte {
 	var name, parent string
 	if ds != nil {
