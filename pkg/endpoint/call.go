@@ -13,6 +13,7 @@ import (
 	"github.com/emiago/sipgo/sip"
 	"github.com/pion/rtcp"
 
+	"github.com/46labs/sipmaid/pkg/audio"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
 	"github.com/46labs/sipmaid/pkg/types"
@@ -59,6 +60,10 @@ type call struct {
 	sendMu sync.Mutex
 	// sentAt is when the call's last send was due to end. Guarded by sendMu.
 	sentAt time.Time
+	// g722 codes every WAV frame the call sends as G.722, across plays and
+	// steps, as the far end's one decoder for the stream expects. Created on
+	// the first, guarded by sendMu.
+	g722 *audio.G722Encoder
 
 	// media owns the media and RTP sessions, packet path and received
 	// descriptions (see mediaOwner). Once RTP arms, MonitorBackground reads

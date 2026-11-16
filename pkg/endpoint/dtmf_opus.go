@@ -26,6 +26,8 @@ func codecsFor(name string) ([]media.Codec, error) {
 		return []media.Codec{media.CodecAudioAlaw, media.CodecTelephoneEvent8000}, nil
 	case "opus":
 		return []media.Codec{media.CodecAudioOpus, media.CodecTelephoneEvent8000}, nil
+	case "g722":
+		return []media.Codec{codecAudioG722, media.CodecTelephoneEvent8000}, nil
 	}
 	return nil, fmt.Errorf("unknown codec %q", name)
 }
@@ -41,7 +43,7 @@ func negotiatedCodec(c *call) string {
 }
 
 // playAudio sends a file as RTP in the negotiated codec: a WAV encoded to
-// the G.711 variant in use, an Ogg Opus file as Opus. The mismatches a
+// the G.711 variant or G.722 in use, an Ogg Opus file as Opus. The mismatches a
 // peer would reject are refused here instead: a WAV on an Opus call, or
 // an Opus file on a G.711 call. The plays keep one schedule: each starts
 // p.Gap after the one before was due to end, so a stall delays no later play.
@@ -99,7 +101,7 @@ func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at ti
 		return time.Time{}, fmt.Errorf("diago %q: %s on an opus call: Opus is not encoded here, play an .opus file", d.name, file)
 	case !opus && isOpusFile:
 		return time.Time{}, fmt.Errorf("diago %q: %s needs a negotiated opus codec, got %s", d.name, file, codec.Name)
-	case !opus && codec.PayloadType != media.CodecAudioUlaw.PayloadType && codec.PayloadType != media.CodecAudioAlaw.PayloadType:
+	case !opus && codec.PayloadType != media.CodecAudioUlaw.PayloadType && codec.PayloadType != media.CodecAudioAlaw.PayloadType && codec.PayloadType != codecAudioG722.PayloadType:
 		return time.Time{}, fmt.Errorf("diago %q: cannot play %s as %s", d.name, file, codec.Name)
 	}
 
@@ -114,10 +116,10 @@ func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at ti
 			return media.CodecAudioFromSession(c.media.load().sess).PayloadType
 		})
 	} else {
-		end, err = playWAVFollowing(ctx, at, file, loops, shape, func() (*media.RTPPacketWriter, uint8) {
+		end, err = playWAVEncoded(ctx, at, file, loops, shape, func() (*media.RTPPacketWriter, uint8) {
 			v := c.media.load()
 			return v.writer, media.CodecAudioFromSession(v.sess).PayloadType
-		})
+		}, c.wavEncoder)
 	}
 	c.sentAt = end
 	return end, err

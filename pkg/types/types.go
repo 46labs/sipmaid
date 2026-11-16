@@ -159,9 +159,10 @@ type Participant struct {
 	RTCP string
 
 	// Codec restricts what this endpoint offers: "" keeps diago's default
-	// list (PCMU, PCMA, telephone-event); "pcmu", "pcma" or "opus" offer
-	// that codec plus telephone-event. Opus playback sends a pre-encoded
-	// Ogg Opus file; what arrives as Opus is counted, not decoded.
+	// list (PCMU, PCMA, telephone-event); "pcmu", "pcma", "opus" or "g722"
+	// offer that codec plus telephone-event. Opus playback sends a
+	// pre-encoded Ogg Opus file; what arrives as Opus is counted, not
+	// decoded. G.722 is encoded from and decoded to 8 kHz.
 	Codec string
 
 	SRTP       string // "sdes" or "" (empty = no SRTP)

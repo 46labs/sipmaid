@@ -1437,8 +1437,8 @@ func comparable(rj recordJob) (string, error) {
 			return "", fmt.Errorf("verify %q: %s has no WAV beside it to compare with", rj.name, rj.reference)
 		}
 	}
-	if codec := rj.ep.NegotiatedCodec(); !isG711(codec) {
-		return "", fmt.Errorf("verify %q: the leg negotiated %s, and the recorder decodes G.711 only", rj.name, codec)
+	if codec := rj.ep.NegotiatedCodec(); !decodable(codec) {
+		return "", fmt.Errorf("verify %q: the leg negotiated %s, and the recorder decodes G.711 and G.722 only", rj.name, codec)
 	}
 	return reference, nil
 }
@@ -1798,11 +1798,12 @@ func (r *Runner) resolveDialogRefs(dm *dialog.Manager, s string) string {
 	})
 }
 
-// isG711 reports a codec the WAV recorder can decode. Unknown ("") counts
-// as G.711, since every pre-existing scenario negotiates it.
-func isG711(codec string) bool {
+// decodable reports a codec the WAV recorder and the collector decode:
+// G.711, and G.722, which the call decodes once per stream. Unknown ("")
+// counts as G.711, since every pre-existing scenario negotiates it.
+func decodable(codec string) bool {
 	switch strings.ToUpper(codec) {
-	case "", "PCMU", "PCMA":
+	case "", "PCMU", "PCMA", "G722":
 		return true
 	}
 	return false
@@ -2086,7 +2087,7 @@ func (r *Runner) getCollectorStats(participant string) mediapkg.Stats {
 		// The audio section's: a=rtcp-mux under video does not mux audio.
 		stats.LocalSDPRTCPMux = sdp.Has(ep.LocalNegotiatedSDP(), "a=rtcp-mux")
 		stats.RemoteSDPRTCPMux = sdp.Has(ep.RemoteNegotiatedSDP(), "a=rtcp-mux")
-		stats.OpaqueCodec = !isG711(ep.NegotiatedCodec())
+		stats.OpaqueCodec = !decodable(ep.NegotiatedCodec())
 		stats.RTCPOnRTPPort = ep.RTCPOnRTPPort()
 	}
 	stats.SRTP = r.srtpWindow[participant]

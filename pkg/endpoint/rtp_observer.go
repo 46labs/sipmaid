@@ -57,10 +57,16 @@ func (s *ObservingRTPSession) ReadRTP(buf []byte, pkt *rtp.Packet) (int, error) 
 // a real emission. The stamp precedes the write: a stall after it would
 // put the send after the peer's kernel stamped its arrival (onset).
 func (s *ObservingRTPSession) WriteRTP(pkt *rtp.Packet) error {
+	return s.writeRTP(pkt, nil)
+}
+
+// writeRTP is WriteRTP with the packet's audio, decoded by the call
+// (g722Streams), for an AudioRTPObserver.
+func (s *ObservingRTPSession) writeRTP(pkt *rtp.Packet, pcm []int16) error {
 	at := time.Now()
 	err := s.inner.WriteRTP(pkt)
 	if s.observer != nil {
-		s.observer.OnRTPWrite(pkt.Clone(), at)
+		notifyWrite(s.observer, pkt.Clone(), pcm, at)
 	}
 	return err
 }

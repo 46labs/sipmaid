@@ -163,6 +163,8 @@ type rtpPath struct {
 	// unknownPT hears, once per payload type, of RTP on a type the
 	// session's codecs leave out; diago drops such a packet.
 	unknownPT func(pt uint8)
+	// g722 decodes the call's G.722 both ways for observers and recorders.
+	g722 g722Streams
 }
 
 var _ RTPReaderWriter = (*rtpPath)(nil)
@@ -176,6 +178,13 @@ func (p *rtpPath) current() (ObservingRTPSession, *media.RTPSession) {
 // ReadRTP returns the RTP the pump queued for an open window
 // (rtpInbox.window), or a timeout after inboxPoll.
 func (p *rtpPath) ReadRTP(buf []byte, pkt *rtp.Packet) (int, error) {
+	n, _, err := p.inbox.read(buf, pkt)
+	return n, err
+}
+
+// ReadRTPAudio is ReadRTP with the audio the call decoded for the packet,
+// nil for a codec the reader decodes on its own (g722Streams).
+func (p *rtpPath) ReadRTPAudio(buf []byte, pkt *rtp.Packet) (int, []int16, error) {
 	return p.inbox.read(buf, pkt)
 }
 
@@ -195,7 +204,7 @@ func (p *rtpPath) WriteRTP(pkt *rtp.Packet) error {
 	if sess := rtpSess.Sess; !hasPT(sess.Codecs, pkt.PayloadType) {
 		cur.inner = sess
 	}
-	return cur.WriteRTP(pkt)
+	return cur.writeRTP(pkt, p.g722.decode(true, pkt))
 }
 
 // setRTP points the path at sess; stalePT is the payload type the switch
