@@ -1012,6 +1012,11 @@ func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 		// N, count N or range >=N / LO-HI.
 		op, val := parseAssertOpValue(strings.TrimSpace(value))
 		return types.AssertRule{Domain: types.AssertCopies, Operator: op, Value: strings.TrimSpace(val)}, true
+	case rest == "sdp.origin":
+		// OP: same and next are operators here and nowhere else, so
+		// `@assert.body same as before` keeps its equals value.
+		first, val, _ := strings.Cut(strings.TrimSpace(value), " ")
+		return types.AssertRule{Domain: types.AssertSDP, Subject: "origin", Operator: types.AssertOp(first), Value: strings.TrimSpace(val)}, true
 	}
 	for _, d := range assertDomains {
 		if subject, ok := strings.CutPrefix(rest, d.prefix); ok {
@@ -1048,7 +1053,6 @@ func parseAssertOpValue(value string) (types.AssertOp, string) {
 var knownOps = []types.AssertOp{
 	types.AssertPresent, types.AssertAbsent, types.AssertMatches, types.AssertContains,
 	types.AssertEquals, types.AssertFormat, types.AssertStable, types.AssertRange, types.AssertCount,
-	types.AssertSame, types.AssertNext,
 }
 
 // ---------- parseMediaAssertAnnotation ----------

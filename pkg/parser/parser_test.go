@@ -1862,6 +1862,30 @@ func TestParseAssertExcludes(t *testing.T) {
 	assert.Equal(t, types.AssertRule{Domain: types.AssertTLS, Subject: "cert_names", Operator: types.AssertExcludes, Value: "other.example.com"}, td.Steps[0].Assertions[2])
 }
 
+// TestParseAssertOriginOperators: same and next are operators only in
+// @assert.sdp.origin, which reads its first word as the operator; elsewhere
+// they start an equals value.
+func TestParseAssertOriginOperators(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAS->>UAC: 200 OK
+  %% @assert.sdp.origin same
+  %% @assert.sdp.origin next 3
+  %% @assert.sdp.origin present
+  %% @assert.body same as before
+  %% @assert.reason next hop
+`)
+	require.NoError(t, err)
+	assert.Equal(t, []types.AssertRule{
+		{Domain: types.AssertSDP, Subject: "origin", Operator: types.AssertSame},
+		{Domain: types.AssertSDP, Subject: "origin", Operator: types.AssertNext, Value: "3"},
+		{Domain: types.AssertSDP, Subject: "origin", Operator: types.AssertPresent},
+		{Domain: types.AssertBody, Subject: "content", Operator: types.AssertEquals, Value: "same as before"},
+		{Domain: types.AssertReason, Subject: types.ReasonPhrase, Operator: types.AssertEquals, Value: "next hop"},
+	}, td.Steps[0].Assertions)
+}
+
 // TestParseAction: @action attaches to the step below with its raw params,
 // in order.
 func TestParseAction(t *testing.T) {
