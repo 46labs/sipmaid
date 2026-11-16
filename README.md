@@ -857,8 +857,8 @@ session's media where it was: the audio section's connection address (its own
 same sender last sent the same receiver on the dialog. A peer that does not
 support media retargeting, as Microsoft's SIP proxy, needs this of every
 re-INVITE after the first. The first SDP in that direction has nothing to
-compare with and fails; a message without a body leaves the comparison where
-it was.
+compare with and fails; a message without a body, or an error response,
+leaves the comparison where it was.
 
 ```
 DUT->>TEAMS: INVITE
@@ -874,7 +874,8 @@ of its 183, or the answer to a re-offer that changes nothing. `next` expects
 the version one higher, as a changed SDP carries: the answer to a hold or a
 resume. Neither takes a value, and neither compares the rest of the body.
 The first SDP in that direction has nothing to compare with and fails; a
-message without a body leaves the comparison where it was. The comparison sees only the messages
+message without a body, or an error response, leaves the comparison where it
+was. The comparison sees only the messages
 that steps script: a refresh that `@session.refresh answer` answers is not
 one, so a check after a refresh compares with the SDP before it. Forked
 early dialogs (`@branch`) on one dialog share one comparison per direction.

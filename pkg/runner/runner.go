@@ -1871,8 +1871,12 @@ func (r *Runner) sdpKeyOf(step types.Step) sdpKey {
 }
 
 // rememberSDP keeps the SDP a message step carried, by direction and
-// dialog. A message without a body leaves the last one in place.
+// dialog. A message without a body leaves the last one in place, as does an
+// error response: the session stays as it was (RFC 3261 §14.1).
 func (r *Runner) rememberSDP(step types.Step) {
+	if step.StatusCode >= 300 {
+		return
+	}
 	headers, body := r.getAssertionContext(step)
 	ct := headerValue(headers, "Content-Type")
 	if sipmime.SDPFromBody(ct, body) == nil {

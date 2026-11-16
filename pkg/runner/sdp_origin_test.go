@@ -70,6 +70,19 @@ func TestSDPOriginComparesWithTheDirectionsLastSDP(t *testing.T) {
 	assert.Equal(t, "version 4 after 2, expected 3", res.Error)
 }
 
+// An error response leaves the session as it was (RFC 3261 §14.1), so the
+// next check compares with the SDP before it, as `@assert.sdp.media stable`
+// does through the same store.
+func TestSDPOriginSkipsErrorResponses(t *testing.T) {
+	t.Parallel()
+
+	_, judge := newOriginRunner(t)
+
+	judge(183, types.AssertSame, "1")
+	judge(488, types.AssertSame, "9")
+	assert.True(t, judge(200, types.AssertNext, "2").Passed, "the hold answer after a 488 with SDP")
+}
+
 // Steps before any @dialog run in the implicit "default": naming it later
 // with `@dialog default` keeps the SDP sent before.
 func TestSDPOriginKeepsTheImplicitDefaultDialog(t *testing.T) {
