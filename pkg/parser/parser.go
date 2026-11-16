@@ -570,6 +570,7 @@ var participantAttrs = map[string]func(p *types.Participant, v string){
 	"ice":                func(p *types.Participant, v string) { p.ICE = strictBool(v) },
 	"cn":                 func(p *types.Participant, v string) { p.CN = strictBool(v) },
 	"send_cn":            func(p *types.Participant, v string) { p.SendCN = strictBool(v) },
+	"clock_skew":         func(p *types.Participant, v string) { p.ClockSkew = strings.TrimSpace(v) },
 	"rtcp":               func(p *types.Participant, v string) { p.RTCP = v }, // a setup placeholder keeps its case
 	// The per-participant 100rel opt-in (RFC 3262): "100rel" goes into
 	// Supported on the outbound INVITE and 200.

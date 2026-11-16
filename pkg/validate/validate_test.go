@@ -1939,6 +1939,27 @@ func TestAsSplitRules(t *testing.T) {
 	}
 }
 
+func TestParticipantClockSkew(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    types.Participant
+		fail bool
+	}{
+		{"unset", types.Participant{Name: "UAS", Bind: "127.0.0.1:15062"}, false},
+		{"slow", types.Participant{Name: "UAS", Bind: "127.0.0.1:15062", ClockSkew: "-2500ppm"}, false},
+		{"fast", types.Participant{Name: "UAS", Bind: "127.0.0.1:15062", ClockSkew: "100ppm"}, false},
+		{"no unit", types.Participant{Name: "UAS", Bind: "127.0.0.1:15062", ClockSkew: "-2500"}, true},
+		{"beyond 5%", types.Participant{Name: "UAS", Bind: "127.0.0.1:15062", ClockSkew: "60000ppm"}, true},
+		{"passthrough", types.Participant{Name: "UAS", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060", ClockSkew: "-1000ppm"}, true},
+	} {
+		td := &types.TestDefinition{
+			Participants: []types.Participant{{Name: "UAC", Bind: "127.0.0.1:15060"}, tc.p},
+			Steps:        []types.Step{{From: "UAC", To: "UAS", Method: "INVITE"}},
+		}
+		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "participant_clock_skew"), tc.name)
+	}
+}
+
 func TestMediaPlayLate(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

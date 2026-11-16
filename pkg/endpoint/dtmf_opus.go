@@ -40,6 +40,13 @@ func negotiatedCodec(c *call) string {
 	return media.CodecAudioFromSession(sess).Name
 }
 
+// clockSkew is the participant's clock_skew in ppm, 0 when unset; validate
+// refuses a malformed one.
+func (d *Diago) clockSkew() int {
+	ppm, _ := d.cfg.ClockSkewPPM()
+	return ppm
+}
+
 // playAudio sends a file as RTP in the negotiated codec: a WAV encoded to
 // the G.711 variant in use, an Ogg Opus file as Opus. The mismatches a
 // peer would reject are refused here instead: a WAV on an Opus call, or
@@ -52,12 +59,12 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 	count := max(p.Count, 1)
 	// Back to back the plays are one send; with a gap each is its own, leaving the call free for comfort noise.
 	if p.Gap <= 0 {
-		_, err := d.send(ctx, c, file, count, time.Time{}, sendShape{late: p.Late})
+		_, err := d.send(ctx, c, file, count, time.Time{}, sendShape{late: p.Late, skew: d.clockSkew()})
 		return err
 	}
 	var at time.Time
 	for i := range count {
-		shape := sendShape{late: p.Late}
+		shape := sendShape{late: p.Late, skew: d.clockSkew()}
 		if i > 0 {
 			at, shape.burst = at.Add(p.Gap), p.Burst
 			timer := time.NewTimer(time.Until(at))

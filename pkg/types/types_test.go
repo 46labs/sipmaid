@@ -220,3 +220,27 @@ func TestTestDefinitionRuns(t *testing.T) {
 		})
 	}
 }
+
+func TestClockSkewPPM(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in  string
+		ppm int
+		ok  bool
+	}{
+		{"", 0, false},
+		{"-1000ppm", -1000, true},
+		{"2500ppm", 2500, true},
+		{" 0ppm ", 0, true},
+		{"-50000ppm", -50000, true},
+		{"-50001ppm", 0, false},
+		{"-1000", 0, false},
+		{"0.1%", 0, false},
+		{"slowppm", 0, false},
+	} {
+		p := Participant{ClockSkew: tc.in}
+		ppm, ok := p.ClockSkewPPM()
+		assert.Equal(t, tc.ok, ok, tc.in)
+		assert.Equal(t, tc.ppm, ppm, tc.in)
+	}
+}

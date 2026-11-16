@@ -185,6 +185,11 @@ type Participant struct {
 	// participant, or every controlled one with `@media.send_cn true`.
 	SendCN bool
 
+	// ClockSkew is `clock_skew=` as written: how far this endpoint's send
+	// clock runs from true, in ppm ("-1000ppm" sends a frame every 20.02 ms).
+	// Empty sends on time.
+	ClockSkew string
+
 	// SRTPRekey is TestDefinition.MediaDefaults.SRTPRekey, copied onto
 	// controlled participants.
 	SRTPRekey bool
@@ -224,6 +229,23 @@ func (p *Participant) Settings() []Setting {
 		{"stir_cert", &p.STIRCertFile}, {"stir_key", &p.STIRKeyFile}, {"stir_cert_url", &p.STIRCertURL},
 		{"stir_trust_anchors", &p.STIRTrustAnchorsFile}, {"stir_attest", &p.STIRAttest},
 	}
+}
+
+// MaxClockSkewPPM bounds clock_skew: 5%, far beyond any real clock.
+const MaxClockSkewPPM = 50000
+
+// ClockSkewPPM parses ClockSkew, an integer followed by "ppm"; ok is false
+// when it is unset, malformed or beyond MaxClockSkewPPM either way.
+func (p *Participant) ClockSkewPPM() (ppm int, ok bool) {
+	v, found := strings.CutSuffix(strings.TrimSpace(p.ClockSkew), "ppm")
+	if !found {
+		return 0, false
+	}
+	ppm, err := strconv.Atoi(v)
+	if err != nil || ppm < -MaxClockSkewPPM || ppm > MaxClockSkewPPM {
+		return 0, false
+	}
+	return ppm, true
 }
 
 // IsControlled returns true if this participant is managed by sipmaid

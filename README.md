@@ -1235,6 +1235,14 @@ frames keep the 20 ms cadence, and a late frame moves no later play. N is 2
 or more (0 sends none late); it needs `@media.play` and applies to G.711 WAV
 plays only.
 
+`clock_skew=<ppm>ppm` on a participant runs its send clock that far from
+true: `clock_skew=-1000ppm` sends a frame every 20.02 ms, as a sender whose
+clock runs 0.1% slow, and a positive value sends faster. Each frame still
+advances the RTP timestamp 20 ms, so a receiver reading on its own 20 ms
+clock finds the packets arriving later (or earlier) against it, by one ptime
+every 20 s at 1000 ppm. The pauses between plays are not skewed. Within
+±50000 ppm; it applies to G.711 WAV plays only.
+
 A verify passes at a score of 0.7. `@media.verifyMin X` sets that minimum
 for the step, above 0 and at most 1, and needs `@media.verify`:
 
@@ -1336,6 +1344,7 @@ about and ignored.
 | `rtcp` | `off` | Send no RTCP |
 | `rtcp_mux` | `true` | Multiplex RTCP on the RTP port ([RTCP multiplexing](#rtcp-multiplexing)) |
 | `cn`, `send_cn` | `true` | Offer comfort noise; send it in silence ([Comfort noise](#comfort-noise)) |
+| `clock_skew` | `-1000ppm` | Send WAV frames on a clock that far from true (negative is slow) |
 | `reliable100rel` (or `reliable_100rel`) | `true` | Advertise 100rel; a 1xx marked `@reliable` is then sent reliably ([Reliable provisionals](#reliable-provisionals--update-prack--100rel--rfc-3311)) |
 | `stir_cert`, `stir_key`, `stir_cert_url`, `stir_attest`, `stir_trust_anchors` | | STIR/SHAKEN signing and verification ([STIR/SHAKEN](#stirshaken)) |
 

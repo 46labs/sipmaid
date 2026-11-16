@@ -1920,6 +1920,22 @@ func TestParseParticipantSendCN(t *testing.T) {
 	assert.True(t, td.Participants[1].SendCN)
 }
 
+// TestParseParticipantClockSkew: clock_skew is kept as written, on its
+// participant only.
+func TestParseParticipantClockSkew(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  %% @participant.UAC bind=127.0.0.1:15060
+  %% @participant.UAS bind=127.0.0.1:15062 clock_skew=-2500ppm
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+`)
+	require.NoError(t, err)
+	assert.Empty(t, td.Participants[0].ClockSkew)
+	assert.Equal(t, "-2500ppm", td.Participants[1].ClockSkew)
+	assert.Empty(t, td.Warnings)
+}
+
 // TestParseMediaExpect: `@media.expect <participant>=<file>` names what that
 // side hears; a value without "=" keeps no file, for the validator to report.
 func TestParseMediaExpect(t *testing.T) {

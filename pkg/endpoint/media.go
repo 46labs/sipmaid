@@ -25,8 +25,10 @@ import (
 // sent back to back, each with the timestamp and sequence number it would
 // have had paced, as network jitter delivers them. With shape.late, every
 // late-th frame after the first is held one frame and sent back to back with
-// the frame after it, as a packet one ptime late arrives. The first frame is
-// due a frame after at; it returns when the last frame sent was due to end.
+// the frame after it, as a packet one ptime late arrives. With shape.skew the
+// frames are due a skewed 20 ms apart, as a sender whose clock runs off true
+// paces them, each still 20 ms of timestamp. The first frame is due a frame
+// after at; it returns when the last frame sent was due to end.
 func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8)) (time.Time, error) {
 	writer, payloadType := current()
 	f, wavReader, err := openWAV(wavPath)
@@ -60,11 +62,12 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 		return err
 	}
 
-	next := at.Add(sendWait)
+	step := shape.frame()
+	next := at.Add(step)
 	timer := time.NewTimer(time.Until(next))
 	defer timer.Stop()
 
-	for left := max(loops, 1) - 1; ; next = next.Add(sendWait) {
+	for left := max(loops, 1) - 1; ; next = next.Add(step) {
 		timer.Reset(time.Until(next))
 		if err := waitDue(ctx, timer, next); err != nil {
 			return next, cut(err)
@@ -145,7 +148,7 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 				// and the play still ends when that frame was due to end.
 				end := next
 				if frame != nil {
-					end = next.Add(sendWait)
+					end = next.Add(step)
 					timer.Reset(time.Until(end))
 					if err := waitDue(ctx, timer, end); err != nil {
 						return end, cut(err)
@@ -157,7 +160,7 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 				return end, nil
 			}
 			if frame != nil {
-				return next.Add(sendWait), nil
+				return next.Add(step), nil
 			}
 			return next, nil
 		}
@@ -222,9 +225,16 @@ func (b *burstFrames) flush(w *media.RTPPacketWriter, marker bool, due time.Time
 }
 
 // sendShape is how a send departs from the 20 ms cadence: burst holds a
-// talkspurt's first frames, late holds every late-th frame one frame.
+// talkspurt's first frames, late holds every late-th frame one frame, and
+// skew is the sender's clock error in ppm (clock_skew).
 type sendShape struct {
-	burst, late int
+	burst, late, skew int
+}
+
+// frame is the time between frames on a clock skew ppm off true: a slow
+// clock (negative) takes longer than 20 ms to count 20 ms.
+func (s sendShape) frame() time.Duration {
+	return time.Duration(int64(sendWait) * 1_000_000 / int64(1_000_000+s.skew))
 }
 
 // lateFrame is one frame held a frame late, due at due.
