@@ -149,6 +149,20 @@ func (r *Runner) WithActions(reg *setup.Registry) *Runner {
 	return r
 }
 
+// beforeStep runs the step's own actions, then its @wait, which every role
+// waits.
+func (r *Runner) beforeStep(ctx context.Context, step types.Step) error {
+	if err := r.runOwnActions(ctx, step); err != nil {
+		return err
+	}
+	if d, ok := step.WaitDuration(); ok {
+		if err := waitFor(ctx, d); err != nil {
+			return fmt.Errorf("@wait %s: %w", d, err)
+		}
+	}
+	return nil
+}
+
 // runOwnActions runs the step's @action hooks in order, with the scenario's
 // variables; the first error stops them. A step another role owns
 // (stepOwner) runs its actions there.
@@ -238,7 +252,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		// Actions run first, so the step resolves the variables they set. A
 		// step whose action failed never runs: nothing to collect or assert.
 		// The step's owner runs them, so a split runs each once.
-		if err := r.runOwnActions(ctx, step); err != nil {
+		if err := r.beforeStep(ctx, step); err != nil {
 			sr := stepFail(step, time.Now(), err)
 			sr.Dialog = r.dm.ActiveName()
 			result.Steps = append(result.Steps, sr)
@@ -247,19 +261,6 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			}
 			failed, result.Passed = true, false
 			continue
-		}
-
-		if d, ok := step.WaitDuration(); ok {
-			if err := waitFor(ctx, d); err != nil {
-				sr := stepFail(step, time.Now(), fmt.Errorf("@wait %s: %w", d, err))
-				sr.Dialog = r.dm.ActiveName()
-				result.Steps = append(result.Steps, sr)
-				if step.Type == types.StepTypeMedia {
-					result.RecordMedia(step, sr)
-				}
-				failed, result.Passed = true, false
-				continue
-			}
 		}
 
 		// Resolve variables in step headers

@@ -294,7 +294,7 @@ func TestApplyStepPayloadReplacesEndpointHeaders(t *testing.T) {
 	if hs := req.GetHeaders("Supported"); len(hs) != 2 {
 		t.Errorf("Supported rows = %v, want the endpoint's and the step's", hs)
 	}
-	if hs := req.GetHeaders("Subject"); len(hs) != 1 || hs[0].Value() != "second" {
+	if hs := req.GetHeaders("Subject"); len(hs) != 1 || hs[0].Name() != "Subject" || hs[0].Value() != "second" {
 		t.Errorf("Subject rows = %v, want the compact s row in its place", hs)
 	}
 }
@@ -312,7 +312,7 @@ func TestApplyStepPayloadReplacesOnce(t *testing.T) {
 	}
 	var rows []string
 	for _, h := range req.Headers() {
-		if canonicalHeader(h.Name()) == "subject" {
+		if fullHeader(h.Name()) == "Subject" {
 			rows = append(rows, h.Value())
 		}
 	}

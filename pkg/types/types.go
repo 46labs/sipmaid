@@ -46,10 +46,10 @@ const (
 	MediaVerifyBoth MediaVerify = "both"
 )
 
-// TestDefinition is the top-level AST node representing a complete test scenario.
 // DefaultTimeout is a functional test's @timeout when it sets none.
 const DefaultTimeout = 30 * time.Second
 
+// TestDefinition is the top-level AST node representing a complete test scenario.
 type TestDefinition struct {
 	Name          string
 	Description   string
@@ -340,8 +340,7 @@ type Step struct {
 	// Actions run in order before the step (`@action NAME [JSON]`).
 	Actions []ActionCall
 
-	// Wait is @wait as written: how long to wait after the actions, before
-	// the step.
+	// Wait is @wait as written, waited after the actions.
 	Wait string
 
 	// Auto marks a response sipmaid sends without a scenario step (a
