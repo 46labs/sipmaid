@@ -60,6 +60,10 @@ func TestTLSCertChecks(t *testing.T) {
 		{"names include the CN", san, "cert_names", types.AssertContains, "cn.example.com", true},
 		{"names include a SAN", san, "cert_names", types.AssertContains, "SBC.example.com", true},
 		{"names exclude others", san, "cert_names", types.AssertContains, "other.example.com", false},
+		{"excludes another name", san, "cert_names", types.AssertExcludes, "other.example.com", true},
+		{"excludes fails on a SAN", san, "cert_names", types.AssertExcludes, "sbc.example.com", false},
+		{"excludes fails on the CN", san, "cert_names", types.AssertExcludes, "CN.example.com", false},
+		{"excludes needs a certificate", nil, "cert_names", types.AssertExcludes, "other.example.com", false},
 		{"cert_names takes no equals", san, "cert_names", types.AssertEquals, "cn.example.com", false},
 	} {
 		res := EvaluateTLS(types.AssertRule{Domain: types.AssertTLS, Subject: tt.subject, Operator: tt.op, Value: tt.value}, state(tt.cert))

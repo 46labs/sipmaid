@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -183,11 +184,7 @@ func (r *Runner) runOwnActions(ctx context.Context, step types.Step) error {
 func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 	start := time.Now()
 
-	timeout := r.td.Timeout
-	if timeout == 0 {
-		timeout = 30 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.td.Timeout, types.DefaultTimeout))
 	defer cancel()
 
 	result := report.FunctionalResult{
@@ -250,6 +247,19 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 			}
 			failed, result.Passed = true, false
 			continue
+		}
+
+		if d, ok := step.WaitDuration(); ok {
+			if err := waitFor(ctx, d); err != nil {
+				sr := stepFail(step, time.Now(), fmt.Errorf("@wait %s: %w", d, err))
+				sr.Dialog = r.dm.ActiveName()
+				result.Steps = append(result.Steps, sr)
+				if step.Type == types.StepTypeMedia {
+					result.RecordMedia(step, sr)
+				}
+				failed, result.Passed = true, false
+				continue
+			}
 		}
 
 		// Resolve variables in step headers

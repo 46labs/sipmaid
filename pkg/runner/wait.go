@@ -93,3 +93,15 @@ func (r *Runner) awaitQuiet(ctx context.Context, window time.Duration) {
 		}
 	}
 }
+
+// waitFor waits d, a step's @wait, or until ctx ends.
+func waitFor(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

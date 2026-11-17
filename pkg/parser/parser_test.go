@@ -1839,8 +1839,8 @@ func TestParse_CommentWithArrow(t *testing.T) {
 	}
 }
 
-// TestParseAssertExcludes: excludes is a header operator; elsewhere the word
-// stays part of an equals value.
+// TestParseAssertExcludes: excludes is a header and cert_names operator;
+// elsewhere the word stays part of an equals value.
 func TestParseAssertExcludes(t *testing.T) {
 	td, err := Parse(`sequenceDiagram
   participant UAC
@@ -1848,11 +1848,13 @@ func TestParseAssertExcludes(t *testing.T) {
   UAC->>UAS: INVITE
   %% @assert.header Supported excludes 100rel
   %% @assert.body excludes this text
+  %% @assert.tls.cert_names excludes other.example.com
 `)
 	require.NoError(t, err)
-	require.Len(t, td.Steps[0].Assertions, 2)
+	require.Len(t, td.Steps[0].Assertions, 3)
 	assert.Equal(t, types.AssertRule{Domain: types.AssertHeader, Subject: "Supported", Operator: types.AssertExcludes, Value: "100rel"}, td.Steps[0].Assertions[0])
 	assert.Equal(t, types.AssertRule{Domain: types.AssertBody, Subject: "content", Operator: types.AssertEquals, Value: "excludes this text"}, td.Steps[0].Assertions[1])
+	assert.Equal(t, types.AssertRule{Domain: types.AssertTLS, Subject: "cert_names", Operator: types.AssertExcludes, Value: "other.example.com"}, td.Steps[0].Assertions[2])
 }
 
 // TestParseAction: @action attaches to the step below with its raw params,
@@ -1870,6 +1872,28 @@ func TestParseAction(t *testing.T) {
 	require.Len(t, td.Steps, 2)
 	assert.Empty(t, td.Steps[0].Actions)
 	assert.Equal(t, []types.ActionCall{{Name: "pee.refer", Params: `{"enabled": false}`}, {Name: "note"}}, td.Steps[1].Actions)
+	assert.Empty(t, td.Warnings)
+}
+
+// TestParseWait: @wait attaches to the step below, and to the media step
+// made for a trailing media block.
+func TestParseWait(t *testing.T) {
+	t.Parallel()
+
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @wait 10m
+  UAC->>UAS: BYE
+  %% @wait 250ms
+  %% @media sendrecv 1s
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 3)
+	assert.Empty(t, td.Steps[0].Wait)
+	assert.Equal(t, "10m", td.Steps[1].Wait)
+	assert.Equal(t, "250ms", td.Steps[2].Wait)
 	assert.Empty(t, td.Warnings)
 }
 

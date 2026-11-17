@@ -10,6 +10,7 @@ import (
 	"github.com/emiago/sipgo/sip"
 	"github.com/pion/srtp/v3"
 
+	assertpkg "github.com/46labs/sipmaid/pkg/assert"
 	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/sdp"
 	"github.com/46labs/sipmaid/pkg/sipmime"
@@ -176,18 +177,31 @@ func resolveBodyContent(sb *types.BodyConfig) (string, error) {
 // duplicate header that strict parsers (FreeSWITCH) reject as 400.
 func applyStepPayload(step types.Step, generatedSDP []byte, m interface {
 	sip.Message
+	Headers() []sip.Header
+	GetHeader(string) sip.Header
 	RemoveHeader(string) bool
 }) error {
 	replaceHeader := func(name, val string) {
 		m.RemoveHeader(name)
 		m.AppendHeader(sip.NewHeader(name, val))
 	}
-	// Apply custom headers (skip pseudo-headers), one row per value.
+	// Apply custom headers (skip pseudo-headers), one row per value. A
+	// header the endpoint set is replaced once: the step's other spellings
+	// of it add rows.
+	defaults := map[string]bool{}
+	for _, h := range m.Headers() {
+		defaults[canonicalHeader(h.Name())] = true
+	}
 	for name, value := range step.Headers {
 		if types.IsPseudoHeader(name) {
 			continue
 		}
-		for row := range strings.SplitSeq(value, types.HeaderRowSep) {
+		rows := strings.Split(value, types.HeaderRowSep)
+		if defaults[canonicalHeader(name)] && replaceDefault(m, name, rows) {
+			delete(defaults, canonicalHeader(name))
+			continue
+		}
+		for _, row := range rows {
 			m.AppendHeader(sip.NewHeader(name, row))
 		}
 	}
@@ -221,6 +235,56 @@ func applyStepPayload(step types.Step, generatedSDP []byte, m interface {
 	}
 
 	return nil
+}
+
+// stateHeaders are the headers the endpoint keeps dialog state from: a
+// step's adds a row, so the state matches what the peer reads first.
+var stateHeaders = map[string]bool{
+	"call-id": true, "cseq": true, "from": true, "to": true, "rseq": true, "rack": true,
+}
+
+// canonicalHeader is a header name lower-cased, a compact form expanded.
+func canonicalHeader(name string) string {
+	lower := strings.ToLower(name)
+	if full, ok := compactHeaders[lower]; ok {
+		return strings.ToLower(full)
+	}
+	return lower
+}
+
+// replaceDefault puts a step's rows of name, typed as sipgo reads them, in
+// place of the header the endpoint set (Max-Forwards: 0 goes alone), and
+// reports whether it did: not for a list header (RFC 3261 §7.3.1) or one
+// dialog state is kept from, nor when a row does not parse, as sipgo would
+// add its own default beside it.
+func replaceDefault(m interface {
+	sip.Message
+	GetHeader(string) sip.Header
+	RemoveHeader(string) bool
+}, name string, rows []string) bool {
+	if full, ok := compactHeaders[strings.ToLower(name)]; ok {
+		name = full
+	}
+	lower := strings.ToLower(name)
+	if assertpkg.IsListHeader(lower) || stateHeaders[lower] {
+		return false
+	}
+	parser := sip.HeadersParser(sip.DefaultHeadersParser())
+	typed := make([]sip.Header, 0, len(rows))
+	for _, row := range rows {
+		hs, err := parser.ParseHeader(nil, []byte(name+": "+row))
+		if err != nil || len(hs) != 1 {
+			return false
+		}
+		typed = append(typed, hs[0])
+	}
+	for h := m.GetHeader(name); h != nil; h = m.GetHeader(name) {
+		m.RemoveHeader(h.Name())
+	}
+	for _, h := range typed {
+		m.AppendHeader(h)
+	}
+	return true
 }
 
 // applySDP applies a step's @sdp edits to the audio section of a rendered
