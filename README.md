@@ -520,7 +520,9 @@ session (an explicit `@body`, or `@sdp` edits other than `codec`), when
 another re-INVITE is still open, and on WebRTC calls. An offer's
 `@sdp.direction` reaches media; an answer's leaves a forked exchange
 signaling only, and on a call that keeps its SDES key (below) settles like
-the offer's.
+the offer's. Without `@sdp.direction` an answer allows no more than its
+offer, also one that reaches no media, such as an UPDATE in an early dialog
+(`tests/update-early-direction.md`); with it, it is sent as asked.
 
 A response repeated byte for byte, such as a 2xx a peer resends until the
 ACK arrives, is logged as a retransmission and goes no further: it
@@ -723,6 +725,11 @@ UAS->>UAC: 180 Ringing
 UAS->>UAC: 200 OK
 %% @branch b
 ```
+
+Each branch answers its own offers, and before it has any, its INVITE's; a
+direction the INVITE asked for with `@sdp.direction` holds on every branch,
+and one a branch asked for later on that branch only
+(`tests/sdp-origin-fork-uac.md`).
 
 ### STIR/SHAKEN
 
@@ -1087,7 +1094,8 @@ UAC->>DUT: INVITE
 The request after a challenge carries `Authorization` or
 `Proxy-Authorization` computed from it (RFC 2617, qop auth); each nonce is
 answered once, and a step that sets the header itself through `@header` is
-sent as written. REGISTER puts no user in the R-URI and the credential user
+sent as written. A UAS that challenges an INVITE voids its offer (RFC 3264
+§5.6), so it answers the retry's (`tests/offer-retry-after-challenge.md`). REGISTER puts no user in the R-URI and the credential user
 in From and To (`From-User` / `To-User` override it); `Expires` goes through
 `@header`.
 

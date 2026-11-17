@@ -32,10 +32,12 @@ sequenceDiagram
 
   %% The origin check compares with the last SDP of either branch, so the
   %% golden pins the versions: this sendrecv re-offer, the INVITE's SDP,
-  %% carries the INVITE's version.
+  %% carries the INVITE's version. Branch b's answer follows branch b's
+  %% session, not the inactive branch a's UPDATE set.
   %% @sdp.direction sendrecv
   UAC->>UAS: INVITE
   UAS->>UAC: 200 OK
+  %% @assert.sdp.direction equals sendrecv
   UAC->>UAS: ACK
 
   UAC->>UAS: BYE

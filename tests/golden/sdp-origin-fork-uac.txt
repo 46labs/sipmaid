@@ -229,7 +229,7 @@ out SIP/2.0 200 OK
   Via: SIP/2.0/UDP {UAC};branch=<branch#5>
   --
   v=0
-  o=- <sid#3> <ver#6> IN IP4 127.0.0.1
+  o=- <sid#3> <ver#5> IN IP4 127.0.0.1
   s=Sip Go Media
   c=IN IP4 127.0.0.1
   t=0 0
@@ -240,7 +240,7 @@ out SIP/2.0 200 OK
   a=fmtp:101 0-16
   a=ptime:20
   a=maxptime:20
-  a=inactive
+  a=sendrecv
 out SIP/2.0 200 OK
   Call-ID: <call-id#1>
   Contact: <sip:uas@{UAS}>

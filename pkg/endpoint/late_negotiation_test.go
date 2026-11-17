@@ -137,7 +137,7 @@ func TestClassifyReInviteHandlerOrder(t *testing.T) {
 		}
 	}
 	initial := []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n")
-	d.noteInboundSDP(c, ds, initial)
+	d.noteInboundSDP(c, ds, initial, false)
 
 	// CSeq 3 first: it opens the update and applies its offer.
 	if d.classifyReInvite(c, ds, 3) {
@@ -145,7 +145,7 @@ func TestClassifyReInviteHandlerOrder(t *testing.T) {
 	}
 	offer3 := []byte("v=0\r\no=- 3 3 IN IP4 127.0.0.1\r\n")
 	applyInboundSDPRole(ds, DirectionInbound, "INVITE", 0, offer3)
-	d.noteInboundSDP(c, ds, offer3)
+	d.noteInboundSDP(c, ds, offer3, false)
 	require.NoError(t, ds.EnterUpdate(dialog.EventReInviteReceived, 3))
 	require.Equal(t, dialog.OfferRemote, ds.OfferState())
 	req3 := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", Host: "127.0.0.1"})
@@ -181,13 +181,13 @@ func TestEndReInviteRestoresOnReject(t *testing.T) {
 		require.NoError(t, ds.Transition(ev))
 	}
 	initial := []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n")
-	d.noteInboundSDP(c, ds, initial)
+	d.noteInboundSDP(c, ds, initial, false)
 	c.negotiatedSDP = initial
 
 	require.False(t, d.classifyReInvite(c, ds, 2))
 	offer := []byte("v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\n")
 	applyInboundSDPRole(ds, DirectionInbound, "INVITE", 0, offer)
-	d.noteInboundSDP(c, ds, offer)
+	d.noteInboundSDP(c, ds, offer, false)
 	c.negotiatedSDP = offer
 	require.Equal(t, dialog.OfferRemote, ds.OfferState())
 
@@ -201,9 +201,9 @@ func TestEndReInviteRestoresOnReject(t *testing.T) {
 	// Another dialog's newer SDP survives this dialog's rollback.
 	other := dialog.NewState("other")
 	require.False(t, d.classifyReInvite(c, ds, 3))
-	d.noteInboundSDP(c, ds, offer)
+	d.noteInboundSDP(c, ds, offer, false)
 	newer := []byte("v=0\r\no=- 9 9 IN IP4 127.0.0.1\r\n")
-	d.noteInboundSDP(c, other, newer)
+	d.noteInboundSDP(c, other, newer, false)
 	c.negotiatedSDP = newer
 	d.endReInvite(c, ds, true)
 	require.Equal(t, initial, c.inboundSDPFor(ds))

@@ -795,7 +795,7 @@ func (op *sendOp) sendACK(ctx context.Context) error {
 			op.d.commitAnswerSent(op.c, op.ds, op.cseq, dialog.RoleUAC)
 		}
 		if op.generatedSDP != nil && sameAudio(op.generatedSDP, sdpFromMessage(op.req.ContentType(), op.req.Body())) {
-			op.d.noteWish(op.c, op.step)
+			op.d.noteWish(op.c, op.ds, op.step, false)
 		}
 		if unanswered {
 			op.ds.LogEvent(dialog.EventOfferUnanswered)
@@ -860,7 +860,7 @@ func (op *sendOp) startTransaction(ctx context.Context) error {
 	tx, err := op.d.client.TransactionRequest(ctx, op.req)
 	op.txStarted = err == nil
 	if err == nil && op.generatedSDP != nil && sameAudio(op.generatedSDP, sdpFromMessage(op.req.ContentType(), op.req.Body())) {
-		op.d.noteWish(op.c, op.step)
+		op.d.noteWish(op.c, op.ds, op.step, op.method == sip.INVITE && !op.inDialog)
 	}
 	if err != nil {
 		// Clean up the saved INVITE — there is no transaction to cancel.
@@ -1131,7 +1131,7 @@ func (op *sendOp) onResponse(res *sip.Response) {
 		}
 	}
 	respRole := applyInboundSDPRole(respDialog, DirectionInbound, string(op.method), res.StatusCode, roleBody)
-	op.d.noteInboundSDP(op.c, respDialog, resSDP)
+	op.d.noteInboundSDP(op.c, respDialog, resSDP, false)
 	op.d.checkICERestart(op.c, respRole, resSDP)
 	success := res.StatusCode >= 200 && res.StatusCode < 300
 	// A 2xx offer is owed its answer by the ACK, which takes this.

@@ -26,6 +26,9 @@ type mediaOwner struct {
 	// Owner-only state, touched inside do. down refuses requests after
 	// teardown; pending is the open re-INVITE exchange, at most one.
 	inbound map[*dialog.State][]byte
+	// invited is the offer of the INVITE that opened each dialog, which a
+	// fork branch with no offer of its own answers.
+	invited map[*dialog.State][]byte
 	down    bool
 	pending *exchange
 
@@ -46,9 +49,12 @@ type mediaOwner struct {
 	// renders counts LocalSDP calls on the running session, so a body
 	// recorded as active is the one behind the key diago now holds.
 	renders uint64
-	// wish is the direction this side last asked for with @sdp.direction,
-	// empty for none: a re-INVITE or answer without one keeps it.
-	wish string
+	// wishes is the direction this side last asked for with @sdp.direction
+	// on each dialog: a re-INVITE or answer without one on that dialog keeps
+	// it. invitedWish is the one each dialog's initial INVITE asked for, by
+	// dialog name: its fork branches received that offer and keep it.
+	wishes      map[*dialog.State]string
+	invitedWish map[string]string
 
 	// inbox is where the receive pump queues RTP for a window (rtp_inbox.go).
 	inbox rtpInbox

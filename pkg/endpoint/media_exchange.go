@@ -120,8 +120,8 @@ func (d *Diago) buildForkOffer(c *call, step types.Step, ds *dialog.State, cseq 
 				fork.Mode = step.SDP.Direction
 			case newDialog:
 				fork.Mode = dirSendrecv
-			case c.media.wish != "":
-				fork.Mode = c.media.wish
+			case c.media.wishOf(ds) != "":
+				fork.Mode = c.media.wishOf(ds)
 			}
 			capabilities = slices.Clone(fork.Codecs)
 			body = renderSDP(fork)
@@ -178,7 +178,7 @@ func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir d
 	c.media.do(func() {
 		audio, _, _ := sdp.AudioOnly(offer)
 		if !newDialog && d.keptKey(c, c.media.load()) && peerContinues(audio, c.media.committed, c.media.active, sendingCodec(c.media.load().sess), d.cfg.RTCPMux, false) &&
-			within(c.media.replyDir(sdp.Direction(audio)), c.media.sessionDir()) {
+			within(c.media.replyDir(ds, sdp.Direction(audio)), c.media.sessionDir()) {
 			c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, offer: offer, remoteOffer: true, kept: true, answerCN: sdpCNPT(c.media.active)}
 			return
 		}
@@ -192,8 +192,8 @@ func (d *Diago) openAnswerExchange(c *call, ds *dialog.State, cseq uint32, dir d
 		switch {
 		case newDialog:
 			fork.Mode = dirSendrecv
-		case c.media.wish != "":
-			fork.Mode = c.media.wish
+		case c.media.wishOf(ds) != "":
+			fork.Mode = c.media.wishOf(ds)
 		}
 		if err := answerRemoteSDP(fork, audio); err != nil {
 			log.Printf("diago %q: re-INVITE CSeq %d offer not applicable: %v", d.name, cseq, err)
@@ -243,7 +243,7 @@ func answerExchange(c *call, ds *dialog.State, cseq uint32, dir dialog.Role, ask
 	}
 	audio, _, _ := sdp.AudioOnly(x.offer)
 	if x.kept {
-		return c.media.keptRender(c.media.replyDir(sdp.Direction(audio))), true
+		return c.media.keptRender(c.media.replyDir(x.dialog, sdp.Direction(audio))), true
 	}
 	if x.newDialog && asked != "" && x.fork.Mode != asked {
 		// diago settles the answer's direction when it takes the offer.
@@ -313,7 +313,7 @@ func (d *Diago) commitOnAnswer(c *call, ds *dialog.State, cseq uint32, dir dialo
 		local, _ := settledDirection(sdp.Direction(x.forkRender), sdp.Direction(audio))
 		c.media.setSessionDir(local)
 		if x.newDialog {
-			c.media.wish = x.wish
+			c.media.setWish(x.dialog, x.wish)
 		}
 		committed = true
 	})
@@ -339,7 +339,7 @@ func (d *Diago) commitAnswerSent(c *call, ds *dialog.State, cseq uint32, dir dia
 			c.media.active, c.media.committed = x.forkRender, audio
 			c.media.setSessionDir(sdp.Direction(x.forkRender))
 			if x.newDialog {
-				c.media.wish = x.wish
+				c.media.setWish(x.dialog, x.wish)
 			}
 		}
 	})

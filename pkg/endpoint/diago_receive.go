@@ -120,20 +120,29 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 	}
 	inboundRole := SDPRoleNone
 	if !laterOverlap {
-		inboundRole = applyInboundSDPRole(originDialog, DirectionInbound, method, 0, sdpFromMessage(req.ContentType(), req.Body()))
+		// An offer in a request this side may yet reject: a 3xx-6xx to it
+		// rolls the offer back (respondOp.transitionOffer), as the UAC
+		// does on receiving one, so a retry's offer is a fresh one.
+		reqSDP := sdpFromMessage(req.ContentType(), req.Body())
+		if originDialog != nil && len(reqSDP) > 0 &&
+			(req.Method == sip.INVITE || req.Method == sip.UPDATE || req.Method == sip.PRACK) &&
+			SDPRoleFor(DirectionInbound, method, 0, originDialog.OfferState(), originDialog.InviteOACompleted()) == SDPRoleOffer {
+			originDialog.SnapshotOfferForTransaction(cseqNo(req), method)
+		}
+		inboundRole = applyInboundSDPRole(originDialog, DirectionInbound, method, 0, reqSDP)
 		// A body the role table refused (an UPDATE offer while the
 		// re-INVITE's is open) is not what the next answer answers.
 		if inboundRole != SDPRoleInvalid {
-			d.noteInboundSDP(c, originDialog, sdpFromMessage(req.ContentType(), req.Body()))
+			d.noteInboundSDP(c, originDialog, reqSDP, req.IsInvite() && !reinvite)
 		}
-		d.checkICERestart(c, inboundRole, sdpFromMessage(req.ContentType(), req.Body()))
+		d.checkICERestart(c, inboundRole, reqSDP)
 		// A re-INVITE's offer negotiates on a fork (see exchange), as does
 		// an initial INVITE's once RTP is armed: a new dialog on a call
 		// with media (a transfer's INVITE) moves the call's one stream to
 		// it.
 		newDialog := req.IsInvite() && !reinvite && c.media.load().rtp != nil
-		if body := sdpFromMessage(req.ContentType(), req.Body()); (reinvite || newDialog) && inboundRole == SDPRoleOffer && len(body) > 0 {
-			d.openAnswerExchange(c, originDialog, cseqNo(req), dialog.RoleUAS, body, newDialog)
+		if (reinvite || newDialog) && inboundRole == SDPRoleOffer && len(reqSDP) > 0 {
+			d.openAnswerExchange(c, originDialog, cseqNo(req), dialog.RoleUAS, reqSDP, newDialog)
 		}
 	}
 

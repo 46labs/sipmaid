@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/sdp"
 )
 
@@ -54,6 +55,36 @@ func TestSDPDirection(t *testing.T) {
 	} {
 		assert.Equal(t, tc.want, sdp.Direction(tc.body), string(tc.body))
 	}
+}
+
+// TestWishOf: a direction asked for on one dialog holds there; a fork
+// branch keeps the one its INVITE asked for, not one a sibling asked for
+// since.
+func TestWishOf(t *testing.T) {
+	t.Parallel()
+
+	parent := &dialog.State{Name: "default"}
+	branch := &dialog.State{Name: "default#b", ForkParent: "default"}
+	other := &dialog.State{Name: "second"}
+	o := &mediaOwner{}
+	assert.Equal(t, dirSendrecv, o.wishDir(branch), "nothing asked")
+
+	o.setWish(parent, dirInactive)
+	o.invitedWish = map[string]string{"default": dirInactive}
+	assert.Equal(t, dirInactive, o.wishDir(parent), "the INVITE's")
+	assert.Equal(t, dirInactive, o.wishDir(branch), "a branch keeps its INVITE's")
+	assert.Equal(t, dirSendrecv, o.wishDir(other), "another dialog has none")
+
+	o.setWish(parent, dirSendonly)
+	assert.Equal(t, dirSendonly, o.wishDir(parent), "branch zero's own")
+	assert.Equal(t, dirInactive, o.wishDir(branch), "not a sibling's")
+	assert.Equal(t, dirSendonly, o.replyDir(parent, dirSendrecv), "a reply no wider than the wish")
+	assert.Equal(t, dirInactive, o.replyDir(branch, dirSendrecv))
+
+	o.setWish(branch, dirSendrecv)
+	assert.Equal(t, dirSendrecv, o.wishDir(branch), "its own once it asks")
+	o.setWish(other, dirInactive)
+	assert.Equal(t, dirSendonly, o.wishDir(parent), "each dialog keeps its own")
 }
 
 func TestSettledDirection(t *testing.T) {

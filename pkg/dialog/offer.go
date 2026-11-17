@@ -71,8 +71,12 @@ type offerAnswer struct {
 
 // snapshotFor records state as the pre-transaction snapshot of (cseq,
 // method). A snapshot of an earlier transaction is discarded: that cycle has
-// completed, as cycles never overlap (RFC 3264 §6).
+// completed, as cycles never overlap (RFC 3264 §6). One of the same
+// transaction stays: it was taken before the transaction moved the state.
 func (o *offerAnswer) snapshotFor(cseq uint32, method string) {
+	if o.snapshotValid && o.pendingCSeq == cseq && o.pendingMethod == method {
+		return
+	}
 	o.snapshot, o.snapshotValid, o.pendingCSeq, o.pendingMethod = o.state, true, cseq, method
 }
 

@@ -1,6 +1,7 @@
 package endpoint
 
 import (
+	"cmp"
 	"fmt"
 	"log"
 	"slices"
@@ -64,38 +65,61 @@ func meet(a, b string) string {
 	return dirInactive
 }
 
-// wishDir is the direction this side asks for absent @sdp.direction.
-// Owner goroutine.
-func (o *mediaOwner) wishDir() string {
-	if o.wish == "" {
-		return dirSendrecv
+// wishOf is the wish on dialog ds, "" for none: its own, else, for a fork
+// branch, the one its INVITE asked for. Owner goroutine.
+func (o *mediaOwner) wishOf(ds *dialog.State) string {
+	if w, ok := o.wishes[ds]; ok || ds == nil {
+		return w
 	}
-	return o.wish
+	return o.invitedWish[ds.ForkParent]
 }
 
-// asked is the direction step asks for: its @sdp.direction, else the wish.
+// wishDir is the direction this side asks for on ds absent @sdp.direction.
 // Owner goroutine.
-func (o *mediaOwner) asked(step types.Step) string {
+func (o *mediaOwner) wishDir(ds *dialog.State) string {
+	return cmp.Or(o.wishOf(ds), dirSendrecv)
+}
+
+// asked is the direction step asks for on ds: its @sdp.direction, else the
+// wish. Owner goroutine.
+func (o *mediaOwner) asked(ds *dialog.State, step types.Step) string {
 	if step.SDP != nil && step.SDP.Direction != "" {
 		return step.SDP.Direction
 	}
-	return o.wishDir()
+	return o.wishDir(ds)
 }
 
-// noteWish records step's @sdp.direction as the wish once the generated
-// body carrying it is on the wire; an author's body that replaced it asked
-// for nothing.
-func (d *Diago) noteWish(c *call, step types.Step) {
+// setWish records dir as the wish on ds. Owner goroutine.
+func (o *mediaOwner) setWish(ds *dialog.State, dir string) {
+	if o.wishes == nil {
+		o.wishes = make(map[*dialog.State]string)
+	}
+	o.wishes[ds] = dir
+}
+
+// noteWish records step's @sdp.direction as the wish on ds once the
+// generated body carrying it is on the wire; an author's body that replaced
+// it asked for nothing. invite marks an initial INVITE's, which ds's fork
+// branches keep.
+func (d *Diago) noteWish(c *call, ds *dialog.State, step types.Step, invite bool) {
 	if step.SDP == nil || step.SDP.Direction == "" {
 		return
 	}
-	c.media.do(func() { c.media.wish = step.SDP.Direction })
+	c.media.do(func() {
+		c.media.setWish(ds, step.SDP.Direction)
+		if invite && ds != nil {
+			if c.media.invitedWish == nil {
+				c.media.invitedWish = make(map[string]string)
+			}
+			c.media.invitedWish[ds.Name] = step.SDP.Direction
+		}
+	})
 }
 
-// replyDir is this side's answer to an offer with dir: the RFC 3264 §6.1
-// reply, no wider than its wish. Owner goroutine.
-func (o *mediaOwner) replyDir(dir string) string {
-	return meet(answerDirection(dir), o.wishDir())
+// replyDir is this side's answer on ds to an offer with dir: the RFC 3264
+// §6.1 reply, no wider than its wish. Owner goroutine.
+func (o *mediaOwner) replyDir(ds *dialog.State, dir string) string {
+	return meet(answerDirection(dir), o.wishDir(ds))
 }
 
 // within reports whether dir allows nothing base does not.
@@ -300,7 +324,7 @@ func (d *Diago) keptOffer(c *call, step types.Step, ds *dialog.State, cseq uint3
 		if !d.keptKey(c, c.media.load()) {
 			return
 		}
-		offered := c.media.asked(step)
+		offered := c.media.asked(ds, step)
 		if !within(offered, c.media.sessionDir()) {
 			// diago dropped writes or reads in its own mode; only a fork resets it.
 			return
