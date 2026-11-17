@@ -3,6 +3,7 @@ package endpoint
 import (
 	"bytes"
 	"math/rand/v2"
+	"strings"
 	"sync/atomic"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
@@ -40,14 +41,27 @@ func (c *call) stampSent(ds *dialog.State, seed bool, body []byte) []byte {
 	return body
 }
 
-// dropForkSeed forgets the SDP of dialog ds's last initial INVITE as a new
-// one goes out on it, such as the retry after a challenge, which forks anew.
-// A call that never sent one leaves its media owner unstarted.
+// dropForkSeed forgets the SDP of dialog ds's last initial INVITE, and the
+// o= of its fork branches, as a new one goes out on it, such as the retry
+// after a challenge, which forks anew: a branch that comes back with an old
+// To-tag starts from the retry. A call that never sent one leaves its media
+// owner unstarted.
 func (c *call) dropForkSeed(ds *dialog.State) {
 	if ds == nil || !c.media.seeded.Load() {
 		return
 	}
-	c.media.do(func() { delete(c.media.seeds, ds.Name) })
+	c.media.do(func() { c.media.dropFork(ds.Name) })
+}
+
+// dropFork forgets parent's seed and its branches' o= (dialog.branchKey).
+// Owner goroutine.
+func (o *mediaOwner) dropFork(parent string) {
+	delete(o.seeds, parent)
+	for name := range o.origins {
+		if strings.HasPrefix(name, parent+"#") {
+			delete(o.origins, name)
+		}
+	}
 }
 
 // stampOrigin gives body its dialog's o= line (RFC 3264 §8): the dialog's

@@ -102,7 +102,8 @@ func TestStampOriginForkedInvite(t *testing.T) {
 }
 
 // An INVITE retried after a challenge forks anew: its branches start from
-// the retry, not from the INVITE the challenge answered.
+// the retry, not from the INVITE the challenge answered, nor from what a
+// branch with the same To-tag sent before it.
 func TestStampOriginRetriedInvite(t *testing.T) {
 	t.Parallel()
 
@@ -114,12 +115,17 @@ func TestStampOriginRetriedInvite(t *testing.T) {
 	)
 
 	require.Equal(t, "o=- s1 100 IN IP4 10.0.0.1", stamp("default", "", true, offer), "the challenged INVITE")
-	delete(o.seeds, "default") // dropForkSeed, as the retry goes out
-	assert.Equal(t, "o=- s1 101 IN IP4 10.0.0.1", stamp("default", "", true, inactive), "the retry, changed")
-	assert.Equal(t, "o=- s1 102 IN IP4 10.0.0.1", stamp("default#b", "default", false, offer), "branch b's re-offer goes one ahead of the retry")
+	require.Equal(t, "o=- s1 101 IN IP4 10.0.0.1", stamp("default#b", "default", false, inactive), "branch b's UPDATE before the challenge")
+	o.dropFork("default") // dropForkSeed, as the retry goes out
+	assert.Equal(t, "o=- s1 100 IN IP4 10.0.0.1", stamp("default", "", true, offer), "the retry repeats the INVITE")
+	assert.Equal(t, "o=- s1 100 IN IP4 10.0.0.1", stamp("default#b", "default", false, offer), "branch b, back with its old tag, starts from the retry")
+
+	o.dropFork("default")
+	assert.Equal(t, "o=- s1 101 IN IP4 10.0.0.1", stamp("default", "", true, inactive), "a retry that changed")
+	assert.Equal(t, "o=- s1 102 IN IP4 10.0.0.1", stamp("default#c", "default", false, offer), "branch c's re-offer goes one ahead of it")
 
 	// A bodyless retry leaves its branches nothing to continue.
-	delete(o.seeds, "default")
+	o.dropFork("default")
 	assert.Equal(t, "o=- s2 100 IN IP4 10.0.0.1", stamp("default#c", "default", false, offer), "branch c's first is a session of its own")
 }
 
