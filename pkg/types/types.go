@@ -225,7 +225,7 @@ func (p *Participant) Settings() []Setting {
 		{"tls_server_name", &p.TLSServerName}, {"origin", &p.Origin}, {"domain", &p.Domain},
 		{"auth_user", &p.AuthUser}, {"auth_pass", &p.AuthPass},
 		{"srtp", &p.SRTP}, {"srtp_crypto", &p.SRTPCrypto}, {"rtcp", &p.RTCP},
-		{"media", &p.Media}, {"codec", &p.Codec}, {"video", &p.Video},
+		{"media", &p.Media}, {"codec", &p.Codec}, {"video", &p.Video}, {"clock_skew", &p.ClockSkew},
 		{"stir_cert", &p.STIRCertFile}, {"stir_key", &p.STIRKeyFile}, {"stir_cert_url", &p.STIRCertURL},
 		{"stir_trust_anchors", &p.STIRTrustAnchorsFile}, {"stir_attest", &p.STIRAttest},
 	}

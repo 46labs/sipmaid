@@ -302,7 +302,7 @@ func checkTransports(td *types.TestDefinition) []Error {
 			})
 		}
 		errs = append(errs, checkICE(td, p)...)
-		if p.ClockSkew != "" {
+		if p.ClockSkew != "" && !types.WellFormedPlaceholder(p.ClockSkew) {
 			if _, ok := p.ClockSkewPPM(); !ok {
 				errs = append(errs, Error{Rule: "participant_clock_skew", Message: fmt.Sprintf("participant %q: clock_skew %q: an integer ppm within ±%d, as -1000ppm", p.Name, p.ClockSkew, types.MaxClockSkewPPM)})
 			} else if !p.IsControlled() {
