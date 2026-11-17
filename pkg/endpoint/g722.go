@@ -34,14 +34,11 @@ type g722Stream struct {
 	last uint16
 }
 
-// decode returns the audio of a G.722 packet on a session whose codecs
-// negotiated it, nil for any other. A packet at or behind the last one
-// decoded is late: it stays out of the decoder, as it stays out of the
-// recording (recordCursor), since sipmaid keeps no jitter buffer, and gets
-// no samples rather than nil, so no observer reads it as opaque audio.
+// decode returns the audio of a G.722 packet on a session that negotiated
+// it, nil for any other. A late packet (at or behind the last decoded) gets
+// no samples, not nil: like recordCursor, sipmaid keeps no jitter buffer.
 func (s *g722Streams) decode(sent bool, pkt *rtp.Packet, codecs []media.Codec) []int16 {
-	if pkt.PayloadType != codecAudioG722.PayloadType || len(pkt.Payload) == 0 ||
-		!slices.ContainsFunc(codecs, func(c media.Codec) bool { return c.PayloadType == pkt.PayloadType && c.Name == codecAudioG722.Name }) {
+	if pkt.PayloadType != codecAudioG722.PayloadType || len(pkt.Payload) == 0 || !slices.Contains(codecs, codecAudioG722) {
 		return nil
 	}
 	s.mu.Lock()

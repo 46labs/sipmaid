@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/emiago/diago/media"
@@ -318,21 +317,17 @@ func (d *Diago) sdesProfile() srtp.ProtectionProfile {
 	return srtp.ProtectionProfileAes128CmHmacSha1_80
 }
 
-// remoteSDP applies a remote audio description to sess. diago fills in
-// static types 0 and 8 only and matches names by case, so G.722 on its
-// static type gets its a=rtpmap in diago's spelling (RFC 3551 §6), in the
-// section only: diago reads every a= line and takes each mapping as a codec.
+// remoteSDP applies a remote audio description to sess. diago maps only
+// static types 0 and 8 and matches names by case, so static G.722 gets its
+// a=rtpmap in diago's spelling, once: diago takes every mapping as a codec.
 func remoteSDP(sess *media.MediaSession, audio []byte) error {
-	isG722 := func(f sdp.Format) bool { return f.PT == codecAudioG722.PayloadType && f.Is(codecAudioG722.Name) }
-	if slices.ContainsFunc(sdp.Formats(audio), isG722) {
-		audio = sdp.EditAudio(audio, func(s *sdp.Section) {
-			f := s.Formats()[slices.IndexFunc(s.Formats(), isG722)]
+	for _, f := range sdp.Formats(audio) {
+		if f.PT == codecAudioG722.PayloadType && f.Is(codecAudioG722.Name) {
+			session, sections := sdp.Split(audio)
+			session = slices.DeleteFunc(session, func(l string) bool { return strings.HasPrefix(l, "a=rtpmap:9 ") })
 			f.Name = codecAudioG722.Name
-			s.SetFormat(f)
-		})
-		session, sections := sdp.Split(audio)
-		pt := "a=rtpmap:" + strconv.Itoa(int(codecAudioG722.PayloadType)) + " "
-		audio = sdp.Join(slices.DeleteFunc(session, func(l string) bool { return strings.HasPrefix(l, pt) }), sections)
+			audio = sdp.EditAudio(sdp.Join(session, sections), func(s *sdp.Section) { s.SetFormat(f) })
+		}
 	}
 	return sess.RemoteSDP(sdesKeysForDiago(audio))
 }

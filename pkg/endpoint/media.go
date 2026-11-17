@@ -17,23 +17,6 @@ import (
 	"github.com/pion/rtp"
 )
 
-// playWAVFollowing plays a WAV file loops times back to back as G.711 RTP, a
-// 20 ms frame per packet, marker on the first. Each frame is due 20 ms after
-// the one before was due, so frames due in a process stall go out when it ends
-// and the stream keeps wall-clock time; diago's Write paces on a ticker that
-// drops them. current is read per frame, so a codec change moves the next
-// frame. The first burst frames are held until the last of them is due, then
-// sent back to back, each with the timestamp and sequence number it would
-// have had paced, as network jitter delivers them. With shape.late, every
-// late-th frame after the first is held one frame and sent back to back with
-// the frame after it, as a packet one ptime late arrives. The first frame is
-// due a frame after at; it returns when the last frame sent was due to end.
-func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8)) (time.Time, error) {
-	return playWAVEncoded(ctx, at, wavPath, loops, shape, current, func(_ *media.RTPPacketWriter, pt uint8) (frameEncoder, error) {
-		return g711Encoder(pt)
-	})
-}
-
 // frameEncoder codes a 20 ms frame of 8 kHz PCM16 into dst as RTP payload
 // and returns the bytes written.
 type frameEncoder func(dst, lpcm []byte) (int, error)
@@ -50,9 +33,18 @@ func g711Encoder(pt uint8) (frameEncoder, error) {
 	return enc.EncoderTo, nil
 }
 
-// playWAVEncoded is playWAVFollowing with each stream's frameEncoder from
-// encoderFor, asked again when the writer or codec changes: G.722 takes the
-// call's encoder for that writer, which has coded the stream so far.
+// playWAVEncoded plays a WAV file loops times back to back as RTP coded by
+// encoderFor, asked again when the writer or codec changes, a 20 ms frame per
+// packet, marker on the first. Each frame is due 20 ms after
+// the one before was due, so frames due in a process stall go out when it ends
+// and the stream keeps wall-clock time; diago's Write paces on a ticker that
+// drops them. current is read per frame, so a codec change moves the next
+// frame. The first burst frames are held until the last of them is due, then
+// sent back to back, each with the timestamp and sequence number it would
+// have had paced, as network jitter delivers them. With shape.late, every
+// late-th frame after the first is held one frame and sent back to back with
+// the frame after it, as a packet one ptime late arrives. The first frame is
+// due a frame after at; it returns when the last frame sent was due to end.
 func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8), encoderFor func(w *media.RTPPacketWriter, pt uint8) (frameEncoder, error)) (time.Time, error) {
 	writer, payloadType := current()
 	f, wavReader, err := openWAV(wavPath)
