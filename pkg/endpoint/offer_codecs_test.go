@@ -75,6 +75,7 @@ func TestAnswerRemoteSDPDynamicType(t *testing.T) {
 	head := []string{"v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "c=IN IP4 127.0.0.1", "t=0 0"}
 	pcmu := []media.Codec{media.CodecAudioUlaw, media.CodecTelephoneEvent8000}
 	opus := []media.Codec{media.CodecAudioOpus, media.CodecTelephoneEvent8000}
+	g722 := []media.Codec{codecAudioG722, media.CodecTelephoneEvent8000}
 	for _, tc := range []struct {
 		name          string
 		local         []media.Codec
@@ -95,6 +96,15 @@ func TestAnswerRemoteSDPDynamicType(t *testing.T) {
 		{name: "upper-case telephone-event first", local: pcmu,
 			offer: []string{"m=audio 40000 RTP/AVP 101 0", "a=rtpmap:101 TELEPHONE-EVENT/8000"},
 			audio: "PCMU", answer: []string{"a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-16", "a=rtpmap:0 PCMU/8000"}},
+		{name: "G.722 static with no rtpmap", local: g722,
+			offer: []string{"m=audio 40000 RTP/AVP 9 101", "a=rtpmap:101 telephone-event/8000"},
+			audio: "G722", answer: []string{"a=rtpmap:9 G722/8000"}},
+		{name: "session-scoped g722", local: g722,
+			offer: []string{"a=rtpmap:9 g722/8000", "m=audio 40000 RTP/AVP 9 101", "a=rtpmap:101 telephone-event/8000"},
+			audio: "G722", answer: []string{"a=rtpmap:9 G722/8000"}},
+		{name: "lower-case g722", local: g722,
+			offer: []string{"m=audio 40000 RTP/AVP 9 101", "a=rtpmap:9 g722/8000", "a=rtpmap:101 telephone-event/8000"},
+			audio: "G722", answer: []string{"a=rtpmap:9 G722/8000"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sess, err := media.NewMediaSession(net.IPv4(127, 0, 0, 1), 0)

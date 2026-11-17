@@ -24,6 +24,9 @@ const inboxPoll = 100 * time.Millisecond
 type inboxPacket struct {
 	raw []byte
 	pkt *rtp.Packet
+	// pcm is the audio the call decoded for the packet (g722Streams), nil
+	// for a codec a consumer decodes on its own.
+	pcm []int16
 }
 
 // rtpInbox is what the call's receive pump hands its consumers. A real
@@ -94,7 +97,7 @@ func (b *rtpInbox) deliver(p inboxPacket, at time.Time) {
 	if b.open == 0 || at.Before(b.since) {
 		return
 	}
-	p = inboxPacket{raw: bytes.Clone(p.raw), pkt: p.pkt.Clone()}
+	p = inboxPacket{raw: bytes.Clone(p.raw), pkt: p.pkt.Clone(), pcm: p.pcm}
 	q := b.queue()
 	for {
 		select {
@@ -109,17 +112,17 @@ func (b *rtpInbox) deliver(p inboxPacket, at time.Time) {
 	}
 }
 
-// read returns the next queued packet, or os.ErrDeadlineExceeded after
-// inboxPoll.
-func (b *rtpInbox) read(buf []byte, pkt *rtp.Packet) (int, error) {
+// read returns the next queued packet with the audio the call decoded for
+// it, or os.ErrDeadlineExceeded after inboxPoll.
+func (b *rtpInbox) read(buf []byte, pkt *rtp.Packet) (int, []int16, error) {
 	t := time.NewTimer(inboxPoll)
 	defer t.Stop()
 	select {
 	case p := <-b.queue():
 		*pkt = *p.pkt
-		return copy(buf, p.raw), nil
+		return copy(buf, p.raw), p.pcm, nil
 	case <-t.C:
-		return 0, os.ErrDeadlineExceeded
+		return 0, nil, os.ErrDeadlineExceeded
 	}
 }
 
@@ -156,13 +159,14 @@ func (p *rtpPath) pump() {
 			}
 		}
 		at := p.arrival()
+		pcm := p.g722.decode(false, &pkt, sess.Sess.Codecs)
 		p.mu.RLock()
 		obs := p.obs
 		p.mu.RUnlock()
 		if obs != nil {
-			obs.OnRTPRead(pkt.Clone(), at)
+			notifyRead(obs, pkt.Clone(), pcm, at)
 		}
-		p.inbox.deliver(inboxPacket{raw: buf[:n], pkt: &pkt}, at)
+		p.inbox.deliver(inboxPacket{raw: buf[:n], pkt: &pkt, pcm: pcm}, at)
 	}
 }
 

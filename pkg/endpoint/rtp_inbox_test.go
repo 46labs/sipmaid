@@ -24,7 +24,7 @@ func readSeqs(t *testing.T, b *rtpInbox) []uint16 {
 	buf := make([]byte, 8)
 	for {
 		var pkt rtp.Packet
-		n, err := b.read(buf, &pkt)
+		n, _, err := b.read(buf, &pkt)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			return got
 		}

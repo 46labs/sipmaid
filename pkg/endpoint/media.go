@@ -3,6 +3,7 @@ package endpoint
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -16,8 +17,25 @@ import (
 	"github.com/pion/rtp"
 )
 
-// playWAVFollowing plays a WAV file loops times back to back as G.711 RTP, a
-// 20 ms frame per packet, marker on the first. Each frame is due 20 ms after
+// frameEncoder codes a 20 ms frame of 8 kHz PCM16 into dst as RTP payload
+// and returns the bytes written.
+type frameEncoder func(dst, lpcm []byte) (int, error)
+
+// g711Encoder returns the frameEncoder for PCMU or PCMA.
+func g711Encoder(pt uint8) (frameEncoder, error) {
+	if pt != media.CodecAudioUlaw.PayloadType && pt != media.CodecAudioAlaw.PayloadType {
+		return nil, fmt.Errorf("payload type %d is not G.711", pt)
+	}
+	enc, err := audio.NewPCMEncoder(pt)
+	if err != nil {
+		return nil, fmt.Errorf("create PCM encoder: %w", err)
+	}
+	return enc.EncoderTo, nil
+}
+
+// playWAVEncoded plays a WAV file loops times back to back as RTP coded by
+// encoderFor, asked again when the writer or codec changes, a 20 ms frame per
+// packet, marker on the first. Each frame is due 20 ms after
 // the one before was due, so frames due in a process stall go out when it ends
 // and the stream keeps wall-clock time; diago's Write paces on a ticker that
 // drops them. current is read per frame, so a codec change moves the next
@@ -27,7 +45,7 @@ import (
 // late-th frame after the first is held one frame and sent back to back with
 // the frame after it, as a packet one ptime late arrives. The first frame is
 // due a frame after at; it returns when the last frame sent was due to end.
-func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8)) (time.Time, error) {
+func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8), encoderFor func(w *media.RTPPacketWriter, pt uint8) (frameEncoder, error)) (time.Time, error) {
 	writer, payloadType := current()
 	f, wavReader, err := openWAV(wavPath)
 	if err != nil {
@@ -35,15 +53,15 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 	}
 	defer func() { _ = f.Close() }()
 
-	encoder, err := audio.NewPCMEncoder(payloadType)
+	encode, err := encoderFor(writer, payloadType)
 	if err != nil {
-		return at, fmt.Errorf("create PCM encoder: %w", err)
+		return at, err
 	}
 
 	// 320 bytes = 160 samples * 2 bytes/sample = 20ms at 8kHz mono PCM16.
 	const frameSize = 320
 	buf := make([]byte, frameSize)
-	payload := make([]byte, frameSize/2) // G.711 is a byte per sample
+	payload := make([]byte, frameSize/2) // G.711 and G.722 at 8 kHz are a byte per sample
 	marker := true
 
 	held := burstFrames{left: shape.burst}
@@ -90,11 +108,8 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 			n = frameSize
 		}
 		if w, pt := current(); w != writer || pt != payloadType {
-			if pt != media.CodecAudioUlaw.PayloadType && pt != media.CodecAudioAlaw.PayloadType {
-				return next, fmt.Errorf("codec changed mid-playback to payload type %d, which is not G.711", pt)
-			}
-			if encoder, err = audio.NewPCMEncoder(pt); err != nil {
-				return next, fmt.Errorf("create PCM encoder: %w", err)
+			if encode, err = encoderFor(w, pt); err != nil {
+				return next, fmt.Errorf("codec changed mid-playback: %w", err)
 			}
 			// A held frame goes out on the stream it belongs to.
 			if err := late.flush(writer, next); err != nil {
@@ -108,7 +123,7 @@ func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops i
 		}
 		var frame []byte
 		if n > 0 {
-			m, err := encoder.EncoderTo(payload, buf[:n])
+			m, err := encode(payload, buf[:n])
 			if err != nil {
 				return next, fmt.Errorf("encode frame: %w", err)
 			}
@@ -267,8 +282,15 @@ func openWAV(path string) (*os.File, *audio.WavReader, error) {
 	return f, r, nil
 }
 
-// startRecordRTP reads incoming RTP packets, decodes G.711 (PCMU or PCMA)
-// to PCM16 on the RTP clock (recordCursor), and writes to a WAV file. It runs in a background goroutine until the
+// rtpAudioReader is an RTP reader that also returns the audio the call
+// decoded for a packet (rtpPath.ReadRTPAudio).
+type rtpAudioReader interface {
+	ReadRTPAudio(buf []byte, pkt *rtp.Packet) (int, []int16, error)
+}
+
+// startRecordRTP reads incoming RTP packets, decodes G.711 (PCMU or PCMA),
+// or takes G.722 as the call decoded it (rtpAudioReader), to PCM16 on the
+// RTP clock (recordCursor), and writes to a WAV file. It runs in a background goroutine until the
 // returned cancel function is called, at which point the WAV header is
 // finalized and the file is closed. reader's reads time out periodically
 // (rtpInbox.read), so the goroutine sees cancellation.
@@ -309,7 +331,14 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter)
 			// packet after a long one keeps the long length. Hand it an
 			// empty slice every time.
 			pkt.Payload = pkt.Payload[:0]
-			n, readErr := reader.ReadRTP(rawBuf, &pkt)
+			var n int
+			var pcm []int16
+			var readErr error
+			if ar, ok := reader.(rtpAudioReader); ok {
+				n, pcm, readErr = ar.ReadRTPAudio(rawBuf, &pkt)
+			} else {
+				n, readErr = reader.ReadRTP(rawBuf, &pkt)
+			}
 			if recCtx.Err() != nil {
 				return
 			}
@@ -332,19 +361,24 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter)
 			}
 
 			// Decode G.711 → PCM16 by the packet's payload type, so a PCMA
-			// leg is not read as ulaw. Anything else (telephone-event,
-			// Opus) is not audio this recorder can render.
+			// leg is not read as ulaw; G.722 arrives decoded. Anything else
+			// (telephone-event, Opus) is not audio this recorder can render.
 			var decoded int
 			var decErr error
-			switch pkt.PayloadType {
-			case 0:
+			switch {
+			case pcm != nil:
+				for i, s := range pcm {
+					binary.LittleEndian.PutUint16(pcmBuf[2*i:], uint16(s)) //nolint:gosec // PCM16 reinterprets the bits
+				}
+				decoded = 2 * len(pcm)
+			case pkt.PayloadType == 0:
 				decoded, decErr = audio.DecodeUlawTo(pcmBuf[:len(payload)*2], payload)
-			case 8:
+			case pkt.PayloadType == 8:
 				decoded, decErr = audio.DecodeAlawTo(pcmBuf[:len(payload)*2], payload)
 			default:
 				continue
 			}
-			if decErr != nil {
+			if decErr != nil || decoded == 0 {
 				continue
 			}
 			fill, skip := cursor.advance(pkt.SSRC, pkt.Timestamp, decoded/2)

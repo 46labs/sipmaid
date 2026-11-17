@@ -190,6 +190,16 @@ func (a arrivedSince) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	}
 }
 
+func (a arrivedSince) OnRTPReadAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
+	if !ts.Before(a.since) {
+		notifyRead(a.RTPObserver, pkt, pcm, ts)
+	}
+}
+
+func (a arrivedSince) OnRTPWriteAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
+	notifyWrite(a.RTPObserver, pkt, pcm, ts)
+}
+
 // fanoutRTPObserver dispatches OnRTPRead / OnRTPWrite to every
 // observer in the slice. Used by Diago.initRTP to feed both the
 // user-supplied observer (today: the runner-managed media.Collector)
@@ -209,6 +219,22 @@ func (f fanoutRTPObserver) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 	for _, o := range f {
 		if o != nil {
 			o.OnRTPWrite(pkt, ts)
+		}
+	}
+}
+
+func (f fanoutRTPObserver) OnRTPReadAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
+	for _, o := range f {
+		if o != nil {
+			notifyRead(o, pkt, pcm, ts)
+		}
+	}
+}
+
+func (f fanoutRTPObserver) OnRTPWriteAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
+	for _, o := range f {
+		if o != nil {
+			notifyWrite(o, pkt, pcm, ts)
 		}
 	}
 }

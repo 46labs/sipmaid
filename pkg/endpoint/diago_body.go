@@ -317,8 +317,18 @@ func (d *Diago) sdesProfile() srtp.ProtectionProfile {
 	return srtp.ProtectionProfileAes128CmHmacSha1_80
 }
 
-// remoteSDP applies a remote audio description to sess.
+// remoteSDP applies a remote audio description to sess. diago maps only
+// static types 0 and 8 and matches names by case, so static G.722 gets its
+// a=rtpmap in diago's spelling, once: diago takes every mapping as a codec.
 func remoteSDP(sess *media.MediaSession, audio []byte) error {
+	for _, f := range sdp.Formats(audio) {
+		if f.PT == codecAudioG722.PayloadType && f.Is(codecAudioG722.Name) {
+			session, sections := sdp.Split(audio)
+			session = slices.DeleteFunc(session, func(l string) bool { return strings.HasPrefix(l, "a=rtpmap:9 ") })
+			f.Name = codecAudioG722.Name
+			audio = sdp.EditAudio(sdp.Join(session, sections), func(s *sdp.Section) { s.SetFormat(f) })
+		}
+	}
 	return sess.RemoteSDP(sdesKeysForDiago(audio))
 }
 

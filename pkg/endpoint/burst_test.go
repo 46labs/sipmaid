@@ -25,6 +25,13 @@ type writeCapture struct {
 	due   []time.Time
 }
 
+// playWAVFollowing is playWAVEncoded as G.711.
+func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8)) (time.Time, error) {
+	return playWAVEncoded(ctx, at, wavPath, loops, shape, current, func(_ *media.RTPPacketWriter, pt uint8) (frameEncoder, error) {
+		return g711Encoder(pt)
+	})
+}
+
 func (w *writeCapture) WriteRTP(p *rtp.Packet) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

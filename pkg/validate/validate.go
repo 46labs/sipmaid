@@ -277,14 +277,14 @@ func checkTransports(td *types.TestDefinition) []Error {
 		}
 		// Placeholders resolve after validation; Participants rechecks them.
 		switch strings.ToLower(p.Codec) {
-		case "", "pcmu", "pcma", "opus":
+		case "", "pcmu", "pcma", "opus", "g722":
 		default:
 			if types.WellFormedPlaceholder(p.Codec) {
 				break
 			}
 			errs = append(errs, Error{
 				Rule:    "codec_unknown",
-				Message: fmt.Sprintf("participant %q: unknown codec %q (pcmu, pcma, opus)", p.Name, p.Codec),
+				Message: fmt.Sprintf("participant %q: unknown codec %q (pcmu, pcma, opus, g722)", p.Name, p.Codec),
 			})
 		}
 		switch media := strings.ToLower(p.Media); media {

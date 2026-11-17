@@ -367,6 +367,7 @@ func TestMediaDTMFAndCodec(t *testing.T) {
 		{"unknown participant", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, mediaStep(map[string]string{"NOPE": "1"}), "media_dtmf_participant", ""},
 		{"passthrough participant", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, mediaStep(map[string]string{"UAC": "1"}), "media_dtmf_participant", ""},
 		{"codec opus", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "opus"}, types.Step{}, "", "codec_unknown"},
+		{"codec g722", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "g722"}, types.Step{}, "", "codec_unknown"},
 		{"codec unknown", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "g729"}, types.Step{}, "codec_unknown", ""},
 		{"video recvonly on webrtc", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Media: "webrtc", Video: "recvonly"}, types.Step{}, "", "video_requires_webrtc"},
 		{"video needs webrtc", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Transport: "wss", Video: "recvonly"}, types.Step{}, "video_requires_webrtc", ""},

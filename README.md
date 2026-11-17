@@ -1150,7 +1150,7 @@ on each participant that sends CN.
 
 ### Codecs, Opus and DTMF
 
-`codec=pcmu|pcma|opus` narrows what a participant offers to that codec plus
+`codec=pcmu|pcma|opus|g722` narrows what a participant offers to that codec plus
 `telephone-event`; without it the offer is diago's default list (PCMU,
 PCMA, telephone-event). A participant offered an INVITE with none of its
 audio codecs (`telephone-event` and CN alone do not count) cannot answer
@@ -1160,8 +1160,8 @@ it: a scripted response that would carry the answer, a 2xx or a reliable
 offered codec matches one of the participant's by name, clock rate and
 channels; a dynamic one is answered on the offer's payload type, so opus
 offered on 102 is answered on 102 though diago's own is 96.
-Playback follows the negotiated codec: a WAV is encoded to PCMU or PCMA
-as negotiated, and an Opus endpoint plays a pre-encoded Ogg Opus file once (`@media.play UAC=audio/tone-1khz.opus`,
+Playback follows the negotiated codec: a WAV is encoded to PCMU, PCMA or
+G.722 as negotiated, and an Opus endpoint plays a pre-encoded Ogg Opus file once (`@media.play UAC=audio/tone-1khz.opus`,
 each packet paced by its own duration, payload type from the answer;
 `@media.playCount` repeats it). A WAV on an Opus call or an Opus file on
 a G.711 call is refused. What arrives as Opus is counted, not decoded: on
@@ -1170,6 +1170,18 @@ that leg only packet-based checks such as `ssrc_stable` apply, and a
 participant. The far end's G.711 recording is compared with the WAV
 rendition beside the Opus file (`audio/tone-1khz.wav`), so the tone still
 has to arrive.
+
+G.722 (`codec=g722`, static payload type 9, `G722/8000`) is coded at 64
+kbit/s from and to 8 kHz, the lower sub-band only; a 16 kHz decoder reads
+the stream at the level it was coded. G.722 is ADPCM, so encoder and
+decoder carry state from one frame to the next: a call keeps one encoder
+for everything it sends, across plays and media steps, and one decoder per
+received stream from its first packet, whether a step is watching or not.
+Every check and recording that reads G.711 audio reads G.722 the same way.
+A sender that restarts its encoder mid-stream, as a B2BUA can when a call
+moves from early media to the bridge, reaches the far end's decoder at the
+wrong level for a few frames, and `no_clipping` in the step's first 200 ms
+catches the jump.
 
 `@media.dtmf <participant>=<digits>` sends the digits as RFC 4733
 telephone-events after that side's playback (five updates and three end
@@ -1342,7 +1354,7 @@ about and ignored.
 | `tls_server_name` | `sbc.example.com` | SNI and the name the peer's certificate is verified against |
 | `origin` | `https://portal.test` | WebSocket `Origin` header ([SIP over WebSocket](#sip-over-websocket)) |
 | `domain`, `auth_user`, `auth_pass` | | SIP domain and digest credentials ([Domain and digest credentials](#domain-and-digest-credentials)) |
-| `codec` | `pcmu`, `pcma`, `opus` | Offered codec ([Codecs, Opus and DTMF](#codecs-opus-and-dtmf)) |
+| `codec` | `pcmu`, `pcma`, `opus`, `g722` | Offered codec ([Codecs, Opus and DTMF](#codecs-opus-and-dtmf)) |
 | `media` | `webrtc` | ICE, DTLS-SRTP and rtcp-mux ([WebRTC media](#webrtc-media)) |
 | `video` | `recvonly` | Add a receive-only video section to a WebRTC offer |
 | `ice` | `true` | ICE on plain RTP ([ICE on plain RTP](#ice-on-plain-rtp)) |
@@ -1399,8 +1411,8 @@ about and ignored.
 | `ssrc_stable` | Single inbound SSRC observed | single-leg |
 | `ssrc_nonzero` | At least one SSRC observed, and none zero | single-leg |
 | `ssrc_constant` | Every RTP packet the call received, from its start to the end of the step, carried one non-zero SSRC | single-leg |
-| `bidirectional` | Sound in both directions: G.711 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
-| `no_clipping` | G.711 audio received, with no sample saturated in the step's first 200 ms | single-leg |
+| `bidirectional` | Sound in both directions: G.711 or G.722 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
+| `no_clipping` | G.711 or G.722 audio received, with no sample saturated in the step's first 200 ms | single-leg |
 | `rtp_continuous` | Each received SSRC keeps its sequence and timestamps continuous with arrival (`rtp_continuous=<duration>` sets the bound, 200ms by default) | single-leg |
 | `rtp_max_gap=<duration>` | No wall-clock interval between consecutive received RTP packets in the step, or from the last one to the media's end, over the bound | single-leg |
 | `rtp_absent` | No RTP packet received in the step, as through a hold the peer must not fill with comfort noise or silence | single-leg |
