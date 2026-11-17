@@ -82,6 +82,7 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkSetupParams(td)...)
 	errs = append(errs, checkActions(td)...)
 	errs = append(errs, checkWaits(td)...)
+	errs = append(errs, checkOptions(td, ps)...)
 	switch {
 	case td.SessionRefresh != "" && td.SessionRefresh != "answer":
 		errs = append(errs, Error{Rule: "session_refresh", Message: fmt.Sprintf("@session.refresh %q: the only mode is answer", td.SessionRefresh)})
@@ -92,9 +93,7 @@ func Validate(td *types.TestDefinition) []Error {
 		if td.SessionRefresh == "" {
 			errs = append(errs, Error{Rule: "assert_refreshes", Message: "@assert.refreshes needs @session.refresh answer"})
 		}
-		// A {var} bound is decided once setup resolves it; the operator now.
-		placeholder := strings.Contains(rule.Value, "{") && (rule.Operator == types.AssertCount || rule.Operator == types.AssertRange)
-		if err := assertpkg.CheckRefreshes(rule); err != nil && !placeholder {
+		if err := assertpkg.CheckAnswered(rule); err != nil {
 			errs = append(errs, Error{Rule: "assert_refreshes", Message: "@assert.refreshes: " + err.Error()})
 		}
 	}
@@ -146,6 +145,47 @@ func checkWaits(td *types.TestDefinition) []Error {
 	}
 	if timeout := cmp.Or(td.Timeout, types.DefaultTimeout); total >= timeout {
 		errs = append(errs, Error{Rule: "wait_timeout", Message: fmt.Sprintf("@wait totals %s, not inside the scenario's @timeout %s", total, timeout)})
+	}
+	return errs
+}
+
+// checkOptions checks @options.answer, test and step, and @assert.options.
+func checkOptions(td *types.TestDefinition, ps participants) []Error {
+	var errs []Error
+	answers := func(where string, as []types.OptionsAnswer) {
+		for _, a := range as {
+			if _, ok := a.Status(); !ok {
+				errs = append(errs, Error{Rule: "options_answer_value", Message: fmt.Sprintf("@options.answer %q%s: a final status code (200-699) or none", a.Value, where)})
+			}
+			if a.Participant != "" && !ps.controlled(a.Participant) {
+				errs = append(errs, Error{Rule: "options_answer_participant", Message: fmt.Sprintf("@options.answer %s%s: not a controlled participant", a.Participant, where)})
+			}
+		}
+	}
+	answers("", td.OptionsAnswer)
+	answered := len(td.OptionsAnswer) > 0
+	for i, step := range td.Steps {
+		if len(step.OptionsAnswer) == 0 {
+			continue
+		}
+		answered = true
+		answers(fmt.Sprintf(" on step %d", step.Index), step.OptionsAnswer)
+		if td.Benchmark != nil {
+			errs = append(errs, stepErr(i, step.Index, "options_answer_benchmark", "@options.answer on a step: not in a benchmark, whose calls share the endpoint; set it before the participants"))
+		}
+	}
+	for _, rule := range td.Options {
+		switch {
+		case td.Benchmark != nil:
+			errs = append(errs, Error{Rule: "assert_options", Message: "@assert.options: not in a benchmark"})
+		case !answered:
+			errs = append(errs, Error{Rule: "assert_options", Message: "@assert.options needs @options.answer"})
+		case rule.Subject != "" && !ps.controlled(rule.Subject):
+			errs = append(errs, Error{Rule: "assert_options", Message: fmt.Sprintf("@assert.options %s: not a controlled participant", rule.Subject)})
+		}
+		if err := assertpkg.CheckAnswered(rule); err != nil {
+			errs = append(errs, Error{Rule: "assert_options", Message: "@assert.options: " + err.Error()})
+		}
 	}
 	return errs
 }
@@ -565,7 +605,7 @@ func checkMediaVerifyMin(td *types.TestDefinition) []Error {
 // checkLocal rejects an `--as` name that is not a controlled participant, a
 // participant running elsewhere with no address to reach it at, and, in a
 // split, where each side sees only its own messages, an @assert.every with
-// no at= and @assert.refreshes.
+// no at=, @assert.refreshes and @assert.options with no participant.
 func checkLocal(td *types.TestDefinition, ps participants) []Error {
 	var errs []Error
 	for _, name := range td.Local {
@@ -582,6 +622,11 @@ func checkLocal(td *types.TestDefinition, ps participants) []Error {
 		}
 		if len(td.Refreshes) > 0 {
 			errs = append(errs, Error{Rule: "as_refreshes", Message: "@assert.refreshes counts every participant's refreshes; --as splits the scenario"})
+		}
+		for _, rule := range td.Options {
+			if rule.Subject == "" {
+				errs = append(errs, Error{Rule: "as_options", Message: "@assert.options needs a participant when --as splits the scenario: each side counts only its own"})
+			}
 		}
 	}
 	return errs

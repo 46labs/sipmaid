@@ -123,7 +123,7 @@ assertions are judged where its receiver runs, on what arrived (an
 first controlled participant, for a media step with no participants), so
 each runs once, and the variables an action sets reach only that side.
 `@assert.every` needs `at=`, judged where that participant runs, and
-`@assert.refreshes` is rejected. Checks that compare two legs (`onset`, `rtcp_passthrough`,
+`@assert.refreshes` is rejected, as is `@assert.options` without a participant. Checks that compare two legs (`onset`, `rtcp_passthrough`,
 `rtcp_terminated`) are rejected in any split, even one that runs both legs.
 Each side writes its own reports; the run
 report's `dialogs` carry the Call-IDs that join them.
@@ -585,6 +585,45 @@ answered (participant, method, CSeq, time); a 200 that failed to go out
 fails the test. `%% @assert.refreshes count 2` (or `range >=1`) checks how many
 were answered, after the message audit's quiet wait, so one late in the run
 counts. Not in a benchmark (`tests/session-refresh.md`).
+
+### OPTIONS probes
+
+A DUT that probes its peers with OPTIONS keeps sending them for as long as
+the run lasts. `%% @options.answer VALUE` in a test's header sets how every
+controlled participant treats an out-of-dialog OPTIONS (no To tag) that no
+step claims: a final status code (`200`, `503`, `408`) answers it with that
+status and the code's reason phrase, and `none` receives it and sends
+nothing, so the sender's transaction times out. A 2xx carries a Contact and
+`Allow`, and `Supported` when the participant has option tags (RFC 3261
+§11.2). `NAME=VALUE` limits it to one
+participant, and several may be given:
+
+```
+%% @options.answer 200
+%% @options.answer WXC1=none WXC2=503
+```
+
+On a step, the annotation applies from that step on, set before its actions
+and `@wait`, so a node can stop answering mid-scenario. Without it, every
+OPTIONS goes to the scenario, as before.
+
+A step that scripts an OPTIONS to a participant claims the next one that
+participant receives: a step waiting for an OPTIONS from a DUT, from when it
+starts waiting until it ends, and an OPTIONS between two controlled
+participants, from just before it is sent. Any OPTIONS takes the oldest
+claim, an in-dialog one included; one arriving with no claim open is
+answered by `@options.answer`. A probe that lands just before its step
+starts waiting is answered, and the step takes the next one.
+
+An answered OPTIONS and its reply reach no step, count toward no request
+ordinal, are left out of the message audit and are no activity for its quiet
+wait; `@assert.every OPTIONS ...` still reads the request. A functional
+run's report lists each one (participant, CSeq, time, what was sent); a reply
+that failed to go out fails the test, or the benchmark. `%% @assert.options [NAME] count N` (or `range >=N`,
+`LO-HI`) checks how many were handled, for one participant or all, after
+the audit's quiet wait (`tests/options-answer.md`). In a benchmark
+`@options.answer` is allowed in the header only, and `@assert.options` not
+at all.
 
 ### Retransmission
 
@@ -1279,6 +1318,8 @@ for the step, above 0 and at most 1, and needs `@media.verify`:
 | `@media.send_cn` | `true` | Send comfort noise in silence once negotiated (needs `cn=true`); `send_cn=true` on a participant for one only |
 | `@session.refresh` | `answer` | Answer session timer refreshes without a step |
 | `@assert.refreshes` | `count 2`, `range >=1` | Number of refreshes answered without a step (`range` is `>=N` or `LO-HI`); judged once the audit's quiet wait ends |
+| `@options.answer` | `200`, `none`, `WXC1=503` | Answer out-of-dialog OPTIONS no step claims, for every controlled participant or `NAME=` one |
+| `@assert.options` | `count 2`, `WXC1 range >=3` | Number of OPTIONS `@options.answer` handled, for all or one participant; judged once the audit's quiet wait ends |
 | `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
 | `@setup.params` | `{"trunk": "a"}` | JSON passed to the setup hook |
 | `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook (default: the setup hook's `Teardown`) |
@@ -1363,6 +1404,7 @@ about and ignored.
 | `@header` | `From: <sip:alice@example.com>` | SIP header to set; a repeated name adds a row after the earlier ones (`From-User`, `From-Host`, `From-Display`, `To-User` keep the last). One the endpoint already sets (`Max-Forwards: 0`) replaces it; a list header (RFC 3261 §7.3.1), one dialog state is kept from (`Call-ID`, `CSeq`, `From`, `To`, `RSeq`, `RAck`) or a value sipgo cannot parse adds a row after it |
 | `@action` | `pee.refer {"enabled": false}` | Run a registered action before the step |
 | `@wait` | `10m` | Wait before the step, after its actions; a Go duration above 0 |
+| `@options.answer` | `WXC1=none` | From this step on, set before its actions: how participants treat OPTIONS no step claims |
 | `@assert.header` | `Contact contains example.com`, `Record-Route[*].host equals {msg.Contact.host}` | Assert on a header, or a part of its values (`NAME[SEL].PART`) |
 | `@assert.ruri[.PART]` | `contains anonymous.invalid`, `.user format ^\+1` | Assert on the request's Request-URI or a part of it (request steps only) |
 | `@assert.reason` | `equals Network Blocked` | Assert on the response's reason phrase (response steps only) |

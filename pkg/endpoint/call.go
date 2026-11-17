@@ -233,7 +233,9 @@ type call struct {
 // holds mu.
 func (c *call) logMessage(e LoggedMessage) {
 	c.msgLog = append(c.msgLog, e)
-	c.lastLogged = time.Now()
+	if !e.Probe {
+		c.lastLogged = time.Now()
+	}
 }
 
 // noteFinal records that a final response arrived for the request rc

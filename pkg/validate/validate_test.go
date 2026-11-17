@@ -2018,3 +2018,53 @@ func TestMediaPlayLate(t *testing.T) {
 		assert.Equal(t, tc.fail, slices.Contains(ruleNames(Validate(td)), "media_play_late"), tc.name)
 	}
 }
+
+// TestCheckOptions: @options.answer takes a final code or none for a
+// controlled participant, not on a benchmark's step; @assert.options needs
+// it, a controlled name and a count, and no benchmark.
+func TestCheckOptions(t *testing.T) {
+	t.Parallel()
+
+	answer := func(name, value string) []types.OptionsAnswer {
+		return []types.OptionsAnswer{{Participant: name, Value: value}}
+	}
+	count := func(name, op, value string) []types.AssertRule {
+		return []types.AssertRule{{Domain: types.AssertOptions, Subject: name, Operator: types.AssertOp(op), Value: value}}
+	}
+	for _, tc := range []struct {
+		name  string
+		td    types.TestDefinition
+		bench bool
+		want  []string
+	}{
+		{"a code", types.TestDefinition{OptionsAnswer: answer("", "503")}, false, nil},
+		{"none for one", types.TestDefinition{OptionsAnswer: answer("UAS", "none")}, false, nil},
+		{"provisional", types.TestDefinition{OptionsAnswer: answer("", "180")}, false, []string{"options_answer_value"}},
+		{"empty", types.TestDefinition{OptionsAnswer: answer("", "")}, false, []string{"options_answer_value"}},
+		{"unknown participant", types.TestDefinition{OptionsAnswer: answer("WXC", "200")}, false, []string{"options_answer_participant"}},
+		{"uncontrolled participant", types.TestDefinition{OptionsAnswer: answer("DUT", "200")}, false, []string{"options_answer_participant"}},
+		{"on a step", types.TestDefinition{Steps: []types.Step{{OptionsAnswer: answer("UAS", "none")}}}, false, nil},
+		{"on a benchmark step", types.TestDefinition{Steps: []types.Step{{OptionsAnswer: answer("UAS", "none")}}}, true, []string{"options_answer_benchmark"}},
+		{"in a benchmark", types.TestDefinition{OptionsAnswer: answer("", "200")}, true, nil},
+		{"counted", types.TestDefinition{OptionsAnswer: answer("", "200"), Options: count("UAS", "range", ">=3")}, false, nil},
+		{"counted by a step's", types.TestDefinition{Steps: []types.Step{{OptionsAnswer: answer("", "200")}}, Options: count("", "count", "2")}, false, nil},
+		{"counted without answering", types.TestDefinition{Options: count("", "count", "2")}, false, []string{"assert_options"}},
+		{"counted for a passthrough", types.TestDefinition{OptionsAnswer: answer("", "200"), Options: count("DUT", "count", "2")}, false, []string{"assert_options"}},
+		{"a bad count", types.TestDefinition{OptionsAnswer: answer("", "200"), Options: count("", "equals", "2")}, false, []string{"assert_options"}},
+		{"counted in a benchmark", types.TestDefinition{OptionsAnswer: answer("", "200"), Options: count("", "count", "2")}, true, []string{"assert_options"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			td := tc.td
+			td.Participants = []types.Participant{{Name: "UAC"}, {Name: "UAS"}, {Name: "DUT", Type: types.ParticipantTypeDUT}}
+			if tc.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			if got := ruleNames(checkOptions(&td, participantsOf(&td))); len(tc.want) == 0 {
+				assert.Empty(t, got)
+			} else {
+				assert.Equal(t, tc.want, got)
+			}
+		})
+	}
+}

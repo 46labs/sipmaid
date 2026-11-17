@@ -2,6 +2,7 @@ package parser
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1895,6 +1896,57 @@ func TestParseWait(t *testing.T) {
 	assert.Equal(t, "10m", td.Steps[1].Wait)
 	assert.Equal(t, "250ms", td.Steps[2].Wait)
 	assert.Empty(t, td.Warnings)
+}
+
+// TestParseOptionsAnswer: @options.answer before the participants is the
+// test's, on a step that step's, each value bare or NAME=; @assert.options
+// takes an optional participant before its count.
+func TestParseOptionsAnswer(t *testing.T) {
+	t.Parallel()
+
+	td, err := Parse(`sequenceDiagram
+  %% @options.answer 200
+  %% @assert.options range >=3
+  %% @assert.options WXC1 count 2
+  participant UAC
+  participant WXC1
+  participant WXC2
+  UAC->>WXC1: INVITE
+  %% @options.answer WXC1=none WXC2=503
+  UAC->>WXC1: BYE
+  %% @options.answer
+  %% @media sendrecv 1s
+`)
+	require.NoError(t, err)
+	assert.Equal(t, []types.OptionsAnswer{{Value: "200"}}, td.OptionsAnswer)
+	assert.Equal(t, []types.AssertRule{
+		{Domain: types.AssertOptions, Operator: types.AssertRange, Value: ">=3"},
+		{Domain: types.AssertOptions, Subject: "WXC1", Operator: types.AssertCount, Value: "2"},
+	}, td.Options)
+	require.Len(t, td.Steps, 3)
+	assert.Empty(t, td.Steps[0].OptionsAnswer)
+	assert.Equal(t, []types.OptionsAnswer{{Participant: "WXC1", Value: "none"}, {Participant: "WXC2", Value: "503"}}, td.Steps[1].OptionsAnswer)
+	assert.Equal(t, []types.OptionsAnswer{{}}, td.Steps[2].OptionsAnswer, "a missing value is validate's")
+	assert.Empty(t, td.Warnings)
+
+	status, ok := types.OptionsStatus(slices.Concat(td.OptionsAnswer, td.Steps[1].OptionsAnswer), "WXC1")
+	assert.True(t, ok)
+	assert.Equal(t, types.OptionsNone, status)
+	status, _ = types.OptionsStatus(td.OptionsAnswer, "UAC")
+	assert.Equal(t, 200, status)
+	_, ok = types.OptionsStatus(td.Steps[1].OptionsAnswer, "UAC")
+	assert.False(t, ok)
+
+	// After the last step it has no step below it, not the test's.
+	td, err = Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: OPTIONS
+  %% @options.answer none
+`)
+	require.NoError(t, err)
+	assert.Empty(t, td.OptionsAnswer)
+	assert.Equal(t, []string{"@options.answer is a step annotation with no step below it; ignored"}, td.Warnings)
 }
 
 // TestParseActionTrailingMedia: an action before a media block with no

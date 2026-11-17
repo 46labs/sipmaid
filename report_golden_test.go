@@ -109,9 +109,20 @@ func TestReportGolden(t *testing.T) {
 			res: report.FunctionalResult{
 				Name: "refresh", Passed: true, Duration: 900 * ms,
 				Steps: []report.StepResult{inviteStep},
-				Refreshes: []report.Refresh{
-					{Participant: "UAS", Method: "INVITE", CSeq: 2, At: at},
-					{Participant: "UAC", Method: "UPDATE", CSeq: 7, At: at.Add(250 * ms)},
+				Refreshes: []report.AutoAnswer{
+					{Participant: "UAS", Method: "INVITE", CSeq: 2, At: at, Status: 200},
+					{Participant: "UAC", Method: "UPDATE", CSeq: 7, At: at.Add(250 * ms), Status: 200},
+				},
+			},
+		},
+		{
+			name: "options",
+			res: report.FunctionalResult{
+				Name: "options", Passed: true, Duration: 900 * ms,
+				Steps: []report.StepResult{inviteStep},
+				Options: []report.AutoAnswer{
+					{Participant: "WXC1", Method: "OPTIONS", CSeq: 1, At: at, Status: 200},
+					{Participant: "WXC1", Method: "OPTIONS", CSeq: 2, At: at.Add(250 * ms)},
 				},
 			},
 		},

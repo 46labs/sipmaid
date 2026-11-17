@@ -1,0 +1,38 @@
+## UAC
+out OPTIONS sip:uas@{UAS} SIP/2.0
+  Call-ID: <call-id#1>
+  Contact: <sip:uac@{UAC}>
+  CSeq: 1 OPTIONS
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>
+  Max-Forwards: 70
+  To: "UAS" <sip:uas@{UAS}>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#1>
+out OPTIONS sip:uas@{UAS} SIP/2.0
+  Call-ID: <call-id#1>
+  Contact: <sip:uac@{UAC}>
+  CSeq: 2 OPTIONS
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#2>
+  Max-Forwards: 70
+  To: "UAS" <sip:uas@{UAS}>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#2>
+in (sorted)
+  SIP/2.0 200 OK
+  SIP/2.0 200 OK
+## UAS
+out SIP/2.0 200 OK
+  Call-ID: <call-id#1>
+  Contact: <sip:uas@{UAS}>
+  CSeq: 1 OPTIONS
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#1>
+  To: "UAS" <sip:uas@{UAS}>;tag=<tag#3>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#1>
+out SIP/2.0 200 OK
+  Call-ID: <call-id#1>
+  Contact: <sip:uas@{UAS}>
+  CSeq: 2 OPTIONS
+  From: "UAC" <sip:uac@{UAC}>;tag=<tag#2>
+  To: "UAS" <sip:uas@{UAS}>;tag=<tag#3>
+  Via: SIP/2.0/UDP {UAC};branch=<branch#2>
+in (sorted)
+  OPTIONS sip:uas@{UAS} SIP/2.0
+  OPTIONS sip:uas@{UAS} SIP/2.0

@@ -1,0 +1,20 @@
+{
+  "phase": "complete",
+  "passed": true,
+  "duration_ms": 1234,
+  "totals": {
+    "selected": 1,
+    "ran": 1,
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0
+  },
+  "scenarios": [
+    {
+      "name": "options",
+      "file": "tests/options.md",
+      "passed": true,
+      "duration_ms": 900
+    }
+  ]
+}

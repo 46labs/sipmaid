@@ -152,6 +152,11 @@ func (r *Runner) WithActions(reg *setup.Registry) *Runner {
 // beforeStep runs the step's own actions, then its @wait, which every role
 // waits.
 func (r *Runner) beforeStep(ctx context.Context, step types.Step) error {
+	for name, ep := range r.endpoints {
+		if status, ok := types.OptionsStatus(step.OptionsAnswer, name); ok {
+			ep.AnswerOptions(status)
+		}
+	}
 	if err := r.runOwnActions(ctx, step); err != nil {
 		return err
 	}
@@ -518,21 +523,22 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 	}
 	defer r.endCall()
 
-	// Before cleanup: its BYEs are not the scenario's messages.
-	for _, ar := range r.evaluateEvery() {
-		result.Assertions = append(result.Assertions, ar)
-		if !ar.Result.Passed {
-			result.Passed = false
-		}
-	}
-
 	// Wait until no endpoint has logged a SIP message for auditQuiet: the
-	// audit, @assert.refreshes and the Call-IDs read what has settled. A
+	// audit, @assert.every, @assert.refreshes and the Call-IDs read what has
+	// settled. A
 	// benchmark role skips it on a failed call, which would hold its slot.
 	if result.Passed || !r.skipForeignSteps {
 		quiet, cancelQuiet := context.WithTimeout(context.Background(), auditQuietCeiling)
 		r.awaitQuiet(quiet, auditQuiet)
 		cancelQuiet()
+	}
+	// After the quiet wait, so a late OPTIONS probe is judged as it is
+	// counted, and before cleanup, whose BYEs are not the scenario's.
+	for _, ar := range r.evaluateEvery() {
+		result.Assertions = append(result.Assertions, ar)
+		if !ar.Result.Passed {
+			result.Passed = false
+		}
 	}
 	// Post-test audit: every message in each log must be accounted for by
 	// a step.
@@ -551,24 +557,40 @@ func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCh
 			result.Error = errors.Join(result.Error, auditErr)
 		}
 	}
-	// After the quiet wait, so a refresh late in the run counts; refresh
-	// answers still in flight finish here, before cleanup's BYEs.
-	result.Refreshes, result.CallIDs = r.refreshes(), r.callIDs()
-	for _, rf := range result.Refreshes {
-		if rf.Err != nil {
+	// After the quiet wait, so a refresh late in the run counts; answers
+	// still in flight finish here, before cleanup's BYEs.
+	result.Refreshes, result.Options = r.autoAnswered()
+	result.CallIDs = r.callIDs()
+	for _, a := range slices.Concat(result.Refreshes, result.Options) {
+		if a.Err != nil {
 			result.Passed = false
-			result.Error = errors.Join(result.Error, fmt.Errorf("%s: answering %s refresh CSeq %d: %w", rf.Participant, rf.Method, rf.CSeq, rf.Err))
+			result.Error = errors.Join(result.Error, fmt.Errorf("%s: answering %s CSeq %d: %w", a.Participant, a.Method, a.CSeq, a.Err))
 		}
 	}
-	for _, rule := range r.td.Refreshes {
+	judge := func(rule types.AssertRule, n int, what string) {
 		if r.vars != nil {
 			rule.Value = r.vars.Resolve(rule.Value)
 		}
-		ar := assertpkg.EvaluateRefreshes(rule, len(result.Refreshes))
+		ar := assertpkg.EvaluateAnswered(rule, n, what)
 		result.Assertions = append(result.Assertions, report.AssertionResult{StepIndex: -1, Result: ar})
 		if !ar.Passed {
 			result.Passed = false
 		}
+	}
+	for _, rule := range r.td.Refreshes {
+		judge(rule, len(result.Refreshes), "session refreshes")
+	}
+	for _, rule := range r.td.Options {
+		if r.otherRole(rule.Subject) {
+			continue
+		}
+		n := 0
+		for _, a := range result.Options {
+			if rule.Subject == "" || a.Participant == rule.Subject {
+				n++
+			}
+		}
+		judge(rule, n, "OPTIONS")
 	}
 	for _, pc := range copiesChecks {
 		ar := pc.evaluate()
@@ -852,7 +874,14 @@ func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Ti
 		return r.executeExpect(ctx, step, stepTimeout(step), start)
 	}
 
+	// A controlled receiver keeps the sender's OPTIONS for its step, not
+	// for @options.answer; the request takes the claim as it arrives.
+	release := func() {}
+	if recv, ok := r.endpoints[step.To]; ok && isOptions(step) {
+		release = recv.ClaimOptions(ep.SentBy())
+	}
 	if err := ep.Send(ctx, step); err != nil {
+		release()
 		return stepFail(step, start, fmt.Errorf("send failed: %w", err))
 	}
 	// A controlled receiver handles an ACK on its own goroutine: the step
@@ -909,6 +938,11 @@ func (r *Runner) executeResponse(ctx context.Context, step types.Step, start tim
 	return r.executeExpect(ctx, step, stepTimeout(step), start)
 }
 
+// isOptions reports an OPTIONS request step.
+func isOptions(step types.Step) bool {
+	return step.Type == types.StepTypeSend && strings.EqualFold(step.Method, "OPTIONS")
+}
+
 // executeExpect waits for a response on the receiver endpoint and validates
 // that the status code matches the expected value.
 func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout time.Duration, start time.Time) report.StepResult {
@@ -917,6 +951,9 @@ func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout tim
 		return stepFail(step, start, fmt.Errorf("receiver endpoint %q not found", step.To))
 	}
 
+	if isOptions(step) {
+		defer receiver.ClaimOptions("")()
+	}
 	got, err := receiver.Expect(ctx, step, timeout)
 	if err != nil {
 		return stepFail(step, start, err)
@@ -2472,8 +2509,6 @@ func isRTPNotReady(err error) bool {
 	return errors.Is(err, endpoint.ErrRTPNotInitialized)
 }
 
-// refreshes lists the session refreshes each participant answered without a
-// step, in time order.
 // callIDs lists the Call-ID of every dialog a controlled participant
 // signaled on, by participant then dialog name; a dialog that never left
 // its initial phase never went on the wire (a challenged INVITE returns to
@@ -2497,13 +2532,21 @@ func (r *Runner) callIDs() []report.CallID {
 	return out
 }
 
-func (r *Runner) refreshes() []report.Refresh {
-	var out []report.Refresh
+// autoAnswered lists the session refreshes and the OPTIONS each participant
+// answered without a step, each in time order.
+func (r *Runner) autoAnswered() (refreshes, options []report.AutoAnswer) {
 	for name, ep := range r.endpoints {
 		for _, a := range ep.AutoAnswered() {
-			out = append(out, report.Refresh{Participant: name, Method: a.Method, CSeq: a.CSeq, At: a.At, Err: a.Err})
+			ra := report.AutoAnswer{Participant: name, Method: a.Method, CSeq: a.CSeq, At: a.At, Status: a.Status, Err: a.Err}
+			if a.Method == "OPTIONS" {
+				options = append(options, ra)
+			} else {
+				refreshes = append(refreshes, ra)
+			}
 		}
 	}
-	slices.SortFunc(out, func(a, b report.Refresh) int { return a.At.Compare(b.At) })
-	return out
+	byTime := func(a, b report.AutoAnswer) int { return a.At.Compare(b.At) }
+	slices.SortFunc(refreshes, byTime)
+	slices.SortFunc(options, byTime)
+	return refreshes, options
 }

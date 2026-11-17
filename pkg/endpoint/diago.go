@@ -29,9 +29,13 @@ type LoggedMessage struct {
 	// Retransmit marks an exact copy written by @retransmit. No step
 	// accounts for it, so the audit skips it.
 	Retransmit bool
-	// Auto marks a session refresh, its 200 and its ACK, answered without a
-	// step (@session.refresh answer). The audit skips it.
+	// Auto marks a session refresh, its 200 and its ACK, or an OPTIONS and
+	// its reply, answered without a step (@session.refresh answer,
+	// @options.answer). The audit skips it.
 	Auto bool
+	// Probe marks an OPTIONS @options.answer handled, and its reply: no
+	// activity for the audit's quiet wait.
+	Probe bool
 	// CSeq is an inbound message's CSeq, for the audit to name it.
 	CSeq string
 	// Headers and RequestURI are an inbound message's, kept only while
@@ -71,6 +75,10 @@ type Diago struct {
 	trackRTP   atomic.Bool // TrackRTP
 	sendLedger *SendLedger // SetSendLedger
 	refreshes  atomic.Bool // AnswerRefreshes
+
+	optionsAnswer atomic.Int32 // AnswerOptions
+	optionsMu     sync.Mutex
+	optionsClaims []*optionsClaim // ClaimOptions, oldest first
 
 	// Inbound TLS config used by the SIP server (UAS-role handshakes).
 	inboundTLSConfig *tls.Config

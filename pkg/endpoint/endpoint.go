@@ -175,9 +175,13 @@ type Endpoint interface {
 	// RTCPOnRTPPort counts the RTCP packets that arrived on the call's RTP
 	// port (`rtcp_mux=true`, RFC 5761).
 	RTCPOnRTPPort() int64
-	// AutoAnswered lists the session refreshes answered without a step
-	// (@session.refresh answer).
+	// AutoAnswered lists the session refreshes and OPTIONS answered without
+	// a step (@session.refresh answer, @options.answer).
 	AutoAnswered() []AutoAnswer
+	// @options.answer (options.go).
+	AnswerOptions(status int)
+	ClaimOptions(sentBy string) (release func())
+	SentBy() string
 	// LastMessage is when the call last logged a SIP message, sent or
 	// received; zero before any. The audit waits out a quiet window from it.
 	LastMessage() time.Time
@@ -477,6 +481,9 @@ func (m *Mock) TakeGap(time.Time) (mediapkg.GapWindow, bool) {
 func (m *Mock) SSRCSources() ([]mediapkg.SSRCCount, bool)     { return nil, false }
 func (m *Mock) RTCPOnRTPPort() int64                          { return 0 }
 func (m *Mock) AutoAnswered() []AutoAnswer                    { return nil }
+func (m *Mock) AnswerOptions(int)                             {}
+func (m *Mock) ClaimOptions(string) func()                    { return func() {} }
+func (m *Mock) SentBy() string                                { return "" }
 func (m *Mock) LastMessage() time.Time                        { return time.Time{} }
 func (m *Mock) AwaitFinal(context.Context, RequestCopy) error { return nil }
 
