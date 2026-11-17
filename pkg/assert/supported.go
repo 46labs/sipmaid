@@ -46,7 +46,7 @@ var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 		"cipher":         {types.AssertEquals, types.AssertContains},
 		"sni":            {types.AssertEquals, types.AssertContains, types.AssertMatches},
 		"cert_valid_for": {types.AssertEquals},
-		"cert_names":     {types.AssertContains},
+		"cert_names":     {types.AssertContains, types.AssertExcludes},
 	},
 	types.AssertIdentity: {
 		"verified":    {types.AssertEquals, types.AssertPresent},

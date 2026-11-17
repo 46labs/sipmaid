@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -148,6 +149,20 @@ func (r *Runner) WithActions(reg *setup.Registry) *Runner {
 	return r
 }
 
+// beforeStep runs the step's own actions, then its @wait, which every role
+// waits.
+func (r *Runner) beforeStep(ctx context.Context, step types.Step) error {
+	if err := r.runOwnActions(ctx, step); err != nil {
+		return err
+	}
+	if d, ok := step.WaitDuration(); ok {
+		if err := waitFor(ctx, d); err != nil {
+			return fmt.Errorf("@wait %s: %w", d, err)
+		}
+	}
+	return nil
+}
+
 // runOwnActions runs the step's @action hooks in order, with the scenario's
 // variables; the first error stops them. A step another role owns
 // (stepOwner) runs its actions there.
@@ -183,11 +198,7 @@ func (r *Runner) runOwnActions(ctx context.Context, step types.Step) error {
 func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 	start := time.Now()
 
-	timeout := r.td.Timeout
-	if timeout == 0 {
-		timeout = 30 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.td.Timeout, types.DefaultTimeout))
 	defer cancel()
 
 	result := report.FunctionalResult{
@@ -241,7 +252,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		// Actions run first, so the step resolves the variables they set. A
 		// step whose action failed never runs: nothing to collect or assert.
 		// The step's owner runs them, so a split runs each once.
-		if err := r.runOwnActions(ctx, step); err != nil {
+		if err := r.beforeStep(ctx, step); err != nil {
 			sr := stepFail(step, time.Now(), err)
 			sr.Dialog = r.dm.ActiveName()
 			result.Steps = append(result.Steps, sr)
@@ -1048,7 +1059,8 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	if err := m.startRecordings(ctx); err != nil {
 		return fail(err)
 	}
-	if err := m.playAll(ctx); err != nil {
+	end, err := m.playAll(ctx)
+	if err != nil {
 		return fail(err)
 	}
 
@@ -1065,10 +1077,13 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	}
 	if len(m.mc.DTMF) > 0 {
 		r.awaitDTMF(ctx, step, m.mc, time.Until(start.Add(stepTimeout(step))))
+		end = time.Now()
 	}
 
-	r.takeGaps(step, time.Now())
+	// The gaps close after the tail, so the pump has read what the senders
+	// wrote late after a stall.
 	m.drain(ctx)
+	r.takeGaps(step, end)
 
 	score, err := m.stopAndVerify()
 	sr.AudioScore = score
@@ -1262,8 +1277,9 @@ func (m *mediaOp) discardRecordings() {
 // both fire when both are set. Each PlayAudio blocks for its file's
 // duration, so running them sequentially would serialize directions; the
 // first error cancels the rest. With no play the step waits out its
-// duration (recording only).
-func (m *mediaOp) playAll(ctx context.Context) error {
+// duration (recording only). It returns when the media ended: the play
+// window's deadline when it cut the plays, so a stall is not silence.
+func (m *mediaOp) playAll(ctx context.Context) (time.Time, error) {
 	step, mc := m.step, m.mc
 	var plays []playJob
 	if mc.PlayFile != "" {
@@ -1292,7 +1308,7 @@ func (m *mediaOp) playAll(ctx context.Context) error {
 			case <-ctx.Done():
 			}
 		}
-		return nil
+		return time.Now(), nil
 	}
 	mediaCtx := ctx
 	if mc.Duration > 0 {
@@ -1311,10 +1327,14 @@ func (m *mediaOp) playAll(ctx context.Context) error {
 	close(errCh)
 	for err := range errCh {
 		if err != nil {
-			return err
+			return time.Time{}, err
 		}
 	}
-	return nil
+	end := time.Now()
+	if deadline, ok := mediaCtx.Deadline(); ok && deadline.Before(end) {
+		end = deadline
+	}
+	return end, nil
 }
 
 // play runs one playback job as one endpoint playback; an error goes to errCh

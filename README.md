@@ -322,6 +322,19 @@ UAS->>DUT: REFER
 DUT->>UAS: 403 Forbidden
 ```
 
+`%% @wait DURATION` waits before the step below it, after its actions: an
+idle gap with no call up, such as a DNS TTL running out after an action
+changed the record. A Go duration above 0; the scenario's `@timeout` must
+cover every wait, and a step's own `@timeout` starts after it. SIP that
+arrives meanwhile is handled as at any other time: answered automatically
+where an annotation says so, else left to the audit. Not in a benchmark.
+
+```
+%% @action dns.point {"name": "_sips._tcp.wxc.example", "to": "node2"}
+%% @wait 10m
+UAC->>DUT: INVITE
+```
+
 ## Features
 
 ### Multi-dialog support
@@ -947,11 +960,13 @@ Verify TLS version, cipher suite, and SNI on both client and server paths:
 %% @assert.tls.sni equals sbc.example.com
 %% @assert.tls.cert_valid_for equals {msg.Contact.host}
 %% @assert.tls.cert_names contains sbc.example.com
+%% @assert.tls.cert_names excludes other.example.com
 ```
 
 `cert_valid_for` passes when the host matches a DNS SAN or the CN of the
 peer's certificate, a wildcard covering one label (RFC 6125); an IP host
-fails. `cert_names` lists the CN and DNS SANs. A TLS assertion reads the
+fails. `cert_names` lists the CN and DNS SANs: `contains` passes when a
+name is among them, `excludes` when it is not, both in any case. A TLS assertion reads the
 connection the step's message arrived on: one the peer dialed (sipmaid's
 server asks for the client's certificate) or the one this endpoint dialed.
 
@@ -1345,8 +1360,9 @@ about and ignored.
 |---------|---------|-------------|
 | `@dialog` | `original` | Switch dialog context |
 | `@timeout` | `5s` | Max wait for this step |
-| `@header` | `From: <sip:alice@example.com>` | SIP header to set; a repeated name adds a row after the earlier ones (`From-User`, `From-Host`, `From-Display`, `To-User` keep the last) |
+| `@header` | `From: <sip:alice@example.com>` | SIP header to set; a repeated name adds a row after the earlier ones (`From-User`, `From-Host`, `From-Display`, `To-User` keep the last). One the endpoint already sets (`Max-Forwards: 0`) replaces it; a list header (RFC 3261 §7.3.1), one dialog state is kept from (`Call-ID`, `CSeq`, `From`, `To`, `RSeq`, `RAck`) or a value sipgo cannot parse adds a row after it |
 | `@action` | `pee.refer {"enabled": false}` | Run a registered action before the step |
+| `@wait` | `10m` | Wait before the step, after its actions; a Go duration above 0 |
 | `@assert.header` | `Contact contains example.com`, `Record-Route[*].host equals {msg.Contact.host}` | Assert on a header, or a part of its values (`NAME[SEL].PART`) |
 | `@assert.ruri[.PART]` | `contains anonymous.invalid`, `.user format ^\+1` | Assert on the request's Request-URI or a part of it (request steps only) |
 | `@assert.reason` | `equals Network Blocked` | Assert on the response's reason phrase (response steps only) |

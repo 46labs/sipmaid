@@ -959,6 +959,17 @@ func TestAssertExcludesToken(t *testing.T) {
 	}
 }
 
+// TestCertNamesExcludesName: a certificate name is no header token; a CN
+// may hold spaces.
+func TestCertNamesExcludesName(t *testing.T) {
+	t.Parallel()
+
+	step := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
+		Assertions: []types.AssertRule{{Domain: types.AssertTLS, Subject: "cert_names", Operator: types.AssertExcludes, Value: "Acme Corporation"}}}
+	td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC", Transport: "tls"}, {Name: "UAS", Transport: "tls"}}, Steps: []types.Step{step}}
+	assert.Empty(t, ruleNames(Validate(td)))
+}
+
 // TestSRTPCheckParticipant: srtp_secure and srtcp_present read the SDES tap,
 // which only an srtp=sdes participant has.
 func TestSRTPCheckParticipant(t *testing.T) {
@@ -1590,6 +1601,45 @@ func TestCheckActions(t *testing.T) {
 				return
 			}
 			assert.Contains(t, ruleNames(errs), tc.want)
+		})
+	}
+}
+
+func TestCheckWaits(t *testing.T) {
+	t.Parallel()
+
+	step := func(wait string) types.Step {
+		return types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Wait: wait}
+	}
+	for _, tc := range []struct {
+		name    string
+		steps   []types.Step
+		timeout time.Duration
+		bench   bool
+		want    string
+	}{
+		{"a duration", []types.Step{step("500ms")}, 0, false, ""},
+		{"none", []types.Step{step("")}, 0, false, ""},
+		{"not a duration", []types.Step{step("10")}, 0, false, "wait_duration"},
+		{"zero", []types.Step{step("0s")}, 0, false, "wait_duration"},
+		{"negative", []types.Step{step("-1s")}, 0, false, "wait_duration"},
+		{"benchmark", []types.Step{step("1s")}, 0, true, "wait_benchmark"},
+		{"past the default timeout", []types.Step{step("30s")}, 0, false, "wait_timeout"},
+		{"together past the timeout", []types.Step{step("6s"), step("5s")}, 10 * time.Second, false, "wait_timeout"},
+		{"inside the timeout", []types.Step{step("10m")}, 11 * time.Minute, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			td := &types.TestDefinition{Timeout: tc.timeout, Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: tc.steps}
+			if tc.bench {
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			errs := checkWaits(td)
+			if tc.want == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			assert.Equal(t, []string{tc.want}, ruleNames(errs))
 		})
 	}
 }

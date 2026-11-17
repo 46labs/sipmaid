@@ -46,6 +46,9 @@ const (
 	MediaVerifyBoth MediaVerify = "both"
 )
 
+// DefaultTimeout is a functional test's @timeout when it sets none.
+const DefaultTimeout = 30 * time.Second
+
 // TestDefinition is the top-level AST node representing a complete test scenario.
 type TestDefinition struct {
 	Name          string
@@ -336,6 +339,9 @@ type Step struct {
 
 	// Actions run in order before the step (`@action NAME [JSON]`).
 	Actions []ActionCall
+
+	// Wait is @wait as written, waited after the actions.
+	Wait string
 
 	// Auto marks a response sipmaid sends without a scenario step (a
 	// session refresh answer). Set by the endpoint, never parsed.
@@ -704,6 +710,12 @@ func QuoteDisplayName(v string) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// WaitDuration parses Wait; ok is false when unset, malformed or not above 0.
+func (s Step) WaitDuration() (d time.Duration, ok bool) {
+	d, err := time.ParseDuration(s.Wait)
+	return d, err == nil && d > 0
 }
 
 // PlayGapDuration parses PlayGap; ok is false when unset, malformed or negative.

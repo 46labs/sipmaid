@@ -1762,3 +1762,54 @@ func TestRunnerFailedLegFailsScenario(t *testing.T) {
 		})
 	}
 }
+
+// sendTimes is a Mock that keeps when each step was sent.
+type sendTimes struct {
+	*endpoint.Mock
+	at []time.Time
+}
+
+func (s *sendTimes) Send(ctx context.Context, step types.Step) error {
+	s.at = append(s.at, time.Now())
+	return s.Mock.Send(ctx, step)
+}
+
+// @wait holds the step below it for its duration, and a run that ends
+// during it fails the step without sending it.
+func TestRunnerWait(t *testing.T) {
+	t.Parallel()
+
+	td := func(timeout time.Duration) *types.TestDefinition {
+		return &types.TestDefinition{
+			Name:    "wait",
+			Timeout: timeout,
+			Participants: []types.Participant{
+				{Name: "UAC", Type: types.ParticipantTypeSIP},
+				{Name: "UAS", Type: types.ParticipantTypeSIP},
+			},
+			Steps: []types.Step{
+				{Index: 0, From: "UAC", To: "UAS", Method: "OPTIONS", Type: types.StepTypeSend},
+				{Index: 1, From: "UAC", To: "UAS", Method: "OPTIONS", Type: types.StepTypeSend, Wait: "300ms"},
+			},
+		}
+	}
+
+	t.Run("holds the step", func(t *testing.T) {
+		t.Parallel()
+		uac := &sendTimes{Mock: endpoint.NewMock("UAC")}
+		result := runUACUAS(td(10*time.Second), uac, endpoint.NewMock("UAS"))
+		require.True(t, result.Passed, "%+v", result.Steps)
+		require.Len(t, uac.at, 2)
+		assert.GreaterOrEqual(t, uac.at[1].Sub(uac.at[0]), 300*time.Millisecond)
+	})
+
+	t.Run("ends with the run", func(t *testing.T) {
+		t.Parallel()
+		uac := &sendTimes{Mock: endpoint.NewMock("UAC")}
+		result := runUACUAS(td(100*time.Millisecond), uac, endpoint.NewMock("UAS"))
+		assert.False(t, result.Passed)
+		assert.Len(t, uac.at, 1)
+		require.Len(t, result.Steps, 2)
+		assert.ErrorIs(t, result.Steps[1].Error, context.DeadlineExceeded)
+	})
+}

@@ -266,6 +266,95 @@ func TestApplyStepPayloadRepeatedHeaderRows(t *testing.T) {
 	}
 }
 
+// A step's header replaces one the endpoint set, typed as sipgo reads it,
+// so sipgo adds no default after it; a list header adds to the endpoint's.
+func TestApplyStepPayloadReplacesEndpointHeaders(t *testing.T) {
+	t.Parallel()
+
+	req := sip.NewRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", User: "x", Host: "127.0.0.1"})
+	maxfwd := sip.MaxForwardsHeader(70)
+	req.AppendHeader(&maxfwd)
+	req.AppendHeader(sip.NewHeader("Supported", "replaces"))
+	req.AppendHeader(sip.NewHeader("Subject", "first"))
+	step := types.Step{Headers: map[string]string{
+		"max-forwards": "0",
+		"Supported":    "timer",
+		"s":            "second",
+	}}
+	if err := applyStepPayload(step, nil, req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if hs := req.GetHeaders("Max-Forwards"); len(hs) != 1 || hs[0].Value() != "0" {
+		t.Errorf("Max-Forwards rows = %v, want one 0", hs)
+	}
+	if mf := req.MaxForwards(); mf == nil || mf.Val() != 0 {
+		t.Errorf("sipgo reads Max-Forwards %v, want 0", mf)
+	}
+	if hs := req.GetHeaders("Supported"); len(hs) != 2 {
+		t.Errorf("Supported rows = %v, want the endpoint's and the step's", hs)
+	}
+	if hs := req.GetHeaders("Subject"); len(hs) != 1 || hs[0].Name() != "Subject" || hs[0].Value() != "second" {
+		t.Errorf("Subject rows = %v, want the compact s row in its place", hs)
+	}
+}
+
+// Two spellings of one header the endpoint set: one replaces it, the other
+// adds a row, whichever comes first.
+func TestApplyStepPayloadReplacesOnce(t *testing.T) {
+	t.Parallel()
+
+	req := sip.NewRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", User: "x", Host: "127.0.0.1"})
+	req.AppendHeader(sip.NewHeader("Subject", "endpoint"))
+	step := types.Step{Headers: map[string]string{"Subject": "a", "s": "b"}}
+	if err := applyStepPayload(step, nil, req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var rows []string
+	for _, h := range req.Headers() {
+		if fullHeader(h.Name()) == "Subject" {
+			rows = append(rows, h.Value())
+		}
+	}
+	slices.Sort(rows)
+	if !slices.Equal(rows, []string{"a", "b"}) {
+		t.Errorf("Subject rows = %q, want a and b", rows)
+	}
+}
+
+// A header dialog state is kept from, or a value sipgo cannot parse, adds a
+// row after the endpoint's: the state matches the row the peer reads first,
+// and sipgo restores no default of its own.
+func TestApplyStepPayloadKeepsEndpointHeaders(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, value string }{
+		{"Call-ID", "other"},
+		{"CSeq", "9 INVITE"},
+		{"RSeq", "7"},
+		{"Max-Forwards", "bad"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "x", Host: "127.0.0.1"})
+			callID, maxfwd := sip.CallIDHeader("mine"), sip.MaxForwardsHeader(70)
+			req.AppendHeader(&callID)
+			req.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.INVITE})
+			req.AppendHeader(&maxfwd)
+			req.AppendHeader(sip.NewHeader("RSeq", "1"))
+			before := req.GetHeader(tc.name).Value()
+
+			if err := applyStepPayload(types.Step{Headers: map[string]string{tc.name: tc.value}}, nil, req); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			hs := req.GetHeaders(tc.name)
+			if len(hs) != 2 || hs[0].Value() != before || hs[1].Value() != tc.value {
+				t.Errorf("%s rows = %v, want %s then %s", tc.name, hs, before, tc.value)
+			}
+		})
+	}
+}
+
 func TestApplyStepPayloadDoesNotTouchBody(t *testing.T) {
 	t.Parallel()
 
