@@ -125,7 +125,8 @@ func evaluateTLSSNI(rule types.AssertRule, state *tls.ConnectionState) Result {
 
 // evaluateTLSCert checks the peer certificate: cert_valid_for HOST matches a
 // DNS SAN or the CN with the one-label wildcard rule (RFC 6125), an IP host
-// failing; cert_names contains NAME finds it among the CN and DNS SANs.
+// failing; cert_names contains NAME finds it among the CN and DNS SANs, and
+// excludes NAME finds it in neither.
 func evaluateTLSCert(rule types.AssertRule, state *tls.ConnectionState) Result {
 	if len(state.PeerCertificates) == 0 {
 		return fail(rule, "", "the peer presented no certificate")
@@ -134,12 +135,14 @@ func evaluateTLSCert(rule types.AssertRule, state *tls.ConnectionState) Result {
 	names := certNames(cert)
 	actual := strings.Join(names, ", ")
 	if rule.Subject == "cert_names" {
-		ok := slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, rule.Value) })
-		res := Result{Rule: rule, Passed: ok, Actual: actual}
-		if !ok {
-			res.Error = fmt.Sprintf("certificate names do not include %q", rule.Value)
+		has := slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, rule.Value) })
+		switch {
+		case rule.Operator == types.AssertExcludes && has:
+			return fail(rule, actual, fmt.Sprintf("certificate names include %q", rule.Value))
+		case rule.Operator != types.AssertExcludes && !has:
+			return fail(rule, actual, fmt.Sprintf("certificate names do not include %q", rule.Value))
 		}
-		return res
+		return pass(rule, actual)
 	}
 	host := rule.Value
 	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {

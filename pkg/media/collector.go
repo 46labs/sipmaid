@@ -93,6 +93,9 @@ type Collector struct {
 	// order for the Stats snapshot.
 	dtmfIndex  map[dtmfEventKey]int
 	dtmfEvents []DTMFEvent
+
+	// pcm holds a G.711 packet's samples while it is measured. Guarded by mu.
+	pcm []int16
 }
 
 // New returns a new Collector for the named participant.
@@ -246,12 +249,38 @@ func decodeG711(pt uint8, b byte) (int16, bool) {
 	return 0, false
 }
 
+// samples returns pcm when the caller decoded the packet, the packet's
+// samples when it is G.711, and nil for audio the collector cannot read.
+// Caller holds mu; the result is valid until the next call.
+func (c *Collector) samples(pkt *rtp.Packet, pcm []int16) []int16 {
+	if pcm != nil {
+		return pcm
+	}
+	if _, isG711 := decodeG711(pkt.PayloadType, 0); !isG711 || len(pkt.Payload) == 0 {
+		return nil
+	}
+	c.pcm = c.pcm[:0]
+	for _, b := range pkt.Payload {
+		s, _ := decodeG711(pkt.PayloadType, b)
+		c.pcm = append(c.pcm, s)
+	}
+	return c.pcm
+}
+
 // OnRTPRead handles an inbound RTP packet.
 // It tracks SSRC, packet count, energy (G.711 only), voiced packets of
 // other codecs, CN detection (PT 13), clipping (first 200ms, threshold
 // ±7800), and DTMF telephone-events (heuristic: dynamic PT 96-127 with a
 // valid 4-byte payload shape).
 func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
+	c.OnRTPReadAudio(pkt, nil, ts)
+}
+
+// OnRTPReadAudio is OnRTPRead with the packet's audio decoded by the
+// caller: G.722, whose decoder must follow the stream from its start, which
+// a collector installed for one step does not see. Its energy, sound and
+// clipping are read from pcm as G.711's are from the payload.
+func (c *Collector) OnRTPReadAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -267,15 +296,15 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 		return
 	}
 
-	if c.firstSoundRecv.IsZero() && hasSound(pkt) {
+	audio := c.samples(pkt, pcm)
+	if c.firstSoundRecv.IsZero() && hasSound(pkt, audio) {
 		c.firstSoundRecv = ts
 	}
 
-	// Energy and clipping — G.711 only.
-	if _, isG711 := decodeG711(pt, 0); isG711 && len(pkt.Payload) > 0 {
+	// Energy and clipping: G.711, or audio the caller decoded.
+	if audio != nil {
 		inWindow := c.started && ts.Sub(c.startAt) <= clippingWindow
-		for _, b := range pkt.Payload {
-			sample, _ := decodeG711(pt, b)
+		for _, sample := range audio {
 			sq := float64(sample) * float64(sample)
 			c.sumSqRecv += sq
 			c.countRecv++
@@ -305,23 +334,26 @@ func (c *Collector) OnRTPRead(pkt *rtp.Packet, ts time.Time) {
 	if len(events) > 0 {
 		c.dtmfRecv[pt]++
 	}
-	if isVoicedOpaque(pt, pkt.Payload, len(events) > 0) {
+	if audio == nil && isVoicedOpaque(pt, pkt.Payload, len(events) > 0) {
 		c.voicedRecv++
 	}
 }
 
-// hasSound reports a packet carrying sound: G.711 above silence, or a
-// packet of another codec isVoicedOpaque counts.
-func hasSound(pkt *rtp.Packet) bool {
-	if _, isG711 := decodeG711(pkt.PayloadType, 0); !isG711 || len(pkt.Payload) == 0 {
+// hasSound reports a packet carrying sound: its audio (G.711, or decoded by
+// the caller) above silence, or with none, a packet isVoicedOpaque counts.
+// Decoded audio with no samples (a late G.722 packet) is no sound.
+func hasSound(pkt *rtp.Packet, audio []int16) bool {
+	if audio == nil {
 		return isVoicedOpaque(pkt.PayloadType, pkt.Payload, len(parseDTMFEvents(pkt)) > 0)
 	}
+	if len(audio) == 0 {
+		return false
+	}
 	var sq float64
-	for _, b := range pkt.Payload {
-		s, _ := decodeG711(pkt.PayloadType, b)
+	for _, s := range audio {
 		sq += float64(s) * float64(s)
 	}
-	return math.Sqrt(sq/float64(len(pkt.Payload))) > soundRMS
+	return math.Sqrt(sq/float64(len(audio))) > soundRMS
 }
 
 // isVoicedOpaque reports whether a packet of a codec the collector cannot
@@ -363,6 +395,12 @@ func (c *Collector) recordDTMFLocked(ev DTMFEvent) {
 // can verify the local endpoint generated CN whether or not the peer
 // accepted it.
 func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
+	c.OnRTPWriteAudio(pkt, nil, ts)
+}
+
+// OnRTPWriteAudio is OnRTPWrite with the packet's audio decoded by the
+// caller (see OnRTPReadAudio).
+func (c *Collector) OnRTPWriteAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -375,18 +413,16 @@ func (c *Collector) OnRTPWrite(pkt *rtp.Packet, ts time.Time) {
 		c.cnSent = true
 		return
 	}
-	if c.firstSoundSent.IsZero() && hasSound(pkt) {
+	audio := c.samples(pkt, pcm)
+	if c.firstSoundSent.IsZero() && hasSound(pkt, audio) {
 		c.firstSoundSent = ts
 	}
 
-	if _, isG711 := decodeG711(pt, 0); isG711 && len(pkt.Payload) > 0 {
-		for _, b := range pkt.Payload {
-			sample, _ := decodeG711(pt, b)
-			c.sumSqSent += float64(sample) * float64(sample)
-			c.countSent++
-		}
+	for _, sample := range audio {
+		c.sumSqSent += float64(sample) * float64(sample)
+		c.countSent++
 	}
-	if isVoicedOpaque(pt, pkt.Payload, len(parseDTMFEvents(pkt)) > 0) {
+	if audio == nil && isVoicedOpaque(pt, pkt.Payload, len(parseDTMFEvents(pkt)) > 0) {
 		c.voicedSent++
 	}
 }

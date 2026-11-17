@@ -81,6 +81,7 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkBenchmark(td)...)
 	errs = append(errs, checkSetupParams(td)...)
 	errs = append(errs, checkActions(td)...)
+	errs = append(errs, checkWaits(td)...)
 	switch {
 	case td.SessionRefresh != "" && td.SessionRefresh != "answer":
 		errs = append(errs, Error{Rule: "session_refresh", Message: fmt.Sprintf("@session.refresh %q: the only mode is answer", td.SessionRefresh)})
@@ -119,6 +120,32 @@ func checkActions(td *types.TestDefinition) []Error {
 				errs = append(errs, stepErr(i, step.Index, "action_benchmark", "@action %s: not in a benchmark", a.Name))
 			}
 		}
+	}
+	return errs
+}
+
+// checkWaits checks each @wait: a duration above 0, not in a benchmark, and
+// all of them inside the scenario's @timeout, which runs on through them.
+func checkWaits(td *types.TestDefinition) []Error {
+	var (
+		errs  []Error
+		total time.Duration
+	)
+	for i, step := range td.Steps {
+		if step.Wait == "" {
+			continue
+		}
+		d, ok := step.WaitDuration()
+		if !ok {
+			errs = append(errs, stepErr(i, step.Index, "wait_duration", "@wait %q: a duration above 0, such as 500ms or 10m", step.Wait))
+		}
+		if td.Benchmark != nil {
+			errs = append(errs, stepErr(i, step.Index, "wait_benchmark", "@wait: not in a benchmark"))
+		}
+		total += d
+	}
+	if timeout := cmp.Or(td.Timeout, types.DefaultTimeout); total >= timeout {
+		errs = append(errs, Error{Rule: "wait_timeout", Message: fmt.Sprintf("@wait totals %s, not inside the scenario's @timeout %s", total, timeout)})
 	}
 	return errs
 }
@@ -250,14 +277,14 @@ func checkTransports(td *types.TestDefinition) []Error {
 		}
 		// Placeholders resolve after validation; Participants rechecks them.
 		switch strings.ToLower(p.Codec) {
-		case "", "pcmu", "pcma", "opus":
+		case "", "pcmu", "pcma", "opus", "g722":
 		default:
 			if types.WellFormedPlaceholder(p.Codec) {
 				break
 			}
 			errs = append(errs, Error{
 				Rule:    "codec_unknown",
-				Message: fmt.Sprintf("participant %q: unknown codec %q (pcmu, pcma, opus)", p.Name, p.Codec),
+				Message: fmt.Sprintf("participant %q: unknown codec %q (pcmu, pcma, opus, g722)", p.Name, p.Codec),
 			})
 		}
 		switch media := strings.ToLower(p.Media); media {
@@ -1030,7 +1057,7 @@ func checkStepAssertions(td *types.TestDefinition, ps participants, i int) []Err
 					tlsReported = true
 				}
 			case !known:
-				errs = append(errs, stepErr(i, lineHint, "tls_unknown_subject", "unknown TLS assertion subject %q (valid: version, cipher, sni)", a.Subject))
+				errs = append(errs, stepErr(i, lineHint, "tls_unknown_subject", "unknown TLS assertion subject %q (valid: version, cipher, sni, cert_valid_for, cert_names)", a.Subject))
 			}
 		case types.AssertCopies:
 			// A {var} count has its operator checked here; its value
@@ -1294,7 +1321,8 @@ func ruleProblems(a types.AssertRule) []ruleProblem {
 			out = append(out, ruleProblem{"assert_header_subject", err})
 		}
 	}
-	if a.Operator == types.AssertExcludes && !assertpkg.IsToken(a.Value) && !variableRef.MatchString(a.Value) {
+	// A header's excludes names one option tag; a certificate name may hold spaces.
+	if a.Domain == types.AssertHeader && a.Operator == types.AssertExcludes && !assertpkg.IsToken(a.Value) && !variableRef.MatchString(a.Value) {
 		out = append(out, ruleProblem{"assert_excludes_token", fmt.Errorf("excludes takes one token, got %q", a.Value)})
 	}
 	if err := assertpkg.CheckPattern(a); err != nil && !variableRef.MatchString(a.Value) {

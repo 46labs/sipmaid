@@ -251,10 +251,10 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		if currentDialog != "" {
 			step.Dialog = currentDialog
 		}
-		// The media attrs and actions are this step's; the rest stay pending.
+		// The media attrs, actions and wait are this step's; the rest stay pending.
 		var own, remaining []attribute
 		for _, a := range pending {
-			if a.key == "media" || strings.HasPrefix(a.key, "media.") || a.key == "action" {
+			if a.key == "media" || strings.HasPrefix(a.key, "media.") || a.key == "action" || a.key == "wait" {
 				own = append(own, a)
 			} else {
 				remaining = append(remaining, a)
@@ -669,6 +669,10 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 		}
 		step.Headers[name] = val
 	},
+	// A duration waited before the step, after its actions.
+	"wait": func(step *types.Step, v string, _ *[]string) {
+		step.Wait = strings.TrimSpace(v)
+	},
 	// "NAME [JSON]": a registered action run before the step.
 	"action": func(step *types.Step, v string, _ *[]string) {
 		name, params, _ := strings.Cut(strings.TrimSpace(v), " ")
@@ -940,6 +944,10 @@ func extractNoteParticipants(line string) (string, string) {
 func parseAssertAnnotation(key, value string) (types.AssertRule, bool) {
 	rest := strings.TrimPrefix(key, "assert.")
 	op, val := parseAssertOpValue(value)
+	// excludes is an operator only where a name list takes it.
+	if v, ok := strings.CutPrefix(value, "excludes "); ok && rest == "tls.cert_names" {
+		op, val = types.AssertExcludes, v
+	}
 	switch {
 	case rest == "body.part":
 		return parseBodyPartAssert(value)
