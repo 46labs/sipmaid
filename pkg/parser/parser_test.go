@@ -1923,6 +1923,8 @@ func TestParseParticipantSendCN(t *testing.T) {
 // TestParseParticipantClockSkew: clock_skew is kept as written, on its
 // participant only.
 func TestParseParticipantClockSkew(t *testing.T) {
+	t.Parallel()
+
 	td, err := Parse(`sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060
   %% @participant.UAS bind=127.0.0.1:15062 clock_skew=-2500ppm
