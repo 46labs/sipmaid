@@ -107,10 +107,11 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 			op, val := parseAssertOpValue(attr.value)
 			td.Refreshes = append(td.Refreshes, types.AssertRule{Domain: types.AssertRefreshes, Subject: "refreshes", Operator: op, Value: val})
 		case attr.key == "assert.options":
-			// An optional participant name, then count N or range R.
-			name, rest, _ := strings.Cut(strings.TrimSpace(attr.value), " ")
-			if name == string(types.AssertCount) || name == string(types.AssertRange) {
-				name, rest = "", attr.value
+			// [at=PARTICIPANT] count N or range R.
+			rest := strings.TrimSpace(attr.value)
+			var name string
+			if at, ok := strings.CutPrefix(rest, "at="); ok {
+				name, rest, _ = strings.Cut(at, " ")
 			}
 			op, val := parseAssertOpValue(rest)
 			td.Options = append(td.Options, types.AssertRule{Domain: types.AssertOptions, Subject: name, Operator: op, Value: val})

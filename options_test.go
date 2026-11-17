@@ -90,7 +90,7 @@ func TestOptionsAnswerProbes(t *testing.T) {
 		t.Parallel()
 		uas := freeUDPAddr(t)
 		passed, reason, results, replies := runProbed(t, uas, optionsScenario(freeUDPAddr(t), uas,
-			"  %% @options.answer 200\n  %% @assert.options UAS range >=3\n"+
+			"  %% @options.answer 200\n  %% @assert.options at=UAS range >=3\n"+
 				"  %% @assert.every at=UAS OPTIONS header Max-Forwards equals 70\n", scriptedOptions))
 		require.True(t, passed, reason)
 		require.Contains(t, results, "## OPTIONS Answered")

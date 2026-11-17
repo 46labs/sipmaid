@@ -440,7 +440,7 @@ const (
 	// (`@assert.refreshes count N` or `range >=N`), once for the test.
 	AssertRefreshes AssertDomain = "refreshes"
 	// AssertOptions counts the OPTIONS handled by @options.answer
-	// (`@assert.options [NAME] count N` or `range >=N`), once for the test.
+	// (`@assert.options [at=NAME] count N` or `range >=N`), once for the test.
 	AssertOptions AssertDomain = "options"
 )
 

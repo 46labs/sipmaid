@@ -625,7 +625,7 @@ func checkLocal(td *types.TestDefinition, ps participants) []Error {
 		}
 		for _, rule := range td.Options {
 			if rule.Subject == "" {
-				errs = append(errs, Error{Rule: "as_options", Message: "@assert.options needs a participant when --as splits the scenario: each side counts only its own"})
+				errs = append(errs, Error{Rule: "as_options", Message: "@assert.options needs at= when --as splits the scenario: each side counts only its own"})
 			}
 		}
 	}

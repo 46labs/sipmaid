@@ -1900,14 +1900,14 @@ func TestParseWait(t *testing.T) {
 
 // TestParseOptionsAnswer: @options.answer before the participants is the
 // test's, on a step that step's, each value bare or NAME=; @assert.options
-// takes an optional participant before its count.
+// takes an optional at=PARTICIPANT before its count.
 func TestParseOptionsAnswer(t *testing.T) {
 	t.Parallel()
 
 	td, err := Parse(`sequenceDiagram
   %% @options.answer 200
   %% @assert.options range >=3
-  %% @assert.options WXC1 count 2
+  %% @assert.options at=WXC1 count 2
   participant UAC
   participant WXC1
   participant WXC2

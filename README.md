@@ -123,7 +123,7 @@ assertions are judged where its receiver runs, on what arrived (an
 first controlled participant, for a media step with no participants), so
 each runs once, and the variables an action sets reach only that side.
 `@assert.every` needs `at=`, judged where that participant runs, and
-`@assert.refreshes` is rejected, as is `@assert.options` without a participant. Checks that compare two legs (`onset`, `rtcp_passthrough`,
+`@assert.refreshes` is rejected, as is `@assert.options` without `at=`. Checks that compare two legs (`onset`, `rtcp_passthrough`,
 `rtcp_terminated`) are rejected in any split, even one that runs both legs.
 Each side writes its own reports; the run
 report's `dialogs` carry the Call-IDs that join them.
@@ -619,7 +619,7 @@ An answered OPTIONS and its reply reach no step, count toward no request
 ordinal, are left out of the message audit and are no activity for its quiet
 wait; `@assert.every OPTIONS ...` still reads the request. A functional
 run's report lists each one (participant, CSeq, time, what was sent); a reply
-that failed to go out fails the test, or the benchmark. `%% @assert.options [NAME] count N` (or `range >=N`,
+that failed to go out fails the test, or the benchmark. `%% @assert.options [at=NAME] count N` (or `range >=N`,
 `LO-HI`) checks how many were handled, for one participant or all, after
 the audit's quiet wait (`tests/options-answer.md`). In a benchmark
 `@options.answer` is allowed in the header only, and `@assert.options` not
@@ -1319,7 +1319,7 @@ for the step, above 0 and at most 1, and needs `@media.verify`:
 | `@session.refresh` | `answer` | Answer session timer refreshes without a step |
 | `@assert.refreshes` | `count 2`, `range >=1` | Number of refreshes answered without a step (`range` is `>=N` or `LO-HI`); judged once the audit's quiet wait ends |
 | `@options.answer` | `200`, `none`, `WXC1=503` | Answer out-of-dialog OPTIONS no step claims, for every controlled participant or `NAME=` one |
-| `@assert.options` | `count 2`, `WXC1 range >=3` | Number of OPTIONS `@options.answer` handled, for all or one participant; judged once the audit's quiet wait ends |
+| `@assert.options` | `count 2`, `at=WXC1 range >=3` | Number of OPTIONS `@options.answer` handled, for all or one participant; judged once the audit's quiet wait ends |
 | `@setup.run` | `provisioning.CreateTrunk` | Go setup hook |
 | `@setup.params` | `{"trunk": "a"}` | JSON passed to the setup hook |
 | `@teardown.run` | `provisioning.DeleteTrunk` | Go teardown hook (default: the setup hook's `Teardown`) |
