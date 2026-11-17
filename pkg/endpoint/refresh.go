@@ -25,20 +25,21 @@ import (
 // does not support the timer extension, so the 200 carries no
 // Session-Expires and the peer keeps refreshing (RFC 4028 §7.2).
 
-// AutoAnswer is a session refresh answered without a step; Err is why its
-// 200 did not go out.
+// AutoAnswer is a session refresh or an OPTIONS answered without a step;
+// Status is what went out, 0 for none, and Err why it did not.
 type AutoAnswer struct {
 	Method string
 	CSeq   uint32
 	At     time.Time
+	Status int
 	Err    error
 }
 
 // AnswerRefreshes turns on answering session refreshes without a step.
 func (d *Diago) AnswerRefreshes(on bool) { d.refreshes.Store(on) }
 
-// autoAnswered lists c's refreshes answered without a step, once those in
-// flight have their outcome.
+// autoAnswered lists c's refreshes and OPTIONS answered without a step,
+// once those in flight have their outcome.
 func (d *Diago) autoAnswered(c *call) []AutoAnswer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -133,11 +134,16 @@ func originKey(body []byte) string {
 
 // answerRefresh sends the 200 to a refresh the handler kept from steps.
 func (d *Diago) answerRefresh(ctx context.Context, c *call, pt pendingTransaction, method string) {
-	a := AutoAnswer{Method: method, CSeq: cseqNo(pt.req), At: time.Now()}
+	a := AutoAnswer{Method: method, CSeq: cseqNo(pt.req), At: time.Now(), Status: 200}
 	step := types.Step{Type: types.StepTypeResponse, StatusCode: 200, Auto: true}
 	if a.Err = d.respondTo(ctx, c, pt, step); a.Err != nil {
 		log.Printf("diago %q: answer %s refresh CSeq %d: %v", d.name, method, a.CSeq, a.Err)
 	}
+	c.recordAuto(a)
+}
+
+// recordAuto lists a, an answer counted in flight when its request was logged.
+func (c *call) recordAuto(a AutoAnswer) {
 	c.mu.Lock()
 	c.autoAnswered = append(c.autoAnswered, a)
 	c.autoInFlight--

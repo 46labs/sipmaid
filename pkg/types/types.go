@@ -71,6 +71,11 @@ type TestDefinition struct {
 	Every []EveryAssertion
 	// Refreshes holds the @assert.refreshes rules.
 	Refreshes []AssertRule
+	// Options holds the @assert.options rules, Subject the participant or
+	// "" for all.
+	Options []AssertRule
+	// OptionsAnswer is the test's @options.answer, from the first step on.
+	OptionsAnswer []OptionsAnswer
 	// Local names the participants this run controls (`--as`); the other
 	// controlled participants run elsewhere. Empty means every controlled
 	// participant.
@@ -366,8 +371,11 @@ type Step struct {
 	// Wait is @wait as written, waited after the actions.
 	Wait string
 
+	// OptionsAnswer is @options.answer on the step, set before its actions.
+	OptionsAnswer []OptionsAnswer
+
 	// Auto marks a response sipmaid sends without a scenario step (a
-	// session refresh answer). Set by the endpoint, never parsed.
+	// session refresh or OPTIONS answer). Set by the endpoint, never parsed.
 	Auto bool
 
 	// Retransmit is how many byte-exact copies of this request the sender
@@ -454,6 +462,9 @@ const (
 	// AssertRefreshes counts the session refreshes answered without a step
 	// (`@assert.refreshes count N` or `range >=N`), once for the test.
 	AssertRefreshes AssertDomain = "refreshes"
+	// AssertOptions counts the OPTIONS handled by @options.answer
+	// (`@assert.options [at=NAME] count N` or `range >=N`), once for the test.
+	AssertOptions AssertDomain = "options"
 )
 
 // ReasonPhrase is the subject of an @assert.reason rule: the reason phrase,
@@ -733,6 +744,36 @@ func QuoteDisplayName(v string) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// OptionsAnswer is one `@options.answer [NAME=]VALUE`: how Participant ("" for
+// every controlled one) treats an out-of-dialog OPTIONS no step claims.
+type OptionsAnswer struct {
+	Participant string
+	Value       string // a final status code or "none"
+}
+
+// OptionsStatus is the status as set for participant name: the last entry
+// naming it or every participant; false when none does.
+func OptionsStatus(as []OptionsAnswer, name string) (int, bool) {
+	for _, a := range slices.Backward(as) {
+		if a.Participant == "" || a.Participant == name {
+			return a.Status()
+		}
+	}
+	return 0, false
+}
+
+// OptionsNone is the Status of `none`: the OPTIONS is received and not answered.
+const OptionsNone = -1
+
+// Status parses Value: the final status code, or OptionsNone.
+func (a OptionsAnswer) Status() (int, bool) {
+	if a.Value == "none" {
+		return OptionsNone, true
+	}
+	code, err := strconv.Atoi(a.Value)
+	return code, err == nil && code >= 200 && code <= 699
 }
 
 // WaitDuration parses Wait; ok is false when unset, malformed or not above 0.

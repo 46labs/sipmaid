@@ -9,23 +9,28 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-// EvaluateRefreshes judges n, the session refreshes answered without a
-// step, against `count N` or `range >=N` / `range LO-HI`.
-func EvaluateRefreshes(rule types.AssertRule, n int) Result {
-	lo, hi, err := countBounds(rule, "refreshes")
+// EvaluateAnswered judges n, the messages answered without a step (what:
+// "session refreshes", "OPTIONS"), against `count N` or `range >=N` /
+// `range LO-HI`.
+func EvaluateAnswered(rule types.AssertRule, n int, what string) Result {
+	lo, hi, err := countBounds(rule, string(rule.Domain))
 	if err != nil {
 		return fail(rule, "", err.Error())
 	}
 	actual := strconv.Itoa(n)
 	if n < lo || hi >= 0 && n > hi {
-		return fail(rule, actual, fmt.Sprintf("answered %d session refreshes, want %s %s", n, rule.Operator, rule.Value))
+		return fail(rule, actual, fmt.Sprintf("answered %d %s, want %s %s", n, what, rule.Operator, rule.Value))
 	}
 	return pass(rule, actual)
 }
 
-// CheckRefreshes reports a refreshes rule no count could pass.
-func CheckRefreshes(rule types.AssertRule) error {
-	_, _, err := countBounds(rule, "refreshes")
+// CheckAnswered reports a refreshes or options rule no count could pass. A
+// {var} bound is judged once it resolves; its operator now.
+func CheckAnswered(rule types.AssertRule) error {
+	if strings.Contains(rule.Value, "{") && (rule.Operator == types.AssertCount || rule.Operator == types.AssertRange) {
+		return nil
+	}
+	_, _, err := countBounds(rule, string(rule.Domain))
 	return err
 }
 

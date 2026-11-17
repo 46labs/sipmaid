@@ -106,6 +106,15 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		case attr.key == "assert.refreshes":
 			op, val := parseAssertOpValue(attr.value)
 			td.Refreshes = append(td.Refreshes, types.AssertRule{Domain: types.AssertRefreshes, Subject: "refreshes", Operator: op, Value: val})
+		case attr.key == "assert.options":
+			// [at=PARTICIPANT] count N or range R.
+			rest := strings.TrimSpace(attr.value)
+			var name string
+			if at, ok := strings.CutPrefix(rest, "at="); ok {
+				name, rest, _ = strings.Cut(at, " ")
+			}
+			op, val := parseAssertOpValue(rest)
+			td.Options = append(td.Options, types.AssertRule{Domain: types.AssertOptions, Subject: name, Operator: op, Value: val})
 		case attr.key == "assert.media":
 			if rule, ok := parseMediaAssertAnnotation(attr.value); ok {
 				pendingMediaAssertions = append(pendingMediaAssertions, rule)
@@ -254,7 +263,7 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		// The media attrs, actions and wait are this step's; the rest stay pending.
 		var own, remaining []attribute
 		for _, a := range pending {
-			if a.key == "media" || strings.HasPrefix(a.key, "media.") || a.key == "action" || a.key == "wait" {
+			if a.key == "media" || strings.HasPrefix(a.key, "media.") || a.key == "action" || a.key == "wait" || a.key == "options.answer" {
 				own = append(own, a)
 			} else {
 				remaining = append(remaining, a)
@@ -272,8 +281,17 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 		td.Steps = append(td.Steps, step)
 	}
 
-	// If there are still pending attributes and no steps/participants consumed
-	// them, apply as config.
+	// Pending attributes no step consumed apply as config, except a step
+	// annotation after the steps, which has no step below it.
+	if len(td.Steps) > 0 {
+		pending = slices.DeleteFunc(pending, func(a attribute) bool {
+			_, step := stepAttrs[a.key]
+			if step {
+				td.Warnings = append(td.Warnings, fmt.Sprintf("@%s is a step annotation with no step below it; ignored", a.key))
+			}
+			return step
+		})
+	}
 	if len(pending) > 0 {
 		applyConfigAttrs(td, pending)
 	}
@@ -502,6 +520,9 @@ var configAttrs = map[string]func(td *types.TestDefinition, value string){
 	"session.refresh": func(td *types.TestDefinition, v string) {
 		td.SessionRefresh = strings.ToLower(strings.TrimSpace(v))
 	},
+	"options.answer": func(td *types.TestDefinition, v string) {
+		td.OptionsAnswer = append(td.OptionsAnswer, parseOptionsAnswer(v)...)
+	},
 	// `%% @capture none` disables per-test pcap recording. Any other value
 	// is reserved (e.g. `@capture sip-only`) and warned about.
 	"capture": func(td *types.TestDefinition, v string) {
@@ -514,6 +535,22 @@ var configAttrs = map[string]func(td *types.TestDefinition, value string){
 			td.Warnings = append(td.Warnings, fmt.Sprintf("unrecognized @capture value %q; expected none|off|false|on|true|all", v))
 		}
 	},
+}
+
+// parseOptionsAnswer reads `[NAME=]VALUE ...`.
+func parseOptionsAnswer(v string) []types.OptionsAnswer {
+	var out []types.OptionsAnswer
+	if strings.TrimSpace(v) == "" {
+		return []types.OptionsAnswer{{}} // validate names the missing value
+	}
+	for f := range strings.FieldsSeq(v) {
+		name, value, named := strings.Cut(f, "=")
+		if !named {
+			name, value = "", f
+		}
+		out = append(out, types.OptionsAnswer{Participant: name, Value: strings.ToLower(value)})
+	}
+	return out
 }
 
 // applyConfigAttrs applies test-level annotations; `participant.NAME` ones
@@ -672,6 +709,10 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 	// A duration waited before the step, after its actions.
 	"wait": func(step *types.Step, v string, _ *[]string) {
 		step.Wait = strings.TrimSpace(v)
+	},
+	// How participants treat unclaimed OPTIONS from this step on.
+	"options.answer": func(step *types.Step, v string, _ *[]string) {
+		step.OptionsAnswer = append(step.OptionsAnswer, parseOptionsAnswer(v)...)
 	},
 	// "NAME [JSON]": a registered action run before the step.
 	"action": func(step *types.Step, v string, _ *[]string) {

@@ -6,7 +6,7 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-func TestEvaluateRefreshes(t *testing.T) {
+func TestEvaluateAnswered(t *testing.T) {
 	for _, tc := range []struct {
 		op    types.AssertOp
 		value string
@@ -23,7 +23,7 @@ func TestEvaluateRefreshes(t *testing.T) {
 		{types.AssertRange, "2-1", 2, false},
 		{types.AssertEquals, "2", 2, false},
 	} {
-		r := EvaluateRefreshes(types.AssertRule{Domain: types.AssertRefreshes, Subject: "refreshes", Operator: tc.op, Value: tc.value}, tc.n)
+		r := EvaluateAnswered(types.AssertRule{Domain: types.AssertRefreshes, Subject: "refreshes", Operator: tc.op, Value: tc.value}, tc.n, "session refreshes")
 		if r.Passed != tc.pass {
 			t.Errorf("refreshes %s %s with %d: passed %v, want %v (%s)", tc.op, tc.value, tc.n, r.Passed, tc.pass, r.Error)
 		}

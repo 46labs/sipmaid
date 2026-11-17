@@ -20,7 +20,8 @@ type FunctionalResult struct {
 	Assertions        []AssertionResult
 	Media             []MediaResult
 	DialogTransitions []DialogTransition
-	Refreshes         []Refresh
+	Refreshes         []AutoAnswer // @session.refresh answer
+	Options           []AutoAnswer // @options.answer
 	CallIDs           []CallID
 	Error             error
 }
@@ -34,14 +35,15 @@ type CallID struct {
 	CallID      string `json:"call_id"`
 }
 
-// Refresh is a session refresh a participant answered without a step
-// (@session.refresh answer).
-type Refresh struct {
+// AutoAnswer is a session refresh or an OPTIONS a participant answered
+// without a step.
+type AutoAnswer struct {
 	Participant string
 	Method      string
 	CSeq        uint32
 	At          time.Time
-	Err         error // the 200 did not go out
+	Status      int   // what went out, 0 for none
+	Err         error // it did not go out
 }
 
 // StepResult is one step's outcome.

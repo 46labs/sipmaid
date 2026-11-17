@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/46labs/sipmaid/pkg/types"
@@ -113,6 +114,19 @@ func RenderFunctional(r FunctionalResult) string {
 		b.WriteString("|-------------|--------|------|----|\n")
 		for _, rf := range r.Refreshes {
 			fmt.Fprintf(&b, "| %s | %s | %d | %s |\n", cell(rf.Participant), rf.Method, rf.CSeq, rf.At.Format("15:04:05.000"))
+		}
+	}
+
+	if len(r.Options) > 0 {
+		b.WriteString("\n## OPTIONS Answered\n\n")
+		b.WriteString("| Participant | CSeq | At | Sent |\n")
+		b.WriteString("|-------------|------|----|------|\n")
+		for _, o := range r.Options {
+			sent := "none"
+			if o.Status > 0 {
+				sent = strconv.Itoa(o.Status)
+			}
+			fmt.Fprintf(&b, "| %s | %d | %s | %s |\n", cell(o.Participant), o.CSeq, o.At.Format("15:04:05.000"), sent)
 		}
 	}
 

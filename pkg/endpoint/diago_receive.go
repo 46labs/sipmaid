@@ -74,6 +74,10 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 	originDialog := inboundDialog(c.dialogs, req)
 	c.mu.Unlock()
 	d.captureSIPMessage(captureDirectionInbound, req)
+	if status, ok := d.autoOptions(req); ok {
+		d.answerOptions(ctx, c, req, tx, status)
+		return
+	}
 
 	// The SDP role is checked on originDialog before the method's own
 	// transitions, so EventInviteReceived and EventReInviteReceived see the

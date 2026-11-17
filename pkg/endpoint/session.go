@@ -181,8 +181,8 @@ func (s *Session) LastRequestURI(sent bool) string { return s.c.lastRequestURI(s
 // call sent (sent=true) or received.
 func (s *Session) LastReason(sent bool) string { return s.c.lastReason(sent) }
 
-// AutoAnswered lists the call's refreshes answered without a step, once
-// those in flight have their outcome.
+// AutoAnswered lists the call's refreshes and OPTIONS answered without a
+// step, once those in flight have their outcome.
 func (s *Session) AutoAnswered() []AutoAnswer { return s.d.autoAnswered(s.c) }
 
 // AwaitFinal blocks until a final response arrived for the request req

@@ -486,6 +486,9 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 		ep := endpoint.NewDiago(p.Name)
 		// Before Start: a message can arrive as soon as it listens.
 		ep.SetTargetResolver(func(name string) string { return addrMap[name] })
+		if status, ok := types.OptionsStatus(td.OptionsAnswer, p.Name); ok {
+			ep.AnswerOptions(status)
+		}
 		if len(overrides) > 0 {
 			ep.SetHostOverrides(overrides)
 		}
@@ -574,10 +577,26 @@ func runBenchmark(ctx context.Context, cfg *runConfig, rep *report.RunReport, pa
 		rep.AddSetupError(asyncErr)
 		passed = false
 	}
+	// An @options.answer reply that did not go out fails the benchmark.
+	var answerErr error
+	for name, ep := range sharedEps {
+		for _, a := range ep.AutoAnswered() {
+			if a.Err != nil {
+				answerErr = errors.Join(answerErr, fmt.Errorf("%s: answering %s CSeq %d: %w", name, a.Method, a.CSeq, a.Err))
+			}
+		}
+	}
+	if answerErr != nil {
+		_, _ = fmt.Fprintf(cfg.output, "✗ %s: %v\n", td.Name, answerErr)
+		passed = false
+	}
 	for _, r := range results {
 		sr := report.SummarizeBenchmark(path, r)
 		if asyncErr != nil {
-			failAsync(&sr, asyncErr)
+			failScenario(&sr, "async setup job failed: "+asyncErr.Error())
+		}
+		if answerErr != nil {
+			failScenario(&sr, answerErr.Error())
 		}
 		passed = passed && sr.Passed
 		rep.Scenarios = append(rep.Scenarios, sr)
@@ -602,11 +621,11 @@ func serveLimits(td *types.TestDefinition, durationOverride time.Duration) (call
 	return 0, duration
 }
 
-// failAsync marks a scenario report failed by its async setup job.
-func failAsync(sr *report.ScenarioReport, err error) {
+// failScenario marks a scenario report failed, with reason unless it has one.
+func failScenario(sr *report.ScenarioReport, reason string) {
 	sr.Passed = false
 	if sr.Reason == "" {
-		sr.Reason = report.OneLine(fmt.Sprintf("async setup job failed: %s", err))
+		sr.Reason = report.OneLine(reason)
 	}
 }
 
@@ -633,6 +652,9 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 			ep.LogHeaders(len(td.Every) > 0)
 			ep.TrackRTP(td.AssertsMedia("rtp_continuous") || td.AssertsMedia("ssrc_constant") || td.AssertsMedia("rtp_max_gap") || td.AssertsMedia("rtp_absent"))
 			ep.AnswerRefreshes(td.SessionRefresh == "answer")
+			if status, ok := types.OptionsStatus(td.OptionsAnswer, p.Name); ok {
+				ep.AnswerOptions(status)
+			}
 			ep.SetTargetResolver(func(name string) string { return addrMap[name] })
 			if len(overrides) > 0 {
 				ep.SetHostOverrides(overrides)
@@ -721,7 +743,7 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 	// is reported as failed, not as a pass with an unrelated run-level error.
 	sr := report.SummarizeFunctional(path, result)
 	if asyncErr != nil {
-		failAsync(&sr, asyncErr)
+		failScenario(&sr, "async setup job failed: "+asyncErr.Error())
 		rep.AddSetupError(asyncErr)
 	}
 	rep.Scenarios = append(rep.Scenarios, sr)
