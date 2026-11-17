@@ -1059,7 +1059,8 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	if err := m.startRecordings(ctx); err != nil {
 		return fail(err)
 	}
-	if err := m.playAll(ctx); err != nil {
+	end, err := m.playAll(ctx)
+	if err != nil {
 		return fail(err)
 	}
 
@@ -1076,10 +1077,13 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	}
 	if len(m.mc.DTMF) > 0 {
 		r.awaitDTMF(ctx, step, m.mc, time.Until(start.Add(stepTimeout(step))))
+		end = time.Now()
 	}
 
-	r.takeGaps(step, time.Now())
+	// The gaps close after the tail, so the pump has read what the senders
+	// wrote late after a stall.
 	m.drain(ctx)
+	r.takeGaps(step, end)
 
 	score, err := m.stopAndVerify()
 	sr.AudioScore = score
@@ -1273,8 +1277,9 @@ func (m *mediaOp) discardRecordings() {
 // both fire when both are set. Each PlayAudio blocks for its file's
 // duration, so running them sequentially would serialize directions; the
 // first error cancels the rest. With no play the step waits out its
-// duration (recording only).
-func (m *mediaOp) playAll(ctx context.Context) error {
+// duration (recording only). It returns when the media ended: the play
+// window's deadline when it cut the plays, so a stall is not silence.
+func (m *mediaOp) playAll(ctx context.Context) (time.Time, error) {
 	step, mc := m.step, m.mc
 	var plays []playJob
 	if mc.PlayFile != "" {
@@ -1303,7 +1308,7 @@ func (m *mediaOp) playAll(ctx context.Context) error {
 			case <-ctx.Done():
 			}
 		}
-		return nil
+		return time.Now(), nil
 	}
 	mediaCtx := ctx
 	if mc.Duration > 0 {
@@ -1322,10 +1327,14 @@ func (m *mediaOp) playAll(ctx context.Context) error {
 	close(errCh)
 	for err := range errCh {
 		if err != nil {
-			return err
+			return time.Time{}, err
 		}
 	}
-	return nil
+	end := time.Now()
+	if deadline, ok := mediaCtx.Deadline(); ok && deadline.Before(end) {
+		end = deadline
+	}
+	return end, nil
 }
 
 // play runs one playback job as one endpoint playback; an error goes to errCh
