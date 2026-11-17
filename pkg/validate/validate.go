@@ -329,6 +329,13 @@ func checkTransports(td *types.TestDefinition) []Error {
 			})
 		}
 		errs = append(errs, checkICE(td, p)...)
+		if p.ClockSkew != "" && !types.WellFormedPlaceholder(p.ClockSkew) {
+			if _, ok := p.ClockSkewPPM(); !ok {
+				errs = append(errs, Error{Rule: "participant_clock_skew", Message: fmt.Sprintf("participant %q: clock_skew %q: an integer ppm within ±%d, as -1000ppm", p.Name, p.ClockSkew, types.MaxClockSkewPPM)})
+			} else if !p.IsControlled() {
+				errs = append(errs, Error{Rule: "participant_clock_skew", Message: fmt.Sprintf("participant %q: clock_skew paces what sipmaid sends; a passthrough participant sends nothing", p.Name)})
+			}
+		}
 		if p.RTCPMux && strings.EqualFold(p.Media, "webrtc") {
 			errs = append(errs, Error{
 				Rule:    "rtcp_mux_webrtc",
