@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emiago/diago/media"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,14 +48,19 @@ func peak16(pcm []int16) int {
 
 // g722Streams keeps a decoder per SSRC and direction for the call: a stream
 // decodes at its level from its first packet on, a second SSRC gets its own
-// decoder, and other payload types are left to their readers.
+// decoder, and other payload types, a session that did not negotiate G.722,
+// and late packets are left out.
 func TestG722StreamsKeepEachDecoder(t *testing.T) {
 	t.Parallel()
+	g722 := []media.Codec{codecAudioG722, media.CodecTelephoneEvent8000}
+	pkt := func(ssrc uint32, seq uint16, pt uint8, payload []byte) *rtp.Packet {
+		return &rtp.Packet{Header: rtp.Header{PayloadType: pt, SSRC: ssrc, SequenceNumber: seq}, Payload: payload}
+	}
 	frames := g722Tone(t, sipaudio.NewG722Encoder().EncodeTo, 40)
 	var s g722Streams
 	for _, sent := range []bool{false, true} {
 		for i, f := range frames {
-			pcm := s.decode(sent, &rtp.Packet{Header: rtp.Header{PayloadType: 9, SSRC: 1}, Payload: f})
+			pcm := s.decode(sent, pkt(1, uint16(65530+i), 9, f), g722) //nolint:gosec // wraps on purpose
 			require.Len(t, pcm, 160)
 			if i >= 5 {
 				assert.InDelta(t, 6000, peak16(pcm), 300, "sent=%v frame %d", sent, i)
@@ -62,22 +68,31 @@ func TestG722StreamsKeepEachDecoder(t *testing.T) {
 		}
 	}
 	// SSRC 2 starts mid-tone: its own decoder, not SSRC 1's adapted one.
-	pcm := s.decode(false, &rtp.Packet{Header: rtp.Header{PayloadType: 9, SSRC: 2}, Payload: frames[30]})
+	pcm := s.decode(false, pkt(2, 0, 9, frames[30]), g722)
 	assert.Less(t, peak16(pcm), 3000, "a new stream's decoder starts at rest")
-	assert.Nil(t, s.decode(false, &rtp.Packet{Header: rtp.Header{PayloadType: 0, SSRC: 1}, Payload: frames[0]}), "PCMU")
-	assert.Nil(t, s.decode(false, &rtp.Packet{Header: rtp.Header{PayloadType: 9, SSRC: 1}}), "empty payload")
+	assert.Nil(t, s.decode(false, pkt(1, 40, 0, frames[0]), g722), "PCMU")
+	assert.Nil(t, s.decode(false, pkt(1, 40, 9, nil), g722), "empty payload")
+	assert.Nil(t, s.decode(false, pkt(3, 0, 9, frames[0]), []media.Codec{media.CodecAudioUlaw}), "G.722 not negotiated")
+	for _, seq := range []uint16{33, 20} {
+		late := s.decode(false, pkt(1, seq, 9, frames[39]), g722)
+		assert.NotNil(t, late, "a duplicate or late packet is G.722 all the same")
+		assert.Empty(t, late, "but no samples: it stays out of the decoder")
+	}
+	assert.Len(t, s.decode(false, pkt(1, 34, 9, frames[0]), g722), 160, "the stream continues past them")
 }
 
-// The call's WAV encoder for G.722 is one encoder across plays: frames coded
-// through two lookups decode as one stream. G.711 gets its encoder, and a
-// payload type sipmaid does not encode is refused.
+// The call's WAV encoder for G.722 is one encoder per writer across plays:
+// frames coded through two lookups decode as one stream, and a new writer, a
+// new SSRC, starts a new stream. G.711 gets its encoder, and a payload type
+// sipmaid does not encode is refused.
 func TestCallWAVEncoderKeepsStream(t *testing.T) {
 	t.Parallel()
 	c := &call{}
-	first, err := c.wavEncoder(9)
+	w1, w2 := &media.RTPPacketWriter{}, &media.RTPPacketWriter{}
+	first, err := c.wavEncoder(w1, 9)
 	require.NoError(t, err)
 	a := g722Tone(t, first, 20)
-	second, err := c.wavEncoder(9)
+	second, err := c.wavEncoder(w1, 9)
 	require.NoError(t, err)
 	b := g722Tone(t, second, 20)
 	dec := sipaudio.NewG722Decoder()
@@ -86,11 +101,19 @@ func TestCallWAVEncoderKeepsStream(t *testing.T) {
 			assert.InDelta(t, 6000, peak16(pcm), 600, "frame %d", i)
 		}
 	}
-	_, err = c.wavEncoder(0)
+	third, err := c.wavEncoder(w2, 9)
+	require.NoError(t, err)
+	dec = sipaudio.NewG722Decoder()
+	for i, f := range g722Tone(t, third, 20) {
+		if pcm := dec.Decode(f); i >= 5 {
+			assert.InDelta(t, 6000, peak16(pcm), 600, "new writer, frame %d", i)
+		}
+	}
+	_, err = c.wavEncoder(w1, 0)
 	require.NoError(t, err, "PCMU")
-	_, err = c.wavEncoder(8)
+	_, err = c.wavEncoder(w1, 8)
 	require.NoError(t, err, "PCMA")
-	_, err = c.wavEncoder(18)
+	_, err = c.wavEncoder(w1, 18)
 	require.Error(t, err, "G.729")
 }
 

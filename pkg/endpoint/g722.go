@@ -1,6 +1,7 @@
 package endpoint
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -23,13 +24,24 @@ var codecAudioG722 = media.Codec{PayloadType: 9, SampleRate: 8000, SampleDur: 20
 // the call, fed every packet whether a step is watching or not.
 type g722Streams struct {
 	mu   sync.Mutex
-	recv map[uint32]*audio.G722Decoder
-	sent map[uint32]*audio.G722Decoder
+	recv map[uint32]*g722Stream
+	sent map[uint32]*g722Stream
 }
 
-// decode returns the audio of a G.722 packet, nil for any other.
-func (s *g722Streams) decode(sent bool, pkt *rtp.Packet) []int16 {
-	if pkt.PayloadType != codecAudioG722.PayloadType || len(pkt.Payload) == 0 {
+// g722Stream is one SSRC's decoder and the sequence number it last decoded.
+type g722Stream struct {
+	dec  *audio.G722Decoder
+	last uint16
+}
+
+// decode returns the audio of a G.722 packet on a session whose codecs
+// negotiated it, nil for any other. A packet at or behind the last one
+// decoded is late: it stays out of the decoder, as it stays out of the
+// recording (recordCursor), since sipmaid keeps no jitter buffer, and gets
+// no samples rather than nil, so no observer reads it as opaque audio.
+func (s *g722Streams) decode(sent bool, pkt *rtp.Packet, codecs []media.Codec) []int16 {
+	if pkt.PayloadType != codecAudioG722.PayloadType || len(pkt.Payload) == 0 ||
+		!slices.ContainsFunc(codecs, func(c media.Codec) bool { return c.PayloadType == pkt.PayloadType && c.Name == codecAudioG722.Name }) {
 		return nil
 	}
 	s.mu.Lock()
@@ -39,24 +51,29 @@ func (s *g722Streams) decode(sent bool, pkt *rtp.Packet) []int16 {
 		streams = &s.sent
 	}
 	if *streams == nil {
-		*streams = map[uint32]*audio.G722Decoder{}
+		*streams = map[uint32]*g722Stream{}
 	}
-	dec := (*streams)[pkt.SSRC]
-	if dec == nil {
-		dec = audio.NewG722Decoder()
-		(*streams)[pkt.SSRC] = dec
+	st := (*streams)[pkt.SSRC]
+	switch {
+	case st == nil:
+		st = &g722Stream{dec: audio.NewG722Decoder()}
+		(*streams)[pkt.SSRC] = st
+	case int16(pkt.SequenceNumber-st.last) <= 0: //nolint:gosec // the distance wraps
+		return []int16{}
 	}
-	return dec.Decode(pkt.Payload)
+	st.last = pkt.SequenceNumber
+	return st.dec.Decode(pkt.Payload)
 }
 
-// wavEncoder returns the frameEncoder for a WAV frame the call sends on pt:
-// for G.722 the call's one encoder. Caller holds c.sendMu.
-func (c *call) wavEncoder(pt uint8) (frameEncoder, error) {
+// wavEncoder returns the frameEncoder for a WAV frame the call sends on pt
+// through w: for G.722 the call's one encoder for w's stream. Caller holds
+// c.sendMu.
+func (c *call) wavEncoder(w *media.RTPPacketWriter, pt uint8) (frameEncoder, error) {
 	if pt != codecAudioG722.PayloadType {
 		return g711Encoder(pt)
 	}
-	if c.g722 == nil {
-		c.g722 = audio.NewG722Encoder()
+	if c.g722 == nil || c.g722Writer != w {
+		c.g722, c.g722Writer = audio.NewG722Encoder(), w
 	}
 	return c.g722.EncodeTo, nil
 }

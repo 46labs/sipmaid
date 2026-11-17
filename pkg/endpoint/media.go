@@ -29,7 +29,9 @@ import (
 // the frame after it, as a packet one ptime late arrives. The first frame is
 // due a frame after at; it returns when the last frame sent was due to end.
 func playWAVFollowing(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8)) (time.Time, error) {
-	return playWAVEncoded(ctx, at, wavPath, loops, shape, current, g711Encoder)
+	return playWAVEncoded(ctx, at, wavPath, loops, shape, current, func(_ *media.RTPPacketWriter, pt uint8) (frameEncoder, error) {
+		return g711Encoder(pt)
+	})
 }
 
 // frameEncoder codes a 20 ms frame of 8 kHz PCM16 into dst as RTP payload
@@ -48,10 +50,10 @@ func g711Encoder(pt uint8) (frameEncoder, error) {
 	return enc.EncoderTo, nil
 }
 
-// playWAVEncoded is playWAVFollowing with each payload type's frameEncoder
-// from encoderFor, asked again when the codec changes: G.722 takes the
-// call's encoder, which has coded the stream so far.
-func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8), encoderFor func(pt uint8) (frameEncoder, error)) (time.Time, error) {
+// playWAVEncoded is playWAVFollowing with each stream's frameEncoder from
+// encoderFor, asked again when the writer or codec changes: G.722 takes the
+// call's encoder for that writer, which has coded the stream so far.
+func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8), encoderFor func(w *media.RTPPacketWriter, pt uint8) (frameEncoder, error)) (time.Time, error) {
 	writer, payloadType := current()
 	f, wavReader, err := openWAV(wavPath)
 	if err != nil {
@@ -59,7 +61,7 @@ func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int
 	}
 	defer func() { _ = f.Close() }()
 
-	encode, err := encoderFor(payloadType)
+	encode, err := encoderFor(writer, payloadType)
 	if err != nil {
 		return at, err
 	}
@@ -114,7 +116,7 @@ func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int
 			n = frameSize
 		}
 		if w, pt := current(); w != writer || pt != payloadType {
-			if encode, err = encoderFor(pt); err != nil {
+			if encode, err = encoderFor(w, pt); err != nil {
 				return next, fmt.Errorf("codec changed mid-playback: %w", err)
 			}
 			// A held frame goes out on the stream it belongs to.
@@ -384,7 +386,7 @@ func startRecordRTP(ctx context.Context, wavPath string, reader RTPReaderWriter)
 			default:
 				continue
 			}
-			if decErr != nil {
+			if decErr != nil || decoded == 0 {
 				continue
 			}
 			fill, skip := cursor.advance(pkt.SSRC, pkt.Timestamp, decoded/2)

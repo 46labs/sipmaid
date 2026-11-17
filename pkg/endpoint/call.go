@@ -60,10 +60,12 @@ type call struct {
 	sendMu sync.Mutex
 	// sentAt is when the call's last send was due to end. Guarded by sendMu.
 	sentAt time.Time
-	// g722 codes every WAV frame the call sends as G.722, across plays and
-	// steps, as the far end's one decoder for the stream expects. Created on
-	// the first, guarded by sendMu.
-	g722 *audio.G722Encoder
+	// g722 codes every WAV frame the call sends as G.722 on g722Writer's
+	// stream, across plays and steps, as the far end's one decoder for the
+	// stream expects. A new writer is a new stream (SSRC) and gets a new
+	// encoder. Guarded by sendMu.
+	g722       *audio.G722Encoder
+	g722Writer *media.RTPPacketWriter
 
 	// media owns the media and RTP sessions, packet path and received
 	// descriptions (see mediaOwner). Once RTP arms, MonitorBackground reads

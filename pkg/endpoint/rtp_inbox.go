@@ -159,7 +159,7 @@ func (p *rtpPath) pump() {
 			}
 		}
 		at := p.arrival()
-		pcm := p.g722.decode(false, &pkt)
+		pcm := p.g722.decode(false, &pkt, sess.Sess.Codecs)
 		p.mu.RLock()
 		obs := p.obs
 		p.mu.RUnlock()

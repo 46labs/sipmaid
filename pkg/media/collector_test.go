@@ -547,8 +547,8 @@ func TestCollectorRTCPRoundTrip(t *testing.T) {
 
 // TestOnRTPAudio_DecodedByCaller: audio the caller decoded (G.722, PT 9) is
 // read as G.711 is: energy, sound and clipping both ways, and the packet
-// does not count as an opaque voiced one. Without the audio a G.722 packet
-// is opaque.
+// does not count as an opaque voiced one, nor does a late one with no
+// samples. Without the audio a G.722 packet is opaque.
 func TestOnRTPAudio_DecodedByCaller(t *testing.T) {
 	t.Parallel()
 	level := func(v int16) []int16 {
@@ -568,6 +568,7 @@ func TestOnRTPAudio_DecodedByCaller(t *testing.T) {
 		{"loud", level(12000), true, true},
 		{"tone level", level(6000), false, true},
 		{"silence", level(0), false, false},
+		{"late, no samples", []int16{}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

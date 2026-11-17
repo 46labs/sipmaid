@@ -341,9 +341,13 @@ func (c *Collector) OnRTPReadAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
 
 // hasSound reports a packet carrying sound: its audio (G.711, or decoded by
 // the caller) above silence, or with none, a packet isVoicedOpaque counts.
+// Decoded audio with no samples (a late G.722 packet) is no sound.
 func hasSound(pkt *rtp.Packet, audio []int16) bool {
-	if len(audio) == 0 {
+	if audio == nil {
 		return isVoicedOpaque(pkt.PayloadType, pkt.Payload, len(parseDTMFEvents(pkt)) > 0)
+	}
+	if len(audio) == 0 {
+		return false
 	}
 	var sq float64
 	for _, s := range audio {

@@ -204,7 +204,7 @@ func (p *rtpPath) WriteRTP(pkt *rtp.Packet) error {
 	if sess := rtpSess.Sess; !hasPT(sess.Codecs, pkt.PayloadType) {
 		cur.inner = sess
 	}
-	return cur.writeRTP(pkt, p.g722.decode(true, pkt))
+	return cur.writeRTP(pkt, p.g722.decode(true, pkt, rtpSess.Sess.Codecs))
 }
 
 // setRTP points the path at sess; stalePT is the payload type the switch
