@@ -750,7 +750,7 @@ func TestAdvertiseAddrs(t *testing.T) {
 	}
 }
 
-func TestRetransmitAndCopiesRules(t *testing.T) {
+func TestCopiesRules(t *testing.T) {
 	dut := types.Participant{Name: "DUT", Type: types.ParticipantTypeDUT}
 	tests := []struct {
 		name     string
@@ -758,11 +758,6 @@ func TestRetransmitAndCopiesRules(t *testing.T) {
 		bench    bool
 		wantRule string
 	}{
-		{"retransmit an INVITE", types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Retransmit: 1}, false, ""},
-		{"retransmit an ACK", types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend, Retransmit: 1}, false, "retransmit_step"},
-		{"retransmit a CANCEL", types.Step{From: "UAC", To: "UAS", Method: "CANCEL", Type: types.StepTypeSend, Retransmit: 1}, false, "retransmit_step"},
-		{"retransmit from the DUT", types.Step{From: "DUT", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Retransmit: 1}, false, "retransmit_step"},
-		{"retransmit a response", types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Retransmit: 1}, false, "retransmit_step"},
 		{"copies at a controlled receiver", types.Step{From: "DUT", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "1"}}}, false, ""},
 		{"copies on an ACK", types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend,
@@ -771,7 +766,6 @@ func TestRetransmitAndCopiesRules(t *testing.T) {
 			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "1"}}}, false, "assert_copies_step"},
 		{"copies from a setup variable", types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "{expected_copies}"}}}, false, ""},
-		{"retransmit over TLS", types.Step{From: "TLSUAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend, Retransmit: 1}, false, "retransmit_transport"},
 		{"copies not a count", types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend,
 			Assertions: []types.AssertRule{{Domain: types.AssertCopies, Value: "two"}}}, false, "assert_copies_value"},
 		{"copies on a response at a controlled receiver", types.Step{From: "DUT", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse,
@@ -799,11 +793,80 @@ func TestRetransmitAndCopiesRules(t *testing.T) {
 				td.Benchmark = &types.BenchmarkConfig{}
 			}
 			rules := ruleNames(Validate(td))
-			for _, r := range []string{"retransmit_step", "retransmit_transport", "assert_copies_step", "assert_copies_value", "assert_copies_benchmark"} {
+			for _, r := range []string{"assert_copies_step", "assert_copies_value", "assert_copies_benchmark"} {
 				if r == tc.wantRule {
 					assert.Contains(t, rules, r)
 				} else {
 					assert.NotContains(t, rules, r)
+				}
+			}
+		})
+	}
+}
+
+// A @retransmit copy needs an original above it and a controlled end over
+// UDP, and carries nothing that would change its bytes.
+func TestRetransmitRules(t *testing.T) {
+	t.Parallel()
+
+	invite := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}
+	ok200 := types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse}
+	copyOf := func(s types.Step, args string) types.Step {
+		s.Retransmit, s.RetransmitArgs = true, args
+		return s
+	}
+	with := func(s types.Step, f func(*types.Step)) types.Step {
+		f(&s)
+		return s
+	}
+	tests := []struct {
+		name     string
+		steps    []types.Step
+		wantRule string
+	}{
+		{"an INVITE", []types.Step{invite, copyOf(invite, "")}, ""},
+		{"a 200 with a delay", []types.Step{invite, ok200, copyOf(ok200, "delay=500ms")}, ""},
+		{"a copy of a copy", []types.Step{invite, copyOf(invite, ""), copyOf(invite, "delay=1s")}, ""},
+		{"an ACK", []types.Step{with(invite, func(s *types.Step) { s.Method = "ACK" }), copyOf(with(invite, func(s *types.Step) { s.Method = "ACK" }), "")}, ""},
+		{"from the DUT to a controlled receiver", []types.Step{
+			with(invite, func(s *types.Step) { s.From = "DUT" }), copyOf(with(invite, func(s *types.Step) { s.From = "DUT" }), ""),
+		}, ""},
+		{"no original", []types.Step{copyOf(invite, "")}, "retransmit_original"},
+		{"another method above", []types.Step{with(invite, func(s *types.Step) { s.Method = "BYE" }), copyOf(invite, "")}, "retransmit_original"},
+		{"another status above", []types.Step{invite, with(ok200, func(s *types.Step) { s.StatusCode = 180 }), copyOf(ok200, "")}, "retransmit_original"},
+		{"another branch above", []types.Step{invite, with(ok200, func(s *types.Step) { s.Branch = "a" }), copyOf(ok200, "")}, "retransmit_original"},
+		{"count is a line each", []types.Step{invite, copyOf(invite, "count=2")}, "retransmit_args"},
+		{"delay not a duration", []types.Step{invite, copyOf(invite, "delay=soon")}, "retransmit_args"},
+		{"between DUTs", []types.Step{
+			with(invite, func(s *types.Step) { s.From, s.To = "DUT", "DUT" }), copyOf(with(invite, func(s *types.Step) { s.From, s.To = "DUT", "DUT" }), ""),
+		}, "retransmit_step"},
+		{"over TLS", []types.Step{
+			with(invite, func(s *types.Step) { s.From = "TLSUAC" }), copyOf(with(invite, func(s *types.Step) { s.From = "TLSUAC" }), ""),
+		}, "retransmit_transport"},
+		{"in a benchmark", nil, "retransmit_benchmark"},
+		{"a media step", []types.Step{{Type: types.StepTypeMedia, Label: "RTP"}, copyOf(types.Step{Type: types.StepTypeMedia, Label: "RTP"}, "")}, "retransmit_step"},
+		{"with a header", []types.Step{invite, with(copyOf(invite, ""), func(s *types.Step) { s.Headers = map[string]string{"X-A": "1"} })}, "retransmit_shaped"},
+		{"with @reliable", []types.Step{invite, with(ok200, func(s *types.Step) { s.StatusCode = 183 }),
+			with(copyOf(ok200, ""), func(s *types.Step) { s.StatusCode, s.Reliable = 183, true })}, "retransmit_shaped"},
+	}
+	rules := []string{"retransmit_args", "retransmit_original", "retransmit_step", "retransmit_transport", "retransmit_shaped", "retransmit_benchmark"}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			td := &types.TestDefinition{
+				Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}, {Name: "DUT", Type: types.ParticipantTypeDUT}, {Name: "TLSUAC", Transport: "tls"}},
+				Steps:        tc.steps,
+			}
+			if tc.steps == nil {
+				td.Steps = []types.Step{invite, copyOf(invite, "")}
+				td.Benchmark = &types.BenchmarkConfig{}
+			}
+			got := ruleNames(Validate(td))
+			for _, r := range rules {
+				if r == tc.wantRule {
+					assert.Contains(t, got, r)
+				} else {
+					assert.NotContains(t, got, r)
 				}
 			}
 		})

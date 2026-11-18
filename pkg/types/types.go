@@ -378,11 +378,14 @@ type Step struct {
 	// session refresh or OPTIONS answer). Set by the endpoint, never parsed.
 	Auto bool
 
-	// Retransmit is how many byte-exact copies of this request the sender
-	// writes after it, RetransmitDelay before each (`@retransmit count=N
-	// delay=D`), outside the client transaction as a UDP retransmission.
-	Retransmit      int
-	RetransmitDelay time.Duration
+	// Retransmit marks the step a copy of its original (OriginalOf) on the
+	// wire, not a new message (`@retransmit [delay=D]` above it);
+	// RetransmitArgs is the rest as written (RetransmitDelay).
+	Retransmit     bool
+	RetransmitArgs string
+	// RetransmitOf is the Index of the step a copy repeats, stamped by the
+	// runner.
+	RetransmitOf int
 }
 
 // IsProvisional returns true if this step is a provisional SIP response (1xx).
@@ -780,6 +783,43 @@ func (a OptionsAnswer) Status() (int, bool) {
 	}
 	code, err := strconv.Atoi(a.Value)
 	return code, err == nil && code >= 200 && code <= 699
+}
+
+// RetransmitDelay parses RetransmitArgs: `delay=D`, from the original's or
+// the previous copy's write, 0 when unset.
+func (s Step) RetransmitDelay() (time.Duration, error) {
+	var d time.Duration
+	for field := range strings.FieldsSeq(s.RetransmitArgs) {
+		v, ok := strings.CutPrefix(field, "delay=")
+		if !ok {
+			return 0, fmt.Errorf("@retransmit takes [delay=D], got %q; each copy is a line of its own", field)
+		}
+		var err error
+		if d, err = time.ParseDuration(v); err != nil || d < 0 {
+			return 0, fmt.Errorf("@retransmit delay=%s: a duration, such as 500ms", v)
+		}
+	}
+	return d, nil
+}
+
+// OriginalOf is the index of the step whose message steps[i], a
+// @retransmit copy, repeats: the nearest step above with the same sender,
+// receiver, dialog and @branch, and the same method or status, that is not
+// itself a copy. -1 when there is none.
+func OriginalOf(steps []Step, i int) int {
+	c := steps[i]
+	for j := i - 1; j >= 0; j-- {
+		s := steps[j]
+		if s.Type != c.Type || s.From != c.From || s.To != c.To || s.Dialog != c.Dialog || s.Branch != c.Branch ||
+			!strings.EqualFold(s.Method, c.Method) || s.StatusCode != c.StatusCode {
+			continue
+		}
+		if s.Retransmit {
+			return OriginalOf(steps, j)
+		}
+		return j
+	}
+	return -1
 }
 
 // WaitDuration parses Wait; ok is false when unset, malformed or not above 0.

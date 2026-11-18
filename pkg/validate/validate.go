@@ -943,7 +943,7 @@ func checkSteps(td *types.TestDefinition, ps participants) []Error {
 		}
 
 		errs = append(errs, checkDUTOutbound(ps, i, step)...)
-		errs = append(errs, checkRetransmit(ps, i, step)...)
+		errs = append(errs, checkRetransmit(td, ps, i)...)
 	}
 
 	return errs
@@ -1170,24 +1170,45 @@ func checkDUTOutbound(ps participants, i int, step types.Step) []Error {
 	return errs
 }
 
-// checkRetransmit checks @retransmit: a request a controlled participant
-// sends over UDP, not ACK or CANCEL, which have no transaction to repeat into.
-func checkRetransmit(ps participants, i int, step types.Step) []Error {
-	if step.Retransmit <= 0 {
+// checkRetransmit checks a @retransmit copy: its arguments, an original
+// above it, a controlled end over UDP, and nothing that would change its
+// bytes.
+func checkRetransmit(td *types.TestDefinition, ps participants, i int) []Error {
+	step := td.Steps[i]
+	if !step.Retransmit {
 		return nil
 	}
 	lineHint := step.Index
 	var errs []Error
-	// Requests are retransmitted on unreliable transports only (RFC 3261
-	// §17.1.1.2); sipgo's WebSocket writes are also unlocked, so a
-	// background copy could interleave frames.
-	if t := ps.transport(step.From); t != "" && t != types.TransportUDP && !types.WellFormedPlaceholder(t) {
-		errs = append(errs, stepErr(i, lineHint, "retransmit_transport", "@retransmit needs transport=udp, %s has %s", step.From, t))
+	if _, err := step.RetransmitDelay(); err != nil {
+		errs = append(errs, stepErr(i, lineHint, "retransmit_args", "%v", err))
 	}
-	method := strings.ToUpper(step.Method)
-	if step.Type != types.StepTypeSend || method == "ACK" || method == "CANCEL" ||
-		ps[step.From].Type == types.ParticipantTypeDUT {
-		errs = append(errs, stepErr(i, lineHint, "retransmit_step", "@retransmit applies to a request a controlled participant sends, not ACK or CANCEL"))
+	if types.OriginalOf(td.Steps, i) < 0 {
+		errs = append(errs, stepErr(i, lineHint, "retransmit_original",
+			"@retransmit copies the message of a step above with the same sender, receiver, dialog, @branch and method or status; there is none"))
+	}
+	// The controlled end writes or reads the copy: the sender, else the
+	// receiver of a step a DUT sends.
+	end := step.From
+	if !ps.controlled(end) {
+		end = step.To
+	}
+	if step.Type != types.StepTypeSend && step.Type != types.StepTypeResponse {
+		errs = append(errs, stepErr(i, lineHint, "retransmit_step", "@retransmit copies a SIP request or response"))
+	} else if !ps.controlled(end) {
+		errs = append(errs, stepErr(i, lineHint, "retransmit_step", "@retransmit needs a controlled sender or receiver"))
+	} else if t := ps.transport(end); t != "" && t != types.TransportUDP && !types.WellFormedPlaceholder(t) {
+		// Messages are retransmitted on unreliable transports only (RFC
+		// 3261 §17.1.1.2, §17.2.1).
+		errs = append(errs, stepErr(i, lineHint, "retransmit_transport", "@retransmit needs transport=udp, %s has %s", end, t))
+	}
+	// A responder's call starts after its first INVITE arrived, so it could
+	// not tell a copy of one from the original; as @assert.copies.
+	if td.Benchmark != nil {
+		errs = append(errs, stepErr(i, lineHint, "retransmit_benchmark", "@retransmit: not in a benchmark"))
+	}
+	if len(step.Headers) > 0 || step.SDP != nil || step.StructuredBody != nil || step.Reliable {
+		errs = append(errs, stepErr(i, lineHint, "retransmit_shaped", "a @retransmit copy repeats its original byte for byte: no @header, @body, @sdp or @reliable"))
 	}
 	return errs
 }

@@ -253,12 +253,10 @@ func (n *sipNormalizer) message(payload string) string {
 	return b.String()
 }
 
-// sentMessage is one distinct message an endpoint sent, as captured and as
-// rendered, and how many byte-identical copies of it followed.
+// sentMessage is one message an endpoint sent, as captured and as rendered.
 type sentMessage struct {
-	raw    string
-	text   string
-	copies int
+	raw  string
+	text string
 }
 
 // reduceCaptures renders the SIP traffic of every endpoint pcap under dir.
@@ -269,9 +267,8 @@ type sentMessage struct {
 // Without a DUT every received message is a peer's sent one, so its content
 // is already in the peer's section. Placeholders are numbered over the sent
 // messages in that order, which is fixed by the scenario. A sent message
-// byte-identical to an earlier one is a @retransmit copy, written on its own
-// timer while the scenario moves on, so it is counted on the original instead
-// of placed in the sequence.
+// byte-identical to an earlier one, a retransmission, is its start line,
+// marked, where it went out.
 func reduceCaptures(t *testing.T, dir string, td *types.TestDefinition) string {
 	t.Helper()
 	n := newSIPNormalizer(td)
@@ -293,17 +290,15 @@ func reduceCaptures(t *testing.T, dir string, td *types.TestDefinition) string {
 				received = append(received, n.addr(start))
 				continue
 			}
-			if i := slices.IndexFunc(sent, func(s sentMessage) bool { return s.raw == pkt.payload }); i >= 0 {
-				sent[i].copies++
+			if slices.ContainsFunc(sent, func(s sentMessage) bool { return s.raw == pkt.payload }) {
+				start, _, _ := strings.Cut(pkt.payload, "\r\n")
+				sent = append(sent, sentMessage{text: n.addr(start) + " (retransmit)\n"})
 				continue
 			}
 			sent = append(sent, sentMessage{raw: pkt.payload, text: n.message(pkt.payload)})
 		}
 		for _, s := range sent {
 			fmt.Fprintf(&b, "out %s", s.text)
-			if s.copies > 0 {
-				fmt.Fprintf(&b, "  retransmitted %dx\n", s.copies)
-			}
 		}
 		slices.Sort(received)
 		b.WriteString("in (sorted)\n")

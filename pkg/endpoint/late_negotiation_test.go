@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/emiago/diago/media"
 
@@ -419,14 +420,24 @@ func TestCancelAnsweredByTxLayer(t *testing.T) {
 }
 
 // TestRetransmitRejectedOffUDP: a transport only known after setup cannot
-// slip past validation; Send refuses @retransmit on it before any I/O.
+// slip past validation; a copy of a message that went over a reliable
+// transport, or one a participant on one waits for, is refused before any
+// I/O.
 func TestRetransmitRejectedOffUDP(t *testing.T) {
 	t.Parallel()
 
-	for _, transport := range []string{"tcp", "tls", "ws", "wss"} {
+	for _, transport := range []string{"TCP", "TLS", "WS", "WSS"} {
 		d := NewDiago("UAC")
-		d.cfg = types.Participant{Name: "UAC", Transport: transport}
-		err := d.Send(context.Background(), types.Step{From: "UAC", To: "UAS", Method: "OPTIONS", Type: types.StepTypeSend, Retransmit: 1})
+		c := newCall()
+		req := sip.NewRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", Host: "127.0.0.1"})
+		req.SetTransport(transport)
+		c.recordSent(req)
+		c.sent[0].step = 0
+		err := d.resendOn(context.Background(), c, types.Step{From: "UAC", To: "UAS", Method: "OPTIONS", Type: types.StepTypeSend, Retransmit: true})
+		require.ErrorContains(t, err, "needs UDP", transport)
+
+		d.cfg = types.Participant{Name: "UAS", Transport: transport}
+		_, err = d.expectRepeatOn(context.Background(), c, types.Step{Method: "OPTIONS", Type: types.StepTypeSend, Retransmit: true}, time.Second)
 		require.ErrorContains(t, err, "transport=udp", transport)
 	}
 }

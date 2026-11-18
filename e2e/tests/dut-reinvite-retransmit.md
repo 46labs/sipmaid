@@ -27,6 +27,7 @@ sequenceDiagram
   %% retransmission, so one 100 is scripted.
   UAC->>DUT: INVITE
   %% @retransmit delay=1ms
+  UAC->>DUT: INVITE
   DUT-->>UAC: 100 Trying
   DUT->>UAS: INVITE
   %% @assert.copies 1

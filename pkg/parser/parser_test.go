@@ -1699,48 +1699,32 @@ func TestParseAdvertiseParticipant(t *testing.T) {
 	}
 }
 
+// @retransmit sits above the copy, as @header does, and keeps its arguments
+// as written for validation.
 func TestParseRetransmit(t *testing.T) {
-	tests := []struct {
-		value     string
-		wantCount int
-		wantDelay time.Duration
-		wantWarn  bool
-	}{
-		{"", 1, time.Millisecond, false},
-		{"count=3", 3, time.Millisecond, false},
-		{"delay=20ms", 1, 20 * time.Millisecond, false},
-		{"count=2 delay=0s", 2, 0, false},
-		{"count=0", 0, 0, true},
-		{"delay=soon", 0, 0, true},
-		{"copies=2", 0, 0, true},
-		{"3", 0, 0, true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.value, func(t *testing.T) {
-			input := `sequenceDiagram
+	t.Parallel()
+
+	td, err := Parse(`sequenceDiagram
   %% @participant.UAC bind=127.0.0.1:15060 transport=udp
   %% @participant.UAS bind=127.0.0.1:15062 transport=udp
   participant UAC
   participant UAS
   UAC->>UAS: INVITE
-  %% @retransmit ` + tc.value + `
-  %% @assert.copies 2
-`
-			td, err := Parse(input)
-			require.NoError(t, err)
-			step := td.Steps[0]
-			if tc.wantWarn {
-				assert.Zero(t, step.Retransmit)
-				assert.NotEmpty(t, td.Warnings)
-			} else {
-				assert.Equal(t, tc.wantCount, step.Retransmit)
-				assert.Equal(t, tc.wantDelay, step.RetransmitDelay)
-			}
-			require.Len(t, step.Assertions, 1)
-			assert.Equal(t, types.AssertCopies, step.Assertions[0].Domain)
-			assert.Equal(t, "2", step.Assertions[0].Value)
-		})
-	}
+  %% @retransmit
+  UAC->>UAS: INVITE
+  %% @retransmit delay=500ms
+  UAC->>UAS: INVITE
+  %% @assert.copies 3
+`)
+	require.NoError(t, err)
+	require.Len(t, td.Steps, 3)
+	assert.False(t, td.Steps[0].Retransmit, "the original")
+	assert.True(t, td.Steps[1].Retransmit)
+	assert.Empty(t, td.Steps[1].RetransmitArgs)
+	assert.True(t, td.Steps[2].Retransmit)
+	assert.Equal(t, "delay=500ms", td.Steps[2].RetransmitArgs)
+	require.Len(t, td.Steps[2].Assertions, 1, "an assertion below a copy is the copy's")
+	assert.Equal(t, types.AssertCopies, td.Steps[2].Assertions[0].Domain)
 }
 
 func TestParseAssertRURI(t *testing.T) {

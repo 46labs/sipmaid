@@ -15,9 +15,10 @@ sequenceDiagram
   UAS->>UAC: 200 OK
   UAC->>UAS: ACK
 
-  %% Nothing sits between the two, so both copies reach the UAS.
+  %% Nothing sits between the two, so both reach the UAS.
   UAC->>UAS: INVITE
   %% @retransmit delay=1ms
+  UAC->>UAS: INVITE
   %% @assert.copies 2
   UAS->>UAC: 200 OK
   %% @assert.header CSeq equals 2 INVITE

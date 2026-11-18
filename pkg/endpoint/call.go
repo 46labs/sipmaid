@@ -208,11 +208,20 @@ type call struct {
 	ackSignal   chan struct{}
 	// responseArrivals counts responses the same way. Guarded by call.mu.
 	responseArrivals map[ResponseCopy]int
-	// retransmits tracks @retransmit writers still running; retransmitErr
-	// is the first one's error, under call.mu.
-	retransmits   sync.WaitGroup
-	retransmitErr error
-	lastCopyAt    time.Time
+	// sent is every message a step put on the wire, the originals a
+	// @retransmit copy repeats; lastCopyAt is when the last copy went out.
+	// received is what each receiving step took, by step Index (a request's
+	// with Status 0), which a copy's repeat matches. repeats are the inbound retransmissions the transport read while
+	// copies are counted, inSeen what it read before them, and
+	// repeatSignal, when set, is closed on the next repeat. acksSeen spots
+	// a repeated ACK. Guarded by call.mu.
+	sent         []*sentMsg
+	lastCopyAt   time.Time
+	received     map[int]ResponseCopy
+	repeats      []*repeatMsg
+	inSeen       map[uint64]bool
+	repeatSignal chan struct{}
+	acksSeen     map[uint64]bool
 	// lastSentReq / lastReceivedReq identify the last request sent and
 	// received, by top Via. Guarded by call.mu.
 	lastSentReq, lastReceivedReq RequestCopy
@@ -666,18 +675,14 @@ func (c *call) lastResponseCopy(sent bool) ResponseCopy {
 // it is counted or audited: T1, the scale a retransmission race plays out on.
 const copySettle = 500 * time.Millisecond
 
-func (c *call) awaitRetransmits() error {
-	if retransmitHooks.enterAwait != nil {
-		retransmitHooks.enterAwait()
-	}
-	c.retransmits.Wait()
+// awaitRetransmits gives the far end copySettle after the call's last copy.
+func (c *call) awaitRetransmits() {
 	c.mu.Lock()
-	err, last := c.retransmitErr, c.lastCopyAt
+	last := c.lastCopyAt
 	c.mu.Unlock()
 	if wait := time.Until(last.Add(copySettle)); !last.IsZero() && wait > 0 {
 		time.Sleep(wait)
 	}
-	return err
 }
 
 // closeMedia closes the call's RTP and media sessions on the owner, which
