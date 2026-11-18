@@ -818,14 +818,10 @@ func OriginalOf(steps []Step, i int) int {
 	c := steps[i]
 	for j := i - 1; j >= 0; j-- {
 		s := steps[j]
-		if s.Type != c.Type || s.From != c.From || s.To != c.To || s.Dialog != c.Dialog || s.Branch != c.Branch ||
-			!strings.EqualFold(s.Method, c.Method) || s.StatusCode != c.StatusCode {
-			continue
+		if !s.Retransmit && s.Type == c.Type && s.From == c.From && s.To == c.To && s.Dialog == c.Dialog &&
+			s.Branch == c.Branch && strings.EqualFold(s.Method, c.Method) && s.StatusCode == c.StatusCode {
+			return j
 		}
-		if s.Retransmit {
-			return OriginalOf(steps, j)
-		}
-		return j
 	}
 	return -1
 }

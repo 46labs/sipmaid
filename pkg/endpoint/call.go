@@ -208,13 +208,10 @@ type call struct {
 	ackSignal   chan struct{}
 	// responseArrivals counts responses the same way. Guarded by call.mu.
 	responseArrivals map[ResponseCopy]int
-	// sent is every message a step put on the wire, the originals a
-	// @retransmit copy repeats; lastCopyAt is when the last copy went out.
-	// received is the wireHash of what each receiving step took, by step
-	// Index, which a copy's repeat matches. repeats are the inbound retransmissions the transport read while
-	// copies are counted, inSeen what it read before them, and
-	// repeatSignal, when set, is closed on the next repeat. acksSeen spots
-	// a repeated ACK. Guarded by call.mu.
+	// sent holds the originals a @retransmit copy repeats; received is the
+	// wireHash each receiving step took, by Index. repeats are inbound
+	// retransmissions, inSeen what came before them; repeatSignal is closed
+	// on the next repeat. Guarded by call.mu.
 	sent         []*sentMsg
 	lastCopyAt   time.Time
 	received     map[int]uint64

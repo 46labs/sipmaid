@@ -14,9 +14,8 @@ import (
 	"github.com/46labs/sipmaid/pkg/types"
 )
 
-// sentMsg is a message a step put on the wire, as a @retransmit copy
-// repeats it: the step's Index (-1 until its Send returns), and when it or
-// its last copy went out.
+// sentMsg is a message a step sent, its step's Index (-1 until Send
+// returns), and when it or its last copy went out.
 type sentMsg struct {
 	msg  sip.Message
 	step int
@@ -44,10 +43,8 @@ func (c *call) wroteAt(at time.Time) {
 	c.mu.Unlock()
 }
 
-// sentBy runs send, the Send of a step that is not a copy, and stamps what
-// it put on the wire with the step's Index and, unless it went out earlier
-// (wroteAt), the time it returned: the original is on the wire then,
-// however long routing took.
+// sentBy runs a step's send and stamps what it sent with the step's Index
+// and, unless wroteAt set it, the time send returned.
 func (c *call) sentBy(step types.Step, send func() error) error {
 	c.mu.Lock()
 	n := len(c.sent)
@@ -67,8 +64,7 @@ func (c *call) sentBy(step types.Step, send func() error) error {
 	return nil
 }
 
-// noteReceived keeps the wireHash of msg, what step matched, for the step's
-// copies to match, while copies are counted.
+// noteReceived keeps the wireHash of the message step matched.
 func (d *Diago) noteReceived(c *call, step types.Step, msg incomingMsg) {
 	if !d.countCopies.Load() {
 		return
@@ -157,17 +153,21 @@ func (d *Diago) resendOn(ctx context.Context, c *call, step types.Step) error {
 		return ctx.Err()
 	}
 
-	var wire sip.Message
+	var (
+		wire sip.Message
+		req  *sip.Request
+		res  *sip.Response
+	)
 	switch m := orig.msg.(type) {
 	case *sip.Request:
-		cp := m.Clone()
+		req = m.Clone()
+		wire = req
 		// No client options: a copy through the client keeps its Via.
-		err = d.client.WriteRequest(cp, func(*sipgo.Client, *sip.Request) error { return nil })
-		wire = cp
+		err = d.client.WriteRequest(req, func(*sipgo.Client, *sip.Request) error { return nil })
 	case *sip.Response:
-		cp := m.Clone()
-		err = d.server.WriteResponse(cp)
-		wire = cp
+		res = m.Clone()
+		wire = res
+		err = d.server.WriteResponse(res)
 	}
 	if err != nil {
 		return fmt.Errorf("diago %q: retransmit %s: %w", d.name, stepWhat(step), err)
@@ -179,8 +179,6 @@ func (d *Diago) resendOn(ctx context.Context, c *call, step types.Step) error {
 	c.logMessage(entry)
 	orig.at, c.lastCopyAt = now, now
 	c.mu.Unlock()
-	req, _ := wire.(*sip.Request)
-	res, _ := wire.(*sip.Response)
 	d.setLastSent(c, req, res, false)
 	d.captureSIPMessage(captureDirectionOutbound, wire)
 	return nil
@@ -194,10 +192,9 @@ func stepWhat(step types.Step) string {
 	return step.Method
 }
 
-// noteRepeat keeps msg on its call when the transport read the same
-// message before: a retransmission, which a @retransmit step may take. It
-// is logged and captured here, as the transaction layer absorbs a repeated
-// request before any handler and a response's observer may have ended.
+// noteRepeat keeps msg on its call when the transport read it before, for a
+// @retransmit step to take. It logs and captures it: the transaction layer
+// absorbs a repeated request, and a response's observer may have ended.
 func (d *Diago) noteRepeat(msg sip.Message) {
 	if !d.countCopies.Load() {
 		return
