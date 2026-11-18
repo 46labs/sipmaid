@@ -259,4 +259,16 @@ func TestContinuityTailGap(t *testing.T) {
 	c.Packet(h(2), at(300), 100*time.Millisecond) // due at 200, written at 300
 	g = c.TakeGap(at(1000))
 	assert.Equal(t, 700*time.Millisecond, g.Max, "700 ms of silence followed the last packet: %s", g.Where)
+
+	// The media ends at 60; comfort noise 120 ms on arrives in the tail the
+	// step waits out, after the step.
+	c = &Continuity{}
+	c.MarkGap()
+	for i := range 3 {
+		c.Packet(h(uint16(1+i)), at(20*(i+1)), 0)
+	}
+	c.Packet(h(4), at(180), 0)
+	g = c.TakeGap(at(60))
+	assert.Equal(t, 3, g.Packets, "the packet after the end is not the step's")
+	assert.Equal(t, 20*time.Millisecond, g.Max, g.Where)
 }

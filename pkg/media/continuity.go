@@ -31,15 +31,17 @@ type Continuity struct {
 	// sources counts packets per SSRC for the whole call, first seen first;
 	// Take does not reset it.
 	sources []SSRCCount
-	// gap is rtp_max_gap's window, open from MarkGap to TakeGap; last is
-	// the previous packet's arrival in it.
-	gap     GapWindow
+	// gap is rtp_max_gap's window, open from MarkGap to TakeGap: the
+	// packets that arrived in it, in arrival order.
+	gap     []gapPacket
 	gapOpen bool
-	last    time.Time
-	// arrived is when the previous packet in it arrived, its sender's
-	// lateness kept: the silence before the step's end is what the
-	// receiver had (TakeGap).
-	arrived time.Time
+}
+
+// gapPacket is one packet in the gap window: at is its arrival less its
+// sender's lateness, arrived its arrival as the receiver had it.
+type gapPacket struct {
+	at, arrived time.Time
+	where       string
 }
 
 // GapWindow is rtp_max_gap's measure over a media step: the packets that
@@ -56,28 +58,39 @@ type GapWindow struct {
 func (c *Continuity) MarkGap() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.gap, c.gapOpen, c.last = GapWindow{}, true, time.Time{}
+	c.gap, c.gapOpen = nil, true
 }
 
-// TakeGap closes the window at end, the step's media end, counting the time
-// from the last packet to it.
+// TakeGap closes the window at end, the step's media end, and measures it:
+// the packets due by end, a stalled sender's written late among them, and
+// the time from the last one, as it arrived, to end. What arrived after end
+// for later (comfort noise once the speech stops) is outside the step.
 func (c *Continuity) TakeGap(end time.Time) GapWindow {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.gapOpen && c.gap.Packets > 0 {
-		c.last = c.arrived
-		c.gapAt(end, "from the last packet to the step's end")
+	var w GapWindow
+	var last, arrived time.Time
+	measure := func(at time.Time, where string) {
+		if g := at.Sub(last); g > w.Max {
+			w.Max, w.Where = g, where
+		}
 	}
-	w := c.gap
-	c.gap, c.gapOpen, c.last, c.arrived = GapWindow{}, false, time.Time{}, time.Time{}
+	for _, p := range c.gap {
+		if p.at.After(end) {
+			continue
+		}
+		if w.Packets > 0 {
+			measure(p.at, p.where)
+		}
+		w.Packets++
+		last, arrived = p.at, p.arrived
+	}
+	if w.Packets > 0 {
+		last = arrived
+		measure(end, "from the last packet to the step's end")
+	}
+	c.gap, c.gapOpen = nil, false
 	return w
-}
-
-// gapAt measures the interval from the previous packet to at.
-func (c *Continuity) gapAt(at time.Time, where string) {
-	if g := at.Sub(c.last); g > c.gap.Max {
-		c.gap.Max, c.gap.Where = g, where
-	}
 }
 
 // SSRCCount is the packets received with one SSRC.
@@ -125,11 +138,7 @@ func (c *Continuity) Packet(h rtp.Header, at time.Time, late time.Duration) {
 	// Every packet counts toward the gap: comfort noise, events, duplicates,
 	// any SSRC.
 	if c.gapOpen {
-		if c.gap.Packets > 0 {
-			c.gapAt(at, fmt.Sprintf("before ssrc=%d seq %d", h.SSRC, h.SequenceNumber))
-		}
-		c.gap.Packets++
-		c.last, c.arrived = at, arrived
+		c.gap = append(c.gap, gapPacket{at: at, arrived: arrived, where: fmt.Sprintf("before ssrc=%d seq %d", h.SSRC, h.SequenceNumber)})
 	}
 	if c.ssrcs == nil {
 		c.ssrcs = map[uint32]*ssrcTrack{}
