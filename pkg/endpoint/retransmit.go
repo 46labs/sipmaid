@@ -22,12 +22,10 @@ type sentMsg struct {
 	at   time.Time
 }
 
-// repeatMsg is an inbound retransmission, its wireHash, and whether a step
-// took it.
+// repeatMsg is an inbound retransmission no step took yet, and its wireHash.
 type repeatMsg struct {
-	msg     sip.Message
-	hash    uint64
-	claimed bool
+	msg  sip.Message
+	hash uint64
 }
 
 // recordSent keeps msg as an original a copy may repeat. c.mu held.
@@ -45,7 +43,10 @@ func (c *call) wroteAt(at time.Time) {
 
 // sentBy runs a step's send and stamps what it sent with the step's Index
 // and, unless wroteAt set it, the time send returned.
-func (c *call) sentBy(step types.Step, send func() error) error {
+func (d *Diago) sentBy(c *call, step types.Step, send func() error) error {
+	if !d.countCopies.Load() {
+		return send()
+	}
 	c.mu.Lock()
 	n := len(c.sent)
 	c.mu.Unlock()
@@ -97,14 +98,10 @@ func (c *call) sentOriginal(step types.Step) *sentMsg {
 	return nil
 }
 
-// repeatOf reports whether r repeats what step's original took, or, with
-// nothing kept for it, a message of its kind. c.mu held.
+// repeatOf reports whether r repeats what step's original took. c.mu held.
 func (c *call) repeatOf(r *repeatMsg, step types.Step) bool {
-	if !copyOf(r.msg, step) {
-		return false
-	}
 	h, ok := c.received[step.RetransmitOf]
-	return !ok || r.hash == h
+	return ok && r.hash == h && copyOf(r.msg, step)
 }
 
 // copyOf reports whether msg is of the kind step, a copy, repeats.
@@ -219,7 +216,10 @@ func (d *Diago) noteRepeat(msg sip.Message) {
 }
 
 func (d *Diago) wireHash(msg sip.Message) uint64 {
-	return maphash.String(d.wireSeed, msg.String())
+	var h maphash.Hash
+	h.SetSeed(d.wireSeed)
+	msg.StringWrite(&h)
+	return h.Sum64()
 }
 
 // sighted marks h seen and reports whether it was already: a repeat.
@@ -261,11 +261,9 @@ func (d *Diago) expectRepeatOn(ctx context.Context, c *call, step types.Step, ti
 	for {
 		c.mu.Lock()
 		var got sip.Message
-		for _, r := range c.repeats {
-			if !r.claimed && c.repeatOf(r, step) {
-				r.claimed, got = true, r.msg
-				break
-			}
+		if i := slices.IndexFunc(c.repeats, func(r *repeatMsg) bool { return c.repeatOf(r, step) }); i >= 0 {
+			got = c.repeats[i].msg
+			c.repeats = slices.Delete(c.repeats, i, i+1)
 		}
 		if c.repeatSignal == nil {
 			c.repeatSignal = make(chan struct{})

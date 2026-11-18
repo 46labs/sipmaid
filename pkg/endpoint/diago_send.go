@@ -727,7 +727,7 @@ func (op *sendOp) sendACK(ctx context.Context) error {
 		wire = failureAck(gate.invite, gate.final)
 	}
 	op.d.captureLastSent(op.c, wire, nil)
-	if acked {
+	if acked && op.d.countCopies.Load() {
 		op.c.wroteAt(gate.at)
 	}
 	op.d.captureSIPMessage(captureDirectionOutbound, wire)
@@ -1203,7 +1203,6 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 	go func() {
 		txResponses := tx.Responses()
 		txDone := tx.Done()
-		var seen map[uint64]bool // only this goroutine
 		for {
 			select {
 			case <-ctx.Done():
@@ -1212,10 +1211,6 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 			case <-txDone:
 				return
 			case res := <-txResponses:
-				if sighted(&seen, d.wireHash(res)) {
-					d.dropRetransmit(c, res)
-					continue
-				}
 				c.mu.Lock()
 				if res.StatusCode >= 200 {
 					c.noteFinal(responseCopyOf(res))

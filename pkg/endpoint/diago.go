@@ -293,9 +293,8 @@ func (d *Diago) countResponseArrival(res *sip.Response) {
 }
 
 // CountCopies turns on arrival counting for RequestCopies and
-// ResponseCopies, and keeps the repeats a @retransmit step reads. Off by
-// default: it costs a lock per inbound message on the transport read
-// goroutine.
+// ResponseCopies, and keeps what a @retransmit step copies or takes. Off
+// by default: it costs a hash per message.
 func (d *Diago) CountCopies() { d.countCopies.Store(true) }
 
 // forkParentName returns the fork-group parent dialog name for ds.
@@ -519,13 +518,15 @@ func cloneTLSStatePtr(s *tls.ConnectionState) *tls.ConnectionState {
 // captureLastSent keeps a sent SIP message as an original a copy may repeat
 // and as the last sent, for assertion evaluation.
 func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
-	c.mu.Lock()
-	if req != nil {
-		c.recordSent(req)
-	} else {
-		c.recordSent(res)
+	if d.countCopies.Load() {
+		c.mu.Lock()
+		if req != nil {
+			c.recordSent(req)
+		} else {
+			c.recordSent(res)
+		}
+		c.mu.Unlock()
 	}
-	c.mu.Unlock()
 	d.setLastSent(c, req, res, true)
 }
 

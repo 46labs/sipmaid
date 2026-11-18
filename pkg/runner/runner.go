@@ -213,15 +213,18 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 
 	failed := false
 	var copiesChecks []copiesCheck
-	// Copy tracking costs a lock per inbound message; turn it on only on
-	// receivers a copies assertion or a @retransmit step reads.
+	// Copy tracking costs a hash per message; only where a step needs it.
 	for name, ep := range r.endpoints {
-		if r.td.ReadsCopies(name) {
+		if r.td.TracksCopies(name) {
 			ep.CountCopies()
 		}
 	}
-	// paired is each step as CSeq pairing stamped it, for its copies.
-	paired := make(map[int]types.Step)
+	// paired is each step as CSeq pairing stamped it, for its copies; nil
+	// without one.
+	var paired map[int]types.Step
+	if slices.ContainsFunc(r.td.Steps, func(s types.Step) bool { return s.Retransmit }) {
+		paired = make(map[int]types.Step)
+	}
 	for i, step := range r.td.Steps {
 		if failed {
 			sr := report.StepResult{Index: step.Index, Label: stepLabel(step), Skipped: true}
@@ -286,7 +289,9 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		} else {
 			r.applyCSeqPairing(&resolvedStep)
 		}
-		paired[i] = resolvedStep
+		if paired != nil {
+			paired[i] = resolvedStep
+		}
 
 		// Set up media collectors BEFORE executing media steps with check assertions.
 		collectStart := time.Now()

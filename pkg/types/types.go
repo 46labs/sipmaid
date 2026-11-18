@@ -490,11 +490,12 @@ func (td *TestDefinition) AssertsMedia(key string) bool {
 	return false
 }
 
-// ReadsCopies reports a step name receives that counts copies
-// (`@assert.copies`) or takes one (`@retransmit`).
-func (td *TestDefinition) ReadsCopies(name string) bool {
+// TracksCopies reports a step name sends or receives as a copy
+// (`@retransmit`), or receives counting copies (`@assert.copies`).
+func (td *TestDefinition) TracksCopies(name string) bool {
 	return slices.ContainsFunc(td.Steps, func(s Step) bool {
-		return s.To == name && (s.Retransmit || slices.ContainsFunc(s.Assertions, func(a AssertRule) bool { return a.Domain == AssertCopies }))
+		return s.Retransmit && (s.From == name || s.To == name) ||
+			s.To == name && slices.ContainsFunc(s.Assertions, func(a AssertRule) bool { return a.Domain == AssertCopies })
 	})
 }
 

@@ -29,6 +29,7 @@ func TestRetransmitIsByteIdentical(t *testing.T) {
 	defer func() { _ = peer.Close() }()
 
 	uac := NewDiago("UAC")
+	uac.CountCopies()
 	uac.SetTargetResolver(func(string) string { return peerAddr })
 	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: freeUDPPort(t), Transport: "udp"}))
 	defer func() { _ = uac.Stop() }()
@@ -255,6 +256,7 @@ func TestRetransmitDelay(t *testing.T) {
 	defer func() { _ = peer.Close() }()
 
 	uac := NewDiago("UAC")
+	uac.CountCopies()
 	uac.SetTargetResolver(func(string) string { return peerAddr })
 	require.NoError(t, uac.Start(ctx, types.Participant{Name: "UAC", Bind: freeUDPPort(t), Transport: "udp"}))
 	defer func() { _ = uac.Stop() }()
@@ -300,6 +302,7 @@ func TestRetransmitResponse(t *testing.T) {
 
 	uasAddr := freeUDPPort(t)
 	uas := NewDiago("UAS")
+	uas.CountCopies()
 	require.NoError(t, uas.Start(ctx, types.Participant{Name: "UAS", Bind: uasAddr, Transport: "udp"}))
 	defer func() { _ = uas.Stop() }()
 
@@ -470,9 +473,11 @@ func TestCopyKeepsLocalSDP(t *testing.T) {
 func TestSentByKeepsEarlierWrite(t *testing.T) {
 	t.Parallel()
 
+	d := &Diago{}
+	d.CountCopies()
 	c := newCall()
 	acked := time.Now().Add(-time.Second)
-	require.NoError(t, c.sentBy(types.Step{Index: 3}, func() error {
+	require.NoError(t, d.sentBy(c, types.Step{Index: 3}, func() error {
 		c.mu.Lock()
 		c.recordSent(sip.NewRequest(sip.ACK, sip.Uri{Scheme: "sip", Host: "127.0.0.1"}))
 		c.mu.Unlock()
@@ -481,4 +486,19 @@ func TestSentByKeepsEarlierWrite(t *testing.T) {
 	}))
 	require.Equal(t, 3, c.sent[0].step)
 	require.Equal(t, acked, c.sent[0].at)
+}
+
+// TestNoCopiesKeepsNothing: without copy tracking a call keeps no sent
+// message.
+func TestNoCopiesKeepsNothing(t *testing.T) {
+	t.Parallel()
+
+	d := NewDiago("UAC")
+	c := newCall()
+	req := sip.NewRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", Host: "127.0.0.1"})
+	require.NoError(t, d.sentBy(c, types.Step{Index: 1}, func() error {
+		d.captureLastSent(c, req, nil)
+		return nil
+	}))
+	require.Empty(t, c.sent)
 }

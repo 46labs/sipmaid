@@ -215,7 +215,7 @@ func (s *Session) Send(ctx context.Context, step types.Step) error {
 	if step.Retransmit {
 		return s.d.resendOn(ctx, s.c, step)
 	}
-	return s.c.sentBy(step, func() error {
+	return s.d.sentBy(s.c, step, func() error {
 		if step.Type == types.StepTypeResponse {
 			return s.d.sendResponse(ctx, s.c, step)
 		}

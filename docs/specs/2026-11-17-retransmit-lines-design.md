@@ -71,14 +71,15 @@ removed when the original was sent.
 ## Receiving
 
 A controlled receiver's `@retransmit` step expects a repeat of the message its
-original received. Identity is the parsed message (`String()`, as the
-response filter hashes it today), not raw bytes.
+original received. Identity is the parsed message as sipgo writes it
+(`StringWrite`, hashed), not raw bytes.
 
 Every repeat is kept in a per-call buffer, so one that arrives before its step
-is installed is not lost; a `@retransmit` step takes the oldest unclaimed
-repeat of its kind. The buffer is filled where every inbound message passes,
+is installed is not lost; a `@retransmit` step takes, and removes, the oldest
+repeat of what its original received. The buffer is filled where every inbound message passes,
 the transport observer (`observeMessage`, `noteRepeat`), while copies are
-counted (`CountCopies`, on for any controlled receiver of a copy step). That
+counted (`CountCopies`, on for any controlled sender or receiver of a copy
+step). That
 reaches what the later layers drop or never see:
 
 | Message | Dropped today by | After |
@@ -86,12 +87,17 @@ reaches what the later layers drop or never see:
 | Response to our request | `sendOp.onResponse`, or no observer once the transaction's grace ended | buffered at the transport |
 | Request to us | sipgo's server transaction | buffered at the transport |
 | ACK | nothing: a repeat reached the steps | the ACK handler drops a repeat (`repeatedAck`); buffered at the transport |
-| CANCEL response | nothing: its pump had no repeat check | the pump drops a repeat; buffered at the transport |
+| CANCEL response | sipgo's client transaction, which ignores finals once Completed | buffered at the transport |
 
 A repeat no `@retransmit` step claims is filtered as today and the audit skips
 it, so the transaction layer's own UDP retransmissions do not fail a
 scenario. A claimed one is matched to its step by the audit like any other
 message (`Retransmit` entries are skipped unconditionally today).
+
+With copies not counted (no `@retransmit` or `@assert.copies` line, and so
+every benchmark) none of this runs: no message is kept, the runner keeps no
+pairing for copies, and the one hash beyond main is each inbound ACK's, so a
+repeated ACK is dropped as a retransmission in every scenario.
 
 A DUT that absorbs a copy shows as one relayed line where the sender has two.
 `@assert.copies` stays to prove that nothing more arrived; a missing arrow
