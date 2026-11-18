@@ -999,8 +999,7 @@ func (op *sendOp) onResponse(res *sip.Response) {
 		defer op.endOffer()
 	}
 	if sighted(&op.seen, op.d.wireHash(res)) {
-		op.d.logRetransmit(op.c, res)
-		op.d.captureSIPMessage(captureDirectionInbound, res)
+		op.d.dropRetransmit(op.c, res)
 		return
 	}
 	op.c.mu.Lock()
@@ -1210,8 +1209,7 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 				return
 			case res := <-txResponses:
 				if sighted(&seen, d.wireHash(res)) {
-					d.logRetransmit(c, res)
-					d.captureSIPMessage(captureDirectionInbound, res)
+					d.dropRetransmit(c, res)
 					continue
 				}
 				c.mu.Lock()

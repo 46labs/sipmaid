@@ -432,9 +432,14 @@ func TestCopyBindsToOriginal(t *testing.T) {
 	copyA := types.Step{StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE", Retransmit: true, RetransmitOf: 1}
 	require.Same(t, a, c.sentOriginal(copyA).msg, "branch a's 200, not the later branch b's")
 
-	c.received = map[int]ResponseCopy{1: responseKeyOf(a)}
-	require.True(t, c.repeatOf(a, copyA))
-	require.False(t, c.repeatOf(b, copyA), "branch b's repeat is not branch a's")
+	// Two 200s on one key, told apart only by their body.
+	d := NewDiago("UAC")
+	other := a.Clone()
+	other.SetBody([]byte("v=0\r\n"))
+	c.received = map[int]uint64{1: d.wireHash(a)}
+	require.True(t, c.repeatOf(&repeatMsg{msg: a, hash: d.wireHash(a)}, copyA))
+	require.False(t, c.repeatOf(&repeatMsg{msg: b, hash: d.wireHash(b)}, copyA), "branch b's repeat is not branch a's")
+	require.False(t, c.repeatOf(&repeatMsg{msg: other, hash: d.wireHash(other)}, copyA), "nor another 200 with the same key")
 }
 
 // TestCopyKeepsLocalSDP: a copy of an INVITE with SDP is the last sent for

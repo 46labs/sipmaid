@@ -23,9 +23,11 @@ type sentMsg struct {
 	at   time.Time
 }
 
-// repeatMsg is an inbound retransmission and whether a step took it.
+// repeatMsg is an inbound retransmission, its wireHash, and whether a step
+// took it.
 type repeatMsg struct {
 	msg     sip.Message
+	hash    uint64
 	claimed bool
 }
 
@@ -61,13 +63,11 @@ func (c *call) receivedBy(step types.Step, expect func() (types.Step, error)) (t
 		return got, err
 	}
 	c.mu.Lock()
-	if c.received == nil {
-		c.received = make(map[int]ResponseCopy)
-	}
-	if step.Type == types.StepTypeResponse {
-		c.received[step.Index] = c.lastReceivedResp
-	} else {
-		c.received[step.Index] = ResponseCopy{RequestCopy: c.lastReceivedReq}
+	if c.lastReceivedWire != 0 {
+		if c.received == nil {
+			c.received = make(map[int]uint64)
+		}
+		c.received[step.Index] = c.lastReceivedWire
 	}
 	c.mu.Unlock()
 	return got, nil
@@ -84,23 +84,14 @@ func (c *call) sentOriginal(step types.Step) *sentMsg {
 	return nil
 }
 
-// repeatOf reports whether msg is a repeat of what step's original took,
-// or, with nothing kept for it, of its kind. c.mu held.
-func (c *call) repeatOf(msg sip.Message, step types.Step) bool {
-	if !copyOf(msg, step) {
+// repeatOf reports whether r repeats what step's original took, or, with
+// nothing kept for it, a message of its kind. c.mu held.
+func (c *call) repeatOf(r *repeatMsg, step types.Step) bool {
+	if !copyOf(r.msg, step) {
 		return false
 	}
-	key, ok := c.received[step.RetransmitOf]
-	if !ok {
-		return true
-	}
-	switch m := msg.(type) {
-	case *sip.Request:
-		return ResponseCopy{RequestCopy: requestCopyOf(m)} == key
-	case *sip.Response:
-		return responseKeyOf(m) == key
-	}
-	return false
+	h, ok := c.received[step.RetransmitOf]
+	return !ok || r.hash == h
 }
 
 // copyOf reports whether msg is of the kind step, a copy, repeats.
@@ -188,8 +179,8 @@ func stepWhat(step types.Step) string {
 
 // noteRepeat keeps msg on its call when the transport read the same
 // message before: a retransmission, which a @retransmit step may take. It
-// is logged here, and a repeated request other than ACK captured, as the
-// transaction layer absorbs it before any handler.
+// is logged and captured here, as the transaction layer absorbs a repeated
+// request before any handler and a response's observer may have ended.
 func (d *Diago) noteRepeat(msg sip.Message) {
 	if !d.countCopies.Load() {
 		return
@@ -201,7 +192,7 @@ func (d *Diago) noteRepeat(msg sip.Message) {
 		c.mu.Unlock()
 		return
 	}
-	c.repeats = append(c.repeats, &repeatMsg{msg: msg})
+	c.repeats = append(c.repeats, &repeatMsg{msg: msg, hash: h})
 	entry := d.inboundLog(msg)
 	entry.Retransmit = true
 	c.logMessage(entry)
@@ -210,9 +201,7 @@ func (d *Diago) noteRepeat(msg sip.Message) {
 		c.repeatSignal = nil
 	}
 	c.mu.Unlock()
-	if req, ok := msg.(*sip.Request); ok && !req.IsAck() {
-		d.captureSIPMessage(captureDirectionInbound, req)
-	}
+	d.captureSIPMessage(captureDirectionInbound, msg)
 }
 
 func (d *Diago) wireHash(msg sip.Message) uint64 {
@@ -231,9 +220,9 @@ func sighted(seen *map[uint64]bool, h uint64) bool {
 	return false
 }
 
-// logRetransmit logs msg, a repeat a later layer drops, unless noteRepeat
-// already did.
-func (d *Diago) logRetransmit(c *call, msg sip.Message) {
+// dropRetransmit logs and captures msg, a repeat a later layer drops,
+// unless noteRepeat already did.
+func (d *Diago) dropRetransmit(c *call, msg sip.Message) {
 	if d.countCopies.Load() {
 		return
 	}
@@ -242,6 +231,7 @@ func (d *Diago) logRetransmit(c *call, msg sip.Message) {
 	c.mu.Lock()
 	c.logMessage(e)
 	c.mu.Unlock()
+	d.captureSIPMessage(captureDirectionInbound, msg)
 }
 
 // expectRepeatOn waits for a retransmission of the kind step, a copy,
@@ -258,7 +248,7 @@ func (d *Diago) expectRepeatOn(ctx context.Context, c *call, step types.Step, ti
 		c.mu.Lock()
 		var got sip.Message
 		for _, r := range c.repeats {
-			if !r.claimed && c.repeatOf(r.msg, step) {
+			if !r.claimed && c.repeatOf(r, step) {
 				r.claimed, got = true, r.msg
 				break
 			}

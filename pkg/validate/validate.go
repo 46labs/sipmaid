@@ -1217,12 +1217,23 @@ func checkRetransmit(td *types.TestDefinition, ps participants, i int) []Error {
 }
 
 // answers is the method of the request the response at steps[i] answers:
-// the nearest request above from its receiver to its sender on its dialog.
+// the nearest request above from its receiver to its sender on its dialog
+// that no final response between them answered.
 func answers(steps []types.Step, i int) string {
 	res := steps[i]
+	finals := 0
 	for _, s := range slices.Backward(steps[:i]) {
-		if s.Type == types.StepTypeSend && s.From == res.To && s.To == res.From && s.Dialog == res.Dialog && !strings.EqualFold(s.Method, "ACK") {
-			return strings.ToUpper(s.Method)
+		if s.Dialog != res.Dialog {
+			continue
+		}
+		switch {
+		case s.Type == types.StepTypeResponse && s.From == res.From && s.To == res.To && s.StatusCode >= 200:
+			finals++
+		case s.Type == types.StepTypeSend && s.From == res.To && s.To == res.From && !strings.EqualFold(s.Method, "ACK"):
+			if finals == 0 {
+				return strings.ToUpper(s.Method)
+			}
+			finals--
 		}
 	}
 	return ""

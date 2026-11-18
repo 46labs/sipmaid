@@ -467,13 +467,13 @@ func (d *Diago) drainFailureAcks(ctx context.Context, tx sip.ServerTransaction, 
 // immediately so media is ready regardless of whether the test
 // explicitly expects ACK.
 func (d *Diago) handleAck(req *sip.Request, tx sip.ServerTransaction) {
-	d.captureSIPMessage(captureDirectionInbound, req)
 	ackCall := d.resolveInboundCall(msgCallID(req))
 	defer ackCall.ackHandled(requestCopyOf(req))
 	if d.repeatedAck(ackCall, req) {
-		d.logRetransmit(ackCall, req)
+		d.dropRetransmit(ackCall, req)
 		return
 	}
+	d.captureSIPMessage(captureDirectionInbound, req)
 	if _, registered := d.callByID(msgCallID(req)); !registered && !ownsCallID(ackCall.dialogs, msgCallID(req)) {
 		// Another call's ACK: logged Auto and dropped; an ACK gets no response.
 		entry := d.inboundLog(req)

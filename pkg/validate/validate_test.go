@@ -846,6 +846,8 @@ func TestRetransmitRules(t *testing.T) {
 		{"in a benchmark", nil, "retransmit_benchmark"},
 		{"the 200 to a CANCEL", []types.Step{invite, with(ok200, func(s *types.Step) { s.StatusCode = 180 }),
 			with(invite, func(s *types.Step) { s.Method = "CANCEL" }), ok200, copyOf(ok200, "")}, "retransmit_original"},
+		{"a late 200 to the cancelled INVITE", []types.Step{invite, with(ok200, func(s *types.Step) { s.StatusCode = 180 }),
+			with(invite, func(s *types.Step) { s.Method = "CANCEL" }), ok200, ok200, copyOf(ok200, "")}, ""},
 		{"the 200 to a CANCEL from the DUT", []types.Step{
 			with(invite, func(s *types.Step) { s.To = "DUT" }), with(invite, func(s *types.Step) { s.To, s.Method = "DUT", "CANCEL" }),
 			with(ok200, func(s *types.Step) { s.From = "DUT" }), copyOf(with(ok200, func(s *types.Step) { s.From = "DUT" }), ""),
