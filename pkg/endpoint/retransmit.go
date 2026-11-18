@@ -28,21 +28,8 @@ type repeatMsg struct {
 	hash uint64
 }
 
-// recordSent keeps msg as an original a copy may repeat. c.mu held.
-func (c *call) recordSent(msg sip.Message) {
-	c.sent = append(c.sent, &sentMsg{msg: msg, step: -1})
-}
-
-// wroteAt marks the message last recorded as on the wire since at, before
-// its step: sipgo's ACK to a non-2xx.
-func (c *call) wroteAt(at time.Time) {
-	c.mu.Lock()
-	c.sent[len(c.sent)-1].at = at
-	c.mu.Unlock()
-}
-
 // sentBy runs a step's send and stamps what it sent with the step's Index
-// and, unless wroteAt set it, the time send returned.
+// and, unless it went out earlier, the time send returned.
 func (d *Diago) sentBy(c *call, step types.Step, send func() error) error {
 	if !d.countCopies.Load() {
 		return send()
@@ -101,7 +88,7 @@ func (c *call) sentOriginal(step types.Step) *sentMsg {
 // repeatOf reports whether r repeats what step's original took. c.mu held.
 func (c *call) repeatOf(r *repeatMsg, step types.Step) bool {
 	h, ok := c.received[step.RetransmitOf]
-	return ok && r.hash == h && copyOf(r.msg, step)
+	return ok && r.hash == h
 }
 
 // copyOf reports whether msg is of the kind step, a copy, repeats.
@@ -159,7 +146,7 @@ func (d *Diago) resendOn(ctx context.Context, c *call, step types.Step) error {
 	case *sip.Request:
 		req = m.Clone()
 		wire = req
-		// No client options: a copy through the client keeps its Via.
+		// A no-op client option, so the copy keeps its Via.
 		err = d.client.WriteRequest(req, func(*sipgo.Client, *sip.Request) error { return nil })
 	case *sip.Response:
 		res = m.Clone()
@@ -184,7 +171,7 @@ func (d *Diago) resendOn(ctx context.Context, c *call, step types.Step) error {
 // stepWhat names a step's message: its method or status.
 func stepWhat(step types.Step) string {
 	if step.Type == types.StepTypeResponse {
-		return fmt.Sprintf("%d %s", step.StatusCode, step.ExpectedCSeqMethod)
+		return strings.TrimSpace(fmt.Sprintf("%d %s", step.StatusCode, step.ExpectedCSeqMethod))
 	}
 	return step.Method
 }
@@ -215,9 +202,12 @@ func (d *Diago) noteRepeat(msg sip.Message) {
 	d.captureSIPMessage(captureDirectionInbound, msg)
 }
 
+// wireSeed hashes the messages compared for repeats.
+var wireSeed = maphash.MakeSeed()
+
 func (d *Diago) wireHash(msg sip.Message) uint64 {
 	var h maphash.Hash
-	h.SetSeed(d.wireSeed)
+	h.SetSeed(wireSeed)
 	msg.StringWrite(&h)
 	return h.Sum64()
 }

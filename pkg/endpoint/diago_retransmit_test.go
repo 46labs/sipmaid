@@ -429,8 +429,8 @@ func TestCopyBindsToOriginal(t *testing.T) {
 	a, b := branch("a"), branch("b")
 
 	c := newCall()
-	c.recordSent(a)
-	c.recordSent(b)
+	c.sent = append(c.sent, &sentMsg{msg: a, step: -1})
+	c.sent = append(c.sent, &sentMsg{msg: b, step: -1})
 	c.sent[0].step, c.sent[1].step = 1, 2
 	copyA := types.Step{StatusCode: 200, Type: types.StepTypeResponse, ExpectedCSeqMethod: "INVITE", Retransmit: true, RetransmitOf: 1}
 	require.Same(t, a, c.sentOriginal(copyA).msg, "branch a's 200, not the later branch b's")
@@ -478,10 +478,7 @@ func TestSentByKeepsEarlierWrite(t *testing.T) {
 	c := newCall()
 	acked := time.Now().Add(-time.Second)
 	require.NoError(t, d.sentBy(c, types.Step{Index: 3}, func() error {
-		c.mu.Lock()
-		c.recordSent(sip.NewRequest(sip.ACK, sip.Uri{Scheme: "sip", Host: "127.0.0.1"}))
-		c.mu.Unlock()
-		c.wroteAt(acked)
+		d.captureLastSentAt(c, sip.NewRequest(sip.ACK, sip.Uri{Scheme: "sip", Host: "127.0.0.1"}), nil, acked)
 		return nil
 	}))
 	require.Equal(t, 3, c.sent[0].step)

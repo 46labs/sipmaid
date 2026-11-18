@@ -5,10 +5,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
-	"hash/maphash"
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
@@ -180,9 +180,8 @@ type Diago struct {
 	// shutdown channel.
 	ctx context.Context
 	// countCopies enables arrival counting and repeat tracking (see
-	// CountCopies); wireSeed hashes the messages compared for repeats.
+	// CountCopies).
 	countCopies atomic.Bool
-	wireSeed    maphash.Seed
 	// listenDone is closed by the serve goroutine once the listener's
 	// socket is closed. Stop() waits on it so callers (especially
 	// integration tests recycling bind ports back-to-back) can
@@ -318,7 +317,6 @@ func NewDiago(name string) *Diago {
 	d := &Diago{
 		name:         name,
 		txObservers:  make(map[string]chan *sip.Response),
-		wireSeed:     maphash.MakeSeed(),
 		inviteFinals: make(map[string]map[uint32]*inviteGate),
 		currentCall:  newCall(),
 		calls:        make(map[string]*call),
@@ -518,13 +516,19 @@ func cloneTLSStatePtr(s *tls.ConnectionState) *tls.ConnectionState {
 // captureLastSent keeps a sent SIP message as an original a copy may repeat
 // and as the last sent, for assertion evaluation.
 func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
+	d.captureLastSentAt(c, req, res, time.Time{})
+}
+
+// captureLastSentAt is captureLastSent for a message on the wire since at,
+// before its step: sipgo's ACK to a non-2xx.
+func (d *Diago) captureLastSentAt(c *call, req *sip.Request, res *sip.Response, at time.Time) {
 	if d.countCopies.Load() {
-		c.mu.Lock()
+		var msg sip.Message = res
 		if req != nil {
-			c.recordSent(req)
-		} else {
-			c.recordSent(res)
+			msg = req
 		}
+		c.mu.Lock()
+		c.sent = append(c.sent, &sentMsg{msg: msg, step: -1, at: at})
 		c.mu.Unlock()
 	}
 	d.setLastSent(c, req, res, true)

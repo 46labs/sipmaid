@@ -431,7 +431,7 @@ func TestRetransmitRejectedOffUDP(t *testing.T) {
 		c := newCall()
 		req := sip.NewRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", Host: "127.0.0.1"})
 		req.SetTransport(transport)
-		c.recordSent(req)
+		c.sent = append(c.sent, &sentMsg{msg: req, step: -1})
 		c.sent[0].step = 0
 		err := d.resendOn(context.Background(), c, types.Step{From: "UAC", To: "UAS", Method: "OPTIONS", Type: types.StepTypeSend, Retransmit: true})
 		require.ErrorContains(t, err, "needs UDP", transport)

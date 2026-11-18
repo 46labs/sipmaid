@@ -53,13 +53,12 @@ UAC->>DUT: ACK
 | ACK | the last ACK on the dialog (answering a 2xx copy) |
 | CANCEL | the last CANCEL, into its own transaction |
 
-Validation resolves each copy's original to a step and stamps the reference
-on the copy (`types.Step`): the nearest step above with the same sender,
+Validation checks that each copy has an original, and the runner stamps the
+reference on the copy (`types.Step.RetransmitOf`): the nearest step above with the same sender,
 receiver, dialog and `@branch`, and the same method (a request) or status
 (a response, after the request it answers; a reliable 1xx keeps its RSeq).
-The original's step keeps a clone of the message it put on the wire, and its
-destination; the call keeps no full messages today (`RequestCopy` and
-`ResponseCopy` are identifiers only).
+While copies are counted, the call keeps each message a step put on the
+wire (`c.sent`); a copy writes a clone of it.
 
 A copy is written to the transport, outside the transaction, logged with
 `Retransmit` and captured. It is not a new transaction and changes no dialog
@@ -91,8 +90,8 @@ reaches what the later layers drop or never see:
 
 A repeat no `@retransmit` step claims is filtered as today and the audit skips
 it, so the transaction layer's own UDP retransmissions do not fail a
-scenario. A claimed one is matched to its step by the audit like any other
-message (`Retransmit` entries are skipped unconditionally today).
+scenario. A claimed one is skipped by the audit too: its step is checked
+when it runs, and the audit skips copy steps and `Retransmit` entries alike.
 
 With copies not counted (no `@retransmit` or `@assert.copies` line, and so
 every benchmark) none of this runs: no message is kept, the runner keeps no

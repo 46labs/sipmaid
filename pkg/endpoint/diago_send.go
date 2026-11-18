@@ -726,10 +726,11 @@ func (op *sendOp) sendACK(ctx context.Context) error {
 		// sipgo's transaction sent this ACK, not the one built here.
 		wire = failureAck(gate.invite, gate.final)
 	}
-	op.d.captureLastSent(op.c, wire, nil)
-	if acked && op.d.countCopies.Load() {
-		op.c.wroteAt(gate.at)
+	var at time.Time
+	if acked {
+		at = gate.at
 	}
+	op.d.captureLastSentAt(op.c, wire, nil, at)
 	op.d.captureSIPMessage(captureDirectionOutbound, wire)
 	// An ACK leaving this INVITE's 2xx offer unanswered (owed: not a
 	// later UPDATE's). Suppressed by the step, it arms no RTP: this side
