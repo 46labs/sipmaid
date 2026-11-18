@@ -198,11 +198,7 @@ func (d *Diago) noteRepeat(msg sip.Message) {
 	c := d.resolveInboundCall(msgCallID(msg))
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.inSeen[h] {
-		if c.inSeen == nil {
-			c.inSeen = make(map[uint64]bool)
-		}
-		c.inSeen[h] = true
+	if !sighted(&c.inSeen, h) {
 		return
 	}
 	c.repeats = append(c.repeats, &repeatMsg{msg: msg})
@@ -217,6 +213,31 @@ func (d *Diago) noteRepeat(msg sip.Message) {
 
 func (d *Diago) wireHash(msg sip.Message) uint64 {
 	return maphash.String(d.wireSeed, msg.String())
+}
+
+// sighted marks h seen and reports whether it was already: a repeat.
+func sighted(seen *map[uint64]bool, h uint64) bool {
+	if (*seen)[h] {
+		return true
+	}
+	if *seen == nil {
+		*seen = make(map[uint64]bool)
+	}
+	(*seen)[h] = true
+	return false
+}
+
+// logRetransmit logs msg, a repeat a later layer drops, unless noteRepeat
+// already did.
+func (d *Diago) logRetransmit(c *call, msg sip.Message) {
+	if d.countCopies.Load() {
+		return
+	}
+	e := d.inboundLog(msg)
+	e.Retransmit = true
+	c.mu.Lock()
+	c.logMessage(e)
+	c.mu.Unlock()
 }
 
 // expectRepeatOn waits for a retransmission of the kind step, a copy,
@@ -268,12 +289,5 @@ func (d *Diago) repeatedAck(c *call, req *sip.Request) bool {
 	h := d.wireHash(req)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.acksSeen[h] {
-		return true
-	}
-	if c.acksSeen == nil {
-		c.acksSeen = make(map[uint64]bool)
-	}
-	c.acksSeen[h] = true
-	return false
+	return sighted(&c.acksSeen, h)
 }

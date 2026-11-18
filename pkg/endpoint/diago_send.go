@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/maphash"
 	"io"
 	"log"
 	"maps"
@@ -238,9 +237,8 @@ type sendOp struct {
 	respChan chan *sip.Response
 	// parentName is the fork-group parent alias (forkParentName).
 	parentName string
-	// seed and seen spot a byte-identical response, a retransmission; only
-	// drainObserver's goroutine touches them.
-	seed maphash.Seed
+	// seen spots a byte-identical response, a retransmission; only
+	// drainObserver's goroutine touches it.
 	seen map[uint64]bool
 }
 
@@ -961,8 +959,6 @@ func (op *sendOp) drainObserver(ctx context.Context) {
 	// A byte-identical response is a retransmission (RFC 3261 §17.2,
 	// §13.3.1.4): logged for the audit to skip, and dropped. A hash is
 	// kept, as an INVITE's drain lives until Timer M.
-	op.seed = maphash.MakeSeed()
-	op.seen = make(map[uint64]bool)
 	var grace <-chan time.Time
 	txDone := op.tx.Done()
 	for {
@@ -1002,20 +998,11 @@ func (op *sendOp) onResponse(res *sip.Response) {
 		// here before sipgo's tx.Responses does.
 		defer op.endOffer()
 	}
-	wire := maphash.String(op.seed, res.String())
-	if op.seen[wire] {
-		// noteRepeat logged it when copies are counted.
-		if !op.d.countCopies.Load() {
-			op.c.mu.Lock()
-			e := op.d.inboundLog(res)
-			e.Retransmit = true
-			op.c.logMessage(e)
-			op.c.mu.Unlock()
-		}
+	if sighted(&op.seen, op.d.wireHash(res)) {
+		op.d.logRetransmit(op.c, res)
 		op.d.captureSIPMessage(captureDirectionInbound, res)
 		return
 	}
-	op.seen[wire] = true
 	op.c.mu.Lock()
 	if res.StatusCode >= 200 {
 		op.c.noteFinal(responseCopyOf(res))
@@ -1213,7 +1200,7 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 	go func() {
 		txResponses := tx.Responses()
 		txDone := tx.Done()
-		seed, seen := maphash.MakeSeed(), map[uint64]bool{}
+		var seen map[uint64]bool // only this goroutine
 		for {
 			select {
 			case <-ctx.Done():
@@ -1222,20 +1209,11 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 			case <-txDone:
 				return
 			case res := <-txResponses:
-				if seen[maphash.String(seed, res.String())] {
-					// A retransmission: noteRepeat logged it when copies
-					// are counted.
-					if !d.countCopies.Load() {
-						e := d.inboundLog(res)
-						e.Retransmit = true
-						c.mu.Lock()
-						c.logMessage(e)
-						c.mu.Unlock()
-					}
+				if sighted(&seen, d.wireHash(res)) {
+					d.logRetransmit(c, res)
 					d.captureSIPMessage(captureDirectionInbound, res)
 					continue
 				}
-				seen[maphash.String(seed, res.String())] = true
 				c.mu.Lock()
 				if res.StatusCode >= 200 {
 					c.noteFinal(responseCopyOf(res))

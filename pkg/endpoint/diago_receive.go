@@ -471,14 +471,7 @@ func (d *Diago) handleAck(req *sip.Request, tx sip.ServerTransaction) {
 	ackCall := d.resolveInboundCall(msgCallID(req))
 	defer ackCall.ackHandled(requestCopyOf(req))
 	if d.repeatedAck(ackCall, req) {
-		// noteRepeat logged it when copies are counted.
-		if !d.countCopies.Load() {
-			entry := d.inboundLog(req)
-			entry.Retransmit = true
-			ackCall.mu.Lock()
-			ackCall.logMessage(entry)
-			ackCall.mu.Unlock()
-		}
+		d.logRetransmit(ackCall, req)
 		return
 	}
 	if _, registered := d.callByID(msgCallID(req)); !registered && !ownsCallID(ackCall.dialogs, msgCallID(req)) {
