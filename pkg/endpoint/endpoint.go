@@ -134,11 +134,12 @@ type Endpoint interface {
 	// without media.
 	NegotiatedCodec() string
 
-	// AwaitRetransmits waits for the @retransmit copies written in the
-	// background; the runner waits on it before judging the scenario.
-	AwaitRetransmits() error
+	// AwaitRetransmits gives the far end T1 to react to the last
+	// @retransmit copy; the runner waits on it before judging the scenario.
+	AwaitRetransmits()
 	// CountCopies turns on counting request and response arrivals at the
-	// transport (`@assert.copies`); RequestCopies and ResponseCopies are the
+	// transport (`@assert.copies`) and keeping the repeats a @retransmit
+	// step reads; RequestCopies and ResponseCopies are the
 	// counts for key, LastRequestCopy and LastResponseCopy the identity of
 	// the last request or response sent or received.
 	CountCopies()
@@ -462,7 +463,7 @@ func (m *Mock) LastReason(sent bool) string {
 }
 
 // The mock writes no copies, counts nothing and tracks no media.
-func (m *Mock) AwaitRetransmits() error                     { return nil }
+func (m *Mock) AwaitRetransmits()                           {}
 func (m *Mock) CountCopies()                                {}
 func (m *Mock) RequestCopies(RequestCopy) int               { return 0 }
 func (m *Mock) LastRequestCopy(bool) RequestCopy            { return RequestCopy{} }

@@ -652,6 +652,9 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 			ep.LogHeaders(len(td.Every) > 0)
 			ep.TrackRTP(td.AssertsMedia("rtp_continuous") || td.AssertsMedia("ssrc_constant") || td.AssertsMedia("rtp_max_gap") || td.AssertsMedia("rtp_absent"))
 			ep.AnswerRefreshes(td.SessionRefresh == "answer")
+			if td.TracksCopies(p.Name) {
+				ep.CountCopies()
+			}
 			if status, ok := types.OptionsStatus(td.OptionsAnswer, p.Name); ok {
 				ep.AnswerOptions(status)
 			}

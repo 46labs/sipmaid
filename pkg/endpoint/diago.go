@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
@@ -178,11 +179,8 @@ type Diago struct {
 	// the moment Stop() runs without each goroutine needing its own
 	// shutdown channel.
 	ctx context.Context
-	// copyWriters are the @retransmit writers of every call; Stop waits for
-	// them, so none writes through the client it closes.
-	copyWriters sync.WaitGroup
-
-	// countCopies enables arrival counting (see CountCopies).
+	// countCopies enables arrival counting and repeat tracking (see
+	// CountCopies).
 	countCopies atomic.Bool
 	// listenDone is closed by the serve goroutine once the listener's
 	// socket is closed. Stop() waits on it so callers (especially
@@ -294,8 +292,8 @@ func (d *Diago) countResponseArrival(res *sip.Response) {
 }
 
 // CountCopies turns on arrival counting for RequestCopies and
-// ResponseCopies. Off by default: it costs a lock per inbound message on the
-// transport read goroutine.
+// ResponseCopies, and keeps what a @retransmit step copies or takes. Off
+// by default: it costs a hash per message.
 func (d *Diago) CountCopies() { d.countCopies.Store(true) }
 
 // forkParentName returns the fork-group parent dialog name for ds.
@@ -416,7 +414,6 @@ func (d *Diago) Stop() error {
 	if cnDone != nil {
 		<-cnDone
 	}
-	d.copyWriters.Wait()
 
 	d.currentCall.closeMedia()
 	if d.server != nil {
@@ -516,9 +513,31 @@ func cloneTLSStatePtr(s *tls.ConnectionState) *tls.ConnectionState {
 	return &cp
 }
 
-// captureLastSent extracts all headers and body from a sent SIP message
-// for assertion evaluation.
+// captureLastSent keeps a sent SIP message as an original a copy may repeat
+// and as the last sent, for assertion evaluation.
 func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
+	d.captureLastSentAt(c, req, res, time.Time{})
+}
+
+// captureLastSentAt is captureLastSent for a message on the wire since at,
+// before its step: sipgo's ACK to a non-2xx.
+func (d *Diago) captureLastSentAt(c *call, req *sip.Request, res *sip.Response, at time.Time) {
+	if d.countCopies.Load() {
+		var msg sip.Message = res
+		if req != nil {
+			msg = req
+		}
+		c.mu.Lock()
+		c.sent = append(c.sent, &sentMsg{msg: msg, step: -1, at: at})
+		c.mu.Unlock()
+	}
+	d.setLastSent(c, req, res, true)
+}
+
+// setLastSent keeps the message as the call's last sent one, for a step's
+// assertions, and with latch its SDP as the call's local description: a
+// copy's is already latched.
+func (d *Diago) setLastSent(c *call, req *sip.Request, res *sip.Response, latch bool) {
 	hdrs, body := headersAndBody(req, res)
 	c.mu.Lock()
 	c.lastSentHeaders = hdrs
@@ -540,7 +559,7 @@ func (d *Diago) captureLastSent(c *call, req *sip.Request, res *sip.Response) {
 	// unchanged so downstream inspection (e.g. rtcp_mux_negotiated)
 	// keeps seeing the actual O/A body.
 	ct, _ := assertpkg.HeaderValue(hdrs, "Content-Type")
-	if part := sdpFromBody(ct, body); len(part) > 0 {
+	if part := sdpFromBody(ct, body); latch && len(part) > 0 {
 		owner := inboundReq{}
 		if req != nil && req.Method == sip.INVITE {
 			owner = sentOfferKey(req)

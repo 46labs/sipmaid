@@ -2,8 +2,8 @@ package runner
 
 import (
 	"context"
-	"errors"
-	"strings"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -301,26 +301,41 @@ type lastResponse struct {
 
 func (l lastResponse) LastResponseCopy(bool) endpoint.ResponseCopy { return l.resp }
 
-type failingRetransmits struct{ *endpoint.Mock }
-
-func (failingRetransmits) AwaitRetransmits() error { return errors.New("write: connection refused") }
-
-// A @retransmit copy that fails to go out fails the scenario.
-func TestRetransmitErrorFailsScenario(t *testing.T) {
+// A @retransmit copy answers what its original answered: it takes the
+// original's pairing and opens no request of its own.
+func TestRetransmitTakesOriginalPairing(t *testing.T) {
 	t.Parallel()
 
+	copyOf := func(s types.Step) types.Step {
+		s.Retransmit = true
+		return s
+	}
+	invite := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}
+	ok := types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse}
+	bye := types.Step{From: "UAC", To: "UAS", Method: "BYE", Type: types.StepTypeSend}
 	td := &types.TestDefinition{
-		Name: "retransmit-error",
+		Name: "retransmit-pairing",
 		Steps: []types.Step{
-			{From: "UAC", To: "UAS", Method: "OPTIONS", Type: types.StepTypeSend, Retransmit: 1},
+			invite, copyOf(invite), ok, copyOf(ok), copyOf(ok),
+			{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend},
+			bye, ok,
 		},
 	}
-	r := New(td, map[string]endpoint.Endpoint{
-		"UAC": failingRetransmits{endpoint.NewMock("UAC")},
-		"UAS": endpoint.NewMock("UAS"),
-	}, variables.New())
-	res := r.Run(context.Background())
-	if res.Passed || res.Error == nil || !strings.Contains(res.Error.Error(), "connection refused") {
-		t.Fatalf("passed=%v err=%v, want the copy's write error", res.Passed, res.Error)
+	uac, uas := endpoint.NewMock("UAC"), endpoint.NewMock("UAS")
+	for range 4 {
+		uac.QueueResponse(types.Step{StatusCode: 200})
+	}
+	res := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, variables.New()).Run(context.Background())
+	if !res.Passed {
+		t.Fatalf("run failed: %v", res.Error)
+	}
+	sent := uas.Sent()
+	got := make([]string, 0, len(sent))
+	for _, s := range sent {
+		got = append(got, fmt.Sprintf("%d %s #%d copy=%v", s.StatusCode, s.ExpectedCSeqMethod, s.ExpectedRequestOrdinal, s.Retransmit))
+	}
+	want := []string{"200 INVITE #1 copy=false", "200 INVITE #1 copy=true", "200 INVITE #1 copy=true", "200 BYE #1 copy=false"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("UAS sent %q, want %q", got, want)
 	}
 }

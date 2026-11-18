@@ -55,7 +55,7 @@ out INVITE sip:uas@{UAS} SIP/2.0
   a=ptime:20
   a=maxptime:20
   a=sendrecv
-  retransmitted 1x
+out INVITE sip:uas@{UAS} SIP/2.0 (retransmit)
 out ACK sip:uas@{UAS} SIP/2.0
   Call-ID: <call-id#1>
   Contact: <sip:uac@{UAC}>
@@ -134,5 +134,6 @@ in (sorted)
   ACK sip:uas@{UAS} SIP/2.0
   ACK sip:uas@{UAS} SIP/2.0
   BYE sip:uas@{UAS} SIP/2.0
+  INVITE sip:uas@{UAS} SIP/2.0
   INVITE sip:uas@{UAS} SIP/2.0
   INVITE sip:uas@{UAS} SIP/2.0

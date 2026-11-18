@@ -282,7 +282,12 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 	}
 
 	// Pending attributes no step consumed apply as config, except a step
-	// annotation after the steps, which has no step below it.
+	// annotation after the steps, which has no step below it. A trailing
+	// @retransmit is the old form, under the step it copied: dropped, the
+	// scenario would run with no copy.
+	if len(td.Steps) > 0 && slices.ContainsFunc(pending, func(a attribute) bool { return a.key == "retransmit" }) {
+		return nil, errors.New("@retransmit after the last step: it goes above the copy it marks, each copy a line of its own")
+	}
 	if len(td.Steps) > 0 {
 		pending = slices.DeleteFunc(pending, func(a attribute) bool {
 			_, step := stepAttrs[a.key]
@@ -644,8 +649,7 @@ func applyParticipantAttr(td *types.TestDefinition, name, value string) {
 // each needs a step above (warned and ignored otherwise) and sets a field.
 // @branch scopes the step to one early dialog of an INVITE fork group;
 // @reliable marks a 1xx reliable
-// (RFC 3262: RSeq and Require:100rel out, a scripted PRACK in); @retransmit
-// repeats the request above, one copy after 1ms by default; @allow_illegal
+// (RFC 3262: RSeq and Require:100rel out, a scripted PRACK in); @allow_illegal
 // opts the step out of the RFC-legality gates for negative tests (an UPDATE
 // before the first 1xx, RFC 3311 §5.1; a reliable 1xx without peer 100rel,
 // RFC 3262 §3).
@@ -659,14 +663,6 @@ var postStepAttrs = map[string]func(step *types.Step, value string, warnings *[]
 			return
 		}
 		step.Reliable = flagOn(value)
-	},
-	"retransmit": func(step *types.Step, value string, warnings *[]string) {
-		count, delay, err := parseRetransmit(value)
-		if err != nil {
-			*warnings = append(*warnings, fmt.Sprintf("@retransmit on step %d: %v; ignored", step.Index, err))
-			return
-		}
-		step.Retransmit, step.RetransmitDelay = count, delay
 	},
 	"allow_illegal": func(step *types.Step, value string, _ *[]string) {
 		step.AllowIllegal = flagOn(value)
@@ -709,6 +705,10 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 	// A duration waited before the step, after its actions.
 	"wait": func(step *types.Step, v string, _ *[]string) {
 		step.Wait = strings.TrimSpace(v)
+	},
+	// The step is a copy of its original; validation reads the arguments.
+	"retransmit": func(step *types.Step, v string, _ *[]string) {
+		step.Retransmit, step.RetransmitArgs = true, strings.TrimSpace(v)
 	},
 	// How participants treat unclaimed OPTIONS from this step on.
 	"options.answer": func(step *types.Step, v string, _ *[]string) {
@@ -1340,33 +1340,4 @@ func parseSipfragStatusLine(v string) (string, bool) {
 		return "", false
 	}
 	return line, true
-}
-
-// parseRetransmit reads `[count=N] [delay=D]`: count defaults to 1, delay to
-// 1ms.
-func parseRetransmit(value string) (int, time.Duration, error) {
-	count, delay := 1, time.Millisecond
-	for field := range strings.FieldsSeq(value) {
-		k, v, ok := strings.Cut(field, "=")
-		if !ok {
-			return 0, 0, fmt.Errorf("expected count=N or delay=D, got %q", field)
-		}
-		switch k {
-		case "count":
-			n, err := strconv.Atoi(v)
-			if err != nil || n < 1 {
-				return 0, 0, fmt.Errorf("count must be a positive integer, got %q", v)
-			}
-			count = n
-		case "delay":
-			d, err := time.ParseDuration(v)
-			if err != nil || d < 0 {
-				return 0, 0, fmt.Errorf("delay must be a duration, got %q", v)
-			}
-			delay = d
-		default:
-			return 0, 0, fmt.Errorf("unknown parameter %q", k)
-		}
-	}
-	return count, delay, nil
 }

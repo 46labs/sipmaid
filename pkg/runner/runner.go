@@ -213,16 +213,19 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 
 	failed := false
 	var copiesChecks []copiesCheck
-	// Arrival counting costs a lock per inbound request; turn it on only
-	// on receivers a copies assertion reads.
-	for _, step := range r.td.Steps {
-		for _, a := range step.Assertions {
-			if ep, ok := r.endpoints[step.To]; ok && a.Domain == types.AssertCopies {
-				ep.CountCopies()
-			}
+	// Copy tracking costs a hash per message; only where a step needs it.
+	for name, ep := range r.endpoints {
+		if r.td.TracksCopies(name) {
+			ep.CountCopies()
 		}
 	}
-	for _, step := range r.td.Steps {
+	// paired is each step as CSeq pairing stamped it, for its copies; nil
+	// without one.
+	var paired map[int]types.Step
+	if slices.ContainsFunc(r.td.Steps, func(s types.Step) bool { return s.Retransmit }) {
+		paired = make(map[int]types.Step)
+	}
+	for i, step := range r.td.Steps {
 		if failed {
 			sr := report.StepResult{Index: step.Index, Label: stepLabel(step), Skipped: true}
 			result.Steps = append(result.Steps, sr)
@@ -275,7 +278,20 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		// steps based on the LIFO request stack for this dialog.
 		// MUST run after the dialog-set block above so the active
 		// dialog is current (handles inherited-dialog scenarios).
-		r.applyCSeqPairing(&resolvedStep)
+		// A copy answers what its original answered and opens nothing.
+		if step.Retransmit {
+			o := paired[types.OriginalOf(r.td.Steps, i)]
+			resolvedStep.RetransmitOf = o.Index
+			resolvedStep.ExpectedCSeqMethod = o.ExpectedCSeqMethod
+			resolvedStep.ExpectedRequestOrdinal = o.ExpectedRequestOrdinal
+			resolvedStep.ExpectedRequestsSent = o.ExpectedRequestsSent
+			resolvedStep.Dialog = cmp.Or(resolvedStep.Dialog, o.Dialog)
+		} else {
+			r.applyCSeqPairing(&resolvedStep)
+		}
+		if paired != nil {
+			paired[i] = resolvedStep
+		}
 
 		// Set up media collectors BEFORE executing media steps with check assertions.
 		collectStart := time.Now()
@@ -504,19 +520,14 @@ func (r *Runner) evaluateMediaAssertions(step types.Step, record func(assertpkg.
 	}
 }
 
-// finish runs what follows the last step: outstanding @retransmit copies,
+// finish runs what follows the last step: the settle after @retransmit copies,
 // refresh answers still in flight, @assert.every, the message audit, the
 // copies counts and dialog cleanup.
 func (r *Runner) finish(result *report.FunctionalResult, copiesChecks []copiesCheck) {
-	// @retransmit copies go out in the background; every one must be on
-	// the wire before copies are counted and the audit runs.
-	for name, ep := range r.endpoints {
-		if err := ep.AwaitRetransmits(); err != nil {
-			result.Passed = false
-			if result.Error == nil {
-				result.Error = fmt.Errorf("%s: %w", name, err)
-			}
-		}
+	// The far end gets T1 to react to the last @retransmit copy before
+	// copies are counted and the audit runs.
+	for _, ep := range r.endpoints {
+		ep.AwaitRetransmits()
 	}
 
 	// With every dialog ended the call is over before the audit's quiet
@@ -739,8 +750,10 @@ func (r *Runner) auditMessages() error {
 	// Each step is one message: sent by its From, received by its To.
 	expected := make(map[string][]auditKey)
 	for _, step := range r.td.Steps {
-		if step.Type == types.StepTypeMedia {
-			continue // media steps don't produce SIP messages
+		// Media steps produce no SIP messages; a copy is a retransmission,
+		// which the audit skips.
+		if step.Type == types.StepTypeMedia || step.Retransmit {
+			continue
 		}
 		if _, ok := r.endpoints[step.From]; ok {
 			expected[step.From] = append(expected[step.From], stepAuditKey(step, "outbound"))
@@ -880,7 +893,7 @@ func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Ti
 	// A controlled receiver keeps the sender's OPTIONS for its step, not
 	// for @options.answer; the request takes the claim as it arrives.
 	release := func() {}
-	if recv, ok := r.endpoints[step.To]; ok && isOptions(step) {
+	if recv, ok := r.endpoints[step.To]; ok && isOptions(step) && !step.Retransmit {
 		release = recv.ClaimOptions(ep.SentBy())
 	}
 	if err := ep.Send(ctx, step); err != nil {
@@ -889,7 +902,7 @@ func (r *Runner) executeSend(ctx context.Context, step types.Step, start time.Ti
 	}
 	// A controlled receiver handles an ACK on its own goroutine: the step
 	// ends once it has, so the next step finds its answer applied.
-	if recv, ok := r.endpoints[step.To]; ok && strings.EqualFold(step.Method, "ACK") {
+	if recv, ok := r.endpoints[step.To]; ok && strings.EqualFold(step.Method, "ACK") && !step.Retransmit {
 		waitCtx, cancel := context.WithDeadline(ctx, start.Add(stepTimeout(step)))
 		defer cancel()
 		if err := recv.AwaitAck(waitCtx, ep.LastRequestCopy(true)); err != nil {
@@ -954,7 +967,7 @@ func (r *Runner) executeExpect(ctx context.Context, step types.Step, timeout tim
 		return stepFail(step, start, fmt.Errorf("receiver endpoint %q not found", step.To))
 	}
 
-	if isOptions(step) {
+	if isOptions(step) && !step.Retransmit {
 		defer receiver.ClaimOptions("")()
 	}
 	got, err := receiver.Expect(ctx, step, timeout)
@@ -2102,8 +2115,8 @@ func stepLabel(step types.Step) string {
 		method = fmt.Sprintf("%d %s", step.StatusCode, step.Method)
 	}
 	label := fmt.Sprintf("%s -> %s: %s", step.From, step.To, method)
-	if step.Retransmit > 0 {
-		label += fmt.Sprintf(" (+%d retransmitted)", step.Retransmit)
+	if step.Retransmit {
+		label += " (retransmit)"
 	}
 	return label
 }

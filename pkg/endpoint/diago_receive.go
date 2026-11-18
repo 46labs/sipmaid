@@ -467,9 +467,13 @@ func (d *Diago) drainFailureAcks(ctx context.Context, tx sip.ServerTransaction, 
 // immediately so media is ready regardless of whether the test
 // explicitly expects ACK.
 func (d *Diago) handleAck(req *sip.Request, tx sip.ServerTransaction) {
-	d.captureSIPMessage(captureDirectionInbound, req)
 	ackCall := d.resolveInboundCall(msgCallID(req))
 	defer ackCall.ackHandled(requestCopyOf(req))
+	if d.repeatedAck(ackCall, req) {
+		d.dropRetransmit(ackCall, req)
+		return
+	}
+	d.captureSIPMessage(captureDirectionInbound, req)
 	if _, registered := d.callByID(msgCallID(req)); !registered && !ownsCallID(ackCall.dialogs, msgCallID(req)) {
 		// Another call's ACK: logged Auto and dropped; an ACK gets no response.
 		entry := d.inboundLog(req)
@@ -943,7 +947,7 @@ func (d *Diago) expectOn(ctx context.Context, c *call, step types.Step, timeout 
 	// step's expectation. If THIS step is the one that fits, claim
 	// it without waiting on the channel.
 	if claimed, result, ok := d.claimFromStash(c, step); ok {
-		_ = claimed
+		d.noteReceived(c, step, claimed)
 		return result, nil
 	}
 
@@ -952,6 +956,7 @@ func (d *Diago) expectOn(ctx context.Context, c *call, step types.Step, timeout 
 		case msg := <-c.incoming:
 			matched, stash, result := d.matchMsg(c, msg, step)
 			if matched {
+				d.noteReceived(c, step, msg)
 				return result, nil
 			}
 			if stash {

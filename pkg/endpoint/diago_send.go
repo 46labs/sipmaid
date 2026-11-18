@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/maphash"
 	"io"
 	"log"
 	"maps"
@@ -15,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
 	"github.com/icholy/digest"
 
@@ -44,12 +42,7 @@ type inviteGate struct {
 	// what sipgo's ACK to a non-2xx is built from.
 	invite *sip.Request
 	final  *sip.Response
-}
-
-// retransmitHooks are test seams, nil in production.
-var retransmitHooks struct {
-	beforeWrite func() // on the retransmit goroutine, before each copy
-	enterAwait  func() // in awaitRetransmits, before it waits
+	at     time.Time // when final arrived, and sipgo ACKed a non-2xx
 }
 
 // inviteGateHooks are test seams, nil in production.
@@ -151,12 +144,6 @@ func (d *Diago) takeInviteGate(ctx context.Context, key inviteFinalKey) (*invite
 func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) error {
 	method := sip.RequestMethod(step.Method)
 
-	// Retransmission is UDP only (RFC 3261 §17.1.1.2). Validation checks
-	// this too; a setup-resolved transport is only known here.
-	if step.Retransmit > 0 && d.transport() != types.TransportUDP {
-		return fmt.Errorf("diago %q: @retransmit needs transport=udp, have %s", d.name, d.cfg.Transport)
-	}
-
 	// CANCEL takes a dedicated path: per RFC 3261 §9.1 it MUST mirror the
 	// INVITE's Recipient, top Via (same branch), From (with tag), To
 	// (without tag), Call-ID, and CSeq number. Constructing it via the
@@ -186,12 +173,6 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		d.captureLastSent(c, op.req, nil)
 	}
 
-	// The request's own transport decides: a Route or Request-URI with
-	// transport=tcp sends this over TCP whatever the participant says.
-	if step.Retransmit > 0 && !strings.EqualFold(op.req.Transport(), types.TransportUDP) {
-		return fmt.Errorf("diago %q: @retransmit needs a UDP request, this %s goes over %s", d.name, method, op.req.Transport())
-	}
-
 	if err := d.awaitObservedFinals(ctx); err != nil {
 		return err
 	}
@@ -211,29 +192,8 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 	// and silently leave the alias's routing state stale. Same bug
 	// class as the inbound ResetForkGroup site.
 	op.parentName = forkParentName(op.ds)
-	// Closed once the @retransmit copies are written; the drain stays up
-	// until then so a response to a late copy still reaches the steps.
-	if step.Retransmit > 0 {
-		op.copiesDone = make(chan struct{})
-	}
 	go op.drainObserver(ctx)
 
-	if step.Retransmit > 0 {
-		// In the background, so the step does not wait count x delay;
-		// AwaitRetransmits collects it, and the scenario context bounds it.
-		d.copyWriters.Add(1)
-		c.retransmits.Go(func() {
-			defer d.copyWriters.Done()
-			defer close(op.copiesDone)
-			if err := d.retransmit(ctx, c, step, op.req); err != nil {
-				c.mu.Lock()
-				if c.retransmitErr == nil {
-					c.retransmitErr = err
-				}
-				c.mu.Unlock()
-			}
-		})
-	}
 	return nil
 }
 
@@ -278,11 +238,8 @@ type sendOp struct {
 	respChan chan *sip.Response
 	// parentName is the fork-group parent alias (forkParentName).
 	parentName string
-	// copiesDone is closed once the @retransmit copies are written.
-	copiesDone chan struct{}
-	// seed and seen spot a byte-identical response, a retransmission; only
-	// drainObserver's goroutine touches them.
-	seed maphash.Seed
+	// seen spots a byte-identical response, a retransmission; only
+	// drainObserver's goroutine touches it.
 	seen map[uint64]bool
 }
 
@@ -769,7 +726,11 @@ func (op *sendOp) sendACK(ctx context.Context) error {
 		// sipgo's transaction sent this ACK, not the one built here.
 		wire = failureAck(gate.invite, gate.final)
 	}
-	op.d.captureLastSent(op.c, wire, nil)
+	var at time.Time
+	if acked {
+		at = gate.at
+	}
+	op.d.captureLastSentAt(op.c, wire, nil, at)
 	op.d.captureSIPMessage(captureDirectionOutbound, wire)
 	// An ACK leaving this INVITE's 2xx offer unanswered (owed: not a
 	// later UPDATE's). Suppressed by the step, it arms no RTP: this side
@@ -947,7 +908,7 @@ func (op *sendOp) drainResponses() {
 				continue
 			}
 			pending.status = res.StatusCode
-			pending.final = res
+			pending.final, pending.at = res, time.Now()
 			if webSocket && res.StatusCode >= 300 {
 				op.tx.Terminate()
 			}
@@ -1003,10 +964,7 @@ func (op *sendOp) drainObserver(ctx context.Context) {
 	// A byte-identical response is a retransmission (RFC 3261 §17.2,
 	// §13.3.1.4): logged for the audit to skip, and dropped. A hash is
 	// kept, as an INVITE's drain lives until Timer M.
-	op.seed = maphash.MakeSeed()
-	op.seen = make(map[uint64]bool)
 	var grace <-chan time.Time
-	var copiesPending <-chan struct{}
 	txDone := op.tx.Done()
 	for {
 		select {
@@ -1024,13 +982,6 @@ func (op *sendOp) drainObserver(ctx context.Context) {
 			return
 		case <-txDone:
 			txDone = nil
-			if op.copiesDone != nil {
-				copiesPending = op.copiesDone
-			} else if grace == nil {
-				grace = time.After(100 * time.Millisecond)
-			}
-		case <-copiesPending:
-			copiesPending = nil
 			if grace == nil {
 				grace = time.After(100 * time.Millisecond)
 			}
@@ -1052,17 +1003,10 @@ func (op *sendOp) onResponse(res *sip.Response) {
 		// here before sipgo's tx.Responses does.
 		defer op.endOffer()
 	}
-	wire := maphash.String(op.seed, res.String())
-	if op.seen[wire] {
-		op.c.mu.Lock()
-		e := op.d.inboundLog(res)
-		e.Retransmit = true
-		op.c.logMessage(e)
-		op.c.mu.Unlock()
-		op.d.captureSIPMessage(captureDirectionInbound, res)
+	if sighted(&op.seen, op.d.wireHash(res)) {
+		op.d.dropRetransmit(op.c, res)
 		return
 	}
-	op.seen[wire] = true
 	op.c.mu.Lock()
 	if res.StatusCode >= 200 {
 		op.c.noteFinal(responseCopyOf(res))
@@ -1209,43 +1153,6 @@ func (op *sendOp) drainBuffered() {
 	}
 }
 
-// retransmit writes step.Retransmit byte-exact copies of req straight to
-// the transport, RetransmitDelay before each: a copy through the client
-// transaction would be a new transaction. It stops with the step's context
-// or the endpoint's.
-func (d *Diago) retransmit(ctx context.Context, c *call, step types.Step, req *sip.Request) error {
-	// The endpoint's end stops it too: Stop waits for it (copyWriters).
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if d.ctx != nil {
-		defer context.AfterFunc(d.ctx, cancel)()
-	}
-	for range step.Retransmit {
-		timer := time.NewTimer(step.RetransmitDelay)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		}
-		if retransmitHooks.beforeWrite != nil {
-			retransmitHooks.beforeWrite()
-		}
-		copyReq := req.Clone()
-		if err := d.client.WriteRequest(copyReq, func(*sipgo.Client, *sip.Request) error { return nil }); err != nil {
-			return fmt.Errorf("diago %q: retransmit %s: %w", d.name, req.Method, err)
-		}
-		entry := outboundLog(copyReq)
-		entry.Retransmit = true
-		c.mu.Lock()
-		c.logMessage(entry)
-		c.lastCopyAt = time.Now()
-		c.mu.Unlock()
-		d.captureSIPMessage(captureDirectionOutbound, copyReq)
-	}
-	return nil
-}
-
 // sendCancel constructs and transmits a CANCEL for the active dialog's
 // pending INVITE, per RFC 3261 §9.1. The CANCEL mirrors the INVITE's
 // Recipient, top Via (same branch — critical for transaction matching),
@@ -1270,7 +1177,6 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 	c.mu.Lock()
 	c.logMessage(outboundLog(cancel))
 	c.mu.Unlock()
-	d.captureSIPMessage(captureDirectionOutbound, cancel)
 
 	d.applyHostOverride(cancel)
 	d.captureLastSent(c, cancel, nil)
@@ -1284,6 +1190,8 @@ func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
 		transitionOn(originDialog, dialog.EventTransportFailure)
 		return fmt.Errorf("diago %q: TransactionRequest CANCEL: %w", d.name, err)
 	}
+	// Captured as sent: the transport adds Content-Length.
+	d.captureSIPMessage(captureDirectionOutbound, cancel)
 
 	// Fire EventCancelled on the originating dialog (sender-side event).
 	transitionOn(originDialog, dialog.EventCancelled)

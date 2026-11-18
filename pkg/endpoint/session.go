@@ -133,8 +133,8 @@ func (s *Session) Name() string { return s.d.name }
 // this session's call.
 func (s *Session) RequestCopies(key RequestCopy) int { return s.c.requestCopies(key) }
 
-// AwaitRetransmits waits for this call's @retransmit copies.
-func (s *Session) AwaitRetransmits() error { return s.c.awaitRetransmits() }
+// AwaitRetransmits gives the far end T1 after this call's last copy.
+func (s *Session) AwaitRetransmits() { s.c.awaitRetransmits() }
 
 // CountCopies turns on arrival counting on the shared endpoint.
 func (s *Session) CountCopies() { s.d.CountCopies() }
@@ -212,13 +212,21 @@ func (s *Session) HasMedia() bool { return s.c.mediaSession() != nil }
 func (s *Session) Start(ctx context.Context, cfg types.Participant) error { return nil }
 
 func (s *Session) Send(ctx context.Context, step types.Step) error {
-	if step.Type == types.StepTypeResponse {
-		return s.d.sendResponse(ctx, s.c, step)
+	if step.Retransmit {
+		return s.d.resendOn(ctx, s.c, step)
 	}
-	return s.d.sendRequestOn(ctx, s.c, step)
+	return s.d.sentBy(s.c, step, func() error {
+		if step.Type == types.StepTypeResponse {
+			return s.d.sendResponse(ctx, s.c, step)
+		}
+		return s.d.sendRequestOn(ctx, s.c, step)
+	})
 }
 
 func (s *Session) Expect(ctx context.Context, step types.Step, timeout time.Duration) (types.Step, error) {
+	if step.Retransmit {
+		return s.d.expectRepeatOn(ctx, s.c, step, timeout)
+	}
 	return s.d.expectOn(ctx, s.c, step, timeout)
 }
 

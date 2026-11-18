@@ -43,6 +43,7 @@ import (
 // log and drop. Sends to an unregistered branch are ignored: any
 // response not from a tx we created is irrelevant.
 func (d *Diago) observeMessage(msg sip.Message) {
+	d.noteRepeat(msg)
 	if req, ok := msg.(*sip.Request); ok {
 		d.countArrival(req)
 		return

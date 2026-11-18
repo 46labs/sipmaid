@@ -524,9 +524,10 @@ the offer's. Without `@sdp.direction` an answer allows no more than its
 offer, also one that reaches no media, such as an UPDATE in an early dialog
 (`tests/update-early-direction.md`); with it, it is sent as asked.
 
-A response repeated byte for byte, such as a 2xx a peer resends until the
+A message repeated byte for byte, such as a 2xx a peer resends until the
 ACK arrives, is logged as a retransmission and goes no further: it
-reaches no step and the message audit skips it.
+reaches only a `@retransmit` step ([Retransmission](#retransmission)), and
+the message audit skips it.
 
 Each side gives the SDP it generates its own `o=` line (RFC 3264 §8): on
 each dialog a session ID of its own, no other dialog's in the process nor
@@ -643,39 +644,59 @@ at all.
 
 ### Retransmission
 
-`@retransmit` repeats a request byte for byte, the way a UDP
-retransmission does, to test how a DUT absorbs it. `@assert.copies`
-counts what reached the far end: 2 with nothing in between, 1 when the DUT
-absorbed the copy as a retransmission (`tests/reinvite-retransmit.md`,
-`e2e/tests/dut-reinvite-retransmit.md`).
+Every copy of a message on the wire is a line of its own, so the diagram
+reads like the capture. `%% @retransmit [delay=D]` above a step makes it a
+copy of its original: the nearest step above with the same sender,
+receiver, dialog, `@branch`, and method or status. The copy repeats what
+the original put on the wire byte for byte (same Via branch, CSeq, To-tag
+and body), outside any transaction, so no dialog or offer/answer state
+moves. Requests, responses, ACK and CANCEL all copy this way, over UDP
+only (RFC 3261 §17.1.1.2), and a copy takes no `@header`, `@body`, `@sdp`
+or `@reliable`. A controlled UAS's 200 to a CANCEL is its transaction
+layer's, which repeats it for each CANCEL copy, so it has no copy line
+(`tests/retransmit-cancel.md`). Not in a benchmark, as `@assert.copies`.
 
 ```
 UAC->>DUT: INVITE
 %% @retransmit delay=1ms
+UAC->>DUT: INVITE
 DUT-->>UAC: 100 Trying
 DUT->>UAS: INVITE
 %% @assert.copies 1
+UAS->>DUT: 200 OK
+%% @retransmit delay=500ms
+UAS->>DUT: 200 OK
 ```
 
-A DUT answers the copy by repeating its last response. On a request with
-`@retransmit`, a response identical byte for byte to one already received
-is that repeat: it is logged as a retransmission and never reaches a step,
-so the scenario scripts it once. Copies and repeats are left out of the
-message audit. The copies go out in the background, so the next step runs
-without waiting for them; after the last step the run waits for them, then
-gives the far end T1 (500ms) to react before counting and auditing.
+`delay=D` counts from when the original, or the copy before, went out, so
+`500ms`, then `1s` on the next copy, is the T1 backoff of a 2xx sent until
+its ACK (RFC 3261 §13.3.1.4, `tests/retransmit-2xx.md`). Without it the
+copy goes out as soon as its step runs. The step ends once the copy is
+written. A short delay races the far end's handling of the original, which
+is what a real retransmission does; T1 (500ms) or more lets the original's
+own retransmission timer fire first.
 
-`@assert.copies` counts every arrival with the request's Via branch, CSeq
-and method, including the transaction layer's own retransmissions. Over
-UDP a `delay` of T1 (500ms) or more lets the original's retransmission
-timer fire first, so keep it short; the 1ms default is what a DUT sees
-from a real retransmission racing its processing.
+Sent by a controlled participant, a copy is written; received by one, the
+step waits for a repeat of its kind and takes the oldest one no step took,
+also one that arrived before the step began. A repeat no `@retransmit` step
+takes is a retransmission of the transaction layer's own: logged, dropped,
+and left out of the audit, so a DUT that repeats its 100 for a copy needs
+no line for it. Copies are left out of the audit too; after the last step
+the far end gets T1 (500ms) to react to the last copy before counting and
+auditing.
+
+`@assert.copies` proves what an arrow cannot: that nothing more arrived.
+On a request it counts every arrival with the request's Via branch, CSeq
+and method, the transaction layer's own retransmissions included: 2 with
+nothing in between (`tests/reinvite-retransmit.md`), 1 when the DUT
+absorbed the copy as a retransmission
+(`e2e/tests/dut-reinvite-retransmit.md`).
 
 On a response step it counts every arrival of that response: the same
 Via branch, CSeq and method, status code and To-tag, and on a reliable 1xx
 the same RSeq. That is how a test checks that a DUT relays each 2xx
 retransmission while the ACK is withheld (RFC 3261 §13.3.1.4, RFC 6026),
-which the step itself cannot show: a repeat is dropped before any step. One
+where the far end's timers, not the scenario, set how many arrive. One
 arriving after the client transaction ended is counted too. The count takes
 `N`, `count N`, or `range >=N` / `range LO-HI` where the exact number depends
 on the far end's timers. A forked 2xx from another branch (another To-tag)
@@ -1496,7 +1517,7 @@ about and ignored.
 | `@media.echoMode` | `true` | The step's To writes back every RTP packet it reads, and From must get at least as many as it sent, less 5. Exclusive with `@media.verify` |
 | `@assert.media` | `UAC bidirectional ssrc_stable` | Media stream checks |
 | `@reliable` | | Send this 1xx reliably (RSeq, `Require: 100rel`); needs `reliable100rel=true` on the sender and 100rel in the peer's INVITE |
-| `@retransmit` | `count=1 delay=1ms` | After this request, write N exact copies (same Via branch, CSeq, body) outside the transaction, each after the delay. UDP only; not on ACK or CANCEL |
+| `@retransmit` | `delay=500ms` | Above a step: the step is a byte-for-byte copy of its original's message, written outside the transaction the delay after the original or the copy before; at a controlled receiver, it takes a repeat. One line per copy. UDP only |
 | `@assert.copies` | `1`, `count 1`, `range >=11` | How many times this request or response reached the receiver's transport, copies and retransmissions included (`range` is `>=N` or `LO-HI`, at least 1). Counted when the scenario ends, so it must outlast the retransmissions it counts ([Retransmission](#retransmission)) |
 | `@allow_illegal` | | Skip a legality gate so a negative test can put the message on the wire: UPDATE before the first 1xx, a `@reliable` 1xx to an INVITE without 100rel, or a 2xx answering an offer with none of the participant's codecs |
 
