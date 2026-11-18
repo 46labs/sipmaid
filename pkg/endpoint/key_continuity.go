@@ -1,12 +1,12 @@
 package endpoint
 
 import (
+	"cmp"
 	"fmt"
 	"log"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/emiago/diago/media"
 
@@ -65,38 +65,61 @@ func meet(a, b string) string {
 	return dirInactive
 }
 
-// wishDir is the direction this side asks for absent @sdp.direction.
-// Owner goroutine.
-func (o *mediaOwner) wishDir() string {
-	if o.wish == "" {
-		return dirSendrecv
+// wishOf is the wish on dialog ds, "" for none: its own, else, for a fork
+// branch, the one its INVITE asked for. Owner goroutine.
+func (o *mediaOwner) wishOf(ds *dialog.State) string {
+	if w, ok := o.wishes[ds]; ok || ds == nil {
+		return w
 	}
-	return o.wish
+	return o.invitedWish[ds.ForkParent]
 }
 
-// asked is the direction step asks for: its @sdp.direction, else the wish.
+// wishDir is the direction this side asks for on ds absent @sdp.direction.
 // Owner goroutine.
-func (o *mediaOwner) asked(step types.Step) string {
+func (o *mediaOwner) wishDir(ds *dialog.State) string {
+	return cmp.Or(o.wishOf(ds), dirSendrecv)
+}
+
+// asked is the direction step asks for on ds: its @sdp.direction, else the
+// wish. Owner goroutine.
+func (o *mediaOwner) asked(ds *dialog.State, step types.Step) string {
 	if step.SDP != nil && step.SDP.Direction != "" {
 		return step.SDP.Direction
 	}
-	return o.wishDir()
+	return o.wishDir(ds)
 }
 
-// noteWish records step's @sdp.direction as the wish once the generated
-// body carrying it is on the wire; an author's body that replaced it asked
-// for nothing.
-func (d *Diago) noteWish(c *call, step types.Step) {
+// setWish records dir as the wish on ds. Owner goroutine.
+func (o *mediaOwner) setWish(ds *dialog.State, dir string) {
+	if o.wishes == nil {
+		o.wishes = make(map[*dialog.State]string)
+	}
+	o.wishes[ds] = dir
+}
+
+// noteWish records step's @sdp.direction as the wish on ds once the
+// generated body carrying it is on the wire; an author's body that replaced
+// it asked for nothing. invite marks an initial INVITE's, which ds's fork
+// branches keep.
+func (d *Diago) noteWish(c *call, ds *dialog.State, step types.Step, invite bool) {
 	if step.SDP == nil || step.SDP.Direction == "" {
 		return
 	}
-	c.media.do(func() { c.media.wish = step.SDP.Direction })
+	c.media.do(func() {
+		c.media.setWish(ds, step.SDP.Direction)
+		if invite && ds != nil {
+			if c.media.invitedWish == nil {
+				c.media.invitedWish = make(map[string]string)
+			}
+			c.media.invitedWish[ds.Name] = step.SDP.Direction
+		}
+	})
 }
 
-// replyDir is this side's answer to an offer with dir: the RFC 3264 §6.1
-// reply, no wider than its wish. Owner goroutine.
-func (o *mediaOwner) replyDir(dir string) string {
-	return meet(answerDirection(dir), o.wishDir())
+// replyDir is this side's answer on ds to an offer with dir: the RFC 3264
+// §6.1 reply, no wider than its wish. Owner goroutine.
+func (o *mediaOwner) replyDir(ds *dialog.State, dir string) string {
+	return meet(answerDirection(dir), o.wishDir(ds))
 }
 
 // within reports whether dir allows nothing base does not.
@@ -273,31 +296,7 @@ func (o *mediaOwner) keptRender(dir string) []byte {
 	return applySDP(narrowed(o.active, o.committed), &types.SDPConfig{Direction: dir})
 }
 
-// stampOrigin gives body the call's o= session ID and the next version, so
-// renders from the kept description, forks and the running session stay one
-// monotonic sequence (RFC 3264 §8). Owner goroutine.
-func (o *mediaOwner) stampOrigin(body []byte) []byte {
-	return sdp.EditOrigin(body, func(org *sdp.Origin) {
-		if !o.originSet {
-			// An answerer's diago took the offerer's session ID from
-			// RemoteSDP; the call needs its own (RFC 4566 §5.2).
-			id := org.ID
-			if peer, ok := sdp.ParseOrigin(o.committed); ok && peer.ID == id {
-				id = ntpNow()
-				if id == peer.ID {
-					id++
-				}
-			}
-			o.sessID, o.version, o.originSet = id, org.Version, true
-		} else {
-			o.version = max(o.version+1, org.Version)
-		}
-		org.ID, org.Version = o.sessID, o.version
-	})
-}
-
-// sdes reports a participant that offers SDES-SRTP. Its generated bodies
-// carry the call's own o=: diago adopts a peer's session ID on RemoteSDP.
+// sdes reports a participant that offers SDES-SRTP.
 func (d *Diago) sdes() bool { return strings.EqualFold(d.cfg.SRTP, "sdes") }
 
 // keepsKey reports a participant whose SDES calls keep their key.
@@ -325,7 +324,7 @@ func (d *Diago) keptOffer(c *call, step types.Step, ds *dialog.State, cseq uint3
 		if !d.keptKey(c, c.media.load()) {
 			return
 		}
-		offered := c.media.asked(step)
+		offered := c.media.asked(ds, step)
 		if !within(offered, c.media.sessionDir()) {
 			// diago dropped writes or reads in its own mode; only a fork resets it.
 			return
@@ -349,7 +348,7 @@ func (d *Diago) keptOffer(c *call, step types.Step, ds *dialog.State, cseq uint3
 			return
 		}
 		c.media.pending = &exchange{dialog: ds, cseq: cseq, dir: dir, kept: true, offeredDir: sdp.Direction(wire), offeredCN: sdpCNPT(wire)}
-		wire, ok = c.media.stampOrigin(wire), true
+		ok = true
 	})
 	return wire, ok
 }
@@ -426,7 +425,3 @@ func (o *mediaOwner) setSessionDir(dir string) {
 		v.path.muted.Store(!sends(dir))
 	}
 }
-
-// ntpNow is the current NTP-format seconds, the session ID RFC 4566 §5.2
-// suggests.
-func ntpNow() uint64 { return uint64(time.Now().Unix()) + 2208988800 }

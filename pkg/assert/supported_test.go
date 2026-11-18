@@ -11,7 +11,8 @@ import (
 )
 
 var allOps = []types.AssertOp{types.AssertPresent, types.AssertAbsent, types.AssertMatches, types.AssertContains,
-	types.AssertEquals, types.AssertFormat, types.AssertStable, types.AssertRange, types.AssertCount, types.AssertExcludes}
+	types.AssertEquals, types.AssertFormat, types.AssertStable, types.AssertRange, types.AssertCount, types.AssertExcludes,
+	types.AssertSame, types.AssertNext}
 
 const fullSDP = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
 	"m=audio 4000 RTP/SAVP 0 13 101\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:13 CN/8000\r\na=rtpmap:101 telephone-event/8000\r\n" +

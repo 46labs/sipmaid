@@ -55,7 +55,7 @@ out SIP/2.0 200 OK
   Via: SIP/2.0/UDP {UAC};branch=<branch#1>
   --
   v=0
-  o=- <sid#1> <ver#2> IN IP4 127.0.0.1
+  o=- <sid#2> <ver#2> IN IP4 127.0.0.1
   s=Sip Go Media
   c=IN IP4 127.0.0.1
   t=0 0

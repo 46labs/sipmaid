@@ -298,9 +298,11 @@ func TestKeptAnswerWideningForks(t *testing.T) {
 	defer cancel()
 	p := newPair(t, ctx, sdesSides(false, false)...)
 	uac, uas := p.UAC, p.UAS
+	uasDialog := uas.currentCall.dialogs.Get(uas.currentCall.dialogs.ActiveName())
 	require.True(t, uas.currentCall.media.do(func() {
 		m := uas.currentCall.media
-		m.diagoDir, m.wish = dirRecvonly, dirRecvonly
+		m.diagoDir = dirRecvonly
+		m.setWish(uasDialog, dirRecvonly)
 		m.load().sess.Mode = dirRecvonly // the running session is that earlier fork
 	}))
 	uasKey, _, _ := keys(t, uas)
@@ -350,11 +352,12 @@ func TestWishFollowsTheWire(t *testing.T) {
 	_, err = uas.Expect(ctx, types.Step{Method: "ACK", Type: types.StepTypeSend}, 5*time.Second)
 	require.NoError(t, err)
 	var wish string
-	require.True(t, uac.currentCall.media.do(func() { wish = uac.currentCall.media.wish }))
+	uacDialog := uac.currentCall.dialogs.Get(uac.currentCall.dialogs.ActiveName())
+	require.True(t, uac.currentCall.media.do(func() { wish = uac.currentCall.media.wishOf(uacDialog) }))
 	require.Empty(t, wish, "the author's body went out, not the generated inactive one")
 
 	p.reInviteFrom(uac, uas, hold())
-	require.True(t, uac.currentCall.media.do(func() { wish = uac.currentCall.media.wish }))
+	require.True(t, uac.currentCall.media.do(func() { wish = uac.currentCall.media.wishOf(uacDialog) }))
 	require.Equal(t, dirInactive, wish, "a generated hold on the wire is the wish")
 }
 

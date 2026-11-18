@@ -93,7 +93,7 @@ type Runner struct {
 	// onCallEnd, when set, runs once the call is over (see finish).
 	onCallEnd func()
 	// lastSDP is the SDP each sender last sent each receiver on a dialog,
-	// for `@assert.sdp.media stable`.
+	// for `@assert.sdp.media stable` and `@assert.sdp.origin`.
 	lastSDP map[sdpKey]sdpBody
 }
 
@@ -398,6 +398,9 @@ func (r *Runner) evaluateStepAssertions(step, resolved types.Step, record func(a
 		case rule.Domain == types.AssertSDP && rule.Subject == "media":
 			prev := r.lastSDP[r.sdpKeyOf(step)]
 			ar = assertpkg.EvaluateSDPMediaStable(rule, headerValue(headers, "Content-Type"), body, prev.contentType, prev.body)
+		case rule.Domain == types.AssertSDP && rule.Subject == "origin":
+			prev := r.lastSDP[r.sdpKeyOf(step)]
+			ar = assertpkg.EvaluateSDPOrigin(rule, headerValue(headers, "Content-Type"), body, prev.contentType, prev.body)
 		case rule.Domain == types.AssertSDP:
 			ct := ""
 			if headers != nil {
@@ -1861,13 +1864,19 @@ type sdpBody struct {
 	body        []byte
 }
 
+// sdpKeyOf keys step's direction on the active dialog. Steps before any
+// @dialog run in the implicit "default", the dialog `@dialog default` names.
 func (r *Runner) sdpKeyOf(step types.Step) sdpKey {
-	return sdpKey{dialog: r.dm.ActiveName(), from: step.From, to: step.To}
+	return sdpKey{dialog: cmp.Or(r.dm.ActiveName(), "default"), from: step.From, to: step.To}
 }
 
 // rememberSDP keeps the SDP a message step carried, by direction and
-// dialog. A message without a body leaves the last one in place.
+// dialog. A message without a body leaves the last one in place, as does an
+// error response: the session stays as it was (RFC 3261 §14.1).
 func (r *Runner) rememberSDP(step types.Step) {
+	if step.StatusCode >= 300 {
+		return
+	}
 	headers, body := r.getAssertionContext(step)
 	ct := headerValue(headers, "Content-Type")
 	if sipmime.SDPFromBody(ct, body) == nil {

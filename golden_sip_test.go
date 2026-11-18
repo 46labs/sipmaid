@@ -115,6 +115,8 @@ var (
 	receivedRE = regexp.MustCompile(`received=[^;,\s]+`)
 	rportRE    = regexp.MustCompile(`rport=\d+`)
 	boundaryRE = regexp.MustCompile(`boundary="?([^;"\s]+)"?`)
+	// A digest answer's client nonce, and the hash over it, vary by run.
+	digestRE = regexp.MustCompile(`\b(cnonce|response)="[^"]*"`)
 	// Headers that vary by run or by message length and carry no behavior.
 	skipHeader = map[string]bool{"content-length": true, "date": true}
 )
@@ -132,6 +134,8 @@ func (n *sipNormalizer) header(name, val string) string {
 		val = rportRE.ReplaceAllString(val, "rport=<port>")
 	case "identity":
 		return "<identity>"
+	case "authorization", "proxy-authorization":
+		return digestRE.ReplaceAllString(val, `${1}="<${1}>"`)
 	case "rseq":
 		return n.id("rseq", val)
 	case "rack":

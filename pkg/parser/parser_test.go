@@ -898,11 +898,12 @@ func TestParseAssertSDPAnnotation(t *testing.T) {
   %% @assert.sdp.rtcp-mux present
   %% @assert.sdp.direction sendrecv
   %% @assert.sdp.codec absent G729
+  %% @assert.sdp.origin next
 `
 	td, err := Parse(input)
 	require.NoError(t, err)
 	step := td.Steps[1]
-	require.Len(t, step.Assertions, 4)
+	require.Len(t, step.Assertions, 5)
 	assert.Equal(t, types.AssertSDP, step.Assertions[0].Domain)
 	assert.Equal(t, "crypto", step.Assertions[0].Subject)
 	assert.Equal(t, types.AssertEquals, step.Assertions[0].Operator)
@@ -912,6 +913,9 @@ func TestParseAssertSDPAnnotation(t *testing.T) {
 	assert.Equal(t, "codec", step.Assertions[3].Subject)
 	assert.Equal(t, types.AssertAbsent, step.Assertions[3].Operator)
 	assert.Equal(t, "G729", step.Assertions[3].Value)
+	assert.Equal(t, "origin", step.Assertions[4].Subject)
+	assert.Equal(t, types.AssertNext, step.Assertions[4].Operator)
+	assert.Empty(t, step.Assertions[4].Value)
 }
 
 func TestParseAssertBodyAnnotation(t *testing.T) {
@@ -1856,6 +1860,30 @@ func TestParseAssertExcludes(t *testing.T) {
 	assert.Equal(t, types.AssertRule{Domain: types.AssertHeader, Subject: "Supported", Operator: types.AssertExcludes, Value: "100rel"}, td.Steps[0].Assertions[0])
 	assert.Equal(t, types.AssertRule{Domain: types.AssertBody, Subject: "content", Operator: types.AssertEquals, Value: "excludes this text"}, td.Steps[0].Assertions[1])
 	assert.Equal(t, types.AssertRule{Domain: types.AssertTLS, Subject: "cert_names", Operator: types.AssertExcludes, Value: "other.example.com"}, td.Steps[0].Assertions[2])
+}
+
+// TestParseAssertOriginOperators: same and next are operators only in
+// @assert.sdp.origin, which reads its first word as the operator; elsewhere
+// they start an equals value.
+func TestParseAssertOriginOperators(t *testing.T) {
+	td, err := Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAS->>UAC: 200 OK
+  %% @assert.sdp.origin same
+  %% @assert.sdp.origin next 3
+  %% @assert.sdp.origin present
+  %% @assert.body same as before
+  %% @assert.reason next hop
+`)
+	require.NoError(t, err)
+	assert.Equal(t, []types.AssertRule{
+		{Domain: types.AssertSDP, Subject: "origin", Operator: types.AssertSame},
+		{Domain: types.AssertSDP, Subject: "origin", Operator: types.AssertNext, Value: "3"},
+		{Domain: types.AssertSDP, Subject: "origin", Operator: types.AssertPresent},
+		{Domain: types.AssertBody, Subject: "content", Operator: types.AssertEquals, Value: "same as before"},
+		{Domain: types.AssertReason, Subject: types.ReasonPhrase, Operator: types.AssertEquals, Value: "next hop"},
+	}, td.Steps[0].Assertions)
 }
 
 // TestParseAction: @action attaches to the step below with its raw params,

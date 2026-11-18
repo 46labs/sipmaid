@@ -184,7 +184,7 @@ func TestInboundExchange(t *testing.T) {
 		d, c, peer := armedCall(t)
 		before := c.media.load()
 		offer := applySDP(peer.Fork().LocalSDP(), &types.SDPConfig{Codecs: []string{"PCMA"}})
-		d.noteInboundSDP(c, ds, offer)
+		d.noteInboundSDP(c, ds, offer, false)
 		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer, false)
 		require.NotNil(t, pending(c))
 
@@ -201,7 +201,7 @@ func TestInboundExchange(t *testing.T) {
 	t.Run("@sdp.codec on the 2xx narrows the fork", func(t *testing.T) {
 		d, c, peer := armedCall(t)
 		offer := peer.Fork().LocalSDP() // PCMU and PCMA
-		d.noteInboundSDP(c, ds, offer)
+		d.noteInboundSDP(c, ds, offer, false)
 		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer, false)
 		answer, fromFork, err := d.buildLocalSDPFor(c, types.Step{SDP: onlyPCMA}, SDPRoleAnswer, ds, ds, 5, dialog.RoleUAS)
 		require.NoError(t, err)
@@ -216,7 +216,7 @@ func TestInboundExchange(t *testing.T) {
 		d, c, peer := armedCall(t)
 		before := c.media.load()
 		offer := peer.Fork().LocalSDP()
-		d.noteInboundSDP(c, ds, offer)
+		d.noteInboundSDP(c, ds, offer, false)
 		d.openAnswerExchange(c, ds, 5, dialog.RoleUAS, offer, false)
 		_, fromFork, err := d.buildLocalSDPFor(c, types.Step{SDP: &types.SDPConfig{Direction: "recvonly"}}, SDPRoleAnswer, ds, ds, 5, dialog.RoleUAS)
 		require.NoError(t, err)

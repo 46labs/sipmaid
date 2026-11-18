@@ -279,6 +279,21 @@ func replaceDefault(m headerMessage, name string, rows []string) bool {
 	return true
 }
 
+// generatedSent reports whether applyStepPayload leaves the generated SDP on
+// the message: in a multipart step's generated part, or as the body of a step
+// whose own body is absent or empty.
+func generatedSent(step types.Step) bool {
+	if parts := bodyParts(step); len(parts) > 0 {
+		return hasGeneratedPart(parts)
+	}
+	if step.StructuredBody == nil {
+		return true
+	}
+	content, err := resolveBodyContent(step.StructuredBody)
+
+	return err == nil && content == ""
+}
+
 // applySDP applies a step's @sdp edits to the audio section of a rendered
 // description: the direction, the suite of its a=crypto lines (key material
 // kept; none added without one), a=rtcp-mux, and the codecs kept.
@@ -413,13 +428,21 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 		asked = step.SDP.Direction
 	}
 	local := func(b []byte) []byte { return d.localEdits(b, role, offer) }
+	// A fork branch with no offer of its own answers its INVITE's, not
+	// what a sibling branch received since (RFC 3261 §12, RFC 3264 §8).
+	var parent *dialog.State
+	if ds != nil && ds.ForkParent != "" && ds.ForkParent != ds.Name {
+		parent = c.dialogs.Get(ds.ForkParent)
+	}
 	generate := func(useFork bool) bool {
 		return c.media.do(func() {
 			fromFork = false
 			if role == SDPRoleAnswer {
 				var ok bool
 				if offer, ok = c.media.inbound[ds]; !ok {
-					offer = c.media.inbound[nil]
+					if offer, ok = c.media.invited[parent]; parent == nil || !ok {
+						offer = c.media.inbound[nil]
+					}
 				}
 				_, mid, extra = sdp.AudioOnly(offer)
 			}
@@ -431,16 +454,24 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 				v := c.media.load()
 				if d.keepingKey(c, v) {
 					// LocalSDP would re-key the running session.
-					dir := c.media.wishDir()
+					dir := c.media.wishDir(ds)
 					if role == SDPRoleAnswer {
 						audio, _, _ := sdp.AudioOnly(offer)
-						dir = c.media.replyDir(sdp.Direction(audio))
+						dir = c.media.replyDir(ds, sdp.Direction(audio))
 					}
 					body = c.media.keptRender(dir)
 				} else {
 					body = renderSDP(v.sess)
 					c.media.renders++
 					rendered = c.media.renders
+					// An offer that reached no media (an early UPDATE's) is
+					// still answered within it (RFC 3264 §6.1).
+					if role == SDPRoleAnswer {
+						audio, _, _ := sdp.AudioOnly(offer)
+						if allowed := answerDirection(sdp.Direction(audio)); !within(sdp.Direction(body), allowed) {
+							body = applySDP(body, &types.SDPConfig{Direction: meet(sdp.Direction(body), allowed)})
+						}
+					}
 				}
 			}
 		})
@@ -494,9 +525,6 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 				x.forkRender = body
 			}
 		}
-		if d.sdes() {
-			body = c.media.stampOrigin(body)
-		}
 	})
 	// An offer whose audio is declined is answered with port 0 (RFC 3264 §6).
 	if offered, ok := sdp.DeclinedAudio(offer); ok && role == SDPRoleAnswer {
@@ -506,17 +534,21 @@ func (d *Diago) buildLocalSDPFor(c *call, step types.Step, role SDPRole, ds, xds
 }
 
 // noteInboundSDP records a received description for the next answer on its
-// dialog, so a re-INVITE or UPDATE answer declines what that offer carried.
-func (d *Diago) noteInboundSDP(c *call, ds *dialog.State, body []byte) {
+// dialog, so a re-INVITE or UPDATE answer declines what that offer carried;
+// invite marks an initial INVITE's, which the dialog's fork branches answer.
+func (d *Diago) noteInboundSDP(c *call, ds *dialog.State, body []byte, invite bool) {
 	if len(body) == 0 {
 		return
 	}
 	c.media.do(func() {
 		if c.media.inbound == nil {
-			c.media.inbound = make(map[*dialog.State][]byte)
+			c.media.inbound, c.media.invited = make(map[*dialog.State][]byte), make(map[*dialog.State][]byte)
 		}
 		c.media.inbound[ds] = body
 		c.media.inbound[nil] = body
+		if invite {
+			c.media.invited[ds] = body
+		}
 	})
 }
 

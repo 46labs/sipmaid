@@ -40,6 +40,7 @@ var supportedOps = map[types.AssertDomain]map[string][]types.AssertOp{
 		"profile":         {types.AssertEquals, types.AssertPresent, types.AssertContains},
 		"video":           {types.AssertPresent, types.AssertAbsent, types.AssertEquals},
 		"media":           {types.AssertStable},
+		"origin":          {types.AssertSame, types.AssertNext},
 	},
 	types.AssertTLS: {
 		"version":        {types.AssertEquals, types.AssertRange},

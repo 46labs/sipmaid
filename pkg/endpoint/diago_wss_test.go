@@ -433,12 +433,16 @@ func wssRegisterTwice(t *testing.T, closeAfterFirst bool) []string {
 	}))
 	t.Cleanup(func() { _ = uac.Stop() })
 
+	var ports []string
 	for i := range 2 {
 		if i == 1 && closeAfterFirst {
 			// sipgo learns of the close from its read loop; give it the
-			// chance before the next send asks for a connection.
+			// chance before the next send asks for a connection. The pool
+			// keys the connection by its local address, the peer's remote.
+			first := <-accepted
+			ports = append(ports, first)
 			require.Eventually(t, func() bool {
-				_, err := uac.client.TransportLayer().GetConnection("wss", uac.wssConnKey)
+				_, err := uac.client.TransportLayer().GetConnection("wss", first)
 				return err != nil
 			}, 5*time.Second, 10*time.Millisecond, "closed WebSocket still in sipgo's pool")
 		}
@@ -446,7 +450,6 @@ func wssRegisterTwice(t *testing.T, closeAfterFirst bool) []string {
 		_, err := uac.Expect(ctx, types.Step{StatusCode: 200, Type: types.StepTypeResponse}, 5*time.Second)
 		require.NoError(t, err, "REGISTER %d", i+1)
 	}
-	var ports []string
 	for {
 		select {
 		case p := <-accepted:

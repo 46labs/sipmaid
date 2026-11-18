@@ -1376,6 +1376,9 @@ func ruleProblems(a types.AssertRule) []ruleProblem {
 	if err := assertpkg.CheckMessageRefs(a.Value); err != nil {
 		out = append(out, ruleProblem{"assert_msg_ref", err})
 	}
+	if a.Domain == types.AssertSDP && a.Subject == "origin" && a.Value != "" {
+		out = append(out, ruleProblem{"assert_origin_value", fmt.Errorf("%s takes no value, got %q", a.Operator, a.Value)})
+	}
 	if n, err := strconv.Atoi(a.Value); a.Operator == types.AssertCount && (err != nil || n < 0) {
 		out = append(out, ruleProblem{"assert_count_value", fmt.Errorf("count needs a non-negative integer, got %q", a.Value)})
 	}

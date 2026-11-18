@@ -520,11 +520,27 @@ session (an explicit `@body`, or `@sdp` edits other than `codec`), when
 another re-INVITE is still open, and on WebRTC calls. An offer's
 `@sdp.direction` reaches media; an answer's leaves a forked exchange
 signaling only, and on a call that keeps its SDES key (below) settles like
-the offer's.
+the offer's. Without `@sdp.direction` an answer allows no more than its
+offer, also one that reaches no media, such as an UPDATE in an early dialog
+(`tests/update-early-direction.md`); with it, it is sent as asked.
 
 A response repeated byte for byte, such as a 2xx a peer resends until the
 ACK arrives, is logged as a retransmission and goes no further: it
 reaches no step and the message audit skips it.
+
+Each side gives the SDP it generates its own `o=` line (RFC 3264 §8): on
+each dialog a session ID of its own, no other dialog's in the process nor
+the peer's, and a version that goes one ahead only when the SDP differs
+from the last one it sent on that dialog. A 200 OK that repeats its
+`@sdp.preview` 183, or a re-offer or answer that changes nothing, keeps the
+version (`tests/sdp-origin.md`). Two calls on `@dialog` are two sessions
+(`tests/sdp-origin-dialogs.md`), and so are a UAS's branches of one INVITE
+(`tests/sdp-origin-fork.md`). A branch of an INVITE this side sent keeps
+that INVITE's session ID and starts from its version, the retry's after a
+challenge, and then keeps its own (`tests/sdp-origin-fork-uac.md`,
+`tests/sdp-origin-fork-retry.md`). A body from `@body` or `@body.file` keeps its
+own `o=`, and the generated SDP it replaces is not sent and takes no version
+(`tests/sdp-origin-replaced.md`).
 
 ### SDES keys across re-INVITEs
 
@@ -710,6 +726,11 @@ UAS->>UAC: 200 OK
 %% @branch b
 ```
 
+Each branch answers its own offers, and before it has any, its INVITE's; a
+direction the INVITE asked for with `@sdp.direction` holds on every branch,
+and one a branch asked for later on that branch only
+(`tests/sdp-origin-fork-uac.md`).
+
 ### STIR/SHAKEN
 
 Sign and verify the `Identity` header (RFC 8224) with ATIS-1000074
@@ -824,10 +845,10 @@ Assert on SIP headers, SDP attributes, TLS transport, and media streams:
 ```
 
 The first word is the operator when it names one (`present`, `absent`,
-`equals`, `contains`, `matches`, `format`, `range`, `count`, `stable`,
-`excludes`);
+`equals`, `contains`, `matches`, `format`, `range`, `count`, `stable`);
 otherwise the whole value is compared with `equals`, as in
-`@assert.sdp.direction sendrecv`. `validate` rejects an operator the
+`@assert.sdp.direction sendrecv`. `excludes` is an operator only after a
+header name, and `same` and `next` only in `@assert.sdp.origin`. `validate` rejects an operator the
 subject does not take (rule `assert_operator`), so a misspelled one such as
 `not_contains` fails before the run.
 
@@ -843,13 +864,36 @@ session's media where it was: the audio section's connection address (its own
 same sender last sent the same receiver on the dialog. A peer that does not
 support media retargeting, as Microsoft's SIP proxy, needs this of every
 re-INVITE after the first. The first SDP in that direction has nothing to
-compare with and fails; a message without a body leaves the comparison where
-it was.
+compare with and fails; a message without a body, or an error response,
+leaves the comparison where it was.
 
 ```
 DUT->>TEAMS: INVITE
 %% @assert.sdp.direction equals sendrecv
 %% @assert.sdp.media stable
+```
+
+`@assert.sdp.origin same` and `@assert.sdp.origin next` check the `o=` line
+against the SDP the same sender last sent the same receiver on the dialog
+(RFC 3264 §8). Every field but the version is equal. `same` expects the same
+version, as an SDP sent again unchanged carries: a 200 OK that repeats the SDP
+of its 183, or the answer to a re-offer that changes nothing. `next` expects
+the version one higher, as a changed SDP carries: the answer to a hold or a
+resume. Neither takes a value, and neither compares the rest of the body.
+The first SDP in that direction has nothing to compare with and fails; a
+message without a body, or an error response, leaves the comparison where it
+was. The comparison sees only the messages
+that steps script: a refresh that `@session.refresh answer` answers is not
+one, so a check after a refresh compares with the SDP before it. Forked
+early dialogs (`@branch`) on one dialog share one comparison per direction.
+
+```
+%% @sdp.direction sendonly
+UAC->>DUT: INVITE
+DUT->>UAS: INVITE
+UAS->>DUT: 200 OK
+DUT->>UAC: 200 OK
+%% @assert.sdp.origin next
 ```
 
 Header names match in any case. A list header (Via, Route, Record-Route,
@@ -1050,7 +1094,8 @@ UAC->>DUT: INVITE
 The request after a challenge carries `Authorization` or
 `Proxy-Authorization` computed from it (RFC 2617, qop auth); each nonce is
 answered once, and a step that sets the header itself through `@header` is
-sent as written. REGISTER puts no user in the R-URI and the credential user
+sent as written. A UAS that challenges an INVITE voids its offer (RFC 3264
+§5.6), so it answers the retry's (`tests/offer-retry-after-challenge.md`). REGISTER puts no user in the R-URI and the credential user
 in From and To (`From-User` / `To-User` override it); `Expires` goes through
 `@header`.
 

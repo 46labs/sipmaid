@@ -26,25 +26,35 @@ type mediaOwner struct {
 	// Owner-only state, touched inside do. down refuses requests after
 	// teardown; pending is the open re-INVITE exchange, at most one.
 	inbound map[*dialog.State][]byte
+	// invited is the offer of the INVITE that opened each dialog, which a
+	// fork branch with no offer of its own answers.
+	invited map[*dialog.State][]byte
 	down    bool
 	pending *exchange
 
 	// Key continuity (key_continuity.go). active is the local description
 	// behind the running session's key: its last LocalSDP, or the render
 	// of the fork it switched to. committed is the remote description the
-	// running session last negotiated. sessID and version are the call's o=.
+	// running session last negotiated.
 	active, committed []byte
-	sessID, version   uint64
-	originSet         bool
+	// The o= of each dialog (origin.go): its session ID, version and last
+	// body stamped, and per dialog the SDP of its last initial INVITE, which
+	// fork branches start from. seeded, read off the owner goroutine, is set
+	// once a seed is kept.
+	origins, seeds map[string]dialogOrigin
+	seeded         atomic.Bool
 	// diagoDir is this side's direction as the running session negotiated
 	// it: a kept exchange may narrow it, not widen it.
 	diagoDir string
 	// renders counts LocalSDP calls on the running session, so a body
 	// recorded as active is the one behind the key diago now holds.
 	renders uint64
-	// wish is the direction this side last asked for with @sdp.direction,
-	// empty for none: a re-INVITE or answer without one keeps it.
-	wish string
+	// wishes is the direction this side last asked for with @sdp.direction
+	// on each dialog: a re-INVITE or answer without one on that dialog keeps
+	// it. invitedWish is the one each dialog's initial INVITE asked for, by
+	// dialog name: its fork branches received that offer and keep it.
+	wishes      map[*dialog.State]string
+	invitedWish map[string]string
 
 	// inbox is where the receive pump queues RTP for a window (rtp_inbox.go).
 	inbox rtpInbox

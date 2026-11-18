@@ -27,11 +27,11 @@ func TestBuildLocalSDPDeclinesPerDialog(t *testing.T) {
 	a, b := dialog.NewState("a"), dialog.NewState("b")
 	d.noteInboundSDP(c, a, []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"+
 		"m=video 9 RTP/AVP 97\r\na=mid:v\r\na=recvonly\r\n"+
-		"m=audio 9 RTP/AVP 0\r\na=mid:a\r\n"))
+		"m=audio 9 RTP/AVP 0\r\na=mid:a\r\n"), false)
 	d.noteInboundSDP(c, b, []byte("v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"+
 		"m=audio 9 RTP/AVP 0\r\na=mid:0\r\n"+
 		"m=video 9 RTP/AVP 97\r\na=mid:1\r\na=recvonly\r\n"+
-		"m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:2\r\n"))
+		"m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:2\r\n"), false)
 
 	tests := []struct {
 		name  string
@@ -81,7 +81,7 @@ func TestBuildLocalSDPAnswersDeclinedAudio(t *testing.T) {
 	ds := dialog.NewState("a")
 	d.noteInboundSDP(c, ds, []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"+
 		"m=video 9 RTP/AVP 97\r\na=mid:v\r\n"+
-		"m=audio 0 RTP/AVP 0 8\r\na=mid:a\r\n"))
+		"m=audio 0 RTP/AVP 0 8\r\na=mid:a\r\n"), false)
 
 	body, err := d.buildLocalSDP(c, types.Step{}, SDPRoleAnswer, ds)
 	require.NoError(t, err)

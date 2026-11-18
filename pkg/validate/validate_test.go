@@ -8,6 +8,7 @@ import (
 	"time"
 
 	mediapkg "github.com/46labs/sipmaid/pkg/media"
+	"github.com/46labs/sipmaid/pkg/parser"
 	"github.com/46labs/sipmaid/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -969,6 +970,29 @@ func TestCertNamesExcludesName(t *testing.T) {
 		Assertions: []types.AssertRule{{Domain: types.AssertTLS, Subject: "cert_names", Operator: types.AssertExcludes, Value: "Acme Corporation"}}}
 	td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC", Transport: "tls"}, {Name: "UAS", Transport: "tls"}}, Steps: []types.Step{step}}
 	assert.Empty(t, ruleNames(Validate(td)))
+}
+
+// TestAssertOriginOperators: @assert.sdp.origin takes same or next with no
+// value, and another assertion's value may start with either word.
+func TestAssertOriginOperators(t *testing.T) {
+	for line, want := range map[string]string{
+		"@assert.sdp.origin same":        "",
+		"@assert.sdp.origin next":        "",
+		"@assert.body same as before":    "",
+		"@assert.sdp.origin next 3":      "assert_origin_value",
+		"@assert.sdp.origin same again":  "assert_origin_value",
+		"@assert.sdp.origin equals 3":    "assert_operator",
+		"@assert.reason next hop failed": "",
+	} {
+		td, err := parser.Parse("sequenceDiagram\n  participant UAC\n  participant UAS\n  UAS->>UAC: 486 Busy Here\n  %% " + line + "\n")
+		require.NoError(t, err, line)
+		rules := ruleNames(Validate(td))
+		if want == "" {
+			assert.Empty(t, rules, line)
+		} else {
+			assert.Contains(t, rules, want, line)
+		}
+	}
 }
 
 // TestSRTPCheckParticipant: srtp_secure and srtcp_present read the SDES tap,

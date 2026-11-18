@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
+	"github.com/46labs/sipmaid/pkg/dialog"
 	"github.com/46labs/sipmaid/pkg/sdp"
 )
 
@@ -55,6 +55,36 @@ func TestSDPDirection(t *testing.T) {
 	} {
 		assert.Equal(t, tc.want, sdp.Direction(tc.body), string(tc.body))
 	}
+}
+
+// TestWishOf: a direction asked for on one dialog holds there; a fork
+// branch keeps the one its INVITE asked for, not one a sibling asked for
+// since.
+func TestWishOf(t *testing.T) {
+	t.Parallel()
+
+	parent := &dialog.State{Name: "default"}
+	branch := &dialog.State{Name: "default#b", ForkParent: "default"}
+	other := &dialog.State{Name: "second"}
+	o := &mediaOwner{}
+	assert.Equal(t, dirSendrecv, o.wishDir(branch), "nothing asked")
+
+	o.setWish(parent, dirInactive)
+	o.invitedWish = map[string]string{"default": dirInactive}
+	assert.Equal(t, dirInactive, o.wishDir(parent), "the INVITE's")
+	assert.Equal(t, dirInactive, o.wishDir(branch), "a branch keeps its INVITE's")
+	assert.Equal(t, dirSendrecv, o.wishDir(other), "another dialog has none")
+
+	o.setWish(parent, dirSendonly)
+	assert.Equal(t, dirSendonly, o.wishDir(parent), "branch zero's own")
+	assert.Equal(t, dirInactive, o.wishDir(branch), "not a sibling's")
+	assert.Equal(t, dirSendonly, o.replyDir(parent, dirSendrecv), "a reply no wider than the wish")
+	assert.Equal(t, dirInactive, o.replyDir(branch, dirSendrecv))
+
+	o.setWish(branch, dirSendrecv)
+	assert.Equal(t, dirSendrecv, o.wishDir(branch), "its own once it asks")
+	o.setWish(other, dirInactive)
+	assert.Equal(t, dirSendonly, o.wishDir(parent), "each dialog keeps its own")
 }
 
 func TestSettledDirection(t *testing.T) {
@@ -192,26 +222,6 @@ func TestKeptRender(t *testing.T) {
 	assert.NotContains(t, string(resumed), "a=inactive")
 }
 
-func TestStampOrigin(t *testing.T) {
-	t.Parallel()
-
-	o := &mediaOwner{}
-	origin := func(b []byte) string {
-		for l := range strings.SplitSeq(string(b), "\r\n") {
-			if strings.HasPrefix(l, "o=") {
-				return l
-			}
-		}
-		return ""
-	}
-	require.Equal(t, "o=- 100 100 IN IP4 10.0.0.1", origin(o.stampOrigin(sdesOffer(""))), "the first body sets the call's origin")
-	assert.Equal(t, "o=- 100 101 IN IP4 10.0.0.1", origin(o.stampOrigin(sdesOffer(""))), "a kept render goes one ahead")
-	fork := []byte(strings.Replace(string(sdesOffer("")), "o=- 100 100", "o=- 555 101", 1))
-	assert.Equal(t, "o=- 100 102 IN IP4 10.0.0.1", origin(o.stampOrigin(fork)), "a fork behind the call's version, with another session ID, does not show")
-	ahead := []byte(strings.Replace(string(sdesOffer("")), "o=- 100 100", "o=- 100 140", 1))
-	assert.Equal(t, "o=- 100 140 IN IP4 10.0.0.1", origin(o.stampOrigin(ahead)), "a render ahead keeps its version")
-}
-
 func TestWithin(t *testing.T) {
 	t.Parallel()
 
@@ -229,19 +239,6 @@ func TestWithin(t *testing.T) {
 	} {
 		assert.Equal(t, tc.want, within(tc.dir, tc.base), "%s within %s", tc.dir, tc.base)
 	}
-}
-
-func TestStampOriginAnswererOwnsItsID(t *testing.T) {
-	t.Parallel()
-
-	// diago took the offerer's session ID 7 from RemoteSDP before rendering.
-	o := &mediaOwner{committed: sdesAnswer("", "10.0.0.2", "50000", keyF)}
-	answer := []byte(strings.Replace(string(sdesOffer("")), "o=- 100 100", "o=- 7 8", 1))
-	first, ok := sdp.ParseOrigin(o.stampOrigin(answer))
-	require.True(t, ok)
-	assert.NotEqual(t, uint64(7), first.ID, "the answer's origin is not the offerer's")
-	next, _ := sdp.ParseOrigin(o.stampOrigin(answer))
-	assert.Equal(t, first.ID, next.ID, "and stays the call's")
 }
 
 func TestNextROC(t *testing.T) {

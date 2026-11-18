@@ -158,7 +158,7 @@ func (d *Diago) respondTo(ctx context.Context, c *call, pt pendingTransaction, s
 		d.initRTP(c) // early media flows from the preview on the wire
 	}
 	if err == nil && len(op.sdpBody) > 0 && sameAudio(op.sdpBody, op.attachedSDP) {
-		d.noteWish(c, step)
+		d.noteWish(c, op.respDialog, step, false)
 	}
 	op.settleExchange(err)
 	op.fireOnResponseSent(err)
@@ -339,6 +339,9 @@ func (op *respondOp) buildResponse() error {
 	if reason == "" {
 		reason = reasonPhrase(step.StatusCode)
 	}
+	if len(op.sdpBody) > 0 && generatedSent(step) {
+		op.sdpBody = op.c.stampSent(op.respDialog, false, op.sdpBody)
+	}
 	initialBody := op.sdpBody
 	if len(bodyParts(step)) > 0 {
 		initialBody = nil
@@ -392,6 +395,10 @@ func (op *respondOp) buildResponse() error {
 // §13.2.1, RFC 3262 §5).
 func (op *respondOp) transitionOffer() {
 	d, pt, step := op.d, op.pt, op.step
+	// A rejected request's offer is void (RFC 3264 §5.6, RFC 3261 §14.1).
+	if step.StatusCode >= 300 && pt.dialog != nil && !pt.overlap {
+		pt.dialog.RollbackOfferIfPending(cseqNo(pt.req), string(pt.req.Method))
+	}
 	if op.respDialog != nil && len(op.attachedSDP) > 0 &&
 		(op.role == SDPRoleOffer || op.role == SDPRoleAnswer) {
 		// A transactional snapshot on the branch-scoped dialog: a 2xx or
