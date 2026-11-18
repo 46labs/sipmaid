@@ -227,7 +227,7 @@ func (s *Session) Expect(ctx context.Context, step types.Step, timeout time.Dura
 	if step.Retransmit {
 		return s.d.expectRepeatOn(ctx, s.c, step, timeout)
 	}
-	return s.c.receivedBy(step, func() (types.Step, error) { return s.d.expectOn(ctx, s.c, step, timeout) })
+	return s.d.expectOn(ctx, s.c, step, timeout)
 }
 
 func (s *Session) SetDialog(name string)          { s.c.dialogs.Set(name) }

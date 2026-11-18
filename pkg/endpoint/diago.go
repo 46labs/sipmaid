@@ -470,16 +470,7 @@ func (d *Diago) captureLastReceived(req *sip.Request, res *sip.Response) {
 // Call-ID to, whatever scenario is now current.
 func (d *Diago) captureLastReceivedOn(c *call, callID string, req *sip.Request, res *sip.Response) {
 	hdrs, body := headersAndBody(req, res)
-	var wire uint64
-	if d.countCopies.Load() {
-		if req != nil {
-			wire = d.wireHash(req)
-		} else {
-			wire = d.wireHash(res)
-		}
-	}
 	c.mu.Lock()
-	c.lastReceivedWire = wire
 	c.lastHeaders = hdrs
 	c.lastBody = body
 	if req != nil {

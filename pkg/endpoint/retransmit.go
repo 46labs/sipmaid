@@ -67,22 +67,27 @@ func (c *call) sentBy(step types.Step, send func() error) error {
 	return nil
 }
 
-// receivedBy runs expect, a receiving step that is not a copy, and keeps
-// what it took for the step's copies to match.
-func (c *call) receivedBy(step types.Step, expect func() (types.Step, error)) (types.Step, error) {
-	got, err := expect()
-	if err != nil {
-		return got, err
+// noteReceived keeps the wireHash of msg, what step matched, for the step's
+// copies to match, while copies are counted.
+func (d *Diago) noteReceived(c *call, step types.Step, msg incomingMsg) {
+	if !d.countCopies.Load() {
+		return
+	}
+	var h uint64
+	switch {
+	case msg.request != nil:
+		h = d.wireHash(msg.request)
+	case msg.response != nil:
+		h = d.wireHash(msg.response)
+	default:
+		return
 	}
 	c.mu.Lock()
-	if c.lastReceivedWire != 0 {
-		if c.received == nil {
-			c.received = make(map[int]uint64)
-		}
-		c.received[step.Index] = c.lastReceivedWire
+	if c.received == nil {
+		c.received = make(map[int]uint64)
 	}
+	c.received[step.Index] = h
 	c.mu.Unlock()
-	return got, nil
 }
 
 // sentOriginal is the message step, a copy, repeats: the last one its

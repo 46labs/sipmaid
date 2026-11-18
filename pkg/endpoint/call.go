@@ -211,19 +211,17 @@ type call struct {
 	// sent is every message a step put on the wire, the originals a
 	// @retransmit copy repeats; lastCopyAt is when the last copy went out.
 	// received is the wireHash of what each receiving step took, by step
-	// Index, which a copy's repeat matches; lastReceivedWire is the last
-	// message received's, while copies are counted. repeats are the inbound retransmissions the transport read while
+	// Index, which a copy's repeat matches. repeats are the inbound retransmissions the transport read while
 	// copies are counted, inSeen what it read before them, and
 	// repeatSignal, when set, is closed on the next repeat. acksSeen spots
 	// a repeated ACK. Guarded by call.mu.
-	sent             []*sentMsg
-	lastCopyAt       time.Time
-	received         map[int]uint64
-	lastReceivedWire uint64
-	repeats          []*repeatMsg
-	inSeen           map[uint64]bool
-	repeatSignal     chan struct{}
-	acksSeen         map[uint64]bool
+	sent         []*sentMsg
+	lastCopyAt   time.Time
+	received     map[int]uint64
+	repeats      []*repeatMsg
+	inSeen       map[uint64]bool
+	repeatSignal chan struct{}
+	acksSeen     map[uint64]bool
 	// lastSentReq / lastReceivedReq identify the last request sent and
 	// received, by top Via. Guarded by call.mu.
 	lastSentReq, lastReceivedReq RequestCopy
