@@ -339,3 +339,42 @@ func TestRetransmitTakesOriginalPairing(t *testing.T) {
 		t.Fatalf("UAS sent %q, want %q", got, want)
 	}
 }
+
+// TestForked2xxPairing: a 2xx on another @branch pairs with the INVITE a 2xx
+// answered, unless a request open on that branch is what it answers.
+func TestForked2xxPairing(t *testing.T) {
+	t.Parallel()
+
+	on := func(s types.Step, branch string) types.Step {
+		s.Branch = branch
+		return s
+	}
+	invite := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}
+	ack := types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}
+	bye := types.Step{From: "UAC", To: "UAS", Method: "BYE", Type: types.StepTypeSend}
+	ok := types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse}
+	td := &types.TestDefinition{
+		Name: "forked-pairing",
+		Steps: []types.Step{
+			invite, on(ok, "a"), on(ack, "a"),
+			on(bye, "a"), on(ok, "b"), on(ack, "b"), on(ok, "a"),
+			on(bye, "b"), on(ok, "b"),
+		},
+	}
+	uac, uas := endpoint.NewMock("UAC"), endpoint.NewMock("UAS")
+	for range 5 {
+		uac.QueueResponse(types.Step{StatusCode: 200})
+	}
+	res := New(td, map[string]endpoint.Endpoint{"UAC": uac, "UAS": uas}, variables.New()).Run(context.Background())
+	if !res.Passed {
+		t.Fatalf("run failed: %v", res.Error)
+	}
+	got := make([]string, 0, 5)
+	for _, s := range uas.Sent() {
+		got = append(got, fmt.Sprintf("%d %s #%d %s", s.StatusCode, s.ExpectedCSeqMethod, s.ExpectedRequestOrdinal, s.Branch))
+	}
+	want := []string{"200 INVITE #1 a", "200 INVITE #1 b", "200 BYE #1 a", "200 BYE #2 b"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("UAS sent %q, want %q", got, want)
+	}
+}

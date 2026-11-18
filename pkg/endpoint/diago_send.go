@@ -155,6 +155,15 @@ func (d *Diago) sendRequestOn(ctx context.Context, c *call, step types.Step) err
 		return d.sendCancelOn(ctx, c)
 	}
 
+	// A request on a @branch the call received a response on goes on that
+	// branch's dialog: a BYE to one of two forked 2xx (RFC 3261 §13.2.2.4).
+	if step.Branch != "" {
+		parent := forkParentName(c.dialogs.Get(c.dialogs.ActiveName()))
+		if tag, ok := c.dialogs.BranchTagForLabel(parent, step.Branch); ok {
+			c.dialogs.Promote(parent, tag)
+		}
+	}
+
 	op := &sendOp{d: d, c: c, step: step, method: method, endOffer: func() {}}
 	if err := op.buildRequest(); err != nil {
 		return err

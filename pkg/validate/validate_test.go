@@ -881,6 +881,52 @@ func TestRetransmitRules(t *testing.T) {
 	}
 }
 
+func TestForked2xxRules(t *testing.T) {
+	t.Parallel()
+
+	invite := types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}
+	ack := types.Step{From: "UAC", To: "UAS", Method: "ACK", Type: types.StepTypeSend}
+	bye := types.Step{From: "UAC", To: "UAS", Method: "BYE", Type: types.StepTypeSend}
+	ok := func(branch string) types.Step {
+		return types.Step{From: "UAS", To: "UAC", StatusCode: 200, Type: types.StepTypeResponse, Branch: branch}
+	}
+	tests := []struct {
+		name  string
+		steps []types.Step
+		want  bool
+	}{
+		{"a forked 2xx on another branch", []types.Step{invite, ok("a"), ack, ok("b")}, false},
+		{"one 2xx", []types.Step{invite, ok("")}, false},
+		{"the 200 to a BYE", []types.Step{invite, ok(""), ack, bye, ok("")}, false},
+		{"a 200 to a new INVITE", []types.Step{invite, ok(""), ack, invite, ok("")}, false},
+		{"a second 2xx without a branch", []types.Step{invite, ok(""), ack, ok("")}, true},
+		{"a second 2xx on the same branch", []types.Step{invite, ok("a"), ack, ok("a")}, true},
+		{"a first 2xx without a branch", []types.Step{invite, ok(""), ack, ok("b")}, true},
+		{"a third 2xx on the second's branch", []types.Step{invite, ok("a"), ack, ok("b"), ack, ok("b")}, true},
+		{"three branches", []types.Step{invite, ok("a"), ack, ok("b"), ack, ok("c")}, false},
+	}
+	tls := func(s types.Step) types.Step {
+		s.From, s.To = strings.Replace(s.From, "UAS", "TLSUAS", 1), strings.Replace(s.To, "UAS", "TLSUAS", 1)
+		return s
+	}
+	td := &types.TestDefinition{
+		Participants: []types.Participant{{Name: "UAC"}, {Name: "TLSUAS", Transport: "tls"}},
+		Steps:        []types.Step{tls(invite), tls(ok("a")), tls(ack), tls(ok("b"))},
+	}
+	assert.Contains(t, ruleNames(Validate(td)), "forked_2xx_transport", "a further 2xx from a TLS UAS")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: tc.steps}
+			if tc.want {
+				assert.Contains(t, ruleNames(Validate(td)), "forked_2xx_branch")
+			} else {
+				assert.NotContains(t, ruleNames(Validate(td)), "forked_2xx_branch")
+			}
+		})
+	}
+}
+
 func TestFromHost(t *testing.T) {
 	tests := []struct {
 		name     string

@@ -757,6 +757,18 @@ func TestPromoteRebindsParentNameSurvivesSet(t *testing.T) {
 	assert.Same(t, b, m.Active(), "Set(parent) after Promote returns the answered branch")
 }
 
+func TestPromoteBackToBranchZero(t *testing.T) {
+	m := NewManager()
+	m.Set("call")
+	root := m.EnsureBranch("call", "p") // parent adopts "p"
+	b := m.EnsureBranch("call", "late")
+
+	m.Promote("call", "late")
+	require.Same(t, b, m.Get("call"))
+	m.Promote("call", "p")
+	assert.Same(t, root, m.Get("call"), "a request on branch-zero after a later 2xx builds from branch-zero")
+}
+
 func TestResetForkGroupClearsState(t *testing.T) {
 	m := NewManager()
 	m.Set("call")

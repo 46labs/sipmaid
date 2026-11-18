@@ -944,6 +944,7 @@ func checkSteps(td *types.TestDefinition, ps participants) []Error {
 
 		errs = append(errs, checkDUTOutbound(ps, i, step)...)
 		errs = append(errs, checkRetransmit(td, ps, i)...)
+		errs = append(errs, checkForked2xx(td.Steps, ps, i)...)
 	}
 
 	return errs
@@ -1214,6 +1215,41 @@ func checkRetransmit(td *types.TestDefinition, ps participants, i int) []Error {
 		errs = append(errs, stepErr(i, lineHint, "retransmit_shaped", "a @retransmit copy repeats its original byte for byte: no @header, @body, @sdp or @reliable"))
 	}
 	return errs
+}
+
+// checkForked2xx checks a 2xx that answers an INVITE a 2xx already
+// answered: a forked 2xx, another dialog (RFC 3261 §13.2.2.4). Each 2xx to
+// the INVITE names a @branch of its own. A controlled UAS sends it on the
+// INVITE's transaction, which sipgo keeps after its first 2xx over UDP only.
+func checkForked2xx(steps []types.Step, ps participants, i int) []Error {
+	step := steps[i]
+	if step.Type != types.StepTypeResponse || step.Retransmit || step.StatusCode < 200 || step.StatusCode >= 300 || answers(steps, i) != "" {
+		return nil
+	}
+	var branches []string
+	for j := i - 1; j >= 0; j-- {
+		s := steps[j]
+		if s.Dialog != step.Dialog || s.Type != types.StepTypeResponse || s.From != step.From || s.To != step.To ||
+			s.Retransmit || s.StatusCode < 200 || s.StatusCode >= 300 {
+			continue
+		}
+		switch answers(steps, j) {
+		case "":
+			branches = append(branches, s.Branch)
+		case "INVITE":
+			branches = append(branches, s.Branch)
+			if step.Branch == "" || slices.Contains(branches, "") || slices.Contains(branches, step.Branch) {
+				return []Error{stepErr(i, step.Index, "forked_2xx_branch",
+					"a further 2xx to the INVITE step %d answered is another dialog: each 2xx to it needs a @branch of its own (the same message again is a @retransmit)", j+1)}
+			}
+			if t := ps.transport(step.From); ps.controlled(step.From) && t != "" && t != types.TransportUDP && !types.WellFormedPlaceholder(t) {
+				return []Error{stepErr(i, step.Index, "forked_2xx_transport",
+					"%s sends a further 2xx on the INVITE's transaction, kept after the first 2xx over UDP only; %s has %s", step.From, step.From, t)}
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 // answers is the method of the request the response at steps[i] answers:

@@ -122,6 +122,10 @@ type call struct {
 	// Server transactions we still owe a response to, by method, latest
 	// last (an overlapping re-INVITE is answered first). Guarded by call.mu.
 	pendingTx map[string][]pendingTransaction
+	// accepted is the INVITE a 2xx answered, per dialog name, while sipgo
+	// keeps its transaction in Accepted: a 2xx on another @branch goes on
+	// it (RFC 6026 §7.1). Guarded by call.mu.
+	accepted map[string]acceptedTx
 
 	// Pending INVITEs indexed by originating dialog (pointer identity), used to
 	// build RFC 3261 §9.1-compliant CANCELs mirroring the INVITE's Via branch,
@@ -326,6 +330,31 @@ func (c *call) topPendingTx(method string) (pendingTransaction, bool) {
 		return pendingTransaction{}, false
 	}
 	return stack[len(stack)-1], true
+}
+
+// acceptedTx is an INVITE transaction a 2xx answered, and that 2xx's
+// @branch.
+type acceptedTx struct {
+	pt     pendingTransaction
+	branch string
+}
+
+// acceptedByOrdinal finds the INVITE a 2xx answered on dialogName, the
+// ordinal-th received there, for a 2xx on another branch. Caller holds c.mu.
+func (c *call) acceptedByOrdinal(dialogName string, ordinal int, branch string, out *pendingTransaction) bool {
+	a, ok := c.accepted[dialogName]
+	if !ok || a.branch == branch {
+		return false
+	}
+	list := c.inboundIn("INVITE", dialogName)
+	if ordinal < 1 || ordinal > len(list) {
+		return false
+	}
+	if want := list[ordinal-1]; msgCallID(a.pt.req) != want.callID || cseqNo(a.pt.req) != want.cseq {
+		return false
+	}
+	*out = a.pt
+	return true
 }
 
 // removePendingTx removes method's pending transaction tx. Caller holds

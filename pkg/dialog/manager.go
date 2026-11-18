@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -234,6 +235,34 @@ func (m *Manager) AllDialogs() []*State {
 	}
 	// Stable order by Name for deterministic iteration in tests.
 	slices.SortFunc(out, func(a, b *State) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// LabeledBranch is a fork branch a scenario named with @branch.
+type LabeledBranch struct {
+	Parent, Label string
+	State         *State
+}
+
+// LabeledBranches returns every branch bound to a @branch label, branch-zero
+// included, by parent and label: two forked 2xx leave two live dialogs.
+func (m *Manager) LabeledBranches() []LabeledBranch {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []LabeledBranch
+	for _, parent := range slices.Sorted(maps.Keys(m.labelToTag)) {
+		labels := m.labelToTag[parent]
+		for _, label := range slices.Sorted(maps.Keys(labels)) {
+			tag := labels[label]
+			s := m.dialogs[branchKey(parent, tag)]
+			if tag == m.primaryTag[parent] {
+				s = m.forkRootState[parent]
+			}
+			if s != nil {
+				out = append(out, LabeledBranch{Parent: parent, Label: label, State: s})
+			}
+		}
+	}
 	return out
 }
 
@@ -481,13 +510,15 @@ func (m *Manager) branches(parent string) []*State {
 
 // Promote rebinds the parent name to the branch State owning tag, so
 // Get/Set/Active on the parent name resolve to the answered branch for
-// subsequent in-dialog requests. No-op when tag is the parent-adopted
-// branch-zero (the parent already IS that State) or unknown.
+// subsequent in-dialog requests; tag of branch-zero rebinds it to the fork
+// root. No-op for an unknown tag.
 func (m *Manager) Promote(parent, tag string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if b, ok := m.dialogs[branchKey(parent, tag)]; ok {
 		m.dialogs[parent] = b
+	} else if root := m.forkRootState[parent]; root != nil && tag == m.primaryTag[parent] {
+		m.dialogs[parent] = root
 	}
 }
 

@@ -727,7 +727,15 @@ func (d *Diago) waitForPendingTx(ctx context.Context, c *call, step types.Step) 
 		var found bool
 		var txKey string
 
+		forked := step.Branch != "" && pairedMethod == "INVITE" && step.StatusCode >= 200 && step.StatusCode < 300
 		switch {
+		case forked && c.acceptedByOrdinal(scope, step.ExpectedRequestOrdinal, step.Branch, &pt):
+			// A forked 2xx: the INVITE's transaction is already answered.
+			c.mu.Unlock()
+			if err := pt.tx.Err(); err != nil {
+				return pendingTransaction{}, "", fmt.Errorf("diago %q: a 2xx on @branch %s: the INVITE's transaction ended (Timer L, 64*T1 after its first 2xx): %w", d.name, step.Branch, err)
+			}
+			return pt, "", nil
 		case paired && len(c.inboundIn(pairedMethod, scope)) < wantSeen:
 			// Not all arrived yet.
 		case paired && c.pendingByOrdinal(pairedMethod, scope, step.ExpectedRequestOrdinal, &pt):
@@ -750,6 +758,14 @@ func (d *Diago) waitForPendingTx(ctx context.Context, c *call, step types.Step) 
 		// A final response claims the transaction under the same lock.
 		if found && step.StatusCode >= 200 {
 			c.removePendingTx(txKey, pt.tx)
+			if pt.req != nil && pt.req.IsInvite() && step.StatusCode < 300 && step.Branch != "" {
+				if c.accepted == nil {
+					c.accepted = make(map[string]acceptedTx)
+				}
+				kept := pt
+				kept.done = nil // released by this 2xx
+				c.accepted[scope] = acceptedTx{pt: kept, branch: step.Branch}
+			}
 		}
 		c.mu.Unlock()
 

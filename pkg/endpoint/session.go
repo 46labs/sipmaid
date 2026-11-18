@@ -113,13 +113,19 @@ func hasToTag(req *sip.Request) bool {
 // inboundDialog is the dialog an inbound request belongs to. An in-dialog
 // request whose Call-ID is not the active dialog's resolves by Call-ID and
 // tags, since the scenario may have moved to another dialog while the peer
-// still sends on this one. Same-Call-ID requests keep the active dialog, so
-// fork-branch selection is unchanged.
+// still sends on this one. Same-Call-ID requests keep the active dialog,
+// unless their To-tag names another fork branch (a BYE to one of two forked
+// 2xx).
 func inboundDialog(dialogs *dialog.Manager, req *sip.Request) *dialog.State {
 	active := dialogs.Active()
 	callID := msgCallID(req)
-	if !hasToTag(req) || (active != nil && active.Identity().CallID == callID) {
+	if !hasToTag(req) {
 		return active
+	}
+	if active != nil {
+		if id := active.Identity(); id.CallID == callID && (id.LocalTag == "" || id.LocalTag == tagOf(req.To())) {
+			return active
+		}
 	}
 	if owner, ok := dialogs.ByMessage(callID, tagOf(req.To()), tagOf(req.From())); ok {
 		return owner

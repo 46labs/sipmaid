@@ -747,6 +747,31 @@ UAS->>UAC: 200 OK
 %% @branch b
 ```
 
+A 2xx on another branch after the INVITE's 2xx is a forked 2xx: another
+dialog with its own To-tag (RFC 3261 §13.2.2.4), as a carrier sends one
+seconds after the first. The UAS sends it on the INVITE's transaction while
+that is Accepted (RFC 6026 §7.1, Timer L: 32 s; over UDP only,
+`forked_2xx_transport`), and a request with
+`@branch` goes on that branch's dialog (`tests/late-fork-2xx.md`):
+
+```
+UAS->>UAC: 200 OK
+%% @branch a
+UAC->>UAS: ACK
+%% @branch a
+UAS->>UAC: 200 OK
+%% @branch b
+UAC->>UAS: ACK
+%% @branch b
+UAC->>UAS: BYE
+%% @branch b
+UAS->>UAC: 200 OK
+%% @branch b
+```
+
+A second 2xx without a branch of its own fails validation
+(`forked_2xx_branch`); the same message again is a `@retransmit`.
+
 Each branch answers its own offers, and before it has any, its INVITE's; a
 direction the INVITE asked for with `@sdp.direction` holds on every branch,
 and one a branch asked for later on that branch only

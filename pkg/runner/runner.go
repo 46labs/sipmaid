@@ -78,6 +78,9 @@ type Runner struct {
 	// and whose ACK has not been seen. An ACK retires one of these
 	// rather than popping an INVITE that is still open.
 	finalsAwaitingAck map[cseqKey]int
+	// accepted is the INVITE per key a 2xx answered, and that 2xx's
+	// @branch: a 2xx on another branch answers it too (a forked 2xx).
+	accepted map[cseqKey]acceptedInvite
 
 	// skipForeignSteps marks a role-scoped runner: one that controls only a
 	// subset of the scenario's participants (a single leg of a shared-endpoint
@@ -640,6 +643,14 @@ func (r *Runner) dialogsEnded() bool {
 			switch ds.CurrentPhase() {
 			case dialog.PhaseInit, dialog.PhaseCancelled, dialog.PhaseTerminated:
 			default:
+				return false
+			}
+		}
+		// A fork branch answered as well (a forked 2xx) is a call too, until
+		// it ends; one that never got past early dialog is not.
+		for _, b := range dm.LabeledBranches() {
+			switch b.State.CurrentPhase() {
+			case dialog.PhaseAnswering, dialog.PhaseAnswered, dialog.PhaseHeld, dialog.PhaseUpdating, dialog.PhaseEnding:
 				return false
 			}
 		}
@@ -1690,6 +1701,7 @@ func (r *Runner) cleanupDialogs() {
 	defer cancel()
 
 	var byes []sentBye
+	ended := make(map[*dialog.State]bool)
 	for name, ep := range r.endpoints {
 		dm := ep.DialogManager()
 		if dm == nil {
@@ -1722,6 +1734,27 @@ func (r *Runner) cleanupDialogs() {
 			if ep.Send(cleanupCtx, byeStep) == nil {
 				byes = append(byes, sentBye{ep: ep, req: ep.LastRequestCopy(true)})
 			}
+			ended[ds] = true
+		}
+		// Every answered fork branch the scenario named ends too: a forked
+		// 2xx leaves two calls, one of them not the parent's.
+		for _, b := range dm.LabeledBranches() {
+			if ended[b.State] || !cleanupEligible(b.State) {
+				continue
+			}
+			if b.State.HasOpenSubscription("refer") {
+				waitForSubscriptionTermination(cleanupCtx, b.State, "refer", referNotifyWait)
+			}
+			peerName := b.State.Identity().PeerName
+			if peerName == "" {
+				continue
+			}
+			ep.SetDialog(b.Parent)
+			byeStep := types.Step{Method: "BYE", Type: types.StepTypeSend, From: name, To: peerName, Dialog: b.Parent, Branch: b.Label}
+			if ep.Send(cleanupCtx, byeStep) == nil {
+				byes = append(byes, sentBye{ep: ep, req: ep.LastRequestCopy(true)})
+			}
+			ended[b.State] = true
 		}
 	}
 	// Each BYE's final response lands before the endpoints stop.
@@ -1975,12 +2008,29 @@ func (r *Runner) applyCSeqPairing(step *types.Step) {
 			return
 		}
 		key := cseqKey{dialog: dlg, from: step.From, to: step.To}
+		if strings.EqualFold(step.Method, "INVITE") {
+			delete(r.accepted, key)
+		}
 		scope := requestScope{receiver: step.To, dialog: dlg, method: strings.ToUpper(step.Method)}
 		r.requestsTo[scope]++
-		r.cseqPending[key] = append(r.cseqPending[key], pendingRequest{method: step.Method, ordinal: r.requestsTo[scope]})
+		r.cseqPending[key] = append(r.cseqPending[key], pendingRequest{method: step.Method, ordinal: r.requestsTo[scope], branch: step.Branch})
 	case types.StepTypeResponse:
 		key := cseqKey{dialog: dlg, from: step.To, to: step.From} // reverse
+		// A 2xx on another @branch answers the INVITE a 2xx already did, a
+		// forked 2xx (RFC 3261 §13.2.2.4), unless it answers a request
+		// open on that branch.
 		stack := r.cseqPending[key]
+		if a, ok := r.accepted[key]; ok && step.Branch != "" && step.Branch != a.branch &&
+			step.StatusCode >= 200 && step.StatusCode < 300 && (len(stack) == 0 || stack[len(stack)-1].branch != step.Branch) {
+			step.ExpectedCSeqMethod = a.req.method
+			step.ExpectedRequestOrdinal = a.req.ordinal
+			step.ExpectedRequestsSent = a.sent
+			r.finalsAwaitingAck[key]++
+			if step.Dialog == "" && dlg != "" {
+				step.Dialog = dlg
+			}
+			return
+		}
 		// A 487 answers the INVITE a CANCEL targeted (RFC 3261 §9.2). The
 		// CANCEL's own 200 is often unscripted (a controlled UAS's
 		// transaction layer sends it), so retire the CANCEL here.
@@ -2000,6 +2050,12 @@ func (r *Runner) applyCSeqPairing(step *types.Step) {
 			r.cseqPending[key] = stack[:len(stack)-1]
 			if strings.EqualFold(step.ExpectedCSeqMethod, "INVITE") {
 				r.finalsAwaitingAck[key]++
+				if step.StatusCode < 300 && step.Branch != "" {
+					if r.accepted == nil {
+						r.accepted = make(map[cseqKey]acceptedInvite)
+					}
+					r.accepted[key] = acceptedInvite{req: top, sent: step.ExpectedRequestsSent, branch: step.Branch}
+				}
 			}
 		}
 		// Stamp the dialog onto the resolved step so the wire-side
@@ -2034,6 +2090,15 @@ func (r *Runner) cseqPopIfInvite(key cseqKey) {
 type pendingRequest struct {
 	method  string
 	ordinal int
+	branch  string
+}
+
+// acceptedInvite is an INVITE a 2xx answered, as its pairing stamped it,
+// and that 2xx's @branch.
+type acceptedInvite struct {
+	req    pendingRequest
+	sent   int
+	branch string
 }
 
 // requestScope keys requestsTo: ordinals count per receiver, dialog and
