@@ -42,6 +42,7 @@ type inviteGate struct {
 	// what sipgo's ACK to a non-2xx is built from.
 	invite *sip.Request
 	final  *sip.Response
+	at     time.Time // when final arrived, and sipgo ACKed a non-2xx
 }
 
 // inviteGateHooks are test seams, nil in production.
@@ -726,6 +727,9 @@ func (op *sendOp) sendACK(ctx context.Context) error {
 		wire = failureAck(gate.invite, gate.final)
 	}
 	op.d.captureLastSent(op.c, wire, nil)
+	if acked {
+		op.c.wroteAt(gate.at)
+	}
 	op.d.captureSIPMessage(captureDirectionOutbound, wire)
 	// An ACK leaving this INVITE's 2xx offer unanswered (owed: not a
 	// later UPDATE's). Suppressed by the step, it arms no RTP: this side
@@ -903,7 +907,7 @@ func (op *sendOp) drainResponses() {
 				continue
 			}
 			pending.status = res.StatusCode
-			pending.final = res
+			pending.final, pending.at = res, time.Now()
 			if webSocket && res.StatusCode >= 300 {
 				op.tx.Terminate()
 			}

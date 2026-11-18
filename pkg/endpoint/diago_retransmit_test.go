@@ -464,3 +464,21 @@ func TestCopyKeepsLocalSDP(t *testing.T) {
 	require.Equal(t, offer, c.sentOffers[sentOfferKey(invite)], "the copy leaves the original's offer as it was")
 	require.Equal(t, requestCopyOf(invite), c.lastSentReq, "and is the last sent")
 }
+
+// TestSentByKeepsEarlierWrite: an original sipgo wrote before its step, the
+// ACK to a non-2xx, keeps that time for its copies' delay.
+func TestSentByKeepsEarlierWrite(t *testing.T) {
+	t.Parallel()
+
+	c := newCall()
+	acked := time.Now().Add(-time.Second)
+	require.NoError(t, c.sentBy(types.Step{Index: 3}, func() error {
+		c.mu.Lock()
+		c.recordSent(sip.NewRequest(sip.ACK, sip.Uri{Scheme: "sip", Host: "127.0.0.1"}))
+		c.mu.Unlock()
+		c.wroteAt(acked)
+		return nil
+	}))
+	require.Equal(t, 3, c.sent[0].step)
+	require.Equal(t, acked, c.sent[0].at)
+}

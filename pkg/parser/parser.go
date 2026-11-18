@@ -282,7 +282,12 @@ func parseBlock(block string) (*types.TestDefinition, error) {
 	}
 
 	// Pending attributes no step consumed apply as config, except a step
-	// annotation after the steps, which has no step below it.
+	// annotation after the steps, which has no step below it. A trailing
+	// @retransmit is the old form, under the step it copied: dropped, the
+	// scenario would run with no copy.
+	if len(td.Steps) > 0 && slices.ContainsFunc(pending, func(a attribute) bool { return a.key == "retransmit" }) {
+		return nil, errors.New("@retransmit after the last step: it goes above the copy it marks, each copy a line of its own")
+	}
 	if len(td.Steps) > 0 {
 		pending = slices.DeleteFunc(pending, func(a attribute) bool {
 			_, step := stepAttrs[a.key]

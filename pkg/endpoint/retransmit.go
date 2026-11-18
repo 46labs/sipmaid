@@ -36,9 +36,18 @@ func (c *call) recordSent(msg sip.Message) {
 	c.sent = append(c.sent, &sentMsg{msg: msg, step: -1})
 }
 
+// wroteAt marks the message last recorded as on the wire since at, before
+// its step: sipgo's ACK to a non-2xx.
+func (c *call) wroteAt(at time.Time) {
+	c.mu.Lock()
+	c.sent[len(c.sent)-1].at = at
+	c.mu.Unlock()
+}
+
 // sentBy runs send, the Send of a step that is not a copy, and stamps what
-// it put on the wire with the step's Index and the time it returned: the
-// original is on the wire then, however long routing took.
+// it put on the wire with the step's Index and, unless it went out earlier
+// (wroteAt), the time it returned: the original is on the wire then,
+// however long routing took.
 func (c *call) sentBy(step types.Step, send func() error) error {
 	c.mu.Lock()
 	n := len(c.sent)
@@ -49,7 +58,10 @@ func (c *call) sentBy(step types.Step, send func() error) error {
 	now := time.Now()
 	c.mu.Lock()
 	for _, s := range c.sent[n:] {
-		s.step, s.at = step.Index, now
+		s.step = step.Index
+		if s.at.IsZero() {
+			s.at = now
+		}
 	}
 	c.mu.Unlock()
 	return nil

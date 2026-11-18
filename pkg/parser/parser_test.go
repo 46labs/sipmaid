@@ -1725,6 +1725,14 @@ func TestParseRetransmit(t *testing.T) {
 	assert.Equal(t, "delay=500ms", td.Steps[2].RetransmitArgs)
 	require.Len(t, td.Steps[2].Assertions, 1, "an assertion below a copy is the copy's")
 	assert.Equal(t, types.AssertCopies, td.Steps[2].Assertions[0].Domain)
+
+	_, err = Parse(`sequenceDiagram
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  %% @retransmit count=2
+`)
+	require.ErrorContains(t, err, "above the copy", "the old form under the last step fails, not dropped")
 }
 
 func TestParseAssertRURI(t *testing.T) {
