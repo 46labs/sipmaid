@@ -188,8 +188,8 @@ func stepWhat(step types.Step) string {
 
 // noteRepeat keeps msg on its call when the transport read the same
 // message before: a retransmission, which a @retransmit step may take. It
-// is logged here, as the transaction layer absorbs a repeated request
-// before any handler.
+// is logged here, and a repeated request other than ACK captured, as the
+// transaction layer absorbs it before any handler.
 func (d *Diago) noteRepeat(msg sip.Message) {
 	if !d.countCopies.Load() {
 		return
@@ -197,8 +197,8 @@ func (d *Diago) noteRepeat(msg sip.Message) {
 	h := d.wireHash(msg)
 	c := d.resolveInboundCall(msgCallID(msg))
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !sighted(&c.inSeen, h) {
+		c.mu.Unlock()
 		return
 	}
 	c.repeats = append(c.repeats, &repeatMsg{msg: msg})
@@ -208,6 +208,10 @@ func (d *Diago) noteRepeat(msg sip.Message) {
 	if c.repeatSignal != nil {
 		close(c.repeatSignal)
 		c.repeatSignal = nil
+	}
+	c.mu.Unlock()
+	if req, ok := msg.(*sip.Request); ok && !req.IsAck() {
+		d.captureSIPMessage(captureDirectionInbound, req)
 	}
 }
 

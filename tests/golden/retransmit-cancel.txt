@@ -59,4 +59,5 @@ out SIP/2.0 487 Request Terminated
 in (sorted)
   ACK sip:uas@{UAS} SIP/2.0
   CANCEL sip:uas@{UAS} SIP/2.0
+  CANCEL sip:uas@{UAS} SIP/2.0
   INVITE sip:uas@{UAS} SIP/2.0

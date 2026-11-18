@@ -490,6 +490,14 @@ func (td *TestDefinition) AssertsMedia(key string) bool {
 	return false
 }
 
+// ReadsCopies reports a step name receives that counts copies
+// (`@assert.copies`) or takes one (`@retransmit`).
+func (td *TestDefinition) ReadsCopies(name string) bool {
+	return slices.ContainsFunc(td.Steps, func(s Step) bool {
+		return s.To == name && (s.Retransmit || slices.ContainsFunc(s.Assertions, func(a AssertRule) bool { return a.Domain == AssertCopies }))
+	})
+}
+
 // EveryAssertion is `@assert.every [at=PARTICIPANT] FILTER RULE`: Rule
 // holds on every message a controlled participant (At, else any) received
 // that matches a Filter term, and at least one matched.

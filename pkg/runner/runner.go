@@ -215,9 +215,8 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 	var copiesChecks []copiesCheck
 	// Copy tracking costs a lock per inbound message; turn it on only on
 	// receivers a copies assertion or a @retransmit step reads.
-	for _, step := range r.td.Steps {
-		ep, ok := r.endpoints[step.To]
-		if ok && (step.Retransmit || slices.ContainsFunc(step.Assertions, func(a types.AssertRule) bool { return a.Domain == types.AssertCopies })) {
+	for name, ep := range r.endpoints {
+		if r.td.ReadsCopies(name) {
 			ep.CountCopies()
 		}
 	}

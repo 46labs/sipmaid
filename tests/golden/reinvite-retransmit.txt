@@ -136,3 +136,4 @@ in (sorted)
   BYE sip:uas@{UAS} SIP/2.0
   INVITE sip:uas@{UAS} SIP/2.0
   INVITE sip:uas@{UAS} SIP/2.0
+  INVITE sip:uas@{UAS} SIP/2.0

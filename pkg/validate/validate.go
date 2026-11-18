@@ -1183,9 +1183,12 @@ func checkRetransmit(td *types.TestDefinition, ps participants, i int) []Error {
 	if _, err := step.RetransmitDelay(); err != nil {
 		errs = append(errs, stepErr(i, lineHint, "retransmit_args", "%v", err))
 	}
-	if types.OriginalOf(td.Steps, i) < 0 {
+	if o := types.OriginalOf(td.Steps, i); o < 0 {
 		errs = append(errs, stepErr(i, lineHint, "retransmit_original",
 			"@retransmit copies the message of a step above with the same sender, receiver, dialog, @branch and method or status; there is none"))
+	} else if ps.controlled(step.From) && step.StatusCode == 200 && answers(td.Steps, o) == "CANCEL" {
+		errs = append(errs, stepErr(i, lineHint, "retransmit_original",
+			"a controlled UAS's 200 to a CANCEL is its transaction layer's, which repeats it for each CANCEL copy: no copy line"))
 	}
 	// The controlled end writes or reads the copy: the sender, else the
 	// receiver of a step a DUT sends.
@@ -1211,6 +1214,18 @@ func checkRetransmit(td *types.TestDefinition, ps participants, i int) []Error {
 		errs = append(errs, stepErr(i, lineHint, "retransmit_shaped", "a @retransmit copy repeats its original byte for byte: no @header, @body, @sdp or @reliable"))
 	}
 	return errs
+}
+
+// answers is the method of the request the response at steps[i] answers:
+// the nearest request above from its receiver to its sender on its dialog.
+func answers(steps []types.Step, i int) string {
+	res := steps[i]
+	for _, s := range slices.Backward(steps[:i]) {
+		if s.Type == types.StepTypeSend && s.From == res.To && s.To == res.From && s.Dialog == res.Dialog && !strings.EqualFold(s.Method, "ACK") {
+			return strings.ToUpper(s.Method)
+		}
+	}
+	return ""
 }
 
 // inviteDialogs is each dialog an INVITE to or from participant names;

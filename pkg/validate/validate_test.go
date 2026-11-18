@@ -844,6 +844,12 @@ func TestRetransmitRules(t *testing.T) {
 			with(invite, func(s *types.Step) { s.From = "TLSUAC" }), copyOf(with(invite, func(s *types.Step) { s.From = "TLSUAC" }), ""),
 		}, "retransmit_transport"},
 		{"in a benchmark", nil, "retransmit_benchmark"},
+		{"the 200 to a CANCEL", []types.Step{invite, with(ok200, func(s *types.Step) { s.StatusCode = 180 }),
+			with(invite, func(s *types.Step) { s.Method = "CANCEL" }), ok200, copyOf(ok200, "")}, "retransmit_original"},
+		{"the 200 to a CANCEL from the DUT", []types.Step{
+			with(invite, func(s *types.Step) { s.To = "DUT" }), with(invite, func(s *types.Step) { s.To, s.Method = "DUT", "CANCEL" }),
+			with(ok200, func(s *types.Step) { s.From = "DUT" }), copyOf(with(ok200, func(s *types.Step) { s.From = "DUT" }), ""),
+		}, ""},
 		{"a media step", []types.Step{{Type: types.StepTypeMedia, Label: "RTP"}, copyOf(types.Step{Type: types.StepTypeMedia, Label: "RTP"}, "")}, "retransmit_step"},
 		{"with a header", []types.Step{invite, with(copyOf(invite, ""), func(s *types.Step) { s.Headers = map[string]string{"X-A": "1"} })}, "retransmit_shaped"},
 		{"with @reliable", []types.Step{invite, with(ok200, func(s *types.Step) { s.StatusCode = 183 }),
