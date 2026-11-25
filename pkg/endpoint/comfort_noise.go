@@ -109,9 +109,9 @@ func (d *Diago) emitCN(ssrc uint32, seq *uint32, ts uint32, due time.Time, paylo
 	}
 
 	d.currentCall.sendMu.Lock()
-	// Held while waiting for the lock, or covered by a send's audio: not
-	// owed, so it takes no sequence number.
-	if v.path != nil && v.path.muted.Load() || due.Before(d.currentCall.sentAt) {
+	// Held while waiting for the lock, or covered by a send's audio or a
+	// hold about to send it: not owed, so it takes no sequence number.
+	if v.path != nil && v.path.muted.Load() || due.Before(d.currentCall.sentAt) || d.currentCall.holding() {
 		d.currentCall.sendMu.Unlock()
 		return true
 	}

@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -54,6 +55,7 @@ func (d *Diago) clockSkew() int {
 // peer would reject are refused here instead: a WAV on an Opus call, or
 // an Opus file on a G.711 call. The plays keep one schedule: each starts
 // p.Gap after the one before was due to end, so a stall delays no later play.
+// p.Hold applies to the last play (hold.go).
 func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Playback) error {
 	if err := d.awaitWebRTC(ctx, c); err != nil {
 		return err
@@ -61,12 +63,12 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 	count := max(p.Count, 1)
 	// Back to back the plays are one send; with a gap each is its own, leaving the call free for comfort noise.
 	if p.Gap <= 0 {
-		_, err := d.send(ctx, c, file, count, time.Time{}, sendShape{late: p.Late, skew: d.clockSkew()})
+		_, err := d.send(ctx, c, file, count, time.Time{}, sendShape{late: p.Late, skew: d.clockSkew(), hold: p.Hold})
 		return err
 	}
 	var at time.Time
 	for i := range count {
-		shape := sendShape{late: p.Late, skew: d.clockSkew()}
+		shape := sendShape{late: p.Late, skew: d.clockSkew(), hold: p.Hold && i == count-1}
 		if i > 0 {
 			at, shape.burst = at.Add(p.Gap), p.Burst
 			timer := time.NewTimer(time.Until(at))
@@ -90,7 +92,11 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 // §4.1), and returns when the stream it sent was due to end. On G.711 the
 // first shape.burst frames are held that many frame times, then sent back to
 // back, and every shape.late-th frame after the first is sent a frame late.
+// It ends the call's hold first and, when the hold ran to here on the same
+// writer, goes on from the held stream: its next frame, no marker. With
+// shape.hold a WAV play the window cut or that ended starts a hold.
 func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at time.Time, shape sendShape) (time.Time, error) {
+	held := c.endHold()
 	v := c.media.load()
 	switch {
 	case v.err != nil:
@@ -114,8 +120,13 @@ func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at ti
 
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	at = c.sendStart(at)
-	c.resumeClock(w, int(codec.SampleRate), at)
+	shape.resume = !opus && held != nil && held.resumable && held.writer == w
+	if shape.resume {
+		at = held.end.Add(-shape.frame())
+	} else {
+		at = c.sendStart(at)
+		c.resumeClock(w, int(codec.SampleRate), at)
+	}
 	var end time.Time
 	var err error
 	if opus {
@@ -123,12 +134,14 @@ func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at ti
 			return media.CodecAudioFromSession(c.media.load().sess).PayloadType
 		})
 	} else {
-		end, err = playWAVEncoded(ctx, at, file, loops, shape, func() (*media.RTPPacketWriter, uint8) {
-			v := c.media.load()
-			return v.writer, media.CodecAudioFromSession(v.sess).PayloadType
-		}, c.wavEncoder)
+		end, err = playWAVEncoded(ctx, at, file, loops, shape, c.currentWriter, c.wavEncoder)
 	}
 	c.sentAt = end
+	if shape.hold && !opus && (err == nil || errors.Is(err, context.DeadlineExceeded)) {
+		if w, _ := c.currentWriter(); w != nil {
+			c.startHold(file, w, end, shape.skew)
+		}
+	}
 	return end, err
 }
 
@@ -221,6 +234,7 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 	if err := d.awaitWebRTC(ctx, c); err != nil {
 		return err
 	}
+	c.endHold()
 	v := c.media.load()
 	w, sess := v.writer, v.sess
 	if v.err != nil {

@@ -356,6 +356,9 @@ func TestMediaDTMFAndCodec(t *testing.T) {
 	mediaStep := func(dtmf map[string]string) types.Step {
 		return types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, DTMF: dtmf}}
 	}
+	holdStep := func(names ...string) types.Step {
+		return types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, Hold: names}}
+	}
 	tests := []struct {
 		name       string
 		uac        types.Participant
@@ -367,6 +370,9 @@ func TestMediaDTMFAndCodec(t *testing.T) {
 		{"bad digit", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, mediaStep(map[string]string{"UAC": "12e"}), "media_dtmf_digits", ""},
 		{"unknown participant", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, mediaStep(map[string]string{"NOPE": "1"}), "media_dtmf_participant", ""},
 		{"passthrough participant", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, mediaStep(map[string]string{"UAC": "1"}), "media_dtmf_participant", ""},
+		{"hold ok", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, holdStep("UAC", "UAS"), "", "media_hold"},
+		{"hold unknown participant", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, holdStep("NOPE"), "media_hold", ""},
+		{"hold passthrough participant", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, holdStep("UAC"), "media_hold", ""},
 		{"codec opus", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "opus"}, types.Step{}, "", "codec_unknown"},
 		{"codec g722", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "g722"}, types.Step{}, "", "codec_unknown"},
 		{"codec unknown", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "g729"}, types.Step{}, "codec_unknown", ""},

@@ -843,6 +843,10 @@ var stepAttrs = map[string]func(step *types.Step, value string, warnings *[]stri
 			step.Media.DTMF[strings.TrimSpace(who)] = strings.TrimSpace(digits)
 		}
 	},
+	"media.hold": func(step *types.Step, v string, _ *[]string) {
+		ensureMedia(step)
+		step.Media.Hold = append(step.Media.Hold, strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })...)
+	},
 	"media.verify": func(step *types.Step, v string, _ *[]string) {
 		ensureMedia(step)
 		step.Media.Verify = types.MediaVerify(v)

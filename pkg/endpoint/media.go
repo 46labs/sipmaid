@@ -45,8 +45,10 @@ func g711Encoder(pt uint8) (frameEncoder, error) {
 // late-th frame after the first is held one frame and sent back to back with
 // the frame after it, as a packet one ptime late arrives. With shape.skew the
 // frames are due a skewed 20 ms apart, as a sender whose clock runs off true
-// paces them, each still 20 ms of timestamp. The first frame is due a frame
-// after at; it returns when the last frame sent was due to end.
+// paces them, each still 20 ms of timestamp. With shape.resume the first
+// frame carries no marker; with shape.oneStream a new writer ends the send
+// (errNewStream). The first frame is due a frame after at; it returns when
+// the last frame sent was due to end.
 func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8), encoderFor func(w *media.RTPPacketWriter, pt uint8) (frameEncoder, error)) (time.Time, error) {
 	writer, payloadType := current()
 	f, wavReader, err := openWAV(wavPath)
@@ -64,7 +66,7 @@ func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int
 	const frameSize = 320
 	buf := make([]byte, frameSize)
 	payload := make([]byte, frameSize/2) // G.711 and G.722 at 8 kHz are a byte per sample
-	marker := true
+	marker := !shape.resume
 
 	held := burstFrames{left: shape.burst}
 	var late lateFrame
@@ -111,6 +113,9 @@ func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int
 			n = frameSize
 		}
 		if w, pt := current(); w != writer || pt != payloadType {
+			if shape.oneStream && w != writer {
+				return next, errNewStream
+			}
 			if encode, err = encoderFor(w, pt); err != nil {
 				return next, fmt.Errorf("codec changed mid-playback: %w", err)
 			}
@@ -244,6 +249,12 @@ func (b *burstFrames) flush(w *media.RTPPacketWriter, marker bool, due time.Time
 // skew is the sender's clock error in ppm (clock_skew).
 type sendShape struct {
 	burst, late, skew int
+	// hold keeps the stream going after the send (hold.go); resume starts
+	// it on the stream a hold kept going, no marker on its first frame.
+	hold, resume bool
+	// oneStream ends the send when the writer changes, rather than start a
+	// new stream on the new one.
+	oneStream bool
 }
 
 // frame is the time between frames on a clock skew ppm off true: a slow
