@@ -519,6 +519,7 @@ func TestMediaAssertPropertyAndCheckNames(t *testing.T) {
 		{"unknown check", uasRule(types.MediaAssertRule{Checks: []string{"ssrc_stabl"}}), []string{"media_assert_check"}, nil},
 		{"rtcp_mux_negotiated is a check", uacRule("rtcp_mux_negotiated"), nil, []string{"media_assert_check"}},
 		{"cn_generated is a check", uacRule("cn_generated"), nil, []string{"media_assert_check"}},
+		{"cn_in_speech_absent is a check", uacRule("cn_in_speech_absent"), nil, []string{"media_assert_check"}},
 		{"dtmf_telephone_event is a check", uasRule(types.MediaAssertRule{Checks: []string{"dtmf_telephone_event"}}), nil, []string{"media_assert_check"}},
 		{"valid properties and checks",
 			uasRule(types.MediaAssertRule{Properties: map[string]string{"codec": "PCMU", "srtp": "sdes"}, Checks: []string{"ssrc_stable", "bidirectional"}}),
@@ -1320,6 +1321,7 @@ func TestReadsRTPAgreesWithEvaluators(t *testing.T) {
 	received.VoicedRecv = 40
 	received.CNDetected = true
 	received.CNRecv = 3
+	received.AudioRecv = 50
 	received.Clipping = true
 	received.PayloadRecv = map[uint8]int{0: 50}
 	received.DTMFEvents = []mediapkg.DTMFEvent{{Event: 1, EndOfEvent: true}}

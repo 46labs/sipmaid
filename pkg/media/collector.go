@@ -62,6 +62,12 @@ type Collector struct {
 	// dtmfRecv counts, by payload type, packets shaped as a telephone-event.
 	dtmfRecv map[uint8]int
 	clipping bool
+	// speech holds each inbound SSRC's last two packets, to find a CN packet
+	// in an audio frame's slot (cnInSpeech, the first one's seq and SSRC).
+	speech         map[uint32][2]speechPacket
+	cnInSpeech     int
+	cnInSpeechSeq  uint16
+	cnInSpeechSSRC uint32
 
 	// outbound tracking
 	ssrcSent            map[uint32]struct{}
@@ -111,7 +117,38 @@ func New(participant string) *Collector {
 		dtmfRecv:            make(map[uint8]int),
 		payloadSent:         make(map[uint8]int),
 		srSent:              make(map[uint32]uint32),
+		speech:              make(map[uint32][2]speechPacket),
 	}
+}
+
+// speechPacket is the kind, seq and timestamp of a received RTP packet.
+type speechPacket struct {
+	kind uint8
+	seq  uint16
+	ts   uint32
+}
+
+const (
+	packetOther uint8 = iota
+	packetAudio
+	packetCN
+)
+
+// trackSpeechLocked counts a CN packet that took an audio frame's slot: an
+// audio packet right before and right after it on its SSRC, and its
+// timestamp one step from each, as a sender filling a missed frame sends it.
+// A pause between talkspurts moves the next timestamp further on. Caller
+// holds mu.
+func (c *Collector) trackSpeechLocked(pkt *rtp.Packet, kind uint8) {
+	last := c.speech[pkt.SSRC]
+	if kind == packetAudio && last[1].kind == packetCN && last[0].kind == packetAudio &&
+		pkt.Timestamp-last[1].ts == last[1].ts-last[0].ts {
+		if c.cnInSpeech == 0 {
+			c.cnInSpeechSeq, c.cnInSpeechSSRC = last[1].seq, pkt.SSRC
+		}
+		c.cnInSpeech++
+	}
+	c.speech[pkt.SSRC] = [2]speechPacket{last[1], {kind: kind, seq: pkt.SequenceNumber, ts: pkt.Timestamp}}
 }
 
 // SetCNTypes sets the payload types negotiated for CN (a dynamic CN/8000),
@@ -230,6 +267,9 @@ func (c *Collector) Stats() Stats {
 		FirstSoundSent:  c.firstSoundSent,
 		CNDetected:      c.cnDetected || cnRecv > 0,
 		CNRecv:          cnRecv,
+		CNInSpeech:      c.cnInSpeech,
+		CNInSpeechSeq:   c.cnInSpeechSeq,
+		CNInSpeechSSRC:  c.cnInSpeechSSRC,
 		AudioRecv:       audioRecv,
 		CNSent:          c.cnSent,
 		Clipping:        c.clipping,
@@ -293,6 +333,7 @@ func (c *Collector) OnRTPReadAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
 	// Comfort Noise carries no sound, events or codec audio.
 	if c.isCN(pt) {
 		c.cnDetected = true
+		c.trackSpeechLocked(pkt, packetCN)
 		return
 	}
 
@@ -337,6 +378,11 @@ func (c *Collector) OnRTPReadAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
 	if audio == nil && isVoicedOpaque(pt, pkt.Payload, len(events) > 0) {
 		c.voicedRecv++
 	}
+	kind := packetAudio
+	if len(events) > 0 || (c.nonAudio != nil && slices.Contains(c.nonAudio, pt)) {
+		kind = packetOther
+	}
+	c.trackSpeechLocked(pkt, kind)
 }
 
 // hasSound reports a packet carrying sound: its audio (G.711, or decoded by

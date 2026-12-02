@@ -202,6 +202,51 @@ func TestOnRTPRead_AudioByNegotiatedTypes(t *testing.T) {
 	assert.Equal(t, 1, s.CNRecv)
 }
 
+// A CN packet counts as in speech when it took an audio frame's slot: audio
+// right before and after it on its SSRC, timestamps one step apart.
+func TestOnRTPRead_CNInSpeech(t *testing.T) {
+	type pk struct {
+		ssrc uint32
+		pt   uint8
+		seq  uint16
+		ts   uint32
+	}
+	dtmf := []byte{0x01, 0x8a, 0x03, 0x20}
+	for _, tc := range []struct {
+		name    string
+		pkts    []pk
+		want    int
+		wantSeq uint16
+	}{
+		{"filler in a frame's slot", []pk{{1, 0, 10, 1600}, {1, 13, 11, 1760}, {1, 0, 12, 1920}}, 1, 11},
+		{"pause between talkspurts", []pk{{1, 0, 10, 1600}, {1, 13, 11, 1760}, {1, 0, 12, 5600}}, 0, 0},
+		{"pause of several CN", []pk{{1, 0, 10, 1600}, {1, 13, 11, 1760}, {1, 13, 12, 1920}, {1, 0, 13, 2080}}, 0, 0},
+		{"CN at the start", []pk{{1, 13, 10, 1600}, {1, 0, 11, 1760}, {1, 0, 12, 1920}}, 0, 0},
+		{"telephone-event before the CN", []pk{{1, 101, 10, 1600}, {1, 13, 11, 1760}, {1, 0, 12, 1920}}, 0, 0},
+		{"timestamp wraps", []pk{{1, 0, 10, 4294967200}, {1, 13, 11, 64}, {1, 0, 12, 224}}, 1, 11},
+		{"another SSRC between", []pk{{1, 0, 10, 1600}, {2, 0, 50, 9000}, {1, 13, 11, 1760}, {2, 0, 51, 9160}, {1, 0, 12, 1920}}, 1, 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := media.New("alice")
+			for _, p := range tc.pkts {
+				payload := ulawSilence(160)
+				switch p.pt {
+				case 13:
+					payload = []byte{0x40}
+				case 101:
+					payload = dtmf
+				}
+				pkt := makeRTPPacket(p.ssrc, p.pt, payload)
+				pkt.SequenceNumber, pkt.Timestamp = p.seq, p.ts
+				c.OnRTPRead(pkt, time.Now())
+			}
+			s := c.Stats()
+			assert.Equal(t, tc.want, s.CNInSpeech)
+			assert.Equal(t, tc.wantSeq, s.CNInSpeechSeq)
+		})
+	}
+}
+
 // TestClipping: clipping is checked on packets in the first 200 ms after Start.
 // At 8 kHz that is 1600 samples; one max-amplitude packet (0x00) in the window
 // sets it. Later packets, a normal tone, and a collector never started do not.
