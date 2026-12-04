@@ -82,6 +82,16 @@ type Stats struct {
 	// CNRecv and AudioRecv count received CN and audio-codec packets.
 	CNRecv    int
 	AudioRecv int
+	// NegotiatedAudioRecv counts audio received on a negotiated audio type;
+	// before a committed session it is AudioRecv.
+	NegotiatedAudioRecv int
+	// CNInSpeech counts received CN packets that took an audio frame's slot:
+	// audio packets one sequence number before and after on their SSRC, each
+	// one frame step from it in timestamp. CNInSpeechSeq and CNInSpeechSSRC
+	// name the first.
+	CNInSpeech     int
+	CNInSpeechSeq  uint16
+	CNInSpeechSSRC uint32
 	// CNSent is true when this endpoint ATTEMPTED to emit at least one
 	// RFC 3389 Comfort Noise (PT 13) RTP packet. It is set by
 	// Collector.OnRTPWrite, which (per endpoint.RTPObserver semantics)

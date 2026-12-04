@@ -92,6 +92,15 @@ var checks = map[string]check{
 	"cn_only": present(true, func(s Stats) (bool, string) {
 		return s.CNRecv > 0 && s.AudioRecv == 0, fmt.Sprintf("cn_recv=%d audio_recv=%d", s.CNRecv, s.AudioRecv)
 	}),
+	// No CN packet took an audio frame's slot, as when a sender fills a frame
+	// that missed its read; audio on a negotiated type must have arrived, or
+	// it proves nothing.
+	"cn_in_speech_absent": present(true, func(s Stats) (bool, string) {
+		if s.CNInSpeech == 0 {
+			return s.NegotiatedAudioRecv > 0, fmt.Sprintf("cn_in_speech=0 audio_recv=%d", s.NegotiatedAudioRecv)
+		}
+		return false, fmt.Sprintf("cn_in_speech=%d first_seq=%d ssrc=%d", s.CNInSpeech, s.CNInSpeechSeq, s.CNInSpeechSSRC)
+	}),
 	// This endpoint emitted at least one CN (PT 13) packet, whatever the
 	// peer received.
 	"cn_generated": present(false, func(s Stats) (bool, string) {

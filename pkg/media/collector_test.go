@@ -202,6 +202,100 @@ func TestOnRTPRead_AudioByNegotiatedTypes(t *testing.T) {
 	assert.Equal(t, 1, s.CNRecv)
 }
 
+// A CN packet counts as in speech when it took an audio frame's slot: audio
+// one sequence number before and after it on its SSRC, each one frame step
+// from it in timestamp, the one after not marked. The frame step comes from
+// two consecutive packets, so most cases start with one more audio packet.
+func TestOnRTPRead_CNInSpeech(t *testing.T) {
+	type pk struct {
+		ssrc   uint32
+		pt     uint8
+		seq    uint16
+		ts     uint32
+		marker bool
+	}
+	dtmf := []byte{0x01, 0x8a, 0x03, 0x20}
+	for _, tc := range []struct {
+		name    string
+		pkts    []pk
+		want    int
+		wantSeq uint16
+	}{
+		{"filler in a frame's slot", []pk{{1, 0, 9, 1440, false}, {1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, false}}, 1, 11},
+		{"pause between talkspurts", []pk{{1, 0, 9, 1440, false}, {1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 5600, false}}, 0, 0},
+		{"pause of several CN", []pk{{1, 0, 9, 1440, false}, {1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 13, 12, 1920, false}, {1, 0, 13, 2080, false}}, 0, 0},
+		{"CN at the start", []pk{{1, 13, 10, 1600, false}, {1, 0, 11, 1760, false}, {1, 0, 12, 1920, false}}, 0, 0},
+		{"telephone-event before the CN", []pk{{1, 0, 9, 1440, false}, {1, 101, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, false}}, 0, 0},
+		{"timestamp wraps", []pk{{1, 0, 9, 4294967040, false}, {1, 0, 10, 4294967200, false}, {1, 13, 11, 64, false}, {1, 0, 12, 224, false}}, 1, 11},
+		{"sequence wraps", []pk{{1, 0, 65534, 1440, false}, {1, 0, 65535, 1600, false}, {1, 13, 0, 1760, false}, {1, 0, 1, 1920, false}}, 1, 0},
+		{"another SSRC between", []pk{{1, 0, 9, 1440, false}, {1, 0, 10, 1600, false}, {2, 0, 50, 9000, false}, {1, 13, 11, 1760, false}, {2, 0, 51, 9160, false}, {1, 0, 12, 1920, false}}, 1, 11},
+		{"CN arrives after the audio past it", []pk{{1, 0, 9, 1440, false}, {1, 0, 10, 1600, false}, {1, 0, 12, 1920, false}, {1, 13, 11, 1760, false}}, 1, 11},
+		{"audio before the CN arrives last", []pk{{1, 0, 9, 1440, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, false}, {1, 0, 10, 1600, false}}, 1, 11},
+		{"a packet lost on each side", []pk{{1, 0, 9, 1280, false}, {1, 0, 10, 1600, false}, {1, 13, 12, 1920, false}, {1, 0, 14, 2240, false}}, 0, 0},
+		{"CN halfway through a silence", []pk{{1, 0, 9, 1440, false}, {1, 0, 10, 1600, false}, {1, 13, 11, 3200, false}, {1, 0, 12, 4800, false}}, 0, 0},
+		{"CN repeated", []pk{{1, 0, 9, 1440, false}, {1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, false}}, 1, 11},
+		{"filler after the stream's first packet", []pk{{1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, false}, {1, 0, 13, 2080, false}}, 1, 11},
+		{"no frame step known", []pk{{1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, false}}, 0, 0},
+		{"stream starting with CN", []pk{{1, 13, 10, 160, true}, {1, 0, 11, 320, false}, {1, 13, 12, 480, false}, {1, 0, 13, 640, false}, {1, 0, 14, 800, false}}, 1, 12},
+		{"one CN in a one-frame pause, next audio marked", []pk{{1, 0, 9, 1440, false}, {1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, true}}, 0, 0},
+		{"only CN known, no step", []pk{{1, 13, 11, 1760, true}, {1, 0, 12, 1920, true}}, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := media.New("alice")
+			for _, p := range tc.pkts {
+				payload := ulawSilence(160)
+				switch p.pt {
+				case 13:
+					payload = []byte{0x40}
+				case 101:
+					payload = dtmf
+				}
+				pkt := makeRTPPacket(p.ssrc, p.pt, payload)
+				pkt.SequenceNumber, pkt.Timestamp, pkt.Marker = p.seq, p.ts, p.marker
+				c.OnRTPRead(pkt, time.Now())
+			}
+			s := c.Stats()
+			assert.Equal(t, tc.want, s.CNInSpeech)
+			assert.Equal(t, tc.wantSeq, s.CNInSpeechSeq)
+		})
+	}
+}
+
+// With the negotiated audio types set, a packet on another type is neither
+// audio around a CN nor NegotiatedAudioRecv; with none set, all audio counts.
+func TestOnRTPRead_NegotiatedAudio(t *testing.T) {
+	t.Parallel()
+	send := func(c *media.Collector, pt uint8, seq uint16, ts uint32) {
+		payload := ulawSilence(160)
+		if pt == 13 {
+			payload = []byte{0x40}
+		}
+		pkt := makeRTPPacket(1, pt, payload)
+		pkt.SequenceNumber, pkt.Timestamp = seq, ts
+		c.OnRTPRead(pkt, time.Now())
+	}
+
+	c := media.New("alice")
+	c.SetAudioTypes(0)
+	send(c, 0, 9, 1440)
+	send(c, 0, 10, 1600)
+	send(c, 13, 11, 1760)
+	send(c, 96, 12, 1920)
+	s := c.Stats()
+	assert.Equal(t, 0, s.CNInSpeech, "audio on an unnegotiated type")
+	assert.Equal(t, 2, s.NegotiatedAudioRecv)
+	assert.Equal(t, 3, s.AudioRecv)
+
+	c = media.New("alice")
+	c.SetAudioTypes(0)
+	send(c, 96, 1, 160)
+	assert.Equal(t, 0, c.Stats().NegotiatedAudioRecv, "only an unnegotiated type")
+
+	c = media.New("alice")
+	send(c, 96, 1, 160)
+	assert.Equal(t, 1, c.Stats().NegotiatedAudioRecv, "no committed session")
+}
+
 // TestClipping: clipping is checked on packets in the first 200 ms after Start.
 // At 8 kHz that is 1600 samples; one max-amplitude packet (0x00) in the window
 // sets it. Later packets, a normal tone, and a collector never started do not.

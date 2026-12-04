@@ -1243,7 +1243,14 @@ one only, a silent side beside a talking one. `validate` requires `cn=true`
 on each participant that sends CN.
 `cn_generated` passes when the participant sent CN in the step,
 `cn_present` when it received some (`tests/media-cn.md`,
-`e2e/tests/dut-comfort-noise.md`).
+`e2e/tests/dut-comfort-noise.md`). `cn_in_speech_absent` fails on a CN
+packet that took an audio frame's slot: audio one sequence number before
+and after it, each one frame step from it in timestamp, the one after not
+marked. The frame step is the timestamp step between two consecutive audio
+packets of the stream. CN in a pause between talkspurts moves the next
+timestamp further or marks it and passes (`tests/media-cn-in-speech.md`).
+Packets are matched by sequence number, so reordering does not hide one,
+and only audio on a negotiated audio payload type counts.
 
 ```
 %% @participant.UAC bind=127.0.0.1:15060 transport=udp cn=true
@@ -1544,6 +1551,7 @@ about and ignored.
 | `rtcp_nack_present` | At least one inbound Generic NACK (RFC 4585 RTPFB) | single-leg |
 | `cn_present` | Comfort noise received (PT 13, or the negotiated CN type) | single-leg |
 | `cn_generated` | Comfort noise sent in the step | single-leg |
+| `cn_in_speech_absent` | Audio received on a negotiated audio type, and no CN packet in an audio frame's slot: audio one sequence number before and after it on its SSRC, each one frame step away in timestamp, the one after not marked, as a sender fills a frame that missed its read | single-leg |
 | `cn_only` | Comfort noise received and no audio packet (the negotiated audio codec), as from an SBC that sends CN in place of silent audio | single-leg |
 | `rtcp_mux_negotiated` | Local and remote negotiated SDP both carry `a=rtcp-mux` | single-leg |
 | `rtcp_mux` | `rtcp_mux_negotiated`, and the peer's RTCP arrived on the RTP port; needs `rtcp_mux=true` | single-leg |
@@ -1553,7 +1561,7 @@ about and ignored.
 | `rtcp_terminated` | SBC observed on both legs but with zero SSRC overlap (transcoding) | cross-leg (use `@assert.media both`) |
 
 Checks on received RTP (`ssrc_stable`, `ssrc_nonzero`, `bidirectional`,
-`no_clipping`, `cn_present`, `dtmf_telephone_event`) make the participant
+`no_clipping`, `cn_present`, `cn_in_speech_absent`, `dtmf_telephone_event`) make the participant
 read its RTP for the step, without `@media.verify`. `both` names the media
 step's Note participants, else the controlled participants of the active
 `@dialog`; a check that resolves to no one fails.

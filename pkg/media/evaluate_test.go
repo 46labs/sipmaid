@@ -84,6 +84,12 @@ func TestEvaluateCheck(t *testing.T) {
 		{"cn_only pass", "cn_only", func(s *media.Stats) { s.CNRecv, s.AudioRecv = 5, 0 }, true, false, "cn_recv=5 audio_recv=0"},
 		{"cn_only fails on audio", "cn_only", func(s *media.Stats) { s.CNRecv, s.AudioRecv = 5, 1 }, false, false, "cn_recv=5 audio_recv=1"},
 		{"cn_only fails without CN", "cn_only", func(s *media.Stats) { s.CNRecv, s.AudioRecv = 0, 0 }, false, false, "cn_recv=0 audio_recv=0"},
+		{"cn_in_speech_absent pass", "cn_in_speech_absent", func(s *media.Stats) { s.CNRecv, s.AudioRecv, s.NegotiatedAudioRecv = 3, 600, 600 }, true, false, "cn_in_speech=0 audio_recv=600"},
+		{"cn_in_speech_absent fails without audio", "cn_in_speech_absent", func(s *media.Stats) { s.AudioRecv, s.NegotiatedAudioRecv = 0, 0 }, false, false, "cn_in_speech=0 audio_recv=0"},
+		{"cn_in_speech_absent fails on audio of an unnegotiated type only", "cn_in_speech_absent", func(s *media.Stats) { s.AudioRecv, s.NegotiatedAudioRecv = 600, 0 }, false, false, "cn_in_speech=0 audio_recv=0"},
+		{"cn_in_speech_absent fails", "cn_in_speech_absent", func(s *media.Stats) {
+			s.NegotiatedAudioRecv, s.CNInSpeech, s.CNInSpeechSeq, s.CNInSpeechSSRC = 600, 8, 61064, 7
+		}, false, false, "cn_in_speech=8 first_seq=61064 ssrc=7"},
 		{"cn_generated pass", "cn_generated", func(s *media.Stats) { s.CNSent = true }, true, false, "cn_sent=true"},
 		{"cn_generated fails", "cn_generated", func(s *media.Stats) { s.CNSent = false }, false, false, "cn_sent=false"},
 
