@@ -43,10 +43,12 @@ type Collector struct {
 	mu          sync.Mutex
 	participant string
 
-	// time boundaries
-	started bool
-	startAt time.Time
-	stopAt  time.Time
+	// time boundaries; windowAt starts the first-200 ms window no_clipping
+	// and level_steady read: Start, or later StartWindow.
+	started  bool
+	startAt  time.Time
+	windowAt time.Time
+	stopAt   time.Time
 
 	// inbound tracking
 	ssrcRecv            map[uint32]struct{}
@@ -242,6 +244,18 @@ func (c *Collector) Start() {
 	defer c.mu.Unlock()
 	c.started = true
 	c.startAt = time.Now()
+	c.windowAt = c.startAt
+}
+
+// StartWindow starts the first-200 ms window now: the step's media became
+// ready after Start (an ICE leg connecting), and what a packet before it
+// recorded for the window (its level, clipping) is dropped.
+func (c *Collector) StartWindow() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.windowAt = time.Now()
+	c.levelsRecv = nil
+	c.clipping = false
 }
 
 // Stop marks the end of the media window.
@@ -415,7 +429,7 @@ func (c *Collector) OnRTPReadAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
 
 	// Energy and clipping: G.711, or audio the caller decoded.
 	if audio != nil {
-		inWindow := c.started && ts.Sub(c.startAt) <= clippingWindow
+		inWindow := c.started && !ts.Before(c.windowAt) && ts.Sub(c.windowAt) <= clippingWindow
 		if inWindow && len(audio) > 0 {
 			c.levelsRecv = append(c.levelsRecv, PacketLevel{SSRC: pkt.SSRC, Seq: pkt.SequenceNumber, DBFS: levelDBFS(audio)})
 		}

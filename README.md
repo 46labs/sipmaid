@@ -1649,10 +1649,11 @@ sends no RTP by design, so assert it on a step that expects media. Rejected
 where `rtp_continuous` is.
 
 `level_steady=<dB>` measures each audio packet the participant receives in
-the step's first 200 ms, the window `no_clipping` reads: its RMS level in
-dBFS on G.711, or on G.722 as decoded, a silent packet at -96 dBFS. It
-passes when the highest and lowest differ by at most the bound, and fails
-with fewer than two packets or with none above silence (about -51 dBFS). A
+the step's first 200 ms, the window `no_clipping` reads, from when the
+participant's media is ready (an ICE leg connected): its RMS level in dBFS
+on G.711, or on G.722 as decoded, a silent packet at -96 dBFS. It passes
+when the highest and lowest differ by at most the bound, and fails with
+fewer than two packets or with none above silence (about -51 dBFS). A
 failure names the first packet and the one farthest from it by sequence
 number and SSRC. It is meant for a steady tone that is already playing when
 the step starts, kept going from the step before with `@media.hold`: silence
@@ -1667,7 +1668,8 @@ runs on fails the check by far, as a receiver that resets its decoder on a
 new SSRC would hear. With `no_clipping` the tone must also peak below its
 threshold; the repo's tones do not. Only packets that arrive after the
 step's collectors start are judged: a frame that arrives between steps, with
-the 200 OK, is not. It reads level only: a click that keeps the packet's
+the 200 OK, is not. A plain sender that arms its RTP late can still leave
+the window empty. It reads level only: a click that keeps the packet's
 energy passes. Rejected on a DUT named directly and on an Opus participant
 (`tests/media-level-steady.md`, `tests/media-level-steady-g722.md`).
 

@@ -158,3 +158,26 @@ func TestCollectorLevelsSilence(t *testing.T) {
 		assert.Contains(t, res.Error, "no packet with sound", name)
 	}
 }
+
+// TestCollectorLevelWindow: StartWindow moves the first-200 ms window to
+// when media became ready; a packet before it, or 200 ms after it, is out.
+func TestCollectorLevelWindow(t *testing.T) {
+	t.Parallel()
+	c := New("UAC")
+	c.Start()
+	pkt := func(seq uint16) *rtp.Packet {
+		return &rtp.Packet{Header: rtp.Header{PayloadType: 9, SSRC: 1, SequenceNumber: seq}, Payload: make([]byte, 160)}
+	}
+	c.OnRTPReadAudio(pkt(1), sine(4300), time.Now()) // before media was ready
+	time.Sleep(5 * time.Millisecond)
+	c.StartWindow()
+	ready := time.Now()
+	c.OnRTPReadAudio(pkt(2), sine(4300), ready.Add(10*time.Millisecond))
+	c.OnRTPReadAudio(pkt(3), sine(4300), ready.Add(190*time.Millisecond))
+	c.OnRTPReadAudio(pkt(4), sine(4300), ready.Add(300*time.Millisecond))
+	got := c.Stats().LevelsRecv
+	if assert.Len(t, got, 2) {
+		assert.Equal(t, uint16(2), got[0].Seq)
+		assert.Equal(t, uint16(3), got[1].Seq)
+	}
+}

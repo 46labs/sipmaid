@@ -1177,6 +1177,13 @@ func (m *mediaOp) awaitMedia(ctx context.Context) error {
 		if err := ep.AwaitMedia(waitCtx); err != nil {
 			return fmt.Errorf("media on %q: %w", name, err)
 		}
+		// The participant's first-200 ms window starts once its own media is
+		// ready, before playback: an ICE leg can take longer than the window
+		// to connect, and a slow leg does not move another's. Only the step's
+		// own collectors: a step with no assertions installs none.
+		if c, ok := m.r.lastMediaCollectors[name]; ok && len(m.mc.Assertions) > 0 {
+			c.StartWindow()
+		}
 	}
 	return nil
 }

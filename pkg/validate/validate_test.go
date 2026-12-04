@@ -1395,6 +1395,7 @@ func TestParticipantRTCP(t *testing.T) {
 }
 
 func TestLevelSteadyRule(t *testing.T) {
+	t.Parallel()
 	media := func(bound string) types.Step {
 		return types.Step{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
 			Assertions: []types.MediaAssertRule{{Participant: "UAC", Properties: map[string]string{"level_steady": bound}}},
