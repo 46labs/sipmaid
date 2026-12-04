@@ -1569,7 +1569,7 @@ about and ignored.
 | `ssrc_constant` | Every RTP packet the call received, from its start to the end of the step, carried one non-zero SSRC | single-leg |
 | `bidirectional` | Sound in both directions: G.711 or G.722 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | G.711 or G.722 audio received, with no sample saturated in the step's first 200 ms | single-leg |
-| `level_steady` | The packets with sound received in the step's first 200 ms differ in level by at most the bound (`level_steady=<dB>`, e.g. `0.2dB`): a steady tone that a restarted coder or resampler alters fails | single-leg |
+| `level_steady=<dB>` | The audio packets received in the step's first 200 ms differ in level by at most the bound (e.g. `0.2dB`): a steady tone that a restarted coder or resampler alters, or a muted packet in it, fails | single-leg |
 | `rtp_continuous` | Each received SSRC keeps its sequence and timestamps continuous with arrival (`rtp_continuous=<duration>` sets the bound, 200ms by default) | single-leg |
 | `rtp_max_gap=<duration>` | No wall-clock interval between consecutive received RTP packets in the step, or from the last one to the media's end, over the bound | single-leg |
 | `rtp_absent` | No RTP packet received in the step, as through a hold the peer must not fill with comfort noise or silence | single-leg |
@@ -1647,6 +1647,29 @@ sender that pauses and resumes with continuous sequence numbers and a
 timestamp advanced by the pause keeps the relative transit near zero. A hold
 sends no RTP by design, so assert it on a step that expects media. Rejected
 where `rtp_continuous` is.
+
+`level_steady=<dB>` measures each audio packet the participant receives in
+the step's first 200 ms, the window `no_clipping` reads: its RMS level in
+dBFS on G.711, or on G.722 as decoded, a silent packet at -96 dBFS. It
+passes when the highest and lowest differ by at most the bound, and fails
+with fewer than two packets or with none above silence (about -51 dBFS). A
+failure names the first packet and the one farthest from it by sequence
+number and SSRC. It is meant for a steady tone that is already playing when
+the step starts, kept going from the step before with `@media.hold`: silence
+at the window's start fails it. A tone with a whole number of cycles per 20
+ms (a multiple of 50 Hz, such as `audio/tone-1khz.wav`) keeps one level to
+within 0.02 dB; 440 Hz varies by about 0.15 dB from packet to packet, so
+`0.2dB` needs such a tone. On G.722 the first packet of a new stream (a
+fresh encoder and decoder) reads up to about 0.2 dB low even at 1 kHz, more
+for a louder tone, so assert it after a stream's first packet. G.722 is
+decoded per SSRC: a relay that changes the SSRC while the sender's encoder
+runs on fails the check by far, as a receiver that resets its decoder on a
+new SSRC would hear. With `no_clipping` the tone must also peak below its
+threshold; the repo's tones do not. Only packets that arrive after the
+step's collectors start are judged: a frame that arrives between steps, with
+the 200 OK, is not. It reads level only: a click that keeps the packet's
+energy passes. Rejected on a DUT named directly and on an Opus participant
+(`tests/media-level-steady.md`, `tests/media-level-steady-g722.md`).
 
 Both time the path, not sipmaid: playback, DTMF and comfort noise each send
 on a schedule, so a stall of the sipmaid process delays their packets

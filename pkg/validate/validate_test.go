@@ -1408,6 +1408,33 @@ func TestLevelSteadyRule(t *testing.T) {
 	assert.NotContains(t, rules(media("0.2dB")), "media_assert_property")
 	assert.Contains(t, rules(media("flat")), "media_level_steady")
 	assert.Contains(t, rules(media("-1")), "media_level_steady")
+	assert.Contains(t, rules(media("NaN")), "media_level_steady")
+
+	for _, tc := range []struct {
+		name   string
+		uac    types.Participant
+		who    string
+		reject bool
+	}{
+		{"DUT named", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, "UAC", true},
+		{"DUT under both", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, "both", false},
+		{"Opus named", types.Participant{Name: "UAC", Codec: "opus"}, "UAC", true},
+		{"Opus under both", types.Participant{Name: "UAC", Codec: "opus"}, "both", true},
+		{"WebRTC on PCMU", types.Participant{Name: "UAC", Media: "webrtc"}, "UAC", false},
+	} {
+		step := media("0.2dB")
+		step.Media.Assertions[0].Participant = tc.who
+		got := ruleNames(Validate(&types.TestDefinition{Participants: []types.Participant{tc.uac, {Name: "UAS"}}, Steps: []types.Step{step}}))
+		if tc.reject {
+			assert.Contains(t, got, "media_level_steady", tc.name)
+		} else {
+			assert.NotContains(t, got, "media_level_steady", tc.name)
+		}
+	}
+
+	// A codec placeholder is judged once setup resolves it.
+	td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC", Codec: "opus"}, {Name: "UAS"}}, Steps: []types.Step{media("0.2dB")}}
+	assert.Contains(t, ruleNames(checkTrackedResolved(td)), "media_level_steady")
 }
 
 func TestOnsetAndPreviewRules(t *testing.T) {

@@ -69,9 +69,9 @@ type Collector struct {
 	cnInSpeech     int
 	cnInSpeechSeq  uint16
 	cnInSpeechSSRC uint32
-	// levelsRecv is the level in dBFS of each received packet with sound in
+	// levelsRecv is the level of each received audio packet with samples in
 	// the clipping window, in arrival order.
-	levelsRecv []float64
+	levelsRecv []PacketLevel
 
 	// outbound tracking
 	ssrcSent            map[uint32]struct{}
@@ -416,10 +416,8 @@ func (c *Collector) OnRTPReadAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
 	// Energy and clipping: G.711, or audio the caller decoded.
 	if audio != nil {
 		inWindow := c.started && ts.Sub(c.startAt) <= clippingWindow
-		if inWindow {
-			if l, ok := levelDBFS(audio); ok {
-				c.levelsRecv = append(c.levelsRecv, l)
-			}
+		if inWindow && len(audio) > 0 {
+			c.levelsRecv = append(c.levelsRecv, PacketLevel{SSRC: pkt.SSRC, Seq: pkt.SequenceNumber, DBFS: levelDBFS(audio)})
 		}
 		for _, sample := range audio {
 			sq := float64(sample) * float64(sample)
@@ -463,20 +461,18 @@ func (c *Collector) OnRTPReadAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
 }
 
 // levelDBFS is a packet's RMS level in dBFS, a full-scale sine at 0, and
-// false for one without sound.
-func levelDBFS(audio []int16) (float64, bool) {
-	if len(audio) == 0 {
-		return 0, false
-	}
+// levelFloor for silence: a muted packet among a tone's counts as far below
+// it.
+func levelDBFS(audio []int16) float64 {
 	var sq float64
 	for _, s := range audio {
 		sq += float64(s) * float64(s)
 	}
 	rms := math.Sqrt(sq / float64(len(audio)))
-	if rms <= soundRMS {
-		return 0, false
+	if rms == 0 {
+		return levelFloor
 	}
-	return 20*math.Log10(rms/32768) + 10*math.Log10(2), true
+	return max(20*math.Log10(rms/32768)+10*math.Log10(2), levelFloor)
 }
 
 // hasSound reports a packet carrying sound: its audio (G.711, or decoded by

@@ -1024,6 +1024,7 @@ func checkMediaAssertions(td *types.TestDefinition, ps participants, i int) []Er
 			if _, err := mediapkg.ParseLevelBound(bound); err != nil {
 				errs = append(errs, stepErr(i, lineHint, "media_level_steady", "%s", err.Error()))
 			}
+			errs = append(errs, checkLevelSteadyLegs(td, ps, i, mar)...)
 		}
 		if bound, ok := mar.Properties["onset"]; ok {
 			if d, err := time.ParseDuration(bound); err != nil || d <= 0 {
@@ -1306,6 +1307,27 @@ func trackedLegs(td *types.TestDefinition, i int, mar types.MediaAssertRule, pro
 	return legs
 }
 
+// checkLevelSteadyLegs rejects level_steady on a leg it cannot judge: a DUT
+// named directly (both covers the controlled legs only), or a participant on
+// Opus, whose audio sipmaid does not decode. Run again once setup resolved a
+// placeholder codec (checkTrackedResolved).
+func checkLevelSteadyLegs(td *types.TestDefinition, ps participants, i int, mar types.MediaAssertRule) []Error {
+	var errs []Error
+	for _, leg := range trackedLegs(td, i, mar, true) {
+		p, known := ps[leg]
+		switch {
+		case !known:
+		case p.Type == types.ParticipantTypeDUT:
+			if mar.Participant != "both" {
+				errs = append(errs, stepErr(i, td.Steps[i].Index, "media_level_steady", "level_steady on %q: it reads the audio a controlled participant receives, and %q is a DUT", leg, leg))
+			}
+		case strings.EqualFold(p.Codec, "opus"):
+			errs = append(errs, stepErr(i, td.Steps[i].Index, "media_level_steady", "level_steady on %q: it reads G.711 or G.722 audio, and %q receives Opus", leg, leg))
+		}
+	}
+	return errs
+}
+
 // checkTrackedResolved runs checkTracked once setup resolved the
 // participants: a leg's media can resolve to webrtc, which Validate could
 // not see (checkSteps covers a literal one).
@@ -1318,6 +1340,9 @@ func checkTrackedResolved(td *types.TestDefinition) []Error {
 		}
 		for _, mar := range step.Media.Assertions {
 			errs = append(errs, checkTracked(td, ps, i, mar)...)
+			if _, ok := mar.Properties["level_steady"]; ok {
+				errs = append(errs, checkLevelSteadyLegs(td, ps, i, mar)...)
+			}
 		}
 	}
 	return errs
