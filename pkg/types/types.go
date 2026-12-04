@@ -436,6 +436,9 @@ type MediaConfig struct {
 	// DTMF maps participant name → digits sent as RFC 4733 telephone-events
 	// after that participant's playback, via `@media.dtmf <participant>=<digits>`.
 	DTMF map[string]string
+	// Hold names the participants whose stream runs on after this step's
+	// play until their next send, via `@media.hold <participant>`.
+	Hold []string
 }
 
 // --- Assertions ---

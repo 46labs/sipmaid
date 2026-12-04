@@ -411,6 +411,9 @@ func (d *Diago) Stop() error {
 	if cancelFn != nil {
 		cancelFn()
 	}
+	// A hold holds sendMu while it sends, and the CN goroutine may be
+	// waiting for it: end the hold before waiting for that goroutine.
+	d.currentCall.closeHolds()
 	if cnDone != nil {
 		<-cnDone
 	}

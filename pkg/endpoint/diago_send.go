@@ -817,6 +817,13 @@ func (op *sendOp) startTransaction(ctx context.Context) error {
 		op.d.dropExchange(op.c, op.ds, op.cseq, dialog.RoleUAC)
 	}
 
+	switch {
+	case op.method == sip.BYE:
+		// No held frame goes out after the BYE.
+		op.c.endCallHolds()
+	case op.method == sip.INVITE && !op.inDialog:
+		op.c.reopenHolds()
+	}
 	op.d.pinTransport(op.req)
 	tx, err := op.d.client.TransactionRequest(ctx, op.req)
 	op.txStarted = err == nil
@@ -1135,6 +1142,10 @@ func (op *sendOp) onResponse(res *sip.Response) {
 		op.c.mu.Unlock()
 	}
 	fireOnReceived(respDialog, op.method, res, op.inDialog)
+	if op.method == sip.INVITE && res.StatusCode >= 300 && !op.inDialog {
+		// The early dialog ended, and with it any early media held.
+		op.c.endCallHolds()
+	}
 	op.d.resolveInboundCall(msgCallID(res)).incoming <- incomingMsg{response: res, sdpRole: respRole}
 }
 
@@ -1160,6 +1171,7 @@ func (op *sendOp) drainBuffered() {
 // and CSeq number. Without these mirrored identifiers the proxy's
 // transaction layer cannot match the CANCEL to the INVITE and drops it.
 func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
+	c.endCallHolds()
 	c.mu.Lock()
 	originDialog := c.dialogs.Active()
 	var invite *sip.Request

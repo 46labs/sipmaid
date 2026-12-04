@@ -60,6 +60,18 @@ type call struct {
 	sendMu sync.Mutex
 	// sentAt is when the call's last send was due to end. Guarded by sendMu.
 	sentAt time.Time
+	// hold keeps the stream going between two plays (hold.go); nil when
+	// none. sendsWaiting counts sends waiting for sendMu, and holdGen the
+	// times the call or its early dialog ended (endCallHolds). holdsEnded
+	// keeps holds from starting until the next initial INVITE, holdsClosed
+	// after teardown. Guarded by holdMu, as the hold holds sendMu while it
+	// sends.
+	holdMu       sync.Mutex
+	hold         *heldStream
+	sendsWaiting int
+	holdGen      uint64
+	holdsEnded   bool
+	holdsClosed  bool
 	// g722 codes every WAV frame the call sends as G.722 on g722Writer's
 	// stream, across plays and steps, as the far end's one decoder for the
 	// stream expects. A new writer is a new stream (SSRC) and gets a new
@@ -685,6 +697,7 @@ func (c *call) awaitRetransmits() {
 // closeMedia closes the call's RTP and media sessions on the owner, which
 // then ends; a later media request is refused.
 func (c *call) closeMedia() {
+	c.closeHolds()
 	c.media.stop(func() {
 		c.media.pending = nil
 		v := c.media.load()

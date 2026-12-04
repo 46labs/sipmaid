@@ -68,6 +68,7 @@ func Validate(td *types.TestDefinition) []Error {
 	errs = append(errs, checkEvery(td)...)
 	errs = append(errs, checkTransports(td)...)
 	errs = append(errs, checkMediaDTMF(td, ps)...)
+	errs = append(errs, checkMediaHold(td, ps)...)
 	errs = append(errs, checkMediaVerifySides(td, ps)...)
 	errs = append(errs, checkMediaVerifyOpus(td)...)
 	errs = append(errs, checkMediaPlayGap(td)...)
@@ -428,6 +429,38 @@ func checkMediaDTMF(td *types.TestDefinition, ps participants) []Error {
 			}
 			if digits == "" || strings.Trim(digits, mediapkg.DTMFDigits) != "" {
 				errs = append(errs, stepErr(i, step.Index, "media_dtmf_digits", "@media.dtmf %s=%q: digits are 0-9, *, # and A-D", name, digits))
+			}
+		}
+	}
+	return errs
+}
+
+// checkMediaHold rejects a @media.hold that names no controlled participant.
+func checkMediaHold(td *types.TestDefinition, ps participants) []Error {
+	var errs []Error
+	for i, step := range td.Steps {
+		if step.Media == nil {
+			continue
+		}
+		for _, name := range step.Media.Hold {
+			if !ps.controlled(name) {
+				errs = append(errs, stepErr(i, step.Index, "media_hold", "@media.hold names %q, which is unknown or a DUT", name))
+				continue
+			}
+			var files []string
+			if f := step.Media.PlayFiles[name]; f != "" {
+				files = append(files, f)
+			}
+			if f := step.Media.PlayFile; f != "" && step.From == name {
+				files = append(files, f)
+			}
+			if len(files) == 0 {
+				errs = append(errs, stepErr(i, step.Index, "media_hold", "@media.hold names %q, which plays nothing on the step: nothing to hold", name))
+			}
+			for _, f := range files {
+				if strings.HasSuffix(strings.ToLower(f), ".opus") || strings.EqualFold(ps[name].Codec, "opus") {
+					errs = append(errs, stepErr(i, step.Index, "media_hold", "@media.hold holds G.711 and G.722 WAV plays only: %q plays %s", name, f))
+				}
 			}
 		}
 	}

@@ -183,6 +183,9 @@ type Playback struct {
 	Burst       int
 	// Late sends every Late-th frame of a play one frame late; 0 sends none late.
 	Late int
+	// Hold keeps the stream going after the last play, the file again from
+	// its start and looping, until the call's next send, which continues it.
+	Hold bool
 }
 
 // Expected is the plays of ref that fit the window, back to back.

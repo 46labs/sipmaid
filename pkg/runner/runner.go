@@ -1394,6 +1394,7 @@ func (m *mediaOp) playAll(ctx context.Context) (time.Time, error) {
 // and cancels the sibling plays.
 func (m *mediaOp) play(playCtx context.Context, p playJob, cancelPlays context.CancelFunc, errCh chan<- error) {
 	playback := playbackOf(m.mc)
+	playback.Hold = slices.Contains(m.mc.Hold, p.name)
 	err := p.ep.PlayAudio(playCtx, p.file, playback)
 	// A playback-only endpoint arms RTP when the ACK lands and gets no readiness
 	// wait: retry readiness errors only, before anything was sent.

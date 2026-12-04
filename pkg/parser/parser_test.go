@@ -519,6 +519,7 @@ func TestParseMediaDTMFAndCodec(t *testing.T) {
   %% @media.play UAC=audio/tone-440.wav
   %% @media.dtmf UAC=12*#
   %% @media.dtmf garbage
+  %% @media.hold UAC, UAS
   %% @assert.media UAS dtmf=12*#
   Note over UAC,UAS: media
 `
@@ -537,6 +538,9 @@ func TestParseMediaDTMFAndCodec(t *testing.T) {
 	}
 	if media == nil || media.Media == nil {
 		t.Fatal("no media step")
+	}
+	if got := media.Media.Hold; !slices.Equal(got, []string{"UAC", "UAS"}) {
+		t.Fatalf("Hold: got %v", got)
 	}
 	if got := media.Media.DTMF["UAC"]; got != "12*#" {
 		t.Fatalf("DTMF: got %q", got)
