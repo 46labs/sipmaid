@@ -1322,6 +1322,7 @@ func TestReadsRTPAgreesWithEvaluators(t *testing.T) {
 	received.CNDetected = true
 	received.CNRecv = 3
 	received.AudioRecv = 50
+	received.NegotiatedAudioRecv = 50
 	received.Clipping = true
 	received.PayloadRecv = map[uint8]int{0: 50}
 	received.DTMFEvents = []mediapkg.DTMFEvent{{Event: 1, EndOfEvent: true}}

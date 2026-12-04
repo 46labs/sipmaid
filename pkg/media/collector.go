@@ -62,9 +62,10 @@ type Collector struct {
 	// dtmfRecv counts, by payload type, packets shaped as a telephone-event.
 	dtmfRecv map[uint8]int
 	clipping bool
-	// speech holds each inbound SSRC's last two packets, to find a CN packet
-	// in an audio frame's slot (cnInSpeech, the first one's seq and SSRC).
-	speech         map[uint32][2]speechPacket
+	// speech holds each inbound SSRC's latest packets by sequence number, to
+	// find a CN packet in an audio frame's slot (cnInSpeech, the first one's
+	// seq and SSRC).
+	speech         map[uint32]*speechTrack
 	cnInSpeech     int
 	cnInSpeechSeq  uint16
 	cnInSpeechSSRC uint32
@@ -91,6 +92,9 @@ type Collector struct {
 	cnTypes []uint8
 	// nonAudio are negotiated non-audio payload types; nil when none were.
 	nonAudio []uint8
+	// audioTypes are the negotiated audio payload types; nil before a
+	// committed session.
+	audioTypes []uint8
 
 	// DTMF (RFC 4733 telephone-event) receive-side aggregation.
 	// dtmfIndex maps (SSRC, RTP timestamp) → position in dtmfEvents so
@@ -117,15 +121,40 @@ func New(participant string) *Collector {
 		dtmfRecv:            make(map[uint8]int),
 		payloadSent:         make(map[uint8]int),
 		srSent:              make(map[uint32]uint32),
-		speech:              make(map[uint32][2]speechPacket),
+		speech:              make(map[uint32]*speechTrack),
 	}
 }
 
-// speechPacket is the kind, seq and timestamp of a received RTP packet.
+// speechRing is how many of an SSRC's latest packets trackSpeechLocked keeps,
+// by sequence number, so a packet reordered among its neighbours still meets
+// them.
+const speechRing = 16
+
+// speechPacket is a received RTP packet's kind, seq, timestamp and marker;
+// counted marks a CN already counted.
 type speechPacket struct {
-	kind uint8
-	seq  uint16
-	ts   uint32
+	seq     uint16
+	ts      uint32
+	kind    uint8
+	marker  bool
+	valid   bool
+	counted bool
+}
+
+// speechTrack is one SSRC's latest packets and its frame step: the timestamp
+// step between two audio packets one sequence number apart, the second not
+// marked as a talkspurt's start.
+type speechTrack struct {
+	ring [speechRing]speechPacket
+	step uint32
+}
+
+func (t *speechTrack) at(seq uint16) *speechPacket {
+	p := &t.ring[seq%speechRing]
+	if !p.valid || p.seq != seq {
+		return nil
+	}
+	return p
 }
 
 const (
@@ -134,21 +163,47 @@ const (
 	packetCN
 )
 
-// trackSpeechLocked counts a CN packet that took an audio frame's slot: an
-// audio packet right before and right after it on its SSRC, and its
-// timestamp one step from each, as a sender filling a missed frame sends it.
-// A pause between talkspurts moves the next timestamp further on. Caller
-// holds mu.
+// trackSpeechLocked counts a CN packet that took an audio frame's slot: audio
+// packets one sequence number before and after it on its SSRC, each one frame
+// step from it in timestamp, the one after not marked, as a sender filling a
+// missed frame sends it. A pause between talkspurts moves the next audio's
+// timestamp further on or marks it (RFC 3551 §4.1). Every CN kept is checked
+// again on each arrival, so one whose neighbour, or the step, came later
+// still counts. Caller holds mu.
 func (c *Collector) trackSpeechLocked(pkt *rtp.Packet, kind uint8) {
-	last := c.speech[pkt.SSRC]
-	if kind == packetAudio && last[1].kind == packetCN && last[0].kind == packetAudio &&
-		pkt.Timestamp-last[1].ts == last[1].ts-last[0].ts {
+	t := c.speech[pkt.SSRC]
+	if t == nil {
+		t = &speechTrack{}
+		c.speech[pkt.SSRC] = t
+	}
+	seq := pkt.SequenceNumber
+	if t.at(seq) != nil {
+		return // a duplicate
+	}
+	t.ring[seq%speechRing] = speechPacket{seq: seq, ts: pkt.Timestamp, kind: kind, marker: pkt.Marker, valid: true}
+	for _, s := range []uint16{seq - 1, seq} {
+		a, b := t.at(s), t.at(s+1)
+		if a != nil && b != nil && a.kind == packetAudio && b.kind == packetAudio && !b.marker {
+			t.step = b.ts - a.ts
+		}
+	}
+	for i := range t.ring {
+		cn := &t.ring[i]
+		if !cn.valid || cn.kind != packetCN || cn.counted {
+			continue
+		}
+		prev, next := t.at(cn.seq-1), t.at(cn.seq+1)
+		if prev == nil || next == nil || next.marker ||
+			prev.kind != packetAudio || next.kind != packetAudio ||
+			t.step == 0 || cn.ts-prev.ts != t.step || next.ts-cn.ts != t.step {
+			continue
+		}
+		cn.counted = true
 		if c.cnInSpeech == 0 {
-			c.cnInSpeechSeq, c.cnInSpeechSSRC = last[1].seq, pkt.SSRC
+			c.cnInSpeechSeq, c.cnInSpeechSSRC = cn.seq, pkt.SSRC
 		}
 		c.cnInSpeech++
 	}
-	c.speech[pkt.SSRC] = [2]speechPacket{last[1], {kind: kind, seq: pkt.SequenceNumber, ts: pkt.Timestamp}}
 }
 
 // SetCNTypes sets the payload types negotiated for CN (a dynamic CN/8000),
@@ -164,6 +219,14 @@ func (c *Collector) SetNonAudioTypes(pts ...uint8) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.nonAudio = append([]uint8(nil), pts...)
+}
+
+// SetAudioTypes sets the negotiated audio payload types, the only ones
+// NegotiatedAudioRecv counts and cn_in_speech_absent reads as audio.
+func (c *Collector) SetAudioTypes(pts ...uint8) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.audioTypes = append([]uint8(nil), pts...)
 }
 
 func (c *Collector) isCN(pt uint8) bool {
@@ -195,8 +258,11 @@ func (c *Collector) Stats() Stats {
 
 	// By payload type, with the types as negotiated now: a delayed offer may
 	// settle them after its first packets arrived.
-	var cnRecv, audioRecv int
+	var cnRecv, audioRecv, negotiatedRecv int
 	for pt, n := range c.payloadRecv {
+		if slices.Contains(c.audioTypes, pt) {
+			negotiatedRecv += n - c.dtmfRecv[pt]
+		}
 		switch {
 		case c.isCN(pt):
 			cnRecv += n
@@ -246,34 +312,35 @@ func (c *Collector) Stats() Stats {
 	copy(dtmfEvents, c.dtmfEvents)
 
 	return Stats{
-		PayloadRecv:     maps.Clone(c.payloadRecv),
-		PayloadSent:     maps.Clone(c.payloadSent),
-		Participant:     c.participant,
-		Duration:        dur,
-		SSRCRecv:        ssrcRecv,
-		SSRCSent:        ssrcSent,
-		PacketsRecv:     c.packetsRecv,
-		PacketsSent:     c.packetsSent,
-		RTCPRecv:        c.rtcpRecv,
-		RTCPRoundTrips:  c.roundTrips,
-		RTCPSent:        c.rtcpSent,
-		RTCPSourcesRecv: sourcesRecv,
-		RTCPSourcesSent: sourcesSent,
-		EnergyRecv:      energyRecv,
-		EnergySent:      energySent,
-		VoicedRecv:      c.voicedRecv,
-		VoicedSent:      c.voicedSent,
-		FirstSoundRecv:  c.firstSoundRecv,
-		FirstSoundSent:  c.firstSoundSent,
-		CNDetected:      c.cnDetected || cnRecv > 0,
-		CNRecv:          cnRecv,
-		CNInSpeech:      c.cnInSpeech,
-		CNInSpeechSeq:   c.cnInSpeechSeq,
-		CNInSpeechSSRC:  c.cnInSpeechSSRC,
-		AudioRecv:       audioRecv,
-		CNSent:          c.cnSent,
-		Clipping:        c.clipping,
-		DTMFEvents:      dtmfEvents,
+		PayloadRecv:         maps.Clone(c.payloadRecv),
+		PayloadSent:         maps.Clone(c.payloadSent),
+		Participant:         c.participant,
+		Duration:            dur,
+		SSRCRecv:            ssrcRecv,
+		SSRCSent:            ssrcSent,
+		PacketsRecv:         c.packetsRecv,
+		PacketsSent:         c.packetsSent,
+		RTCPRecv:            c.rtcpRecv,
+		RTCPRoundTrips:      c.roundTrips,
+		RTCPSent:            c.rtcpSent,
+		RTCPSourcesRecv:     sourcesRecv,
+		RTCPSourcesSent:     sourcesSent,
+		EnergyRecv:          energyRecv,
+		EnergySent:          energySent,
+		VoicedRecv:          c.voicedRecv,
+		VoicedSent:          c.voicedSent,
+		FirstSoundRecv:      c.firstSoundRecv,
+		FirstSoundSent:      c.firstSoundSent,
+		CNDetected:          c.cnDetected || cnRecv > 0,
+		CNRecv:              cnRecv,
+		CNInSpeech:          c.cnInSpeech,
+		CNInSpeechSeq:       c.cnInSpeechSeq,
+		CNInSpeechSSRC:      c.cnInSpeechSSRC,
+		AudioRecv:           audioRecv,
+		NegotiatedAudioRecv: negotiatedAudio(c.audioTypes, negotiatedRecv, audioRecv),
+		CNSent:              c.cnSent,
+		Clipping:            c.clipping,
+		DTMFEvents:          dtmfEvents,
 	}
 }
 
@@ -379,7 +446,8 @@ func (c *Collector) OnRTPReadAudio(pkt *rtp.Packet, pcm []int16, ts time.Time) {
 		c.voicedRecv++
 	}
 	kind := packetAudio
-	if len(events) > 0 || (c.nonAudio != nil && slices.Contains(c.nonAudio, pt)) {
+	if len(events) > 0 || (c.nonAudio != nil && slices.Contains(c.nonAudio, pt)) ||
+		(c.audioTypes != nil && !slices.Contains(c.audioTypes, pt)) {
 		kind = packetOther
 	}
 	c.trackSpeechLocked(pkt, kind)
@@ -592,4 +660,13 @@ func trackSource(m map[uint32]int, ssrc uint32) {
 		return
 	}
 	m[ssrc]++
+}
+
+// negotiatedAudio is the audio received on a negotiated audio type, or with
+// none known yet (no committed session), all audio received.
+func negotiatedAudio(types []uint8, negotiated, all int) int {
+	if types == nil {
+		return all
+	}
+	return negotiated
 }

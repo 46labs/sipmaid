@@ -2166,10 +2166,28 @@ func cnTypes(ep endpoint.Endpoint) []uint8 {
 	return pts
 }
 
-// setPayloadTypes gives c the CN and non-audio payload types ep negotiated.
+// setPayloadTypes gives c the CN, non-audio and audio payload types ep negotiated.
 func setPayloadTypes(c *mediapkg.Collector, ep endpoint.Endpoint) {
 	c.SetCNTypes(cnTypes(ep)...)
 	c.SetNonAudioTypes(nonAudioTypes(ep)...)
+	c.SetAudioTypes(audioTypes(ep)...)
+}
+
+// audioTypes are the audio payload types ep negotiated: neither CN,
+// telephone-event nor bundled video; nil before a committed session.
+func audioTypes(ep endpoint.Endpoint) []uint8 {
+	codecs := ep.CommittedCodecs()
+	if codecs == nil {
+		return nil
+	}
+	skip := nonAudioTypes(ep)
+	pts := []uint8{}
+	for _, c := range codecs {
+		if !slices.Contains(skip, c.PayloadType) {
+			pts = append(pts, c.PayloadType)
+		}
+	}
+	return pts
 }
 
 // nonAudioTypes are the payload types ep negotiated that are not audio:

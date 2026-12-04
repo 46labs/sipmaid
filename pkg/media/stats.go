@@ -82,9 +82,13 @@ type Stats struct {
 	// CNRecv and AudioRecv count received CN and audio-codec packets.
 	CNRecv    int
 	AudioRecv int
+	// NegotiatedAudioRecv counts audio received on a negotiated audio type;
+	// before a committed session it is AudioRecv.
+	NegotiatedAudioRecv int
 	// CNInSpeech counts received CN packets that took an audio frame's slot:
-	// an audio packet right before and after on their SSRC, timestamps one
-	// step apart. CNInSpeechSeq and CNInSpeechSSRC name the first.
+	// audio packets one sequence number before and after on their SSRC, each
+	// one frame step from it in timestamp. CNInSpeechSeq and CNInSpeechSSRC
+	// name the first.
 	CNInSpeech     int
 	CNInSpeechSeq  uint16
 	CNInSpeechSSRC uint32
