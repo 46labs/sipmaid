@@ -13,19 +13,23 @@ import (
 // as a carrier's announcement runs on through the signaling: the last play's
 // file again from its start, looping, each frame due 20 ms after the one
 // before, the RTP clock and sequence running on, no marker. The next send on
-// the call ends it before it starts; a play then goes on from the frame the
-// hold would have sent next. A BYE or CANCEL on the
-// call, the call's teardown, a new writer (a re-INVITE that moved the stream)
-// or a failed write end it too, and the play after starts a talkspurt.
+// the call ends it before it starts (acquireSend); a play then goes on from
+// the frame the hold would have sent next. A BYE or CANCEL on the call, a
+// failed initial INVITE, the call's teardown (endCallHolds), a new writer (a
+// re-INVITE that moved the stream) or a failed write end it too, and the play
+// after starts a talkspurt.
 
 // heldStream is a running hold.
 type heldStream struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+	// writer is the writer the send before the hold played on; the hold
+	// sends on it only.
 	writer *media.RTPPacketWriter
 	// end is when the frame the hold would have sent next was due; resumable
-	// reports a hold ended by endHold on writer. Both are set before done
-	// closes.
+	// reports a hold a send can go on from: one that send ended with its
+	// stream unbroken. Set when the hold starts, as a hold that never sent
+	// leaves them, and by the hold under sendMu once it sent.
 	end       time.Time
 	resumable bool
 }
@@ -33,24 +37,80 @@ type heldStream struct {
 // errNewStream ends a hold whose writer changed.
 var errNewStream = errors.New("the call's stream moved to a new writer")
 
-// startHold starts a hold on writer that sends file from end, when the send
-// before it was due to end. The caller holds sendMu: the hold takes it once
-// that send returns, and CN sees the hold in between (holding).
-func (c *call) startHold(file string, writer *media.RTPPacketWriter, end time.Time, skew int) {
+// startHold starts a hold that sends file on writer, the writer the send
+// before it played on, its first frame due at start; with marker that frame
+// starts a talkspurt, else it goes on from the send's stream. gen is holdGen
+// when the send took the slot (acquireSend): if the call or its early dialog
+// ended since, no hold starts.
+func (c *call) startHold(gen uint64, file string, writer *media.RTPPacketWriter, start time.Time, skew int, marker bool) {
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &heldStream{cancel: cancel, done: make(chan struct{}), writer: writer}
+	h := &heldStream{cancel: cancel, done: make(chan struct{}), writer: writer, end: start, resumable: !marker}
 	c.holdMu.Lock()
+	if c.holdGen != gen {
+		c.holdMu.Unlock()
+		cancel()
+		return
+	}
 	c.hold = h
 	c.holdMu.Unlock()
 	go func() {
 		defer close(h.done)
 		c.sendMu.Lock()
 		defer c.sendMu.Unlock()
-		shape := sendShape{skew: skew, resume: true, oneStream: true}
-		next, err := playWAVEncoded(ctx, end.Add(-shape.frame()), file, math.MaxInt32, shape, c.currentWriter, c.wavEncoder)
-		h.end, h.resumable = next, errors.Is(err, context.Canceled)
+		// A send waiting for the slot goes first, from where this hold
+		// would have started.
+		c.holdMu.Lock()
+		waiting := c.sendsWaiting > 0
+		c.holdMu.Unlock()
+		if waiting || ctx.Err() != nil {
+			return
+		}
+		// The first frame goes out on writer only: on a stream a re-INVITE
+		// moved since, the hold ends (errNewStream) without sending.
+		first := true
+		current := func() (*media.RTPPacketWriter, uint8) {
+			w, pt := c.currentWriter()
+			if first {
+				first = false
+				return writer, pt
+			}
+			return w, pt
+		}
+		shape := sendShape{skew: skew, resume: !marker, oneStream: true}
+		at := start.Add(-shape.frame())
+		if marker {
+			// A talkspurt after a pause: the clock runs through the pause,
+			// as for a send.
+			at = c.sendStart(at)
+			c.resumeClock(writer, int(media.CodecAudioFromSession(c.media.load().sess).SampleRate), at)
+		}
+		next, _, err := playWAVEncoded(ctx, at, file, math.MaxInt32, shape, current, c.wavEncoder)
+		// One that sent nothing leaves a talkspurt to start.
+		h.end, h.resumable = next, errors.Is(err, context.Canceled) && (!marker || next.After(at.Add(shape.frame())))
 		c.sentAt = next
 	}()
+}
+
+// acquireSend takes the call's send slot (sendMu) and returns the hold it
+// ended, if any, and holdGen. The caller unlocks sendMu. A send waiting for
+// the slot keeps a hold started meanwhile from sending (sendsWaiting), so it
+// never waits behind one.
+func (c *call) acquireSend() (*heldStream, uint64) {
+	c.holdMu.Lock()
+	c.sendsWaiting++
+	c.holdMu.Unlock()
+	held := c.endHold()
+	c.sendMu.Lock()
+	c.holdMu.Lock()
+	defer c.holdMu.Unlock()
+	c.sendsWaiting--
+	if h := c.hold; h != nil {
+		// Started while this send waited, so it sent nothing.
+		c.hold = nil
+		h.cancel()
+		held = h
+	}
+	return held, c.holdGen
 }
 
 // endHold ends the call's hold, if any, and returns it once it has stopped
@@ -65,6 +125,16 @@ func (c *call) endHold() *heldStream {
 		<-h.done
 	}
 	return h
+}
+
+// endCallHolds ends the call's hold and keeps a send already under way from
+// starting one: the call, or its early dialog, ended. The caller holds
+// neither sendMu nor mu.
+func (c *call) endCallHolds() {
+	c.holdMu.Lock()
+	c.holdGen++
+	c.holdMu.Unlock()
+	c.endHold()
 }
 
 // holding reports a hold that is still sending.

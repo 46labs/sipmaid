@@ -844,7 +844,7 @@ func (op *sendOp) startTransaction(ctx context.Context) error {
 	// Fire send-side FSM events on the originating dialog.
 	fireOnSent(op.ds, op.method, op.inDialog, op.cseq)
 	if op.method == sip.BYE {
-		op.c.endHold()
+		op.c.endCallHolds()
 	}
 
 	// REFER and NOTIFY (RFC 3515, RFC 6665) move no phase; they log events.
@@ -1138,6 +1138,10 @@ func (op *sendOp) onResponse(res *sip.Response) {
 		op.c.mu.Unlock()
 	}
 	fireOnReceived(respDialog, op.method, res, op.inDialog)
+	if op.method == sip.INVITE && res.StatusCode >= 300 && !op.inDialog {
+		// The early dialog ended, and with it any early media held.
+		op.c.endCallHolds()
+	}
 	op.d.resolveInboundCall(msgCallID(res)).incoming <- incomingMsg{response: res, sdpRole: respRole}
 }
 
@@ -1163,7 +1167,7 @@ func (op *sendOp) drainBuffered() {
 // and CSeq number. Without these mirrored identifiers the proxy's
 // transaction layer cannot match the CANCEL to the INVITE and drops it.
 func (d *Diago) sendCancelOn(ctx context.Context, c *call) error {
-	c.endHold()
+	c.endCallHolds()
 	c.mu.Lock()
 	originDialog := c.dialogs.Active()
 	var invite *sip.Request

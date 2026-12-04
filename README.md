@@ -1372,9 +1372,14 @@ play on this step, through the signaling that follows, as a carrier's early
 media runs on into the answered call: the file again from its start,
 looping, a frame every 20 ms. Its next play continues the stream (one SSRC,
 the next sequence number, the timestamp 160 on, no marker bit). Its next
-DTMF, a BYE or CANCEL either way, a re-INVITE that moves the stream, or the
-end of the call stops it. Without it a participant sends nothing between
-media steps, and its next play starts a talkspurt. G.711 and G.722 WAV only.
+DTMF, a BYE or CANCEL either way, a final error response to the initial
+INVITE either way, a re-INVITE that moves the stream, or the end of the call
+stops it; a BYE, CANCEL or error response during the play leaves no hold.
+With `@media.playCount` and a gap, the hold follows the last repeat the
+step's window allows: one it cuts holds from where it stopped, and a window
+that closes in a gap holds from where the next repeat would have started, as
+a talkspurt. Without it a participant sends nothing between media steps, and
+its next play starts a talkspurt. G.711 and G.722 WAV only.
 
 ```
 %% @media sendrecv 2s

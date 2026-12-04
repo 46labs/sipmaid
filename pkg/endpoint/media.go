@@ -48,18 +48,18 @@ func g711Encoder(pt uint8) (frameEncoder, error) {
 // paces them, each still 20 ms of timestamp. With shape.resume the first
 // frame carries no marker; with shape.oneStream a new writer ends the send
 // (errNewStream). The first frame is due a frame after at; it returns when
-// the last frame sent was due to end.
-func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8), encoderFor func(w *media.RTPPacketWriter, pt uint8) (frameEncoder, error)) (time.Time, error) {
+// the last frame sent was due to end, and the writer it last sent on.
+func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int, shape sendShape, current func() (*media.RTPPacketWriter, uint8), encoderFor func(w *media.RTPPacketWriter, pt uint8) (frameEncoder, error)) (time.Time, *media.RTPPacketWriter, error) {
 	writer, payloadType := current()
 	f, wavReader, err := openWAV(wavPath)
 	if err != nil {
-		return at, err
+		return at, writer, err
 	}
 	defer func() { _ = f.Close() }()
 
 	encode, err := encoderFor(writer, payloadType)
 	if err != nil {
-		return at, err
+		return at, writer, err
 	}
 
 	// 320 bytes = 160 samples * 2 bytes/sample = 20ms at 8kHz mono PCM16.
@@ -90,14 +90,14 @@ func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int
 	for left := max(loops, 1) - 1; ; next = next.Add(step) {
 		timer.Reset(time.Until(next))
 		if err := waitDue(ctx, timer, next); err != nil {
-			return next, cut(err)
+			return next, writer, cut(err)
 		}
 
 		n, readErr := wavReader.Read(buf)
 		if errors.Is(readErr, io.EOF) && left > 0 {
 			_ = f.Close()
 			if f, wavReader, err = openWAV(wavPath); err != nil {
-				return next, err
+				return next, writer, err
 			}
 			left--
 			readErr = nil
@@ -114,14 +114,14 @@ func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int
 		}
 		if w, pt := current(); w != writer || pt != payloadType {
 			if shape.oneStream && w != writer {
-				return next, errNewStream
+				return next, writer, errNewStream
 			}
 			if encode, err = encoderFor(w, pt); err != nil {
-				return next, fmt.Errorf("codec changed mid-playback: %w", err)
+				return next, writer, fmt.Errorf("codec changed mid-playback: %w", err)
 			}
 			// A held frame goes out on the stream it belongs to.
 			if err := late.flush(writer, next); err != nil {
-				return next, err
+				return next, writer, err
 			}
 			// A new writer starts a new stream, its first frame never held.
 			if w != writer {
@@ -133,7 +133,7 @@ func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int
 		if n > 0 {
 			m, err := encode(payload, buf[:n])
 			if err != nil {
-				return next, fmt.Errorf("encode frame: %w", err)
+				return next, writer, fmt.Errorf("encode frame: %w", err)
 			}
 			frame = payload[:m]
 		}
@@ -145,7 +145,7 @@ func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int
 			}
 			if held.left == 0 || errors.Is(readErr, io.EOF) {
 				if err := held.flush(writer, marker, next); err != nil {
-					return next, err
+					return next, writer, err
 				}
 				marker = false
 			}
@@ -154,10 +154,10 @@ func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int
 			sent++
 		case frame != nil:
 			if err := late.flush(writer, next); err != nil {
-				return next, err
+				return next, writer, err
 			}
 			if err := writeDue(writer, next, frame, uint32(len(frame)), marker, payloadType); err != nil { //nolint:gosec // a frame is 160 bytes
-				return next, fmt.Errorf("write RTP: %w", err)
+				return next, writer, fmt.Errorf("write RTP: %w", err)
 			}
 			marker = false
 			sent++
@@ -171,21 +171,21 @@ func playWAVEncoded(ctx context.Context, at time.Time, wavPath string, loops int
 					end = next.Add(step)
 					timer.Reset(time.Until(end))
 					if err := waitDue(ctx, timer, end); err != nil {
-						return end, cut(err)
+						return end, writer, cut(err)
 					}
 				}
 				if err := late.flush(writer, end); err != nil {
-					return end, err
+					return end, writer, err
 				}
-				return end, nil
+				return end, writer, nil
 			}
 			if frame != nil {
-				return next.Add(step), nil
+				return next.Add(step), writer, nil
 			}
-			return next, nil
+			return next, writer, nil
 		}
 		if readErr != nil {
-			return next, fmt.Errorf("read wav: %w", readErr)
+			return next, writer, fmt.Errorf("read wav: %w", readErr)
 		}
 	}
 }
@@ -249,9 +249,10 @@ func (b *burstFrames) flush(w *media.RTPPacketWriter, marker bool, due time.Time
 // skew is the sender's clock error in ppm (clock_skew).
 type sendShape struct {
 	burst, late, skew int
-	// hold keeps the stream going after the send (hold.go); resume starts
-	// it on the stream a hold kept going, no marker on its first frame.
-	hold, resume bool
+	// hold keeps the stream going after the send (hold.go), holdCut only
+	// after a send the window cut; resume starts it on the stream a hold
+	// kept going, no marker on its first frame.
+	hold, holdCut, resume bool
 	// oneStream ends the send when the writer changes, rather than start a
 	// new stream on the new one.
 	oneStream bool

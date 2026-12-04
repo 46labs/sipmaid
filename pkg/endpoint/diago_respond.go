@@ -570,6 +570,11 @@ func (op *respondOp) fireOnResponseSent(err error) {
 		}
 		return
 	}
+	if pt.req.Method == sip.INVITE && step.StatusCode >= 300 && !hasToTag(pt.req) {
+		// A failed initial INVITE ends its early dialog, and with it any
+		// early media held; a failed re-INVITE leaves the session as it was.
+		c.endCallHolds()
+	}
 	if op.respDialog == nil || pt.overlap {
 		return
 	}

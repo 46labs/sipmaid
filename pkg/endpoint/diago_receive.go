@@ -351,7 +351,7 @@ func (d *Diago) fireOnRequest(c *call, ds *dialog.State, req *sip.Request, later
 		}
 	case sip.BYE:
 		transitionOn(ds, dialog.EventByeReceived)
-		c.endHold()
+		c.endCallHolds()
 	case sip.REFER:
 		// The subscription is created on sending the 2xx, not here, so
 		// a rejected REFER leaves none behind.
@@ -414,7 +414,7 @@ func (d *Diago) onCancel(c *call, ds *dialog.State, cancelReq *sip.Request) {
 	// PhaseCancelling, not a terminal phase: the INVITE's 2xx can still
 	// beat the CANCEL (RFC 3261 §9.2).
 	transitionOn(ds, dialog.EventCancelReceived)
-	c.endHold()
+	c.endCallHolds()
 	// The resolved call's incoming is buffered (100). Non-blocking send is the
 	// safe choice — blocking here would wedge sipgo's
 	// transaction goroutine, breaking subsequent message

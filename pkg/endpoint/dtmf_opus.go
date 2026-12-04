@@ -55,7 +55,9 @@ func (d *Diago) clockSkew() int {
 // peer would reject are refused here instead: a WAV on an Opus call, or
 // an Opus file on a G.711 call. The plays keep one schedule: each starts
 // p.Gap after the one before was due to end, so a stall delays no later play.
-// p.Hold applies to the last play (hold.go).
+// p.Hold applies to the last play, or to the play the window cuts; a window
+// that closes between two plays starts the hold where the next would have
+// (hold.go).
 func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Playback) error {
 	if err := d.awaitWebRTC(ctx, c); err != nil {
 		return err
@@ -67,22 +69,26 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 		return err
 	}
 	var at time.Time
+	var prev sent
 	for i := range count {
-		shape := sendShape{late: p.Late, skew: d.clockSkew(), hold: p.Hold && i == count-1}
+		shape := sendShape{late: p.Late, skew: d.clockSkew(), hold: p.Hold && i == count-1, holdCut: p.Hold}
 		if i > 0 {
 			at, shape.burst = at.Add(p.Gap), p.Burst
 			timer := time.NewTimer(time.Until(at))
 			err := waitDue(ctx, timer, at)
 			timer.Stop()
 			if err != nil {
+				if p.Hold && errors.Is(err, context.DeadlineExceeded) && prev.writer != nil {
+					c.startHold(prev.gen, file, prev.writer, at.Add(shape.frame()), shape.skew, true)
+				}
 				return err
 			}
 		}
-		end, err := d.send(ctx, c, file, 1, at, shape)
+		res, err := d.send(ctx, c, file, 1, at, shape)
 		if err != nil {
 			return err
 		}
-		at = end
+		prev, at = res, res.end
 	}
 	return nil
 }
@@ -94,32 +100,32 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 // back, and every shape.late-th frame after the first is sent a frame late.
 // It ends the call's hold first and, when the hold ran to here on the same
 // writer, goes on from the held stream: its next frame, no marker. With
-// shape.hold a WAV play the window cut or that ended starts a hold.
-func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at time.Time, shape sendShape) (time.Time, error) {
-	held := c.endHold()
+// shape.hold a WAV play that ended or that the window cut starts a hold, with
+// shape.holdCut only one the window cut.
+func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at time.Time, shape sendShape) (sent, error) {
+	held, gen := c.acquireSend()
+	defer c.sendMu.Unlock()
 	v := c.media.load()
 	switch {
 	case v.err != nil:
-		return time.Time{}, v.err
+		return sent{}, v.err
 	case v.sess == nil:
-		return time.Time{}, fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
+		return sent{}, fmt.Errorf("diago %q: %w", d.name, ErrMediaDisabled)
 	case v.writer == nil:
-		return time.Time{}, fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
+		return sent{}, fmt.Errorf("diago %q: %w", d.name, ErrRTPNotInitialized)
 	}
 	w, codec := v.writer, media.CodecAudioFromSession(v.sess)
 	isOpusFile := strings.HasSuffix(strings.ToLower(file), ".opus")
 	opus := strings.EqualFold(codec.Name, "opus")
 	switch {
 	case opus && !isOpusFile:
-		return time.Time{}, fmt.Errorf("diago %q: %s on an opus call: Opus is not encoded here, play an .opus file", d.name, file)
+		return sent{}, fmt.Errorf("diago %q: %s on an opus call: Opus is not encoded here, play an .opus file", d.name, file)
 	case !opus && isOpusFile:
-		return time.Time{}, fmt.Errorf("diago %q: %s needs a negotiated opus codec, got %s", d.name, file, codec.Name)
+		return sent{}, fmt.Errorf("diago %q: %s needs a negotiated opus codec, got %s", d.name, file, codec.Name)
 	case !opus && codec.PayloadType != media.CodecAudioUlaw.PayloadType && codec.PayloadType != media.CodecAudioAlaw.PayloadType && codec.PayloadType != codecAudioG722.PayloadType:
-		return time.Time{}, fmt.Errorf("diago %q: cannot play %s as %s", d.name, file, codec.Name)
+		return sent{}, fmt.Errorf("diago %q: cannot play %s as %s", d.name, file, codec.Name)
 	}
 
-	c.sendMu.Lock()
-	defer c.sendMu.Unlock()
 	shape.resume = !opus && held != nil && held.resumable && held.writer == w
 	if shape.resume {
 		at = held.end.Add(-shape.frame())
@@ -128,21 +134,30 @@ func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at ti
 		c.resumeClock(w, int(codec.SampleRate), at)
 	}
 	var end time.Time
+	var last *media.RTPPacketWriter
 	var err error
 	if opus {
 		end, err = playOpusToRTP(ctx, at, file, loops, w, codec.PayloadType, func() uint8 {
 			return media.CodecAudioFromSession(c.media.load().sess).PayloadType
 		})
 	} else {
-		end, err = playWAVEncoded(ctx, at, file, loops, shape, c.currentWriter, c.wavEncoder)
+		end, last, err = playWAVEncoded(ctx, at, file, loops, shape, c.currentWriter, c.wavEncoder)
 	}
 	c.sentAt = end
-	if shape.hold && !opus && (err == nil || errors.Is(err, context.DeadlineExceeded)) {
-		if w, _ := c.currentWriter(); w != nil {
-			c.startHold(file, w, end, shape.skew)
-		}
+	cut := errors.Is(err, context.DeadlineExceeded)
+	if last != nil && (shape.hold && (err == nil || cut) || shape.holdCut && cut) {
+		c.startHold(gen, file, last, end, shape.skew, false)
 	}
-	return end, err
+	return sent{end: end, writer: last, gen: gen}, err
+}
+
+// sent is what a send leaves a hold after it: when it was due to end, the
+// WAV writer it last sent on (nil on Opus), and holdGen when it took the
+// send slot.
+type sent struct {
+	end    time.Time
+	writer *media.RTPPacketWriter
+	gen    uint64
 }
 
 // playOpusToRTP sends the packets of an Ogg Opus file loops times as RTP
@@ -234,7 +249,6 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 	if err := d.awaitWebRTC(ctx, c); err != nil {
 		return err
 	}
-	c.endHold()
 	v := c.media.load()
 	w, sess := v.writer, v.sess
 	if v.err != nil {
@@ -264,7 +278,9 @@ func (d *Diago) sendDTMF(ctx context.Context, c *call, digits string) error {
 	// wire time, so the clock keeps wall time (RFC 3550 §5.1).
 	advance := (dtmfUpdates + dtmfEnds) * dtmfStepSamples * audioRate / 8000
 
-	c.sendMu.Lock()
+	// The call's hold ends first; DTMF interrupts its stream, so the play
+	// after starts a talkspurt.
+	c.acquireSend()
 	defer c.sendMu.Unlock()
 	start := c.sendStart(time.Time{})
 	c.resumeClock(w, int(audioRate), start)
