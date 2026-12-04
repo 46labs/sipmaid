@@ -1177,6 +1177,13 @@ func (m *mediaOp) awaitMedia(ctx context.Context) error {
 		if err := ep.AwaitMedia(waitCtx); err != nil {
 			return fmt.Errorf("media on %q: %w", name, err)
 		}
+		// The participant's first-200 ms window starts once its own media is
+		// ready, before playback: an ICE leg can take longer than the window
+		// to connect, and a slow leg does not move another's. Only the step's
+		// own collectors: a step with no assertions installs none.
+		if c, ok := m.r.lastMediaCollectors[name]; ok && len(m.mc.Assertions) > 0 {
+			c.StartWindow()
+		}
 	}
 	return nil
 }
@@ -1604,6 +1611,8 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 		return mediapkg.EvaluateContinuity(expected, r.contWindow[participant])
 	case "rtp_max_gap":
 		return mediapkg.EvaluateMaxGap(expected, r.gapWindow[participant])
+	case "level_steady":
+		return mediapkg.EvaluateLevelSteady(expected, r.getCollectorStats(participant))
 	}
 
 	ep, ok := r.endpoints[participant]
@@ -2471,7 +2480,8 @@ func rtpProperty(ma types.MediaAssertRule) bool {
 	_, dtmf := ma.Properties["dtmf"]
 	_, rtpCodec := ma.Properties["rtp_codec"]
 	_, onset := ma.Properties["onset"]
-	return dtmf || rtpCodec || onset
+	_, level := ma.Properties["level_steady"]
+	return dtmf || rtpCodec || onset || level
 }
 
 // readsRTP reports an assertion judged from received RTP. It needs a

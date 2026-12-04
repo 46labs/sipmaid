@@ -102,6 +102,9 @@ type Stats struct {
 	// and neither is the pcap, which records failed writes too.
 	CNSent   bool
 	Clipping bool
+	// LevelsRecv is the level of each received audio packet with samples in
+	// the first 200 ms of the step, in arrival order (level_steady).
+	LevelsRecv []PacketLevel
 
 	// FirstSoundRecv and FirstSoundSent are when the first packet carrying
 	// sound was received and sent; zero for none.
