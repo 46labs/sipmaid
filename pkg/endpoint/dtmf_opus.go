@@ -62,10 +62,11 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 	if err := d.awaitWebRTC(ctx, c); err != nil {
 		return err
 	}
+	gen := c.holdGeneration()
 	count := max(p.Count, 1)
 	// Back to back the plays are one send; with a gap each is its own, leaving the call free for comfort noise.
 	if p.Gap <= 0 {
-		_, err := d.send(ctx, c, file, count, time.Time{}, sendShape{late: p.Late, skew: d.clockSkew(), hold: p.Hold})
+		_, err := d.send(ctx, c, file, count, time.Time{}, sendShape{late: p.Late, skew: d.clockSkew(), hold: p.Hold}, gen)
 		return err
 	}
 	var at time.Time
@@ -79,12 +80,12 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 			timer.Stop()
 			if err != nil {
 				if p.Hold && errors.Is(err, context.DeadlineExceeded) && prev.writer != nil {
-					c.startHold(prev.gen, file, prev.writer, at.Add(shape.frame()), shape.skew, true)
+					c.startHold(gen, file, prev.writer, at.Add(shape.frame()), shape.skew, true)
 				}
 				return err
 			}
 		}
-		res, err := d.send(ctx, c, file, 1, at, shape)
+		res, err := d.send(ctx, c, file, 1, at, shape, gen)
 		if err != nil {
 			return err
 		}
@@ -101,9 +102,10 @@ func (d *Diago) playAudio(ctx context.Context, c *call, file string, p audio.Pla
 // It ends the call's hold first and, when the hold ran to here on the same
 // writer, goes on from the held stream: its next frame, no marker. With
 // shape.hold a WAV play that ended or that the window cut starts a hold, with
-// shape.holdCut only one the window cut.
-func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at time.Time, shape sendShape) (sent, error) {
-	held, gen := c.acquireSend()
+// shape.holdCut only one the window cut; gen is holdGen when the playback
+// started (startHold).
+func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at time.Time, shape sendShape, gen uint64) (sent, error) {
+	held := c.acquireSend()
 	defer c.sendMu.Unlock()
 	v := c.media.load()
 	switch {
@@ -148,16 +150,14 @@ func (d *Diago) send(ctx context.Context, c *call, file string, loops int, at ti
 	if last != nil && (shape.hold && (err == nil || cut) || shape.holdCut && cut) {
 		c.startHold(gen, file, last, end, shape.skew, false)
 	}
-	return sent{end: end, writer: last, gen: gen}, err
+	return sent{end: end, writer: last}, err
 }
 
-// sent is what a send leaves a hold after it: when it was due to end, the
-// WAV writer it last sent on (nil on Opus), and holdGen when it took the
-// send slot.
+// sent is what a send leaves a hold after it: when it was due to end, and the
+// writer its last WAV frame went out on (nil on Opus or with none sent).
 type sent struct {
 	end    time.Time
 	writer *media.RTPPacketWriter
-	gen    uint64
 }
 
 // playOpusToRTP sends the packets of an Ogg Opus file loops times as RTP

@@ -40,8 +40,9 @@ var errNewStream = errors.New("the call's stream moved to a new writer")
 // startHold starts a hold that sends file on writer, the writer the send
 // before it played on, its first frame due at start; with marker that frame
 // starts a talkspurt, else it goes on from the send's stream. gen is holdGen
-// when the send took the slot (acquireSend): if the call or its early dialog
-// ended since, no hold starts.
+// when the playback started (holdGeneration): if the call or its early dialog
+// ended since, no hold starts. A hold it replaces is cancelled, and stops on
+// its own: only the call's latest hold is ended and waited for.
 func (c *call) startHold(gen uint64, file string, writer *media.RTPPacketWriter, start time.Time, skew int, marker bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &heldStream{cancel: cancel, done: make(chan struct{}), writer: writer, end: start, resumable: !marker}
@@ -50,6 +51,9 @@ func (c *call) startHold(gen uint64, file string, writer *media.RTPPacketWriter,
 		c.holdMu.Unlock()
 		cancel()
 		return
+	}
+	if old := c.hold; old != nil {
+		old.cancel()
 	}
 	c.hold = h
 	c.holdMu.Unlock()
@@ -84,18 +88,18 @@ func (c *call) startHold(gen uint64, file string, writer *media.RTPPacketWriter,
 			at = c.sendStart(at)
 			c.resumeClock(writer, int(media.CodecAudioFromSession(c.media.load().sess).SampleRate), at)
 		}
-		next, _, err := playWAVEncoded(ctx, at, file, math.MaxInt32, shape, current, c.wavEncoder)
+		next, sentOn, err := playWAVEncoded(ctx, at, file, math.MaxInt32, shape, current, c.wavEncoder)
 		// One that sent nothing leaves a talkspurt to start.
-		h.end, h.resumable = next, errors.Is(err, context.Canceled) && (!marker || next.After(at.Add(shape.frame())))
+		h.end, h.resumable = next, errors.Is(err, context.Canceled) && (!marker || sentOn != nil)
 		c.sentAt = next
 	}()
 }
 
 // acquireSend takes the call's send slot (sendMu) and returns the hold it
-// ended, if any, and holdGen. The caller unlocks sendMu. A send waiting for
+// ended, if any. The caller unlocks sendMu. A send waiting for
 // the slot keeps a hold started meanwhile from sending (sendsWaiting), so it
 // never waits behind one.
-func (c *call) acquireSend() (*heldStream, uint64) {
+func (c *call) acquireSend() *heldStream {
 	c.holdMu.Lock()
 	c.sendsWaiting++
 	c.holdMu.Unlock()
@@ -110,7 +114,15 @@ func (c *call) acquireSend() (*heldStream, uint64) {
 		h.cancel()
 		held = h
 	}
-	return held, c.holdGen
+	return held
+}
+
+// holdGeneration is holdGen now, for a playback starting: a hold after it
+// starts only if the call and its early dialog last that long.
+func (c *call) holdGeneration() uint64 {
+	c.holdMu.Lock()
+	defer c.holdMu.Unlock()
+	return c.holdGen
 }
 
 // endHold ends the call's hold, if any, and returns it once it has stopped

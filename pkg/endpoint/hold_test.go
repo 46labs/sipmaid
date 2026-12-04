@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -157,7 +158,7 @@ func TestHoldStartedWhileASendWaits(t *testing.T) {
 	c.sendMu.Lock() // a play under way
 	acquired := make(chan *heldStream, 1)
 	go func() {
-		held, _ := c.acquireSend()
+		held := c.acquireSend()
 		c.sendMu.Unlock()
 		acquired <- held
 	}()
@@ -183,26 +184,120 @@ func TestHoldStartedWhileASendWaits(t *testing.T) {
 	assert.False(t, c.holding())
 }
 
-// TestPlayHoldNotAfterEnd: a BYE or CANCEL during a play that would hold, or
-// a failed initial INVITE, leaves no hold when the play ends.
+// TestPlayHoldNotAfterEnd: a BYE during a playback that would hold leaves no
+// hold when it ends: a single play, one of several repeats, or a play queued
+// behind another that takes the slot after the BYE.
 func TestPlayHoldNotAfterEnd(t *testing.T) {
+	t.Parallel()
+	for name, play := range map[string]func(context.Context, *pair) error{
+		"play": func(ctx context.Context, p *pair) error {
+			return p.UAC.PlayAudio(ctx, tone440, sipaudio.Playback{Hold: true})
+		},
+		"repeats": func(ctx context.Context, p *pair) error {
+			return p.UAC.PlayAudio(ctx, tone440, sipaudio.Playback{Count: 2, Gap: 200 * time.Millisecond, Hold: true})
+		},
+		"queued play": func(ctx context.Context, p *pair) error {
+			first := make(chan error, 1)
+			go func() { first <- p.UAC.PlayAudio(ctx, tone440, sipaudio.Playback{}) }()
+			require.Eventually(t, func() bool {
+				c := p.UAC.currentCall
+				if !c.sendMu.TryLock() {
+					return true
+				}
+				c.sendMu.Unlock()
+				return false
+			}, 5*time.Second, time.Millisecond, "the first play holds the slot")
+			err := p.UAC.PlayAudio(ctx, tone440, sipaudio.Playback{Hold: true})
+			return errors.Join(err, <-first)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			p := newMediaPair(t, ctx)
+			sent := &sentRTP{}
+			p.UAC.SetRTPObserver(sent)
+			played := make(chan error, 1)
+			go func() { played <- play(ctx, p) }()
+			awaitSent(t, sent, 10)
+			require.NoError(t, p.UAS.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "BYE", Type: types.StepTypeSend}))
+			_, err := p.UAC.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 5*time.Second)
+			require.NoError(t, err)
+			<-played
+			assert.False(t, p.UAC.currentCall.holding())
+			p.UAC.currentCall.holdMu.Lock()
+			defer p.UAC.currentCall.holdMu.Unlock()
+			assert.Nil(t, p.UAC.currentCall.hold)
+		})
+	}
+}
+
+// TestHoldReplacedStops: a hold started while another sends cancels it, so
+// the endpoint's stop, which waits for the latest hold only, returns.
+func TestHoldReplacedStops(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p, _ := heldPair(t, ctx, 0)
+	c := p.UAC.currentCall
+	w, _ := c.currentWriter()
+	c.startHold(c.holdGeneration(), tone440, w, time.Now().Add(sendWait), 0, true)
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.UAC.Stop() }()
+	select {
+	case err := <-stopped:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return")
+	}
+}
+
+// TestPlayHoldNothingSent: a play whose window had already closed sends no
+// frame and starts no hold.
+func TestPlayHoldNothingSent(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p := newMediaPair(t, ctx)
 	sent := &sentRTP{}
 	p.UAC.SetRTPObserver(sent)
-	played := make(chan error, 1)
-	go func() { played <- p.UAC.PlayAudio(ctx, tone440, sipaudio.Playback{Hold: true}) }()
-	awaitSent(t, sent, 10)
-	require.NoError(t, p.UAS.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "BYE", Type: types.StepTypeSend}))
-	_, err := p.UAC.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 5*time.Second)
-	require.NoError(t, err)
-	<-played
+	expired, stop := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer stop()
+	_ = p.UAC.PlayAudio(expired, tone440, sipaudio.Playback{Hold: true})
 	assert.False(t, p.UAC.currentCall.holding())
-	p.UAC.currentCall.holdMu.Lock()
-	defer p.UAC.currentCall.holdMu.Unlock()
-	assert.Nil(t, p.UAC.currentCall.hold)
+	assert.Zero(t, sent.count())
+}
+
+// TestPlayWAVSentOn: playWAVEncoded returns the writer its last frame went
+// out on: not one a codec change put in place after it, nor any when it sent
+// none.
+func TestPlayWAVSentOn(t *testing.T) {
+	t.Parallel()
+	g711 := func(_ *media.RTPPacketWriter, pt uint8) (frameEncoder, error) { return g711Encoder(pt) }
+	sink1, sink2 := &writeCapture{}, &writeCapture{}
+	w1, w2 := media.NewRTPPacketWriter(sink1, media.CodecAudioUlaw), media.NewRTPPacketWriter(sink2, media.CodecAudioAlaw)
+	// The codec changes once every frame is out, before the play sees EOF.
+	current := func() (*media.RTPPacketWriter, uint8) {
+		sink1.mu.Lock()
+		defer sink1.mu.Unlock()
+		if len(sink1.hdrs) == toneFrames {
+			return w2, media.CodecAudioAlaw.PayloadType
+		}
+		return w1, media.CodecAudioUlaw.PayloadType
+	}
+	_, last, err := playWAVEncoded(context.Background(), time.Now(), tone440, 1, sendShape{}, current, g711)
+	require.NoError(t, err)
+	assert.Same(t, w1, last)
+	assert.Empty(t, sink2.hdrs)
+
+	expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	_, last, err = playWAVEncoded(expired, time.Now(), tone440, 1, sendShape{}, func() (*media.RTPPacketWriter, uint8) {
+		return w1, media.CodecAudioUlaw.PayloadType
+	}, g711)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Nil(t, last)
 }
 
 // TestPlayHoldEarlyMediaRejected: a hold on early media ends when the initial
