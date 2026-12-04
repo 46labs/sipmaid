@@ -1604,6 +1604,8 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 		return mediapkg.EvaluateContinuity(expected, r.contWindow[participant])
 	case "rtp_max_gap":
 		return mediapkg.EvaluateMaxGap(expected, r.gapWindow[participant])
+	case "level_steady":
+		return mediapkg.EvaluateLevelSteady(expected, r.getCollectorStats(participant))
 	}
 
 	ep, ok := r.endpoints[participant]
@@ -2471,7 +2473,8 @@ func rtpProperty(ma types.MediaAssertRule) bool {
 	_, dtmf := ma.Properties["dtmf"]
 	_, rtpCodec := ma.Properties["rtp_codec"]
 	_, onset := ma.Properties["onset"]
-	return dtmf || rtpCodec || onset
+	_, level := ma.Properties["level_steady"]
+	return dtmf || rtpCodec || onset || level
 }
 
 // readsRTP reports an assertion judged from received RTP. It needs a

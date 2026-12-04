@@ -1569,6 +1569,7 @@ about and ignored.
 | `ssrc_constant` | Every RTP packet the call received, from its start to the end of the step, carried one non-zero SSRC | single-leg |
 | `bidirectional` | Sound in both directions: G.711 or G.722 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | G.711 or G.722 audio received, with no sample saturated in the step's first 200 ms | single-leg |
+| `level_steady` | The packets with sound received in the step's first 200 ms differ in level by at most the bound (`level_steady=<dB>`, e.g. `0.2dB`): a steady tone that a restarted coder or resampler alters fails | single-leg |
 | `rtp_continuous` | Each received SSRC keeps its sequence and timestamps continuous with arrival (`rtp_continuous=<duration>` sets the bound, 200ms by default) | single-leg |
 | `rtp_max_gap=<duration>` | No wall-clock interval between consecutive received RTP packets in the step, or from the last one to the media's end, over the bound | single-leg |
 | `rtp_absent` | No RTP packet received in the step, as through a hold the peer must not fill with comfort noise or silence | single-leg |

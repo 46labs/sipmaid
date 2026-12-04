@@ -1394,6 +1394,22 @@ func TestParticipantRTCP(t *testing.T) {
 	}
 }
 
+func TestLevelSteadyRule(t *testing.T) {
+	media := func(bound string) types.Step {
+		return types.Step{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
+			Assertions: []types.MediaAssertRule{{Participant: "UAC", Properties: map[string]string{"level_steady": bound}}},
+		}}
+	}
+	parts := []types.Participant{{Name: "UAC"}, {Name: "UAS"}}
+	rules := func(step types.Step) []string {
+		return ruleNames(Validate(&types.TestDefinition{Participants: parts, Steps: []types.Step{step}}))
+	}
+	assert.NotContains(t, rules(media("0.2dB")), "media_level_steady")
+	assert.NotContains(t, rules(media("0.2dB")), "media_assert_property")
+	assert.Contains(t, rules(media("flat")), "media_level_steady")
+	assert.Contains(t, rules(media("-1")), "media_level_steady")
+}
+
 func TestOnsetAndPreviewRules(t *testing.T) {
 	media := func(bound string, to string) types.Step {
 		return types.Step{Type: types.StepTypeMedia, From: "UAC", To: to, Media: &types.MediaConfig{
