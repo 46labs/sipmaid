@@ -1374,11 +1374,14 @@ looping, a frame every 20 ms. Its next play continues the stream (one SSRC,
 the next sequence number, the timestamp 160 on, no marker bit). Its next
 DTMF, a BYE or CANCEL either way, a final error response to the initial
 INVITE either way, a re-INVITE that moves the stream, or the end of the call
-stops it; a BYE, CANCEL or error response during the play leaves no hold.
+stops it, and no hold starts after one until the next initial INVITE. The
+held participant must play a WAV on the step.
 With `@media.playCount` and a gap, the hold follows the last repeat the
 step's window allows: one it cuts holds from where it stopped, and a window
-that closes in a gap holds from where the next repeat would have started, as
-a talkspurt. Without it a participant sends nothing between media steps, and
+that closes in a gap leaves the rest of the gap to comfort noise and holds
+from where the next repeat would have started, as a talkspurt. When two sends
+follow a hold at once, the first goes on from it and the second starts a
+talkspurt. Without it a participant sends nothing between media steps, and
 its next play starts a talkspurt. G.711 and G.722 WAV only.
 
 ```

@@ -356,8 +356,16 @@ func TestMediaDTMFAndCodec(t *testing.T) {
 	mediaStep := func(dtmf map[string]string) types.Step {
 		return types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, DTMF: dtmf}}
 	}
+	// holdStep holds names, each playing a WAV.
 	holdStep := func(names ...string) types.Step {
-		return types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, Hold: names}}
+		plays := map[string]string{}
+		for _, n := range names {
+			plays[n] = "audio/tone-440.wav"
+		}
+		return types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, PlayFiles: plays, Hold: names}}
+	}
+	holdPlaying := func(unnamed string, plays map[string]string, names ...string) types.Step {
+		return types.Step{From: "UAC", To: "UAS", Type: types.StepTypeMedia, Media: &types.MediaConfig{Direction: types.MediaDirectionSendRecv, PlayFile: unnamed, PlayFiles: plays, Hold: names}}
 	}
 	tests := []struct {
 		name       string
@@ -373,6 +381,12 @@ func TestMediaDTMFAndCodec(t *testing.T) {
 		{"hold ok", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, holdStep("UAC", "UAS"), "", "media_hold"},
 		{"hold unknown participant", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, holdStep("NOPE"), "media_hold", ""},
 		{"hold passthrough participant", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, holdStep("UAC"), "media_hold", ""},
+		{"hold the unnamed play's sender", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, holdPlaying("audio/tone-440.wav", nil, "UAC"), "", "media_hold"},
+		{"hold with nothing played", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, holdPlaying("", map[string]string{"UAS": "audio/tone-440.wav"}, "UAC"), "media_hold", ""},
+		{"hold another side's unnamed play", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, holdPlaying("audio/tone-440.wav", nil, "UAS"), "media_hold", ""},
+		{"hold an Opus file", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, holdPlaying("", map[string]string{"UAC": "audio/tone.opus"}, "UAC"), "media_hold", ""},
+		{"hold an unnamed Opus play beside a named WAV", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060"}, holdPlaying("audio/tone.opus", map[string]string{"UAC": "audio/tone-440.wav"}, "UAC"), "media_hold", ""},
+		{"hold on an Opus participant", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "opus"}, holdStep("UAC"), "media_hold", ""},
 		{"codec opus", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "opus"}, types.Step{}, "", "codec_unknown"},
 		{"codec g722", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "g722"}, types.Step{}, "", "codec_unknown"},
 		{"codec unknown", types.Participant{Name: "UAC", Bind: "127.0.0.1:15060", Codec: "g729"}, types.Step{}, "codec_unknown", ""},

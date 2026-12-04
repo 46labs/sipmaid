@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -140,6 +141,13 @@ func TestPlayHoldStopWithCN(t *testing.T) {
 	case err := <-stopped:
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
+		// Release the hold so the pair's cleanup can stop the endpoint.
+		c := p.UAC.currentCall
+		c.holdMu.Lock()
+		if h := c.hold; h != nil {
+			h.cancel()
+		}
+		c.holdMu.Unlock()
 		t.Fatal("Stop did not return")
 	}
 }
@@ -169,7 +177,8 @@ func TestHoldStartedWhileASendWaits(t *testing.T) {
 	}, 5*time.Second, time.Millisecond)
 	w, _ := c.currentWriter()
 	start := time.Now().Add(sendWait)
-	c.startHold(c.holdGen, tone440, w, start, 0, false) // the play ends with a hold
+	c.sentAt = start                                             // the play was due to end
+	c.startHold(c.holdGeneration(), tone440, w, start, 0, false) // and ends with a hold
 	c.sendMu.Unlock()
 
 	select {
@@ -359,10 +368,7 @@ func TestHoldOnlyOnItsWriter(t *testing.T) {
 	sent := &sentRTP{}
 	p.UAC.SetRTPObserver(sent)
 	c := p.UAC.currentCall
-	c.holdMu.Lock()
-	gen := c.holdGen
-	c.holdMu.Unlock()
-	c.startHold(gen, tone440, &media.RTPPacketWriter{}, time.Now().Add(sendWait), 0, false)
+	c.startHold(c.holdGeneration(), tone440, &media.RTPPacketWriter{}, time.Now().Add(sendWait), 0, false)
 	require.Eventually(t, func() bool { return !c.holding() }, 5*time.Second, 5*time.Millisecond)
 	held := c.endHold()
 	require.NotNil(t, held)
@@ -394,7 +400,8 @@ func TestPlayHoldRepeats(t *testing.T) {
 			defer stop()
 			_ = p.UAC.PlayAudio(playCtx, tone440, sipaudio.Playback{Count: 2, Gap: time.Second, Hold: true})
 			n := sent.count()
-			require.True(t, p.UAC.currentCall.holding())
+			// A hold from a gap starts where the next repeat would have.
+			require.Eventually(t, p.UAC.currentCall.holding, 2*time.Second, 5*time.Millisecond)
 			awaitSent(t, sent, n+5)
 
 			sent.mu.Lock()
@@ -410,4 +417,112 @@ func TestPlayHoldRepeats(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPlayHoldConcurrentSends: two sends that end a hold together go out one
+// after the other on the stream's schedule: the second never goes on from the
+// hold the first ended, so no frame is due before one already sent, and audio
+// after DTMF starts a talkspurt.
+func TestPlayHoldConcurrentSends(t *testing.T) {
+	t.Parallel()
+	for name, second := range map[string]func(context.Context, *pair) error{
+		"two plays":     func(ctx context.Context, p *pair) error { return p.UAC.PlayAudio(ctx, tone440, sipaudio.Playback{}) },
+		"play and DTMF": func(ctx context.Context, p *pair) error { return p.UAC.SendDTMF(ctx, "1") },
+	} {
+		for i := range 10 {
+			t.Run(fmt.Sprintf("%s %d", name, i), func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				p, sent := heldPair(t, ctx, 0)
+				n := sent.count()
+				errs := make(chan error, 2)
+				go func() { errs <- p.UAC.PlayAudio(ctx, tone440, sipaudio.Playback{}) }()
+				go func() { errs <- second(ctx, p) }()
+				require.NoError(t, <-errs)
+				require.NoError(t, <-errs)
+
+				sent.mu.Lock()
+				defer sent.mu.Unlock()
+				assertSentOnTime(t, sent.at[n:], sent.due[n:])
+				for j := n; j < len(sent.hdrs); j++ {
+					assert.False(t, sent.due[j].Before(sent.due[j-1]), "packet %d is due before the one sent before it", j)
+					if sent.hdrs[j].PayloadType == 0 && sent.hdrs[j-1].PayloadType != 0 {
+						assert.True(t, sent.hdrs[j].Marker, "audio packet %d after DTMF starts a talkspurt", j)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestPlayHoldAfterBYE: a playback that starts after the call's BYE starts
+// no hold, and one after the next initial INVITE does.
+func TestPlayHoldAfterBYE(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p := newMediaPair(t, ctx)
+	require.NoError(t, p.UAS.Send(ctx, types.Step{From: "UAS", To: "UAC", Method: "BYE", Type: types.StepTypeSend}))
+	_, err := p.UAC.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	playCtx, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer stop()
+	_ = p.UAC.PlayAudio(playCtx, tone440, sipaudio.Playback{Hold: true})
+	assert.False(t, p.UAC.currentCall.holding())
+
+	p.UAC.currentCall.reopenHolds() // as a new initial INVITE does
+	playCtx, stop = context.WithTimeout(ctx, 200*time.Millisecond)
+	defer stop()
+	_ = p.UAC.PlayAudio(playCtx, tone440, sipaudio.Playback{Hold: true})
+	assert.True(t, p.UAC.currentCall.holding())
+}
+
+// TestPlayHoldGapLeavesCN: when the window closes in a gap between repeats,
+// comfort noise fills the rest of the gap and the hold starts where the next
+// repeat would have.
+func TestPlayHoldGapLeavesCN(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p := newMediaPair(t, ctx, withUAC(types.Participant{CN: true, SendCN: true}), withUAS(types.Participant{CN: true}))
+	sent := &sentRTP{}
+	p.UAC.SetRTPObserver(sent)
+	playCtx, stop := context.WithTimeout(ctx, 1700*time.Millisecond)
+	defer stop()
+	_ = p.UAC.PlayAudio(playCtx, tone440, sipaudio.Playback{Count: 2, Gap: time.Second, Hold: true})
+	cut := time.Now()
+	require.Eventually(t, func() bool {
+		sent.mu.Lock()
+		defer sent.mu.Unlock()
+		return len(sent.hdrs) > 0 && sent.hdrs[len(sent.hdrs)-1].PayloadType == 0 && sent.at[len(sent.at)-1].After(cut)
+	}, 5*time.Second, 5*time.Millisecond, "the hold sends")
+	sent.mu.Lock()
+	defer sent.mu.Unlock()
+	cn := 0
+	for i, h := range sent.hdrs {
+		if h.PayloadType == cnPayloadType && sent.at[i].After(cut.Add(cnInterval)) {
+			cn++
+		}
+	}
+	assert.Positive(t, cn, "comfort noise a CN interval after the window closed, before the hold")
+}
+
+// TestPlayHoldReInviteAfterBYE: an in-dialog INVITE that arrives after the
+// call's BYE does not turn holds back on.
+func TestPlayHoldReInviteAfterBYE(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p := newMediaPair(t, ctx)
+	require.NoError(t, p.UAC.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "BYE", Type: types.StepTypeSend}))
+	_, err := p.UAS.Expect(ctx, types.Step{Method: "BYE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, p.UAC.Send(ctx, types.Step{From: "UAC", To: "UAS", Method: "INVITE", Type: types.StepTypeSend}))
+	_, err = p.UAS.Expect(ctx, types.Step{Method: "INVITE", Type: types.StepTypeSend}, 5*time.Second)
+	require.NoError(t, err)
+	playCtx, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer stop()
+	_ = p.UAS.PlayAudio(playCtx, tone440, sipaudio.Playback{Hold: true})
+	assert.False(t, p.UAS.currentCall.holding())
 }

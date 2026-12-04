@@ -445,6 +445,22 @@ func checkMediaHold(td *types.TestDefinition, ps participants) []Error {
 		for _, name := range step.Media.Hold {
 			if !ps.controlled(name) {
 				errs = append(errs, stepErr(i, step.Index, "media_hold", "@media.hold names %q, which is unknown or a DUT", name))
+				continue
+			}
+			var files []string
+			if f := step.Media.PlayFiles[name]; f != "" {
+				files = append(files, f)
+			}
+			if f := step.Media.PlayFile; f != "" && step.From == name {
+				files = append(files, f)
+			}
+			if len(files) == 0 {
+				errs = append(errs, stepErr(i, step.Index, "media_hold", "@media.hold names %q, which plays nothing on the step: nothing to hold", name))
+			}
+			for _, f := range files {
+				if strings.HasSuffix(strings.ToLower(f), ".opus") || strings.EqualFold(ps[name].Codec, "opus") {
+					errs = append(errs, stepErr(i, step.Index, "media_hold", "@media.hold holds G.711 and G.722 WAV plays only: %q plays %s", name, f))
+				}
 			}
 		}
 	}

@@ -817,6 +817,13 @@ func (op *sendOp) startTransaction(ctx context.Context) error {
 		op.d.dropExchange(op.c, op.ds, op.cseq, dialog.RoleUAC)
 	}
 
+	switch {
+	case op.method == sip.BYE:
+		// No held frame goes out after the BYE.
+		op.c.endCallHolds()
+	case op.method == sip.INVITE && !op.inDialog:
+		op.c.reopenHolds()
+	}
 	op.d.pinTransport(op.req)
 	tx, err := op.d.client.TransactionRequest(ctx, op.req)
 	op.txStarted = err == nil
@@ -843,9 +850,6 @@ func (op *sendOp) startTransaction(ctx context.Context) error {
 
 	// Fire send-side FSM events on the originating dialog.
 	fireOnSent(op.ds, op.method, op.inDialog, op.cseq)
-	if op.method == sip.BYE {
-		op.c.endCallHolds()
-	}
 
 	// REFER and NOTIFY (RFC 3515, RFC 6665) move no phase; they log events.
 	// Sending a REFER creates its subscription; the UAS side creates it on

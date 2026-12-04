@@ -333,6 +333,11 @@ func (d *Diago) fireOnRequest(c *call, ds *dialog.State, req *sip.Request, later
 			// flips at 2xx send.
 			captureDialogStateFromRequest(ds, req)
 			transitionOn(ds, dialog.EventInviteReceived)
+			// A To-tagged INVITE lands here too (one that crosses a BYE):
+			// only a new call turns holds back on.
+			if !hasToTag(req) {
+				c.reopenHolds()
+			}
 		}
 
 		// STIR/SHAKEN: if verification is configured, decode and
