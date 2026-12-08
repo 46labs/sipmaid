@@ -651,6 +651,7 @@ func runFunctional(ctx context.Context, cfg *runConfig, rep *report.RunReport, p
 			// Before Start: a message can arrive as soon as it listens.
 			ep.LogHeaders(len(td.Every) > 0)
 			ep.TrackRTP(td.AssertsMedia("rtp_continuous") || td.AssertsMedia("ssrc_constant") || td.AssertsMedia("rtp_max_gap") || td.AssertsMedia("rtp_absent"))
+			ep.TrackFrames(td.AssertsMedia("frames_in_order"))
 			ep.AnswerRefreshes(td.SessionRefresh == "answer")
 			if td.TracksCopies(p.Name) {
 				ep.CountCopies()

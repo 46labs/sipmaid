@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/emiago/diago/media"
@@ -163,6 +164,9 @@ type call struct {
 	webrtc *webrtcLeg
 	// rtcpMux is set for a plain RTP call with rtcp_mux=true.
 	wire *rtpTransport
+	// frames labels the audio frames the call receives (frames_in_order);
+	// nil when not tracked or before RTP armed.
+	frames atomic.Pointer[mediapkg.Frames]
 
 	// observer is the runner's, installed at observerSince: RTP that arrived
 	// earlier is not its step's (arrivedSince). Guarded by mu.
@@ -559,6 +563,19 @@ func (c *call) takeContinuity() (mediapkg.ContinuityWindow, bool) {
 		return mediapkg.ContinuityWindow{}, false
 	}
 	return c.wire.takeContinuity()
+}
+
+// takeFrames returns the frames_in_order window since the last take, up to
+// end; false when the call's frames are not tracked. A tracked call whose
+// RTP never armed has an empty window.
+func (c *call) takeFrames(tracked bool, end time.Time) (mediapkg.FramesWindow, bool) {
+	if c == nil || !tracked {
+		return mediapkg.FramesWindow{}, false
+	}
+	if f := c.frames.Load(); f != nil {
+		return f.Take(end), true
+	}
+	return mediapkg.FramesWindow{}, true
 }
 
 func (c *call) markGap() {

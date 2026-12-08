@@ -1024,7 +1024,13 @@ func checkMediaAssertions(td *types.TestDefinition, ps participants, i int) []Er
 			if _, err := mediapkg.ParseLevelBound(bound); err != nil {
 				errs = append(errs, stepErr(i, lineHint, "media_level_steady", "%s", err.Error()))
 			}
-			errs = append(errs, checkLevelSteadyLegs(td, ps, i, mar)...)
+			errs = append(errs, checkDecodedLegs(td, ps, i, mar, "level_steady")...)
+		}
+		if slices.Contains(mar.Checks, "frames_in_order") {
+			errs = append(errs, checkDecodedLegs(td, ps, i, mar, "frames_in_order")...)
+			if td.Benchmark != nil {
+				errs = append(errs, stepErr(i, lineHint, "media_frames_in_order", "frames_in_order: not in a benchmark"))
+			}
 		}
 		if bound, ok := mar.Properties["onset"]; ok {
 			if d, err := time.ParseDuration(bound); err != nil || d <= 0 {
@@ -1307,11 +1313,11 @@ func trackedLegs(td *types.TestDefinition, i int, mar types.MediaAssertRule, pro
 	return legs
 }
 
-// checkLevelSteadyLegs rejects level_steady on a leg it cannot judge: a DUT
-// named directly (both covers the controlled legs only), or a participant on
-// Opus, whose audio sipmaid does not decode. Run again once setup resolved a
-// placeholder codec (checkTrackedResolved).
-func checkLevelSteadyLegs(td *types.TestDefinition, ps participants, i int, mar types.MediaAssertRule) []Error {
+// checkDecodedLegs rejects key (level_steady, frames_in_order) on a leg it
+// cannot judge: a DUT named directly (both covers the controlled legs only),
+// or a participant on Opus, whose audio sipmaid does not decode. Run again
+// once setup resolved a placeholder codec (checkTrackedResolved).
+func checkDecodedLegs(td *types.TestDefinition, ps participants, i int, mar types.MediaAssertRule, key string) []Error {
 	var errs []Error
 	for _, leg := range trackedLegs(td, i, mar, true) {
 		p, known := ps[leg]
@@ -1319,10 +1325,10 @@ func checkLevelSteadyLegs(td *types.TestDefinition, ps participants, i int, mar 
 		case !known:
 		case p.Type == types.ParticipantTypeDUT:
 			if mar.Participant != "both" {
-				errs = append(errs, stepErr(i, td.Steps[i].Index, "media_level_steady", "level_steady on %q: it reads the audio a controlled participant receives, and %q is a DUT", leg, leg))
+				errs = append(errs, stepErr(i, td.Steps[i].Index, "media_"+key, "%s on %q: it reads the audio a controlled participant receives, and %q is a DUT", key, leg, leg))
 			}
 		case strings.EqualFold(p.Codec, "opus"):
-			errs = append(errs, stepErr(i, td.Steps[i].Index, "media_level_steady", "level_steady on %q: it reads G.711 or G.722 audio, and %q receives Opus", leg, leg))
+			errs = append(errs, stepErr(i, td.Steps[i].Index, "media_"+key, "%s on %q: it reads G.711 or G.722 audio, and %q receives Opus", key, leg, leg))
 		}
 	}
 	return errs
@@ -1341,7 +1347,10 @@ func checkTrackedResolved(td *types.TestDefinition) []Error {
 		for _, mar := range step.Media.Assertions {
 			errs = append(errs, checkTracked(td, ps, i, mar)...)
 			if _, ok := mar.Properties["level_steady"]; ok {
-				errs = append(errs, checkLevelSteadyLegs(td, ps, i, mar)...)
+				errs = append(errs, checkDecodedLegs(td, ps, i, mar, "level_steady")...)
+			}
+			if slices.Contains(mar.Checks, "frames_in_order") {
+				errs = append(errs, checkDecodedLegs(td, ps, i, mar, "frames_in_order")...)
 			}
 		}
 	}

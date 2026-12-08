@@ -166,6 +166,10 @@ type Endpoint interface {
 	// TakeContinuity returns the rtp_continuous window since the last take,
 	// false when the call's RTP is not tracked.
 	TakeContinuity() (mediapkg.ContinuityWindow, bool)
+	// TakeFrames returns the frames_in_order window since the last take, up
+	// to end, the step's media end; false when the call's frames are not
+	// tracked.
+	TakeFrames(end time.Time) (mediapkg.FramesWindow, bool)
 	// MarkGap opens the rtp_max_gap window at a step's start; TakeGap closes
 	// it at the step's media end, false when the call's RTP is not tracked.
 	MarkGap()
@@ -474,6 +478,9 @@ func (m *Mock) SRTPCounts() mediapkg.SRTPCounts             { return mediapkg.SR
 func (m *Mock) AwaitAck(context.Context, RequestCopy) error { return nil }
 func (m *Mock) TakeContinuity() (mediapkg.ContinuityWindow, bool) {
 	return mediapkg.ContinuityWindow{}, false
+}
+func (m *Mock) TakeFrames(time.Time) (mediapkg.FramesWindow, bool) {
+	return mediapkg.FramesWindow{}, false
 }
 func (m *Mock) MarkGap() {}
 func (m *Mock) TakeGap(time.Time) (mediapkg.GapWindow, bool) {

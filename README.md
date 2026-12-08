@@ -1570,6 +1570,7 @@ about and ignored.
 | `bidirectional` | Sound in both directions: G.711 or G.722 energy, or for a codec sipmaid cannot decode (Opus) packets larger than a silence frame | single-leg |
 | `no_clipping` | G.711 or G.722 audio received, with no sample saturated in the step's first 200 ms | single-leg |
 | `level_steady=<dB>` | The audio packets received in the step's first 200 ms differ in level by at most the bound (e.g. `0.2dB`): a steady tone that a restarted coder or resampler alters, or a muted packet in it, fails | single-leg |
+| `frames_in_order` | Each audio frame received from the labelled frames file (`audio/frames-1s.wav`) is the frame after the one before, from the previous `frames_in_order` take to the step's media end, across steps and SSRCs | single-leg |
 | `rtp_continuous` | Each received SSRC keeps its sequence and timestamps continuous with arrival (`rtp_continuous=<duration>` sets the bound, 200ms by default) | single-leg |
 | `rtp_max_gap=<duration>` | No wall-clock interval between consecutive received RTP packets in the step, or from the last one to the media's end, over the bound | single-leg |
 | `rtp_absent` | No RTP packet received in the step, as through a hold the peer must not fill with comfort noise or silence | single-leg |
@@ -1672,6 +1673,33 @@ the 200 OK, is not. A plain sender that arms its RTP late can still leave
 the window empty. It reads level only: a click that keeps the packet's
 energy passes. Rejected on a DUT named directly and on an Opus participant
 (`tests/media-level-steady.md`, `tests/media-level-steady-g722.md`).
+
+`frames_in_order` checks which audio frames arrive, where `rtp_continuous`
+checks their RTP: a relay that drops or repeats a frame and renumbers its
+packets keeps the RTP continuous. The sender plays `audio/frames-1s.wav`
+(8 kHz mono, 50 frames of 20 ms, frame k a sine at 300 + 50k Hz holding
+6 + k whole cycles, peak 4300; `go test ./pkg/media -run TestFramesWAV
+-frames.update` writes it from `media.FramesPCM`). Each received 20 ms
+G.711 or G.722 packet is labelled by the frequency, among the 50, that
+holds the most of its power (Goertzel), when it holds at least 30% of the
+packet's energy. Up to the first packet labelled 0 every packet is skipped,
+so ringback or another tone before the file is not judged; after it, each
+packet must be the next labelled frame: the label after the one before (49
+is followed by 0) and, on the same SSRC, the next sequence number, its timestamp one frame (160) on. A frame
+missing, repeated or without a label, comfort noise and audio of another
+ptime fail, and the last labelled frame must arrive within 100 ms of the
+step's media end. The first packet of a new SSRC may have no label (a G.722
+decoder starts from silence) and counts as the next frame. Labels repeat
+every 50 frames, so a loss of exactly 50 frames is not seen. On the sending
+leg, play the whole file and keep it going with `@media.hold` until the
+last take: a new play, a play cut short, a `playGap` (CN with `cn=true`)
+or DTMF restarts or pauses the frames and fails. The last frame carries over from step to
+step, so with `@media.hold` a frame lost at an answer between two steps
+fails the later one (`tests/media-frames-in-order.md`). It does not judge
+the audio inside a frame (`level_steady` does). A path whose delay puts
+packet boundaries 9 to 11 ms into the file's frames labels some packets
+with the next frame and fails. Rejected on a DUT named directly, on an Opus
+participant and in a benchmark.
 
 Both time the path, not sipmaid: playback, DTMF and comfort noise each send
 on a schedule, so a stall of the sipmaid process delays their packets

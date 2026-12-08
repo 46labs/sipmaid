@@ -126,6 +126,9 @@ var checks = map[string]check{
 	"rtp_continuous": {eval: func(_ types.AssertRule, s Stats) assert.Result {
 		return EvaluateContinuity(DefaultContinuityBound, s.Continuity)
 	}},
+	"frames_in_order": {eval: func(_ types.AssertRule, s Stats) assert.Result {
+		return EvaluateFramesInOrder(s.Frames)
+	}},
 	"ssrc_constant": {eval: func(rule types.AssertRule, s Stats) assert.Result {
 		return evaluateSSRCConstant(rule, s.Sources)
 	}},

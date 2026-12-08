@@ -165,6 +165,11 @@ func (s *Session) SRTPCounts() mediapkg.SRTPCounts { return s.c.srtpCounts() }
 
 func (s *Session) TakeContinuity() (mediapkg.ContinuityWindow, bool) { return s.c.takeContinuity() }
 
+// TakeFrames returns the frames_in_order window of this session's call.
+func (s *Session) TakeFrames(end time.Time) (mediapkg.FramesWindow, bool) {
+	return s.c.takeFrames(s.d != nil && s.d.trackFrames.Load(), end)
+}
+
 // MarkGap opens the call's rtp_max_gap window; TakeGap closes it at end.
 func (s *Session) MarkGap() { s.c.markGap() }
 

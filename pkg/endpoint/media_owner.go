@@ -10,6 +10,7 @@ import (
 	"github.com/pion/rtp"
 
 	"github.com/46labs/sipmaid/pkg/dialog"
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 )
 
 // mediaOwner runs every change to one call's media state on one goroutine,
@@ -175,6 +176,9 @@ type rtpPath struct {
 	unknownPT func(pt uint8)
 	// g722 decodes the call's G.722 both ways for observers and recorders.
 	g722 g722Streams
+	// frames labels the frames received (frames_in_order); nil when not
+	// tracked.
+	frames *mediapkg.Frames
 }
 
 var _ RTPReaderWriter = (*rtpPath)(nil)

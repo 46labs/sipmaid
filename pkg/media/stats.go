@@ -138,6 +138,10 @@ type Stats struct {
 	// call is not tracked.
 	Continuity *ContinuityWindow
 
+	// Frames is the frames_in_order window this step took; nil when the
+	// call's frames are not tracked.
+	Frames *FramesWindow
+
 	// Sources is every SSRC the call received from its start, with packet
 	// counts, for ssrc_constant; nil when the call is not tracked.
 	Sources []SSRCCount
