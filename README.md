@@ -1751,3 +1751,7 @@ pkg/sdp/           SDP media sections: audio for diago, the rest declined in the
 pkg/variables/     {variable} resolution
 pkg/setup/         Setup/teardown interface
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
