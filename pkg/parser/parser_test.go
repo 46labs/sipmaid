@@ -419,7 +419,7 @@ func TestParseSRTPParticipant(t *testing.T) {
 func TestParseTLSParticipant(t *testing.T) {
 	input := `sequenceDiagram
   %% @name tls-call
-  %% @participant.UAC bind=0.0.0.0:5061 transport=tls tls_insecure=true tls_server_name=zone.dallas.sbc.peeredge.test
+  %% @participant.UAC bind=0.0.0.0:5061 transport=tls tls_insecure=true tls_server_name=zone.dallas.sbc.example.test
   %% @participant.DUT type=passthrough target=10.0.0.1:5061
   %% @participant.UAS bind=0.0.0.0:5062 transport=udp
 
@@ -444,7 +444,7 @@ func TestParseTLSParticipant(t *testing.T) {
 	if !uac.TLSInsecure {
 		t.Error("UAC tls_insecure: expected true")
 	}
-	if uac.TLSServerName != "zone.dallas.sbc.peeredge.test" {
+	if uac.TLSServerName != "zone.dallas.sbc.example.test" {
 		t.Errorf("UAC tls_server_name: got %q", uac.TLSServerName)
 	}
 

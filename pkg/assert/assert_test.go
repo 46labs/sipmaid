@@ -29,8 +29,8 @@ func TestHeaderAbsentFails(t *testing.T) {
 }
 
 func TestHeaderMatches(t *testing.T) {
-	headers := map[string]string{"Contact": "<sip:foo@unprotected.dallas.sbc.peeredge.test:5061>"}
-	rule := types.AssertRule{Domain: types.AssertHeader, Subject: "Contact", Operator: types.AssertMatches, Value: "*.dallas.sbc.peeredge.test*"}
+	headers := map[string]string{"Contact": "<sip:foo@unprotected.dallas.sbc.example.test:5061>"}
+	rule := types.AssertRule{Domain: types.AssertHeader, Subject: "Contact", Operator: types.AssertMatches, Value: "*.dallas.sbc.example.test*"}
 	r := EvaluateHeader(rule, headers)
 	assert.True(t, r.Passed, "actual: %s, error: %s", r.Actual, r.Error)
 }

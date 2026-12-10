@@ -38,13 +38,13 @@ func TestGenerateSelfSignedCert_IP(t *testing.T) {
 func TestGenerateSelfSignedCert_Hostname(t *testing.T) {
 	t.Parallel()
 
-	cert, err := generateSelfSignedCert("sbc.peeredge.test")
+	cert, err := generateSelfSignedCert("sbc.example.test")
 	require.NoError(t, err)
 
 	parsed, err := x509.ParseCertificate(cert.Certificate[0])
 	require.NoError(t, err)
 
-	assert.Contains(t, parsed.DNSNames, "sbc.peeredge.test")
+	assert.Contains(t, parsed.DNSNames, "sbc.example.test")
 	assert.Empty(t, parsed.IPAddresses)
 }
 

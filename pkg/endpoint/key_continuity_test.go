@@ -29,7 +29,7 @@ func sdesOffer(dir string) []byte {
 
 // sdesAnswer is a peer's answer keeping PCMU and telephone-event.
 func sdesAnswer(dir, conn, port, key string) []byte {
-	l := []string{"v=0", "o=PeerEdge 7 7 IN IP4 " + conn, "s=PeerEdge", "c=IN IP4 " + conn, "t=0 0",
+	l := []string{"v=0", "o=SBC 7 7 IN IP4 " + conn, "s=SBC", "c=IN IP4 " + conn, "t=0 0",
 		"m=audio " + port + " RTP/SAVP 0 101", "a=rtpmap:0 PCMU/8000", "a=rtpmap:101 telephone-event/8000",
 		"a=fmtp:101 0-15", "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:" + key}
 	if dir != "" {
@@ -122,7 +122,7 @@ func TestSameMedia(t *testing.T) {
 	// FreeSWITCH offered first, with rtcp-mux, CN and crypto tag 7; sipmaid
 	// answered without rtcp-mux; FreeSWITCH's answer to the hold narrows
 	// the codecs and changes its key (cert 11411).
-	fsOffer := desc("v=0", "o=PeerEdge 1 2 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
+	fsOffer := desc("v=0", "o=SBC 1 2 IN IP4 10.0.0.2", "s=SBC", "c=IN IP4 10.0.0.2", "t=0 0",
 		"m=audio 50000 RTP/SAVP 0 8 101 13", "a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000",
 		"a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-15", "a=rtpmap:13 CN/8000", "a=rtcp-mux",
 		"a=crypto:7 AES_CM_128_HMAC_SHA1_80 inline:"+keyF, "a=ptime:20", "a=rtcp:50001", "a=sendrecv")
@@ -131,7 +131,7 @@ func TestSameMedia(t *testing.T) {
 	// 8000 Hz; its answer to the hold keeps the 8000 Hz one (pee #1289).
 	fsOfferTwoRates := []byte(strings.NewReplacer("RTP/SAVP 0 8 101 13", "RTP/SAVP 0 8 101 13 103",
 		"a=rtpmap:13 CN/8000", "a=rtpmap:13 CN/8000\r\na=rtpmap:103 telephone-event/48000\r\na=fmtp:103 0-15").Replace(string(fsOffer)))
-	fsHoldAnswer := desc("v=0", "o=PeerEdge 1 5 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
+	fsHoldAnswer := desc("v=0", "o=SBC 1 5 IN IP4 10.0.0.2", "s=SBC", "c=IN IP4 10.0.0.2", "t=0 0",
 		"m=audio 50000 RTP/SAVP 0 101", "a=rtpmap:0 PCMU/8000", "a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-15",
 		"a=ptime:20", "a=crypto:7 AES_CM_128_HMAC_SHA1_80 inline:AFjSIYM01TZteoiVwn6yulRs0CRlE0DFrU+nHmUi",
 		"a=rtcp:50001", "a=inactive")
@@ -160,10 +160,10 @@ func TestSameMedia(t *testing.T) {
 		{name: "new tag", next: answer(func(s string) string { return strings.Replace(s, "a=crypto:1 ", "a=crypto:2 ", 1) })},
 		{name: "new address", next: sdesAnswer(dirInactive, "10.0.0.3", "50000", keyF)},
 		{name: "new port", next: sdesAnswer(dirInactive, "10.0.0.2", "50002", keyF)},
-		{name: "codec in use dropped", next: desc("v=0", "o=PeerEdge 7 8 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
+		{name: "codec in use dropped", next: desc("v=0", "o=SBC 7 8 IN IP4 10.0.0.2", "s=SBC", "c=IN IP4 10.0.0.2", "t=0 0",
 			"m=audio 50000 RTP/SAVP 101", "a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-15",
 			"a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:"+keyF)},
-		{name: "other codec added this side does not have", next: desc("v=0", "o=PeerEdge 7 8 IN IP4 10.0.0.2", "s=PeerEdge", "c=IN IP4 10.0.0.2", "t=0 0",
+		{name: "other codec added this side does not have", next: desc("v=0", "o=SBC 7 8 IN IP4 10.0.0.2", "s=SBC", "c=IN IP4 10.0.0.2", "t=0 0",
 			"m=audio 50000 RTP/SAVP 0 9 101", "a=rtpmap:0 PCMU/8000", "a=rtpmap:9 G722/8000", "a=rtpmap:101 telephone-event/8000",
 			"a=fmtp:101 0-15", "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:"+keyF), same: true, peerOffer: true, peerAnswer: true},
 		{name: "codec this side has added", next: answer(func(s string) string {

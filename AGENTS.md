@@ -62,7 +62,7 @@ go build ./cmd/sipmaid          # produces ./sipmaid (gitignored)
 ```
 
 Build dependencies from source; do not query system package managers. Bind
-servers to `0.0.0.0`; the reachable host is `10.77.77.227`.
+servers to `0.0.0.0`.
 
 ## Run
 

@@ -13,9 +13,9 @@ import (
 
 func TestParseHostPort_IPv4(t *testing.T) {
 	t.Parallel()
-	ip, port, err := capture.ParseHostPort("10.77.77.227:5060")
+	ip, port, err := capture.ParseHostPort("192.0.2.10:5060")
 	require.NoError(t, err)
-	assert.True(t, ip.Equal(net.IPv4(10, 77, 77, 227)), "ip mismatch: got %s", ip)
+	assert.True(t, ip.Equal(net.IPv4(192, 0, 2, 10)), "ip mismatch: got %s", ip)
 	assert.Equal(t, uint16(5060), port)
 }
 
