@@ -237,7 +237,7 @@ func TestOnRTPRead_CNInSpeech(t *testing.T) {
 		{"filler after the stream's first packet", []pk{{1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, false}, {1, 0, 13, 2080, false}}, 1, 11},
 		{"no frame step known", []pk{{1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, false}}, 0, 0},
 		{"stream starting with CN", []pk{{1, 13, 10, 160, true}, {1, 0, 11, 320, false}, {1, 13, 12, 480, false}, {1, 0, 13, 640, false}, {1, 0, 14, 800, false}}, 1, 12},
-		{"one CN in a one-frame pause, next audio marked", []pk{{1, 0, 9, 1440, false}, {1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, true}}, 0, 0},
+		{"CN in an audio slot, next audio marked", []pk{{1, 0, 9, 1440, false}, {1, 0, 10, 1600, false}, {1, 13, 11, 1760, false}, {1, 0, 12, 1920, true}}, 1, 11},
 		{"only CN known, no step", []pk{{1, 13, 11, 1760, true}, {1, 0, 12, 1920, true}}, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
