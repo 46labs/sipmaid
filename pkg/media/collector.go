@@ -170,9 +170,11 @@ const (
 
 // trackSpeechLocked counts a CN packet that took an audio frame's slot: audio
 // packets one sequence number before and after it on its SSRC, each one frame
-// step from it in timestamp, the one after not marked, as a sender filling a
-// missed frame sends it. A pause between talkspurts moves the next audio's
-// timestamp further on or marks it (RFC 3551 §4.1). Every CN kept is checked
+// step from it in timestamp, as a sender filling a missed frame sends it. A
+// pause longer than one frame moves the next audio's timestamp further on;
+// one CN in a one-frame pause counts, as it looks the same. The marker does
+// not tell them apart: a sender that marks the audio after any CN (RFC 3551
+// §4.1) marks it after a filled frame too. Every CN kept is checked
 // again on each arrival, so one whose neighbour, or the step, came later
 // still counts. Caller holds mu.
 func (c *Collector) trackSpeechLocked(pkt *rtp.Packet, kind uint8) {
@@ -198,7 +200,7 @@ func (c *Collector) trackSpeechLocked(pkt *rtp.Packet, kind uint8) {
 			continue
 		}
 		prev, next := t.at(cn.seq-1), t.at(cn.seq+1)
-		if prev == nil || next == nil || next.marker ||
+		if prev == nil || next == nil ||
 			prev.kind != packetAudio || next.kind != packetAudio ||
 			t.step == 0 || cn.ts-prev.ts != t.step || next.ts-cn.ts != t.step {
 			continue
