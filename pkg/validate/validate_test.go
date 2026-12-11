@@ -1438,6 +1438,45 @@ func TestLevelSteadyRule(t *testing.T) {
 	assert.Contains(t, ruleNames(checkTrackedResolved(td)), "media_level_steady")
 }
 
+func TestFramesInOrderRule(t *testing.T) {
+	t.Parallel()
+	media := func(who string) types.Step {
+		return types.Step{Type: types.StepTypeMedia, From: "UAC", To: "UAS", Media: &types.MediaConfig{
+			Assertions: []types.MediaAssertRule{{Participant: who, Checks: []string{"frames_in_order"}}},
+		}}
+	}
+	for _, tc := range []struct {
+		name   string
+		uac    types.Participant
+		who    string
+		reject bool
+	}{
+		{"G.711", types.Participant{Name: "UAC"}, "UAC", false},
+		{"G.722", types.Participant{Name: "UAC", Codec: "g722"}, "UAC", false},
+		{"DUT named", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, "UAC", true},
+		{"DUT under both", types.Participant{Name: "UAC", Type: types.ParticipantTypeDUT, Target: "127.0.0.1:5060"}, "both", false},
+		{"Opus named", types.Participant{Name: "UAC", Codec: "opus"}, "UAC", true},
+		{"Opus under both", types.Participant{Name: "UAC", Codec: "opus"}, "both", true},
+		{"WebRTC on PCMU", types.Participant{Name: "UAC", Media: "webrtc"}, "UAC", false},
+	} {
+		got := ruleNames(Validate(&types.TestDefinition{Participants: []types.Participant{tc.uac, {Name: "UAS"}}, Steps: []types.Step{media(tc.who)}}))
+		assert.NotContains(t, got, "media_assert_check", tc.name)
+		if tc.reject {
+			assert.Contains(t, got, "media_frames_in_order", tc.name)
+		} else {
+			assert.NotContains(t, got, "media_frames_in_order", tc.name)
+		}
+	}
+
+	bench := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC"}, {Name: "UAS"}}, Steps: []types.Step{media("UAC")},
+		Benchmark: &types.BenchmarkConfig{CPS: 1, Concurrency: 1, Duration: time.Second}}
+	assert.Contains(t, ruleNames(Validate(bench)), "media_frames_in_order")
+
+	// A codec placeholder is judged once setup resolves it.
+	td := &types.TestDefinition{Participants: []types.Participant{{Name: "UAC", Codec: "opus"}, {Name: "UAS"}}, Steps: []types.Step{media("UAC")}}
+	assert.Contains(t, ruleNames(checkTrackedResolved(td)), "media_frames_in_order")
+}
+
 func TestOnsetAndPreviewRules(t *testing.T) {
 	media := func(bound string, to string) types.Step {
 		return types.Step{Type: types.StepTypeMedia, From: "UAC", To: to, Media: &types.MediaConfig{

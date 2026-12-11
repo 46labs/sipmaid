@@ -7,11 +7,17 @@ import (
 
 	"github.com/emiago/diago/media"
 	"github.com/pion/rtcp"
+
+	mediapkg "github.com/46labs/sipmaid/pkg/media"
 )
 
 // TrackRTP runs calls on sipmaid's transport, tracking the RTP they receive
 // for rtp_continuous. Set before Start.
 func (d *Diago) TrackRTP(on bool) { d.trackRTP.Store(on) }
+
+// TrackFrames labels the audio frames calls receive, from their first
+// packet, for frames_in_order. Set before Start.
+func (d *Diago) TrackFrames(on bool) { d.trackFrames.Store(on) }
 
 // initRTP creates the RTPSession, reader, and writer after SDP exchange
 // is complete (i.e., after ACK). It is safe to call multiple times; only
@@ -38,7 +44,10 @@ func (d *Diago) initRTP(c *call) {
 		c.mu.Lock()
 		obs := d.buildRTPObserverLocked(c)
 		c.mu.Unlock()
-		v.path = &rtpPath{rtp: v.rtp, obs: obs, stalePT: -1, inbox: &c.media.inbox, arrival: c.lastRTPArrival, unknownPT: func(pt uint8) { d.reportUnknownPT(c, pt) }}
+		if d.trackFrames.Load() {
+			c.frames.CompareAndSwap(nil, &mediapkg.Frames{})
+		}
+		v.path = &rtpPath{rtp: v.rtp, obs: obs, stalePT: -1, inbox: &c.media.inbox, arrival: c.lastRTPArrival, unknownPT: func(pt uint8) { d.reportUnknownPT(c, pt) }, frames: c.frames.Load()}
 		v.reader = media.NewRTPPacketReader(v.path, codec)
 		v.writer = media.NewRTPPacketWriter(v.path, codec)
 

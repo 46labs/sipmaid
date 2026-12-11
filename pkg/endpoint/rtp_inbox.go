@@ -160,6 +160,9 @@ func (p *rtpPath) pump() {
 		}
 		at := p.arrival()
 		pcm := p.g722.decode(false, &pkt, sess.Sess.Codecs)
+		if p.frames != nil {
+			p.frames.Packet(&pkt, pcm, at)
+		}
 		p.mu.RLock()
 		obs := p.obs
 		p.mu.RUnlock()
