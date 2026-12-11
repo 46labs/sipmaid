@@ -70,6 +70,8 @@ type Runner struct {
 	// framesWindow is each participant's frames_in_order window, taken at
 	// the end of a media step that asserts it.
 	framesWindow map[string]*mediapkg.FramesWindow
+	// framesTaken is set once the step's frames_in_order windows are taken.
+	framesTaken bool
 	// mediaEnd is when the current media step's media ended, as rtp_max_gap
 	// closes its window; zero until it does.
 	mediaEnd time.Time
@@ -321,6 +323,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 		if step.Type == types.StepTypeMedia && step.Media != nil {
 			r.markGaps(step)
 			r.mediaEnd = time.Time{}
+			r.framesTaken = false
 		}
 		sr := r.executeStep(ctx, resolvedStep)
 		if step.Type == types.StepTypeMedia && step.Media != nil {
@@ -1145,6 +1148,9 @@ func (r *Runner) executeMedia(ctx context.Context, step types.Step, start time.T
 	m.drain(ctx)
 	r.mediaEnd = end
 	r.takeGaps(step, end)
+	// Before the recordings are verified, which takes as long as they are:
+	// a frames window keeps apart only the packets of the last few seconds.
+	r.takeFrames(step)
 
 	score, err := m.stopAndVerify()
 	sr.AudioScore = score
@@ -2220,21 +2226,12 @@ func nonAudioTypes(ep endpoint.Endpoint) []uint8 {
 }
 
 // takeContinuity takes, for each participant the step asserts it on, the
-// rtp_continuous window (the RTP received since its previous take), the
-// frames_in_order window (the frames received since its previous take) and
-// the ssrc_constant snapshot (every SSRC the call received so far).
+// rtp_continuous window (the RTP received since its previous take) and the
+// ssrc_constant snapshot (every SSRC the call received so far), and the
+// frames_in_order window when the step failed before takeFrames ran.
 func (r *Runner) takeContinuity(step types.Step) {
-	for _, name := range r.trackedTargets(step, "frames_in_order") {
-		if r.framesWindow == nil {
-			r.framesWindow = map[string]*mediapkg.FramesWindow{}
-		}
-		var w *mediapkg.FramesWindow
-		if ep, ok := r.endpoints[name]; ok {
-			if got, tracked := ep.TakeFrames(r.framesEnd()); tracked {
-				w = &got
-			}
-		}
-		r.framesWindow[name] = w
+	if !r.framesTaken {
+		r.takeFrames(step)
 	}
 	for _, name := range r.trackedTargets(step, "rtp_continuous") {
 		if r.contWindow == nil {
@@ -2259,6 +2256,25 @@ func (r *Runner) takeContinuity(step types.Step) {
 			}
 		}
 		r.sources[name] = got
+	}
+}
+
+// takeFrames takes, for each participant the step asserts it on, the
+// frames_in_order window up to the step's media end: right after the drain,
+// or, for a step that failed before its media ended, at takeContinuity.
+func (r *Runner) takeFrames(step types.Step) {
+	r.framesTaken = true
+	for _, name := range r.trackedTargets(step, "frames_in_order") {
+		if r.framesWindow == nil {
+			r.framesWindow = map[string]*mediapkg.FramesWindow{}
+		}
+		var w *mediapkg.FramesWindow
+		if ep, ok := r.endpoints[name]; ok {
+			if got, tracked := ep.TakeFrames(r.framesEnd()); tracked {
+				w = &got
+			}
+		}
+		r.framesWindow[name] = w
 	}
 }
 

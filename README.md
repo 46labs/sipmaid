@@ -1688,8 +1688,12 @@ packet must be the next labelled frame: the label after the one before (49
 is followed by 0) and, on the same SSRC, the next sequence number, its timestamp one frame (160) on. A frame
 missing, repeated or without a label, comfort noise and audio of another
 ptime fail, and the last labelled frame must arrive within 100 ms of the
-step's media end. The first packet of a new SSRC may have no label (a G.722
-decoder starts from silence) and counts as the next frame. Labels repeat
+step's media end. A packet counts in the step its arrival falls in: one
+that arrives after the step's media end counts in the next step. A G.722
+packet on another SSRC than the packet before may have no label (a G.722
+decoder for a new SSRC starts from silence) and counts as the next frame;
+a packet without a label on another SSRC in another codec, such as comfort
+noise, fails. Labels repeat
 every 50 frames, so a loss of exactly 50 frames is not seen. On the sending
 leg, play the whole file and keep it going with `@media.hold` until the
 last take: a new play, a play cut short, a `playGap` (CN with `cn=true`)

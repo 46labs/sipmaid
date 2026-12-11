@@ -35,6 +35,10 @@ const (
 	// framesCoverage is how close to the window's end the last labelled
 	// frame must arrive.
 	framesCoverage = 100 * time.Millisecond
+	// framesFold is how long a judged packet is kept apart before it joins
+	// the next window's totals: longer than any step's drain, so no Take
+	// ends before it, and memory stays bounded on a long call.
+	framesFold = 5 * time.Second
 )
 
 // FrameFreq is frame k's frequency in Hz: 300 + 50k.
@@ -94,16 +98,55 @@ func LabelFrame(pcm []int16) (int, bool) {
 // Frames labels the audio frames one call receives, across steps, plays and
 // SSRCs, for frames_in_order.
 type Frames struct {
-	mu       sync.Mutex
-	started  bool // a labelled frame was received
+	mu      sync.Mutex
+	started bool // a labelled frame was received
+	label   int
+	ssrc    uint32
+	seq     uint16
+	ts      uint32
+	// lastAt and lastLabel are the last frame a Take counted.
+	lastAt    time.Time
+	lastLabel int
+	// events are the judged packets no Take has counted yet: a packet that
+	// arrives after a step's media end belongs to the next window. Those
+	// framesFold older than the newest are in folded.
+	events []frameEvent
+	folded frameTotals
+}
+
+// frameTotals sums judged packets for a window.
+type frameTotals struct {
+	labelled  int
+	breaks    int
+	first     string
+	frame     bool // lastAt and lastLabel are set
+	lastAt    time.Time
+	lastLabel int
+}
+
+func (t *frameTotals) add(e frameEvent) {
+	if e.frame {
+		t.frame, t.lastAt, t.lastLabel = true, e.at, e.label
+	}
+	if e.labelled {
+		t.labelled++
+	}
+	if e.brk != "" {
+		if t.breaks == 0 {
+			t.first = e.brk
+		}
+		t.breaks++
+	}
+}
+
+// frameEvent is one judged packet: a frame that moves the stream on
+// (labelled when it counts as one), or a break.
+type frameEvent struct {
+	at       time.Time
+	frame    bool
 	label    int
-	ssrc     uint32
-	seq      uint16
-	ts       uint32
-	lastAt   time.Time
-	labelled int
-	breaks   int
-	first    string
+	labelled bool
+	brk      string
 }
 
 // FramesWindow is what Frames saw since the last Take.
@@ -120,9 +163,10 @@ type FramesWindow struct {
 // before the file is not judged. After it, each packet must be the next
 // labelled frame: the label after the one before and, on the same SSRC, the
 // next sequence number and a timestamp one frame (160) on. Anything else (a frame missing, repeated or without
-// a label, comfort noise, another ptime) is a break, except the first packet
-// of a new SSRC without a label: sipmaid's G.722 decoder for the SSRC starts
-// from silence, so it counts as the next frame unjudged.
+// a label, comfort noise, another ptime) is a break, except a G.722 packet
+// without a label on another SSRC than the packet before: sipmaid's G.722
+// decoder for a new SSRC starts from silence, so it counts as the next frame
+// unjudged. The packet's result counts in the window its arrival falls in.
 func (f *Frames) Packet(pkt *rtp.Packet, pcm []int16, at time.Time) {
 	if at.IsZero() {
 		at = time.Now()
@@ -143,42 +187,58 @@ func (f *Frames) Packet(pkt *rtp.Packet, pcm []int16, at time.Time) {
 	if pkt.SSRC != f.ssrc {
 		where = fmt.Sprintf("ssrc %d->%d seq %d", f.ssrc, pkt.SSRC, pkt.SequenceNumber)
 	}
-	if !ok && pkt.SSRC != f.ssrc {
-		f.next((f.label+1)%FrameCount, pkt, at)
-		f.labelled--
+	if !ok && pkt.SSRC != f.ssrc && len(pcm) > 0 {
+		f.advance((f.label+1)%FrameCount, pkt, at, false)
 		return
 	}
 	if !ok {
-		f.brk(fmt.Sprintf("a packet without a label (pt %d, %d bytes) after label %d at %s", pkt.PayloadType, len(pkt.Payload), f.label, where))
+		f.brk(at, fmt.Sprintf("a packet without a label (pt %d, %d bytes) after label %d at %s", pkt.PayloadType, len(pkt.Payload), f.label, where))
 		f.ssrc, f.seq, f.ts = pkt.SSRC, pkt.SequenceNumber, pkt.Timestamp
 		return
 	}
 	switch step := (label - f.label + FrameCount) % FrameCount; {
 	case step == 0:
-		f.brk(fmt.Sprintf("frame label %d after label %d at %s: frame repeated", label, f.label, where))
+		f.brk(at, fmt.Sprintf("frame label %d after label %d at %s: frame repeated", label, f.label, where))
 	case step > FrameCount/2:
-		f.brk(fmt.Sprintf("frame label %d after label %d at %s: %d frames back", label, f.label, where, FrameCount-step))
+		f.brk(at, fmt.Sprintf("frame label %d after label %d at %s: %d frames back", label, f.label, where, FrameCount-step))
 	case step > 1:
-		f.brk(fmt.Sprintf("frame label %d after label %d at %s: %d frame%s missing", label, f.label, where, step-1, plural(step-1)))
+		f.brk(at, fmt.Sprintf("frame label %d after label %d at %s: %d frame%s missing", label, f.label, where, step-1, plural(step-1)))
 	case pkt.SSRC == f.ssrc && pkt.SequenceNumber != f.seq+1:
-		f.brk(fmt.Sprintf("frame label %d after label %d at %s: sequence skips %d", label, f.label, where, pkt.SequenceNumber-f.seq-1))
+		f.brk(at, fmt.Sprintf("frame label %d after label %d at %s: sequence skips %d", label, f.label, where, pkt.SequenceNumber-f.seq-1))
 	case pkt.SSRC == f.ssrc && pkt.Timestamp-f.ts != FrameSamples:
-		f.brk(fmt.Sprintf("frame label %d after label %d at %s: timestamp steps %d", label, f.label, where, int32(pkt.Timestamp-f.ts))) //nolint:gosec // a signed timestamp difference
+		f.brk(at, fmt.Sprintf("frame label %d after label %d at %s: timestamp steps %d", label, f.label, where, int32(pkt.Timestamp-f.ts))) //nolint:gosec // a signed timestamp difference
 	}
 	f.next(label, pkt, at)
 }
 
 func (f *Frames) next(label int, pkt *rtp.Packet, at time.Time) {
-	f.started = true
-	f.label, f.ssrc, f.seq, f.ts, f.lastAt = label, pkt.SSRC, pkt.SequenceNumber, pkt.Timestamp, at
-	f.labelled++
+	f.advance(label, pkt, at, true)
 }
 
-func (f *Frames) brk(what string) {
-	if f.breaks == 0 {
-		f.first = what
+// advance moves the stream on to the frame labelled label, counted as a
+// labelled frame when labelled.
+func (f *Frames) advance(label int, pkt *rtp.Packet, at time.Time, labelled bool) {
+	f.started = true
+	f.label, f.ssrc, f.seq, f.ts = label, pkt.SSRC, pkt.SequenceNumber, pkt.Timestamp
+	f.record(frameEvent{at: at, frame: true, label: label, labelled: labelled})
+}
+
+func (f *Frames) brk(at time.Time, what string) {
+	f.record(frameEvent{at: at, brk: what})
+}
+
+// record keeps e for the next Take, folding events framesFold older than it
+// into the totals.
+func (f *Frames) record(e frameEvent) {
+	f.events = append(f.events, e)
+	n := 0
+	for n < len(f.events) && e.at.Sub(f.events[n].at) > framesFold {
+		f.folded.add(f.events[n])
+		n++
 	}
-	f.breaks++
+	if n > 0 {
+		f.events = append(f.events[:0], f.events[n:]...)
+	}
 }
 
 func plural(n int) string {
@@ -205,20 +265,34 @@ func decodeFrame(pkt *rtp.Packet, pcm []int16) []int16 {
 }
 
 // Take returns the window since the last Take, up to end, the step's media
-// end. A last labelled frame more than framesCoverage before end is a break:
-// the stream stopped. The last frame carries over, so the next window's
-// first packet is judged against it.
+// end: packets that arrived after end count in the next window. A last
+// frame more than framesCoverage before end is a break: the stream stopped.
+// The last frame carries over, so the next window's first packet is judged
+// against it. Arrival times are the kernel's receive times, wall clock, as
+// end is: a clock step during a call can move a packet across a window.
 func (f *Frames) Take(end time.Time) FramesWindow {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.started {
+	t := f.folded
+	f.folded = frameTotals{}
+	var later []frameEvent
+	for _, e := range f.events {
+		if e.at.After(end) {
+			later = append(later, e)
+			continue
+		}
+		t.add(e)
+	}
+	f.events = later
+	if t.frame {
+		f.lastAt, f.lastLabel = t.lastAt, t.lastLabel
+	}
+	if !f.lastAt.IsZero() {
 		if since := end.Sub(f.lastAt); since > framesCoverage {
-			f.brk(fmt.Sprintf("no labelled frame in the last %s, after label %d", since.Round(time.Millisecond), f.label))
+			t.add(frameEvent{brk: fmt.Sprintf("no labelled frame in the last %s, after label %d", since.Round(time.Millisecond), f.lastLabel)})
 		}
 	}
-	w := FramesWindow{Labelled: f.labelled, Breaks: f.breaks, First: f.first}
-	f.labelled, f.breaks, f.first = 0, 0, ""
-	return w
+	return FramesWindow{Labelled: t.labelled, Breaks: t.breaks, First: t.first}
 }
 
 // EvaluateFramesInOrder checks `frames_in_order` on a window: at least two
