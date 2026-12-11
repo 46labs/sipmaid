@@ -107,11 +107,19 @@ func (d *Diago) sendResponse(ctx context.Context, c *call, step types.Step) erro
 // to a non-INVITE request moves sipgo's transaction to Completed with Timer J
 // at zero (RFC 3261 §17.2.2), fired from its own goroutine; when that
 // goroutine runs first, Respond returns ErrTransactionTerminated for a
-// response it sent. A transport failure wraps ErrTransactionTransport.
+// response it sent. A CANCEL received before or while Respond runs leaves
+// ErrTransactionCanceled on an INVITE's transaction, which Respond returns
+// although it still sends a provisional response and the 487 a UAS answers
+// the CANCELed INVITE with (RFC 3261 §9.2); a far end that CANCELs on the
+// 100 it was just sent races the 100's own Respond. A transport failure
+// wraps ErrTransactionTransport.
 func respondTx(tx sip.ServerTransaction, req *sip.Request, res *sip.Response) error {
 	live := tx.Err() == nil
 	err := tx.Respond(res)
 	if live && errors.Is(err, sip.ErrTransactionTerminated) && sip.IsReliable(req.Transport()) && !req.IsInvite() && !res.IsProvisional() {
+		return nil
+	}
+	if errors.Is(err, sip.ErrTransactionCanceled) && req.IsInvite() && (res.IsProvisional() || res.StatusCode == sip.StatusRequestTerminated) {
 		return nil
 	}
 	return err
@@ -139,20 +147,6 @@ func (d *Diago) respondTo(ctx context.Context, c *call, pt pendingTransaction, s
 	err := respondTx(pt.tx, pt.req, op.res)
 	if err != nil && op.offerIn2xx {
 		op.respDialog.TakeOfferIn2xx(cseqNo(pt.req))
-	}
-	// sipgo's Respond returns tx.Err() at the end, which retains
-	// ErrTransactionCanceled after a CANCEL was received earlier. The
-	// underlying actRespondComplete still puts the response on the wire
-	// (passResp inside the FSM). Swallow the error ONLY in the canonical
-	// case: a 487 Request Terminated on an INVITE that was just CANCELed.
-	// Narrowing avoids hiding genuine post-CANCEL response failures with
-	// other status codes; per RFC 3261 §9.2 the only response a UAS sends
-	// to a CANCELed pending INVITE is 487.
-	if err != nil &&
-		errors.Is(err, sip.ErrTransactionCanceled) &&
-		string(pt.req.Method) == "INVITE" &&
-		step.StatusCode == 487 {
-		err = nil
 	}
 	if err == nil && op.preview && len(op.attachedSDP) > 0 {
 		d.initRTP(c) // early media flows from the preview on the wire

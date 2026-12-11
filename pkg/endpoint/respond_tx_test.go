@@ -50,6 +50,11 @@ func TestRespondTx(t *testing.T) {
 		{name: "INVITE has no timer J", method: sip.INVITE, status: 200, respondErr: sip.ErrTransactionTerminated, want: sip.ErrTransactionTerminated},
 		{name: "UDP timer J is 64*T1", transport: "UDP", method: sip.NOTIFY, status: 200, respondErr: sip.ErrTransactionTerminated, want: sip.ErrTransactionTerminated},
 		{name: "TLS", transport: "TLS", method: sip.NOTIFY, status: 200, respondErr: sip.ErrTransactionTerminated},
+		{name: "CANCEL while the 100 is sent", method: sip.INVITE, status: 100, respondErr: sip.ErrTransactionCanceled},
+		{name: "a 180 after a CANCEL", method: sip.INVITE, status: 180, before: sip.ErrTransactionCanceled, respondErr: sip.ErrTransactionCanceled},
+		{name: "the 487 to a CANCELed INVITE", method: sip.INVITE, status: 487, before: sip.ErrTransactionCanceled, respondErr: sip.ErrTransactionCanceled},
+		{name: "a 200 after a CANCEL", method: sip.INVITE, status: 200, before: sip.ErrTransactionCanceled, respondErr: sip.ErrTransactionCanceled, want: sip.ErrTransactionCanceled},
+		{name: "a canceled non-INVITE", method: sip.NOTIFY, status: 100, respondErr: sip.ErrTransactionCanceled, want: sip.ErrTransactionCanceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := sip.NewRequest(tc.method, sip.Uri{Host: "127.0.0.1"})
