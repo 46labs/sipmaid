@@ -5,7 +5,7 @@
 SIP/RTP test framework where each test is a Mermaid sequence diagram in a `.md`
 file. Pure Go on `sipgo` (SIP) and `diago` (media). Validates SBC/DUT behavior:
 signaling, SDP, TLS, RTP media, plus benchmark load testing. Module
-`github.com/46labs/sipmaid`, Go 1.26 minimum, built with 1.27.4. Test syntax (annotations, assertion
+`github.com/46labs/sipmaid`, Go 1.26 minimum, built with 1.27.5. Test syntax (annotations, assertion
 keywords, media checks) is documented in `README.md`.
 
 ## Architecture
@@ -145,7 +145,7 @@ in 16090-16285, one test each; new tests allocate instead.
 
 ### Go
 
-- `go 1.26.0` in go.mod (PEE `e2e/sip` imports sipmaid and pins 1.26), `toolchain go1.27.4`. The dev shell (`nix develop`, or direnv via `.envrc`) pins Go, golangci-lint and govulncheck.
+- `go 1.26.0` in go.mod (PEE `e2e/sip` imports sipmaid and pins 1.26), `toolchain go1.27.5`. The dev shell (`nix develop`, or direnv via `.envrc`) pins Go, golangci-lint and govulncheck.
 - Table-driven tests. `Mock`, `Diago` and `Session` satisfy compile-time `var _ Endpoint`.
 - New AST fields go in `pkg/types`; no execution logic in that package.
 - A fixed loopback port stays in its package's range (see Test); new tests allocate.
