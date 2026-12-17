@@ -108,6 +108,33 @@ type ssrcTrack struct {
 	ts        uint32
 	at        time.Time
 	clock     int
+	// An RFC 4733 event's packets all carry its start timestamp and arrive
+	// over its duration; the first has the marker (§2.5.1.4). evTS and evAt
+	// are the last event start's timestamp and arrival, noted on every
+	// packet, a stream's first included; evStart is false when that event's
+	// marked start was not seen. Each start is timed once: evGen counts
+	// starts, evTimedGen is the last one timed.
+	evTS       uint32
+	evAt       time.Time
+	evStart    bool
+	evGen      uint64
+	evTimedGen uint64
+}
+
+// seeEvent notes when an event starts, before probation decides whether its
+// packets are timed. An update whose start was lost is not a start.
+func (c *Continuity) seeEvent(s *ssrcTrack, h rtp.Header, at time.Time) {
+	if !c.events[h.PayloadType] {
+		return
+	}
+	if h.Marker {
+		s.evGen++
+		s.evTS, s.evAt, s.evStart = h.Timestamp, at, true
+		return
+	}
+	if !s.evStart || h.Timestamp != s.evTS {
+		s.evTS, s.evStart = h.Timestamp, false
+	}
 }
 
 // ContinuityWindow is what Continuity saw since the last Take.
@@ -150,9 +177,12 @@ func (c *Continuity) Packet(h rtp.Header, at time.Time, late time.Duration) {
 	}
 	s, ok := c.ssrcs[h.SSRC]
 	if !ok {
-		c.ssrcs[h.SSRC] = &ssrcTrack{maxSeq: h.SequenceNumber, badSeq: -1, probation: true}
+		s = &ssrcTrack{maxSeq: h.SequenceNumber, badSeq: -1, probation: true}
+		c.ssrcs[h.SSRC] = s
+		c.seeEvent(s, h, at)
 		return
 	}
+	c.seeEvent(s, h, at)
 	if s.probation {
 		if s.probation = h.SequenceNumber != s.maxSeq+1; !s.probation {
 			c.time(s, h, at)
@@ -185,7 +215,12 @@ func (c *Continuity) Packet(h rtp.Header, at time.Time, late time.Duration) {
 // previous timed packet, then makes it the reference.
 func (c *Continuity) time(s *ssrcTrack, h rtp.Header, at time.Time) {
 	if c.events[h.PayloadType] {
-		return
+		// Timed once, at its first packet's arrival, as sent at its start.
+		if !s.evStart || h.Timestamp != s.evTS || s.evTimedGen == s.evGen {
+			return
+		}
+		s.evTimedGen = s.evGen
+		at = s.evAt
 	}
 	clock := c.clocks[h.PayloadType]
 	if clock == 0 {
