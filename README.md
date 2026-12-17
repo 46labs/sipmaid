@@ -1633,8 +1633,12 @@ during signaling between two media steps is judged. Per SSRC, a confirmed
 sequence restart fails (RFC 3550 A.1), and so does a relative transit
 (arrival gap minus timestamp gap, RFC 3550 §6.4.1) over the bound: a
 timestamp jump either way, or a clock that stood still across a pause
-(§5.1). A new SSRC is a new source and is not judged across. Telephone-events
-are not timed; on an SDES call only authenticated packets count. The call
+(§5.1). A new SSRC is a new source and is not judged across. A
+telephone-event is timed once, as sent at its start: its timestamp against
+its first packet's arrival, so an event the sender stamps off the audio's
+clock (a stream that starts with a digit at another timestamp than the audio
+after it) fails; its later and end packets, which repeat the start
+timestamp, are not. On an SDES call only authenticated packets count. The call
 then runs on sipmaid's own sockets, which stamp each packet on arrival. Not
 on a `media=webrtc` participant or in a benchmark. sipmaid's sender
 advances its timestamp through its own pauses between media steps.

@@ -108,6 +108,23 @@ type ssrcTrack struct {
 	ts        uint32
 	at        time.Time
 	clock     int
+	// An RFC 4733 event's packets all carry its start timestamp and arrive
+	// over its duration. evTS and evAt are the last event's start timestamp
+	// and its first packet's arrival, seen on every packet, the first of a
+	// stream included; evTimedTS is the last event timed, once.
+	evTS      uint32
+	evAt      time.Time
+	evSeen    bool
+	evTimedTS uint32
+	evTimed   bool
+}
+
+// seeEvent notes when an event starts, before probation decides whether its
+// packets are timed.
+func (c *Continuity) seeEvent(s *ssrcTrack, h rtp.Header, at time.Time) {
+	if c.events[h.PayloadType] && (!s.evSeen || h.Timestamp != s.evTS) {
+		s.evSeen, s.evTS, s.evAt = true, h.Timestamp, at
+	}
 }
 
 // ContinuityWindow is what Continuity saw since the last Take.
@@ -150,9 +167,12 @@ func (c *Continuity) Packet(h rtp.Header, at time.Time, late time.Duration) {
 	}
 	s, ok := c.ssrcs[h.SSRC]
 	if !ok {
-		c.ssrcs[h.SSRC] = &ssrcTrack{maxSeq: h.SequenceNumber, badSeq: -1, probation: true}
+		s = &ssrcTrack{maxSeq: h.SequenceNumber, badSeq: -1, probation: true}
+		c.ssrcs[h.SSRC] = s
+		c.seeEvent(s, h, at)
 		return
 	}
+	c.seeEvent(s, h, at)
 	if s.probation {
 		if s.probation = h.SequenceNumber != s.maxSeq+1; !s.probation {
 			c.time(s, h, at)
@@ -185,7 +205,14 @@ func (c *Continuity) Packet(h rtp.Header, at time.Time, late time.Duration) {
 // previous timed packet, then makes it the reference.
 func (c *Continuity) time(s *ssrcTrack, h rtp.Header, at time.Time) {
 	if c.events[h.PayloadType] {
-		return
+		// Timed once, at its first packet's arrival, as sent at its start.
+		if s.evTimed && h.Timestamp == s.evTimedTS {
+			return
+		}
+		s.evTimed, s.evTimedTS = true, h.Timestamp
+		if s.evSeen && s.evTS == h.Timestamp {
+			at = s.evAt
+		}
 	}
 	clock := c.clocks[h.PayloadType]
 	if clock == 0 {
