@@ -731,6 +731,10 @@ func (d *Diago) waitForPendingTx(ctx context.Context, c *call, step types.Step) 
 			// Not all arrived yet.
 		case paired && c.pendingByOrdinal(pairedMethod, scope, step.ExpectedRequestOrdinal, &pt):
 			txKey, found = pairedMethod, true
+		case !paired && step.Dialog != "" && pairedMethod != "" && c.pendingIn(pairedMethod, step.Dialog, &pt):
+			// A step that names its dialog but no ordinal, as cleanup's
+			// reject: that dialog's request, not another dialog's newer one.
+			txKey, found = pairedMethod, true
 		case len(c.pendingTx) == 1:
 			for k := range c.pendingTx {
 				pt, found = c.topPendingTx(k)

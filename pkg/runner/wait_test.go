@@ -224,6 +224,119 @@ func TestAuditBeforeCleanup(t *testing.T) {
 	assert.Equal(t, "outbound BYE", last.Direction+" "+last.Method, "cleanup's BYE follows the audit")
 }
 
+// TestCleanupEndsUnansweredCall: a scenario that stops in early media
+// leaves no call pending: the callee answers 480 and the caller's INVITE
+// gets it, with no CANCEL after it, so neither far end ends the call later
+// on these ports.
+func TestCleanupEndsUnansweredCall(t *testing.T) {
+	t.Parallel()
+
+	uacAddr, uasAddr := loopbackAddr(t), loopbackAddr(t)
+	td, err := parser.Parse(fmt.Sprintf(`sequenceDiagram
+  %%%% @name early-stop
+  %%%% @timeout 10s
+  %%%% @participant.UAC bind=%s transport=udp
+  %%%% @participant.UAS bind=%s transport=udp
+  participant UAC
+  participant UAS
+  UAC->>UAS: INVITE
+  UAS->>UAC: 183 Session Progress
+`, uacAddr, uasAddr))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	addrs := map[string]string{"UAC": uacAddr, "UAS": uasAddr}
+	eps := map[string]endpoint.Endpoint{}
+	for _, p := range td.Participants {
+		ep := endpoint.NewDiago(p.Name)
+		ep.SetTargetResolver(func(name string) string { return addrs[name] })
+		require.NoError(t, ep.Start(ctx, p), p.Name)
+		t.Cleanup(func() { _ = ep.Stop() })
+		eps[p.Name] = ep
+	}
+
+	res := New(td, eps, variables.New()).Run(ctx)
+	require.True(t, res.Passed, describeFailure(res))
+	for name, want := range map[string]string{"UAS": "outbound 480", "UAC": "inbound 480"} {
+		msgs := eps[name].MessageLog()
+		logged := make([]string, 0, len(msgs))
+		for _, m := range msgs {
+			logged = append(logged, fmt.Sprintf("%s %s%d", m.Direction, m.Method, m.Status))
+		}
+		assert.Contains(t, logged, want, name)
+		assert.NotContains(t, logged, "outbound CANCEL0", name)
+		assert.NotContains(t, logged, "inbound CANCEL0", name)
+		ds := eps[name].DialogManager().Active()
+		assert.Equal(t, dialog.PhaseTerminated, ds.CurrentPhase(), name)
+	}
+}
+
+// TestEndUnanswered: the callee of a call without a final response answers
+// 480 before the caller CANCELs, the caller CANCELs only a call the 480 did
+// not end, and an answered call is left to the BYE.
+func TestEndUnanswered(t *testing.T) {
+	t.Parallel()
+
+	dialogAt := func(name string, events ...dialog.Event) *mockWithDialog {
+		ep := newMockWithDialog(name)
+		ep.dm.Set("default")
+		ds := ep.dm.Active()
+		ds.SetPeerName("peer")
+		for _, ev := range events {
+			require.NoError(t, ds.Transition(ev))
+		}
+		return ep
+	}
+	for _, tc := range []struct {
+		name        string
+		reachCaller bool // the callee's 480 reaches the caller
+		wantCancel  bool
+	}{
+		{"the 480 ends the call", true, false},
+		{"the 480 does not reach the caller", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			uac := dialogAt("UAC", dialog.EventInviteSent, dialog.EventEarlyMedia)
+			uas := &rejectMock{mockWithDialog: dialogAt("UAS", dialog.EventInviteReceived)}
+			if tc.reachCaller {
+				uas.caller = uac.dm.Active()
+			}
+			answered := dialogAt("B", dialog.EventInviteSent, dialog.EventAnswered, dialog.EventAckSent)
+			r := New(&types.TestDefinition{}, map[string]endpoint.Endpoint{"UAS": uas, "UAC": uac, "B": answered}, variables.New())
+
+			r.endUnanswered(context.Background())
+
+			require.Len(t, uas.Sent(), 1)
+			assert.Equal(t, 480, uas.Sent()[0].StatusCode)
+			assert.Equal(t, "default", uas.Sent()[0].Dialog)
+			if tc.wantCancel {
+				require.Len(t, uac.Sent(), 1)
+				assert.Equal(t, "CANCEL", uac.Sent()[0].Method)
+				assert.Equal(t, "peer", uac.Sent()[0].To)
+			} else {
+				assert.Empty(t, uac.Sent(), "the 480 ended it")
+			}
+			assert.Empty(t, answered.Sent(), "an answered call is the BYE's")
+		})
+	}
+}
+
+// rejectMock delivers its reject to caller, as a DUT relays it.
+type rejectMock struct {
+	*mockWithDialog
+	caller *dialog.State
+}
+
+func (m *rejectMock) Send(ctx context.Context, step types.Step) error {
+	err := m.mockWithDialog.Send(ctx, step)
+	if m.caller != nil && step.StatusCode >= 300 {
+		go func() { _ = m.caller.Transition(dialog.EventErrorResponse) }()
+	}
+	return err
+}
+
 func TestWaitForSubscriptionTermination(t *testing.T) {
 	t.Parallel()
 

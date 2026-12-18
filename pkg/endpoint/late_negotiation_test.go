@@ -605,3 +605,23 @@ func TestSettleOfferSDPInitialFork(t *testing.T) {
 	require.Equal(t, "offer", string(c.localNegotiatedSDP))
 	require.NotContains(t, c.sentOffers, key)
 }
+
+// TestPendingTxNamedDialog: a final response that names its dialog but no
+// ordinal, as cleanup's reject of a ringing call, answers that dialog's
+// INVITE, not another dialog's newer one.
+func TestPendingTxNamedDialog(t *testing.T) {
+	t.Parallel()
+
+	c := newCall()
+	c.pendingTx = map[string][]pendingTransaction{"INVITE": {
+		{dialog: dialog.NewState("ringing")},
+		{dialog: dialog.NewState("answered")},
+	}}
+	step := types.Step{Type: types.StepTypeResponse, StatusCode: 480, ExpectedCSeqMethod: "INVITE", Dialog: "ringing"}
+	pt, method, err := (&Diago{}).waitForPendingTx(context.Background(), c, step)
+	require.NoError(t, err)
+	require.Equal(t, "INVITE", method)
+	require.Equal(t, "ringing", pt.dialog.Name)
+	require.Len(t, c.pendingTx["INVITE"], 1, "the final claimed its transaction")
+	require.Equal(t, "answered", c.pendingTx["INVITE"][0].dialog.Name)
+}
