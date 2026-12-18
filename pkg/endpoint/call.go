@@ -344,6 +344,18 @@ func (c *call) topPendingTx(method string) (pendingTransaction, bool) {
 	return stack[len(stack)-1], true
 }
 
+// pendingIn finds method's newest pending transaction on dialogName. Caller
+// holds c.mu.
+func (c *call) pendingIn(method, dialogName string, out *pendingTransaction) bool {
+	for _, pt := range slices.Backward(c.pendingTx[method]) {
+		if pt.dialog != nil && forkParentName(pt.dialog) == dialogName {
+			*out = pt
+			return true
+		}
+	}
+	return false
+}
+
 // removePendingTx removes method's pending transaction tx. Caller holds
 // c.mu.
 func (c *call) removePendingTx(method string, tx sip.ServerTransaction) {

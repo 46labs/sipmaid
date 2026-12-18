@@ -1699,7 +1699,8 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 	}
 }
 
-// cleanupDialogs sends a best-effort BYE on dialogs in an
+// cleanupDialogs ends the calls left without a final response
+// (endUnanswered), then sends a best-effort BYE on dialogs in an
 // established, BYE-able phase (Answered/Held/Updating) and waits for
 // their finals, byeFinalCeiling at most. See cleanupEligible for the
 // exact set and why Answering / Ending / terminal / pre-establishment
@@ -1712,6 +1713,8 @@ func (r *Runner) evaluateMediaPropertyForEndpoint(participant, key, expected str
 func (r *Runner) cleanupDialogs() {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
+
+	r.endUnanswered(cleanupCtx)
 
 	var byes []sentBye
 	for name, ep := range r.endpoints {
@@ -1754,6 +1757,81 @@ func (r *Runner) cleanupDialogs() {
 	for _, b := range byes {
 		_ = b.ep.AwaitFinal(finals, b.req)
 	}
+}
+
+// endUnanswered ends the calls a scenario left without a final response,
+// as when it fails during early media. Left alone, the far end keeps the
+// call until its own timeout and then sends its CANCEL or final response to
+// these ports, into whichever scenario binds them next. The callee answers
+// 480 first, which through a DUT ends both legs; the caller CANCELs only
+// what that 480 did not end. Each wait is byeFinalCeiling at most.
+func (r *Runner) endUnanswered(ctx context.Context) {
+	type pending struct {
+		name string
+		ep   endpoint.Endpoint
+		ds   *dialog.State
+	}
+	var callers []pending
+	rejected := false
+	for name, ep := range r.endpoints {
+		dm := ep.DialogManager()
+		if dm == nil {
+			continue
+		}
+		for _, ds := range dm.AllDialogs() {
+			switch {
+			case ds.CurrentRole() == dialog.RoleUAS && ds.CurrentPhase() == dialog.PhaseRinging:
+				ep.SetDialog(ds.Name)
+				step := types.Step{Type: types.StepTypeResponse, From: name, StatusCode: 480,
+					ExpectedCSeqMethod: "INVITE", Dialog: ds.Name}
+				if ep.Send(ctx, step) == nil {
+					rejected = true
+				}
+			case ds.CurrentRole() == dialog.RoleUAC && ds.Identity().PeerName != "" && callerPending(ds.CurrentPhase()):
+				callers = append(callers, pending{name, ep, ds})
+			}
+		}
+	}
+	settled := func(ds *dialog.State) bool {
+		p := ds.CurrentPhase()
+		return !callerPending(p) && p != dialog.PhaseCancelling
+	}
+	wait := func() {
+		finals, cancel := context.WithTimeout(ctx, byeFinalCeiling)
+		defer cancel()
+		for _, c := range callers {
+			_ = c.ds.WaitForCondition(finals, func() bool { return settled(c.ds) })
+		}
+	}
+	if len(callers) == 0 {
+		return
+	}
+	if rejected {
+		wait()
+	}
+	cancelled := false
+	for _, c := range callers {
+		if settled(c.ds) {
+			continue
+		}
+		c.ep.SetDialog(c.ds.Name)
+		step := types.Step{Type: types.StepTypeSend, Method: "CANCEL", From: c.name, To: c.ds.Identity().PeerName, Dialog: c.ds.Name}
+		if c.ep.Send(ctx, step) == nil {
+			cancelled = true
+		}
+	}
+	if cancelled {
+		wait()
+	}
+}
+
+// callerPending reports whether a caller's INVITE has no final response yet.
+func callerPending(p dialog.Phase) bool {
+	switch p {
+	case dialog.PhaseDialing, dialog.PhaseTrying, dialog.PhaseRinging, dialog.PhaseEarly:
+		return true
+	}
+	return false
 }
 
 // sentBye is a cleanup BYE whose final response cleanup waits for.
