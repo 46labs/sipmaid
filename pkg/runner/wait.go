@@ -32,22 +32,37 @@ const (
 	verifyTail = time.Second
 	// echoPoll is how often the echo check samples the RTP counters.
 	echoPoll = 100 * time.Millisecond
-	// roundTripCeiling bounds, from the step's start, the wait for a report
-	// echoing an SR: three of diago's 5 s intervals.
+	// roundTripCeiling bounds, from the step's start, the wait for the RTCP
+	// a check judges (awaitRTCP): three of diago's 5 s intervals.
 	roundTripCeiling = 15 * time.Second
 )
 
-// awaitRoundTrips keeps the step's collectors running until every
-// participant asserting rtcp_round_trip has seen one, start+roundTripCeiling
-// passes, or ctx ends. A step that already saw them returns at once.
-func (r *Runner) awaitRoundTrips(ctx context.Context, step types.Step, start time.Time) {
+// rtcpAwaited is what each RTCP check needs to have received before it is
+// judged.
+var rtcpAwaited = map[string]func(mediapkg.Stats) bool{
+	"rtcp_round_trip":        func(s mediapkg.Stats) bool { return s.RTCPRoundTrips > 0 },
+	"rtcp_report_ssrc_known": func(s mediapkg.Stats) bool { return s.RTCPRecv.SR+s.RTCPRecv.RR > 0 },
+	"rtcp_loss_none":         func(s mediapkg.Stats) bool { return len(s.RTCPBlocksRecv) > 0 },
+}
+
+// awaitRTCP keeps the step's collectors running until every participant
+// asserting a check of rtcpAwaited has received what it needs,
+// start+roundTripCeiling passes, or ctx ends. A step that already received
+// it returns at once.
+func (r *Runner) awaitRTCP(ctx context.Context, step types.Step, start time.Time) {
 	if step.Media == nil {
 		return
 	}
-	var waiting []*mediapkg.Collector
-	for _, n := range r.trackedTargets(step, "rtcp_round_trip") {
-		if c := r.lastMediaCollectors[n]; c != nil {
-			waiting = append(waiting, c)
+	type wait struct {
+		c   *mediapkg.Collector
+		got func(mediapkg.Stats) bool
+	}
+	var waiting []wait
+	for check, got := range rtcpAwaited {
+		for _, n := range r.trackedTargets(step, check) {
+			if c := r.lastMediaCollectors[n]; c != nil {
+				waiting = append(waiting, wait{c, got})
+			}
 		}
 	}
 	deadline := time.NewTimer(time.Until(start.Add(roundTripCeiling)))
@@ -55,7 +70,7 @@ func (r *Runner) awaitRoundTrips(ctx context.Context, step types.Step, start tim
 	tick := time.NewTicker(echoPoll)
 	defer tick.Stop()
 	for {
-		waiting = slices.DeleteFunc(waiting, func(c *mediapkg.Collector) bool { return c.Stats().RTCPRoundTrips > 0 })
+		waiting = slices.DeleteFunc(waiting, func(w wait) bool { return w.got(w.c.Stats()) })
 		if len(waiting) == 0 {
 			return
 		}

@@ -18,7 +18,7 @@ sequenceDiagram
   %% @media sendrecv 2s
   %% @media.play UAC=audio/tone-440.wav
   %% @media.play UAS=audio/tone-880.wav
-    %% @assert.media both rtcp_round_trip
+    %% @assert.media both rtcp_round_trip rtcp_report_ssrc_known rtcp_loss_none
   Note over UAC,UAS: RTCP both ways
 
   UAC->>UAS: BYE

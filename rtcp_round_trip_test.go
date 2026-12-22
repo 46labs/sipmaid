@@ -32,3 +32,27 @@ func TestRun_RTCPRoundTripOneWay(t *testing.T) {
 		t.Errorf("reason = %q, want the rtcp_round_trip failure with SRs sent", s.Reason)
 	}
 }
+
+// TestRun_RTCPReportChecksWait: a 1s step ends before diago's first report;
+// the collectors run on until one lands, so the report-block checks judge it.
+func TestRun_RTCPReportChecksWait(t *testing.T) {
+	t.Parallel()
+	tone := audioFile(t, "tone-440.wav")
+	a, b := freeUDPAddr(t), freeUDPAddr(t)
+	s := runScenario(t, "```mermaid\nsequenceDiagram\n"+
+		"  %% @name rtcp-report-wait\n"+
+		"  %% @timeout 30s\n"+
+		"  %% @participant.UAC bind="+a+" transport=udp\n"+
+		"  %% @participant.UAS bind="+b+" transport=udp\n"+
+		"  participant UAC\n  participant UAS\n"+
+		"  UAC->>UAS: INVITE\n  UAS->>UAC: 200 OK\n  UAC->>UAS: ACK\n"+
+		"  %% @media sendrecv 1s\n"+
+		"  %% @media.play UAC="+tone+"\n"+
+		"  %% @media.play UAS="+tone+"\n"+
+		"  %% @assert.media both rtcp_report_ssrc_known rtcp_loss_none\n"+
+		"  Note over UAC,UAS: reports\n"+
+		"  UAC->>UAS: BYE\n  UAS->>UAC: 200 OK\n```\n")
+	if !s.Passed {
+		t.Fatalf("report-block checks failed: %s", s.Reason)
+	}
+}
