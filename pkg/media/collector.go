@@ -1,6 +1,7 @@
 package media
 
 import (
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -92,6 +93,11 @@ type Collector struct {
 	// roundTrips counts received report blocks that echo one of them.
 	srSent     map[uint32]uint32
 	roundTrips int
+	// blocks counts the received report blocks by the SSRC each names;
+	// lossy counts those that report loss, firstLoss describes the first.
+	blocks    map[uint32]int
+	lossy     int
+	firstLoss string
 
 	// cnTypes are dynamic payload types negotiated for CN, besides 13.
 	cnTypes []uint8
@@ -126,6 +132,7 @@ func New(participant string) *Collector {
 		dtmfRecv:            make(map[uint8]int),
 		payloadSent:         make(map[uint8]int),
 		srSent:              make(map[uint32]uint32),
+		blocks:              make(map[uint32]int),
 		speech:              make(map[uint32]*speechTrack),
 	}
 }
@@ -341,6 +348,9 @@ func (c *Collector) Stats() Stats {
 		PacketsSent:         c.packetsSent,
 		RTCPRecv:            c.rtcpRecv,
 		RTCPRoundTrips:      c.roundTrips,
+		RTCPBlocksRecv:      maps.Clone(c.blocks),
+		RTCPLossyRecv:       c.lossy,
+		RTCPFirstLoss:       c.firstLoss,
 		RTCPSent:            c.rtcpSent,
 		RTCPSourcesRecv:     sourcesRecv,
 		RTCPSourcesSent:     sourcesSent,
@@ -602,6 +612,15 @@ func (c *Collector) OnRTCPRead(pkt rtcp.Packet) {
 	for _, r := range reports {
 		if ssrc, ok := c.srSent[r.LastSenderReport]; ok && r.LastSenderReport != 0 && ssrc == r.SSRC {
 			c.roundTrips++
+		}
+		c.blocks[r.SSRC]++
+		// Cumulative lost is a signed 24-bit count: duplicates make it
+		// negative (RFC 3550 §6.4.1).
+		if lost := int32(r.TotalLost<<8) >> 8; r.FractionLost > 0 || lost > 0 { //nolint:gosec // the 24 bits sign-extend
+			if c.lossy == 0 {
+				c.firstLoss = fmt.Sprintf("ssrc=%d fraction=%d lost=%d", r.SSRC, r.FractionLost, lost)
+			}
+			c.lossy++
 		}
 	}
 	c.mu.Unlock()

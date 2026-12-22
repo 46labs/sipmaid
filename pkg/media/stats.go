@@ -55,6 +55,12 @@ type Stats struct {
 	// RTCPRoundTrips counts received report blocks about this participant's
 	// SSRC whose LSR echoes an SR it sent in the window.
 	RTCPRoundTrips int
+	// RTCPBlocksRecv counts the received report blocks by the SSRC each
+	// names. RTCPLossyRecv counts those with fraction lost or cumulative
+	// lost above 0, and RTCPFirstLoss describes the first of them.
+	RTCPBlocksRecv map[uint32]int
+	RTCPLossyRecv  int
+	RTCPFirstLoss  string
 	RTCPSent       RTCPTypeCounts
 	// RTCPSourcesRecv / Sent record the set of source SSRCs that
 	// originated RTCP packets in each direction (the SSRC field on

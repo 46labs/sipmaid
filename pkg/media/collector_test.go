@@ -691,3 +691,46 @@ func TestOnRTPAudio_DecodedByCaller(t *testing.T) {
 		assert.Zero(t, stats.EnergyRecv)
 	})
 }
+
+// TestCollectorRTCPReportBlocks: rtcp_report_ssrc_known passes when every
+// received block names an SSRC this participant sent, rtcp_loss_none when
+// every block reports no loss. A report with no block passes
+// rtcp_report_ssrc_known and fails rtcp_loss_none; with no report neither
+// passes.
+func TestCollectorRTCPReportBlocks(t *testing.T) {
+	t.Parallel()
+	const sent = 0x1111
+	rr := func(blocks ...rtcp.ReceptionReport) rtcp.Packet {
+		return &rtcp.ReceiverReport{SSRC: 0x2222, Reports: blocks}
+	}
+	for _, tt := range []struct {
+		name            string
+		read            []rtcp.Packet
+		known, lossNone bool
+		lossActual      string
+	}{
+		{"clean RR", []rtcp.Packet{rr(rtcp.ReceptionReport{SSRC: sent})}, true, true, "blocks=1 lossy=0"},
+		{"clean SR", []rtcp.Packet{&rtcp.SenderReport{SSRC: 0x2222, Reports: []rtcp.ReceptionReport{{SSRC: sent}}}}, true, true, "blocks=1 lossy=0"},
+		{"no block", []rtcp.Packet{rr()}, true, false, "blocks=0 lossy=0"},
+		{"no report", nil, false, false, "blocks=0 lossy=0"},
+		{"block for SSRC 0", []rtcp.Packet{rr(rtcp.ReceptionReport{SSRC: sent}), rr(rtcp.ReceptionReport{SSRC: 0})}, false, true, "blocks=2 lossy=0"},
+		{"block for an SSRC not sent", []rtcp.Packet{rr(rtcp.ReceptionReport{SSRC: 0x3333})}, false, true, "blocks=1 lossy=0"},
+		{"cumulative lost 1", []rtcp.Packet{rr(rtcp.ReceptionReport{SSRC: sent}), rr(rtcp.ReceptionReport{SSRC: sent, TotalLost: 1})}, true, false, "blocks=2 lossy=1 first: ssrc=4369 fraction=0 lost=1"},
+		{"fraction lost only", []rtcp.Packet{rr(rtcp.ReceptionReport{SSRC: sent, FractionLost: 255})}, true, false, "blocks=1 lossy=1 first: ssrc=4369 fraction=255 lost=0"},
+		{"duplicates: cumulative lost -1", []rtcp.Packet{rr(rtcp.ReceptionReport{SSRC: sent, TotalLost: 0xFFFFFF})}, true, true, "blocks=1 lossy=0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := media.New("UAC")
+			c.Start()
+			c.OnRTPWrite(&rtp.Packet{Header: rtp.Header{SSRC: sent, PayloadType: 0}, Payload: make([]byte, 160)}, time.Now())
+			for _, p := range tt.read {
+				c.OnRTCPRead(p)
+			}
+			assert.Equal(t, tt.known, media.EvaluateCheck("rtcp_report_ssrc_known", c.Stats()).Passed)
+			res := media.EvaluateCheck("rtcp_loss_none", c.Stats())
+			assert.Equal(t, tt.lossNone, res.Passed)
+			assert.Equal(t, tt.lossActual, res.Actual)
+		})
+	}
+}

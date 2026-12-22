@@ -332,7 +332,7 @@ func (r *Runner) Run(ctx context.Context) report.FunctionalResult {
 
 		// Stop collectors AFTER media step execution.
 		if step.Type == types.StepTypeMedia && r.lastMediaCollectors != nil {
-			r.awaitRoundTrips(ctx, step, collectStart)
+			r.awaitRTCP(ctx, step, collectStart)
 			for name, c := range r.lastMediaCollectors {
 				c.Stop()
 				r.srtpWindow[name] = r.srtpCounts(name).Sub(r.srtpWindow[name])

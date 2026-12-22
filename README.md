@@ -1582,6 +1582,8 @@ about and ignored.
 | `rtcp_sr_present` | At least one inbound Sender Report | single-leg |
 | `rtcp_rr_present` | At least one inbound Receiver Report | single-leg |
 | `rtcp_round_trip` | A received report about this participant's SSRC echoes an SR it sent (LSR, RFC 3550 §6.4.1): RTCP flowed both ways. The collectors keep running after the step until it lands, 15s from the step's start at most | single-leg |
+| `rtcp_report_ssrc_known` | An SR or RR received, and each of its report blocks names an SSRC this participant sent in the step: none for SSRC 0 or a source the peer did not hear. A report with no block passes, as from a peer that has received no RTP yet. The collectors keep running after the step until a report lands, 15s from the step's start at most | single-leg |
+| `rtcp_loss_none` | A report block received, and every one has fraction lost and cumulative lost 0. Cumulative lost counts from the stream's start, so loss in an earlier step fails it. The collectors keep running after the step until a block lands, 15s from the step's start at most | single-leg |
 | `rtcp_pli_present` | At least one inbound Picture Loss Indication (RFC 4585 PSFB) | single-leg |
 | `rtcp_fir_present` | At least one inbound Full Intra Request (RFC 5104 PSFB) | single-leg |
 | `rtcp_nack_present` | At least one inbound Generic NACK (RFC 4585 RTPFB) | single-leg |
