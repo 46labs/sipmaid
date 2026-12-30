@@ -281,6 +281,9 @@ func (s sendShape) frame() time.Duration {
 	return time.Duration(int64(sendWait) * 1_000_000 / int64(1_000_000+s.skew))
 }
 
+// lateGap separates a late frame from the packet sent after it.
+const lateGap = time.Millisecond
+
 // lateFrame is one frame held a frame late, due at due.
 type lateFrame struct {
 	payload     []byte
@@ -304,6 +307,9 @@ func (l *lateFrame) flush(w *media.RTPPacketWriter, due time.Time) error {
 		return fmt.Errorf("write late frame: %w", err)
 	}
 	l.payload = nil
+	// Sent at once after it, the next packet can overtake it on a path that
+	// handles the two in parallel.
+	time.Sleep(lateGap)
 	return nil
 }
 

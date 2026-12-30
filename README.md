@@ -1368,13 +1368,14 @@ jitter delivers them. The frames after keep the 20 ms cadence. It needs
 `0s`, and applies to G.711 WAV plays only: validation rejects it on an Opus
 file.
 
-`@media.playLate N` sends every Nth frame of a play one frame late, back to
-back before the frame after it, with the RTP timestamp and sequence number
-it has when paced, as a packet one ptime late arrives. Frames are counted
-from the start of each talkspurt, whose first frame is never held. The other
-frames keep the 20 ms cadence, and a late frame moves no later play. N is 2
-or more (0 sends none late); it needs `@media.play` and applies to G.711 WAV
-plays only.
+`@media.playLate N` sends every Nth frame of a play one frame late, 1 ms
+before the packet after it, with the RTP timestamp and sequence number it
+has when paced, as a packet one ptime late arrives. Sent together, the two
+packets could overtake each other on a path that handles them in parallel.
+Frames are counted from the start of each talkspurt, whose first frame is
+never held. The other frames keep the 20 ms cadence, and a late frame moves
+no later play. N is 2 or more (0 sends none late); it needs `@media.play`
+and applies to G.711 WAV plays only.
 
 `@media.hold <participant>` keeps the participant's stream going after its
 play on this step, through the signaling that follows, as a carrier's early
@@ -1552,7 +1553,7 @@ about and ignored.
 | `@media.playCount` | `3` | Play the file N times, `@media.playGap` apart |
 | `@media.playGap` | `0s` | Pause between repeated plays, a Go duration of 0 or more (default `1s`); `0s` plays them back to back |
 | `@media.playBurst` | `3` | Send the first N frames of each talkspurt back to back once the last is due; needs `@media.play`, `@media.playCount` 2 or more and a `@media.playGap` above `0s`; G.711 WAV only |
-| `@media.playLate` | `25` | Send every Nth frame of a play one frame late, back to back before the next; N is 2 or more, 0 sends none late; needs `@media.play`; G.711 WAV only |
+| `@media.playLate` | `25` | Send every Nth frame of a play one frame late, 1 ms before the next; N is 2 or more, 0 sends none late; needs `@media.play`; G.711 WAV only |
 | `@media.hold` | `UAS` | Keep the named participants' streams going after this step's play until their next send, which continues them with no marker; G.711 and G.722 WAV only |
 | `@media.verifyMin` | `0.97` | Minimum `@media.verify` score for the step, above 0 and at most 1 (default `0.7`) |
 | `@media.echoMode` | `true` | The step's To writes back every RTP packet it reads, and From must get at least as many as it sent, less 5. Exclusive with `@media.verify` |
