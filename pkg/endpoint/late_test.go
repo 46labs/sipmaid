@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPlayWAVLate: every late-th frame goes out a frame late, back to back
-// before the frame after it, with the timestamp and sequence number it has
+// TestPlayWAVLate: every late-th frame goes out a frame late, lateGap
+// before the packet after it, with the timestamp and sequence number it has
 // paced; the others keep the 20 ms cadence. A held last frame goes out a
 // frame late on its own.
 func TestPlayWAVLate(t *testing.T) {
@@ -34,6 +34,7 @@ func TestPlayWAVLate(t *testing.T) {
 			end, err := playWAVFollowing(context.Background(), start, "../../audio/tone-440.wav", 1, sendShape{late: tc.late}, func() (*media.RTPPacketWriter, uint8) {
 				return w, media.CodecAudioUlaw.PayloadType
 			})
+			returned := time.Now()
 			require.NoError(t, err)
 			require.Len(t, sink.hdrs, frames)
 			assert.True(t, sink.hdrs[0].Marker, "the first packet starts the talkspurt")
@@ -47,9 +48,12 @@ func TestPlayWAVLate(t *testing.T) {
 				held[k] = true
 				// Frame k is due at start+(k+1)*20 ms; held, it goes out with frame k+1.
 				assert.GreaterOrEqual(t, sink.at[k].Sub(start), time.Duration(k+2)*20*time.Millisecond-5*time.Millisecond, "frame %d is a frame late", k)
+				after := returned // a hold's first frame can follow the last at once
 				if k+1 < frames {
 					assert.Equal(t, sink.due[k+1], sink.due[k], "frame %d is released with the frame after it", k)
+					after = sink.at[k+1]
 				}
+				assert.GreaterOrEqual(t, after.Sub(sink.at[k]), lateGap, "frame %d leaves lateGap before what follows it", k)
 			}
 			for k := range frames {
 				if !held[k] {
