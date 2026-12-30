@@ -22,6 +22,7 @@
 package capture
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -47,15 +48,28 @@ var ErrClosed = errors.New("capture: writer closed")
 // not an IPv4 address. See the package doc for rationale.
 var ErrIPv6Unsupported = errors.New("capture: IPv6 addresses not supported")
 
+// queueLen is how many packets WriteUDP queues before it waits for the file.
+const queueLen = 4096
+
 // Writer wraps a libpcap-format file and synthesizes IPv4 + UDP frames
-// around caller-supplied payloads.
+// around caller-supplied payloads. A goroutine writes the file, so a disk
+// that takes long to write does not hold up the caller, which may be
+// sending RTP. Close reports a write error.
 //
 // Writer is safe for concurrent use by multiple goroutines.
 type Writer struct {
-	mu     sync.Mutex
-	pcap   *pcapgo.Writer
-	closer io.Closer
+	mu     sync.RWMutex
 	closed bool
+	queue  chan packet
+	done   chan struct{}
+	closer io.Closer
+	// err is the first write error; Close reads it once done is closed.
+	err error
+}
+
+type packet struct {
+	ci   gopacket.CaptureInfo
+	data []byte
 }
 
 // New opens the named file for writing and returns a Writer that
@@ -81,15 +95,45 @@ func NewWriter(w io.Writer, closer io.Closer) (*Writer, error) {
 }
 
 func newWriter(w io.Writer, closer io.Closer) (*Writer, error) {
-	pw := pcapgo.NewWriter(w)
+	bw := bufio.NewWriter(w)
+	pw := pcapgo.NewWriter(bw)
 	if err := pw.WriteFileHeader(snaplen, layers.LinkTypeRaw); err != nil {
 		return nil, fmt.Errorf("capture: write pcap header: %w", err)
 	}
-	return &Writer{pcap: pw, closer: closer}, nil
+	if err := bw.Flush(); err != nil {
+		return nil, fmt.Errorf("capture: write pcap header: %w", err)
+	}
+	cw := &Writer{queue: make(chan packet, queueLen), done: make(chan struct{}), closer: closer}
+	go cw.run(pw, bw)
+	return cw, nil
 }
 
-// WriteUDP synthesizes an IPv4 + UDP frame around payload and appends
-// it to the pcap file with the given timestamp.
+// run writes queued packets in order and flushes whenever the queue is empty.
+func (w *Writer) run(pw *pcapgo.Writer, bw *bufio.Writer) {
+	defer close(w.done)
+	for p := range w.queue {
+		if err := pw.WritePacket(p.ci, p.data); err != nil {
+			w.fail(fmt.Errorf("capture: write packet: %w", err))
+		}
+		if len(w.queue) == 0 {
+			if err := bw.Flush(); err != nil {
+				w.fail(fmt.Errorf("capture: write packet: %w", err))
+			}
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		w.fail(fmt.Errorf("capture: write packet: %w", err))
+	}
+}
+
+func (w *Writer) fail(err error) {
+	if w.err == nil {
+		w.err = err
+	}
+}
+
+// WriteUDP synthesizes an IPv4 + UDP frame around payload and queues it
+// for the file with the given timestamp.
 //
 // srcIP and dstIP must be IPv4 (To4() non-nil). srcPort and dstPort are
 // the UDP source / destination ports. payload may be empty.
@@ -123,34 +167,32 @@ func (w *Writer) WriteUDP(srcIP, dstIP net.IP, srcPort, dstPort uint16, payload 
 	}
 	data := buf.Bytes()
 
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	if w.closed {
 		return ErrClosed
 	}
-
-	ci := gopacket.CaptureInfo{
-		Timestamp:     ts,
-		CaptureLength: len(data),
-		Length:        len(data),
-	}
-	if err := w.pcap.WritePacket(ci, data); err != nil {
-		return fmt.Errorf("capture: write packet: %w", err)
-	}
+	w.queue <- packet{ci: gopacket.CaptureInfo{Timestamp: ts, CaptureLength: len(data), Length: len(data)}, data: data}
 	return nil
 }
 
-// Close finalizes the pcap file. Safe to call multiple times; the
-// second and subsequent calls are no-ops.
+// Close writes the queued packets and finalizes the pcap file. Safe to
+// call multiple times; the second and subsequent calls are no-ops.
 func (w *Writer) Close() error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed {
+		w.mu.Unlock()
 		return nil
 	}
 	w.closed = true
+	close(w.queue)
+	w.mu.Unlock()
+	<-w.done
+	err := w.err
 	if w.closer != nil {
-		return w.closer.Close()
+		if cerr := w.closer.Close(); err == nil {
+			err = cerr
+		}
 	}
-	return nil
+	return err
 }

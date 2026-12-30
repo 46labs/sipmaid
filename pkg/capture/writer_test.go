@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -225,4 +226,81 @@ func TestWriteUDP_NonIPv4Source_Errors(t *testing.T) {
 	// IPv6 is out of scope for sub-cycle #3; error rather than silently
 	// truncating or corrupting the frame.
 	require.Error(t, err, "IPv6 source must be rejected explicitly")
+}
+
+// stalledFile, once stalled, blocks every Write until release is closed.
+type stalledFile struct {
+	stalled atomic.Bool
+	release chan struct{}
+	mu      sync.Mutex
+	buf     []byte
+}
+
+func (f *stalledFile) Write(p []byte) (int, error) {
+	if f.stalled.Load() {
+		<-f.release
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.buf = append(f.buf, p...)
+	return len(p), nil
+}
+
+// TestWriteUDP_SlowFile_DoesNotBlock: a file that does not take writes
+// holds up no caller; Close writes every queued packet in order.
+func TestWriteUDP_SlowFile_DoesNotBlock(t *testing.T) {
+	t.Parallel()
+	f := &stalledFile{release: make(chan struct{})}
+	w, err := capture.NewWriter(f, nil)
+	require.NoError(t, err)
+	f.stalled.Store(true)
+
+	src, dst := net.IPv4(192, 168, 1, 10), net.IPv4(192, 168, 1, 20)
+	const n = 100
+	written := make(chan error, 1)
+	go func() {
+		for i := range n {
+			if err := w.WriteUDP(src, dst, 5004, 5005, []byte{byte(i)}, time.Now()); err != nil {
+				written <- err
+				return
+			}
+		}
+		written <- nil
+	}()
+	select {
+	case err := <-written:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("WriteUDP waited for the file")
+	}
+	close(f.release)
+	require.NoError(t, w.Close())
+
+	path := filepath.Join(t.TempDir(), "slow.pcap")
+	require.NoError(t, os.WriteFile(path, f.buf, 0o600))
+	pkts := readPackets(t, path)
+	require.Len(t, pkts, n)
+	for i, p := range pkts {
+		udp := p.pkt.Layer(layers.LayerTypeUDP).(*layers.UDP)
+		assert.Equal(t, []byte{byte(i)}, udp.Payload, "packet %d", i)
+	}
+}
+
+type failingFile struct{ n int }
+
+func (f *failingFile) Write(p []byte) (int, error) {
+	f.n++
+	if f.n > 1 { // the header, flushed on its own, goes through
+		return 0, os.ErrClosed
+	}
+	return len(p), nil
+}
+
+// TestClose_ReportsWriteError: an error the file returned comes back from Close.
+func TestClose_ReportsWriteError(t *testing.T) {
+	t.Parallel()
+	w, err := capture.NewWriter(&failingFile{}, nil)
+	require.NoError(t, err)
+	require.NoError(t, w.WriteUDP(net.IPv4(192, 168, 1, 10), net.IPv4(192, 168, 1, 20), 5004, 5005, make([]byte, 5000), time.Now()))
+	require.ErrorIs(t, w.Close(), os.ErrClosed)
 }
