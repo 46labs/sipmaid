@@ -68,6 +68,30 @@ var checks = map[string]check{
 	"rtcp_round_trip": present(false, func(s Stats) (bool, string) {
 		return s.RTCPRoundTrips > 0, fmt.Sprintf("round_trips=%d sr_sent=%d", s.RTCPRoundTrips, s.RTCPSent.SR)
 	}),
+	// A report arrived, and each of its blocks names an SSRC this
+	// participant sent in the step: no block for SSRC 0 or for a source the
+	// peer never heard. A report with no block passes, as before any RTP.
+	"rtcp_report_ssrc_known": present(false, func(s Stats) (bool, string) {
+		known := s.RTCPRecv.SR+s.RTCPRecv.RR > 0
+		for ssrc := range s.RTCPBlocksRecv {
+			known = known && slices.Contains(s.SSRCSent, ssrc)
+		}
+		return known, fmt.Sprintf("reports=%d block_ssrcs=%v sent_ssrcs=%v", s.RTCPRecv.SR+s.RTCPRecv.RR, s.RTCPBlocksRecv, s.SSRCSent)
+	}),
+	// Every received report block has fraction lost and cumulative lost 0,
+	// and one arrived. Cumulative lost counts from the stream's start, so a
+	// loss in an earlier step fails it too.
+	"rtcp_loss_none": present(false, func(s Stats) (bool, string) {
+		blocks := 0
+		for _, n := range s.RTCPBlocksRecv {
+			blocks += n
+		}
+		actual := fmt.Sprintf("blocks=%d lossy=%d", blocks, s.RTCPLossyRecv)
+		if s.RTCPLossyRecv > 0 {
+			actual += " first: " + s.RTCPFirstLoss
+		}
+		return blocks > 0 && s.RTCPLossyRecv == 0, actual
+	}),
 	"rtcp_rr_present": present(false, func(s Stats) (bool, string) {
 		return s.RTCPRecv.RR > 0, fmt.Sprintf("rr_recv=%d", s.RTCPRecv.RR)
 	}),
