@@ -224,3 +224,48 @@ func TestUDPBound(t *testing.T) {
 	require.NoError(t, c.Close())
 	require.False(t, udpBound(t, addr))
 }
+
+// TestRun_AsServeRTCPWaitAnswersBYE: the UAS asserts rtcp_loss_none and the
+// UAC sends no RTCP, so the report never comes. The UAS stops waiting for it
+// once the UAC's BYE arrives and answers it, so the media check fails as a
+// sample and the call passes.
+func TestRun_AsServeRTCPWaitAnswersBYE(t *testing.T) {
+	t.Parallel()
+	tone, err := filepath.Abs(filepath.Join("audio", "tone-440.wav"))
+	require.NoError(t, err)
+	uac, uas := freeUDPAddr(t), freeUDPAddr(t)
+	p := filepath.Join(t.TempDir(), "serve.md")
+	require.NoError(t, os.WriteFile(p, []byte("```mermaid\nsequenceDiagram\n  %% @name serve-rtcp\n  %% @timeout 30s\n"+
+		"  %% @cps 1\n  %% @calls 1\n  %% @concurrency 1\n  %% @media.sample 100\n  %% @pass.threshold 100\n"+
+		"  %% @from random +1NXXNXXXXXX\n  %% @to random +1NXXNXXXXXX\n"+
+		"  %% @participant.UAC bind="+uac+" transport=udp rtcp=off\n"+
+		"  %% @participant.UAS bind="+uas+" transport=udp\n"+
+		"  participant UAC\n  participant UAS\n"+
+		"  UAC->>UAS: INVITE\n  UAS->>UAC: 200 OK\n  UAC->>UAS: ACK\n"+
+		"  %% @media sendrecv 1s\n"+
+		"  %% @media.play UAC="+tone+"\n"+
+		"  %% @media.play UAS="+tone+"\n"+
+		"  %% @assert.media UAS rtcp_loss_none\n"+
+		"  Note over UAC,UAS: no report for the UAS\n"+
+		"  UAC->>UAS: BYE\n  UAS->>UAC: 200 OK\n```\n"), 0o644))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan serveSide, 1)
+	go func() { served <- runSide(t, ctx, p, "UAS", WithBenchmarkDuration(10*time.Second)) }()
+	awaitBound(t, uas)
+	start := time.Now()
+	client := runSide(t, context.Background(), p, "UAC")
+	elapsed := time.Since(start)
+	cancel()
+	server := <-served
+
+	require.NoError(t, client.err, client.out)
+	require.Less(t, elapsed, 10*time.Second, "the UAS held the BYE for the RTCP wait")
+	require.Len(t, server.rep.Scenarios, 1, server.out)
+	b := server.rep.Scenarios[0].Benchmark
+	require.NotNil(t, b, server.out)
+	require.Equal(t, 1, b.TotalCalls, server.out)
+	require.Equal(t, 100.0, b.PassPercent, server.out)
+	require.Contains(t, server.out, "**Failed:** 1", "the media check is judged and fails")
+}

@@ -190,6 +190,9 @@ type Endpoint interface {
 	// LastMessage is when the call last logged a SIP message, sent or
 	// received; zero before any. The audit waits out a quiet window from it.
 	LastMessage() time.Time
+	// UnansweredSince reports whether a request received at t or later
+	// still waits for a step to answer it; the RTCP wait ends on one.
+	UnansweredSince(t time.Time) bool
 	// AwaitFinal blocks until a final response arrived for the request req
 	// identifies (LastRequestCopy), or ctx ends; cleanup waits on its BYEs.
 	AwaitFinal(ctx context.Context, req RequestCopy) error
@@ -493,6 +496,7 @@ func (m *Mock) AnswerOptions(int)                             {}
 func (m *Mock) ClaimOptions(string) func()                    { return func() {} }
 func (m *Mock) SentBy() string                                { return "" }
 func (m *Mock) LastMessage() time.Time                        { return time.Time{} }
+func (m *Mock) UnansweredSince(time.Time) bool                { return false }
 func (m *Mock) AwaitFinal(context.Context, RequestCopy) error { return nil }
 
 // SetLastReceivedSTIR injects a STIR verification result on the mock

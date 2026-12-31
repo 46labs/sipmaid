@@ -41,6 +41,8 @@ type pendingTransaction struct {
 	// participant has, "" when it carries one: a response answering it
 	// fails rather than sending an answer the offer did not allow.
 	unanswerable string
+	// received is when the request arrived (Session.UnansweredSince).
+	received time.Time
 }
 
 // handleRequest is the server handler for every method but ACK. It stores
@@ -248,7 +250,7 @@ func (d *Diago) handleRequest(ctx context.Context, req *sip.Request, tx sip.Serv
 	// Publish the transaction only now: the FSM events above (re-INVITE
 	// ownership above all) must land before a step can respond to it.
 	// A refresh answered here is kept from steps and request ordinals.
-	pt := pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog, overlap: laterOverlap, unanswerable: unanswerable}
+	pt := pendingTransaction{tx: tx, req: req, done: done, dialog: originDialog, overlap: laterOverlap, unanswerable: unanswerable, received: time.Now()}
 	c.mu.Lock()
 	entry := d.inboundLog(req)
 	entry.Auto = auto

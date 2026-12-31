@@ -203,6 +203,21 @@ func (s *Session) LastMessage() time.Time {
 	return s.c.lastLogged
 }
 
+// UnansweredSince reports whether a request received at t or later still
+// waits for a step to answer it.
+func (s *Session) UnansweredSince(t time.Time) bool {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	for _, stack := range s.c.pendingTx {
+		for _, pt := range stack {
+			if !pt.received.Before(t) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // InitialInviteUsers returns the From/To user parts of the INVITE that
 // server-created this call. Both are empty for a client-created call.
 func (s *Session) InitialInviteUsers() (from, to string) {

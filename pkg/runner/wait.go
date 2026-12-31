@@ -47,8 +47,10 @@ var rtcpAwaited = map[string]func(mediapkg.Stats) bool{
 
 // awaitRTCP keeps the step's collectors running until every participant
 // asserting a check of rtcpAwaited has received what it needs,
-// start+roundTripCeiling passes, or ctx ends. A step that already received
-// it returns at once.
+// start+roundTripCeiling passes, a request received since start waits for a
+// step to answer it, or ctx ends. A step that already received it returns at
+// once. The checks are judged on what arrived by then: holding a BYE for a
+// report would fail the peer's call as well.
 func (r *Runner) awaitRTCP(ctx context.Context, step types.Step, start time.Time) {
 	if step.Media == nil {
 		return
@@ -71,7 +73,7 @@ func (r *Runner) awaitRTCP(ctx context.Context, step types.Step, start time.Time
 	defer tick.Stop()
 	for {
 		waiting = slices.DeleteFunc(waiting, func(w wait) bool { return w.got(w.c.Stats()) })
-		if len(waiting) == 0 {
+		if len(waiting) == 0 || r.unansweredSince(start) {
 			return
 		}
 		select {
@@ -82,6 +84,17 @@ func (r *Runner) awaitRTCP(ctx context.Context, step types.Step, start time.Time
 		case <-tick.C:
 		}
 	}
+}
+
+// unansweredSince reports whether an endpoint has a request received at t or
+// later that no step has answered.
+func (r *Runner) unansweredSince(t time.Time) bool {
+	for _, ep := range r.endpoints {
+		if ep.UnansweredSince(t) {
+			return true
+		}
+	}
+	return false
 }
 
 // awaitQuiet returns once no endpoint has logged a SIP message, sent or
